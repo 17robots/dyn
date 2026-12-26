@@ -28,8 +28,8 @@ static void *analyze(void *argument) {
   const char *target = argument;
   for (unsigned i = 0; i < 40; ++i) {
     Sink sink = {0};
-    char text[] = "distinct type Value = i32\nfn add(x: Value) Value { return x + #cast(Value, 1) }\n"
-                  "fn main() {\n  x := add(#cast(Value, 2))\n  for i in [0,1,2] { if i == 2 { break } }\n  #asm(\"pause\")\n}";
+    char text[] = "#raw\nstruct Value { raw: i32 }\nfn add(x: Value) Value { return Value{ raw: x.raw + 1 } }\n"
+                  "fn main() {\n  x := add(Value{ raw: 2 })\n  for i in [0,1,2] { if i == 2 { break } }\n  #asm(\"pause\")\n}";
     DynSource source = {.path = "main.dyn", .text = text, .length = strlen(text),
       .context = {.target = dyn_target_find(target), .diagnostic = collect, .diagnostic_data = &sink}};
     DynAstProgram ast;
@@ -66,7 +66,7 @@ static void merged_syntax(void) {
     inputs[i].length = strlen(inputs[i].text);
     assert(dyn_source_prepare(&inputs[i]));
   }
-  DynSource merged = {0}; DynSources sources = {inputs, 3};
+  DynSource merged = {0}; DynSources sources = {.items = inputs, .count = 3};
   assert(!dyn_sources_merge(&sources, "merged", &merged) && merged.syntax_part_count == 4);
   /* Per-file trees, shifted by their partition, match a fresh parse of the
      merged text. */

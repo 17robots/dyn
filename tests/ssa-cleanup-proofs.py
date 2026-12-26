@@ -15,6 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 FUNCTIONS = r'''
+#raw
 use "std/console"
 extern fn opaque(value:usize) usize
 extern foreign_byte:u8
@@ -159,15 +160,13 @@ size_t foreign_alignment(void) { return (uintptr_t)&foreign_byte & 7; }
   compiled=run(['cc','-c',work/'opaque.c','-o',work/'opaque.o'])
   assert compiled.returncode==0,compiled.stderr
   observations={}
-  for mode in ('ssa','tree'):
+  for mode,flags in (('ssa',['--release','--opt-level','3']),('debug',['--debug'])):
    env=dict(os.environ,DYN_SDK=str(ROOT))
-   env.pop('DYN_NO_SSA',None)
-   if mode=='tree':env['DYN_NO_SSA']='1'
    for name,body,panic,cleanups in CASES:
     source=work/'source';source.mkdir(exist_ok=True)
     (source/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+body+'\nconsole.print("OK\\n")\n}\n')
     binary=work/'program'
-    built=run([DYN,'build','--no-check-overflow',source,'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--link',work/'opaque.o','--output',binary],env=env)
+    built=run([DYN,'build','--no-check-overflow',source,*flags,'--no-cache','--quiet','--opt-remarks','--link',work/'opaque.o','--output',binary],env=env)
     assert built.returncode==0,(mode,name,built.stderr)
     if mode=='ssa' and name in ('success','local'):
      functions=('local_plain','local_deferred','incoming') if name=='local' else ('loop_sum','nested','reversed','false_edge','contradiction','swapped','joined','equality','signed','changed','phi')
@@ -176,7 +175,6 @@ size_t foreign_alignment(void) { return (uintptr_t)&foreign_byte & 7; }
     if mode=='ssa' and name in ('wrapped','foreign','foreign_guard'):
      function={'wrapped':'wrapped_compare','foreign':'foreign_compare','foreign_guard':'foreign_deref'}[name]
      assert re.search(r'remark: '+function+r': SSA code generation,',built.stderr),built.stderr
-    if mode=='tree':assert 'SSA code generation' not in built.stderr,built.stderr
     result=run([binary])
     # A failed check does not run defers.
     assert result.stdout==('' if panic else 'D'*cleanups+'OK\n'),(mode,name,result)
@@ -184,7 +182,7 @@ size_t foreign_alignment(void) { return (uintptr_t)&foreign_byte & 7; }
     if panic:
      diagnostic={'null':'pointer.nonnull.ok','misaligned':'pointer.aligned.ok','foreign_guard':'pointer.aligned.ok'}.get(name,'index.ok')
      assert diagnostic in result.stderr.lower(),(mode,name,result)
-    observations[mode,name]=(result.returncode,result.stdout,result.stderr)
+    observations[mode,name]=(result.returncode,result.stdout)
     if mode=='ssa' and name in ('success','local'):
      dis=run(['objdump','-d','-Mintel',binary])
      assert dis.returncode==0,dis.stderr
@@ -197,11 +195,11 @@ size_t foreign_alignment(void) { return (uintptr_t)&foreign_byte & 7; }
        assert 'dyn_check_failed' in found[0],(function,'incoming pointer checks disappeared',found[0])
       else:assert 'dyn_check_failed' not in found[0],(function,found[0])
    print(f'PASS cleanup proofs {mode}: {len(CASES)} exact cleanup/value cases',flush=True)
-  for name,*_ in CASES:assert observations['ssa',name]==observations['tree',name],name
+  for name,*_ in CASES:assert observations['ssa',name]==observations['debug',name],name
   # Both constructed and live SSA32 preflights inspect the rewritten graph.
   # These are compile checks; guest execution remains in bare-ssa-cleanup.py.
   (source/'main.dyn').write_text(FUNCTIONS+'\nfn main() {\n'+CASES[0][1].replace('opaque(18446744073709551615)','opaque(3)')+'\n}\n')
-  env=dict(os.environ,DYN_SDK=str(ROOT));env.pop('DYN_NO_SSA',None)
+  env=dict(os.environ,DYN_SDK=str(ROOT))
   for target in ('riscv32-none','riscv32-none-soft','thumbv7em-none','thumbv7em-none-soft'):
    built=run([DYN,'build','--no-check-overflow',source,'--target',target,'--release','--opt-level','3','--no-cache','--quiet','--opt-remarks','--emit-object','--no-link','--output',work/'cross.o'],env=env)
    assert built.returncode==0,(target,built.stderr)

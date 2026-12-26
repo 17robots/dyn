@@ -2,6 +2,14 @@
 // arithmetic. Floating-point functions are in float.dyn, vectors, matrices and
 // quaternions in vector.dyn and matrix.dyn, ranges in range.dyn.
 
+// Type-set aliases for generic narrowing (<T: math.Float>, <T: math.Number>, ...).
+// Float is declared in float.dyn so float.dyn stays self-contained.
+pub type Signed = i8 | i16 | i32 | i64 | isize
+pub type Uint   = u8 | u16 | u32 | u64 | usize
+pub type Int    = Signed | Uint
+pub type Number = Int | Float
+pub type VecF   = f32x4 | f64x2
+
 // Operands must support <. The body is checked for each type it is called with.
 pub fn min<T>(a, b: T) T {
   if b < a { return b }
@@ -65,33 +73,15 @@ fn bits_of<T>(value: T) u64 {
 }
 
 pub fn count_ones<T>(value: T) u32 {
-  bits := bits_of(value)
-  count: u32 = 0
-  for bits != 0 {
-    bits &= bits - 1
-    count += 1
-  }
-  return count
+  return #popcnt(value)
 }
 // Zero bits above the highest set bit, within T's width.
 pub fn leading_zeros<T>(value: T) u32 {
-  bits := bits_of(value)
-  width := #cast(u32, #sizeof(T) * 8)
-  count: u32 = 0
-  for count < width && (bits & (#cast(u64, 1) << #cast(u64, width - 1 - count))) == 0 {
-    count += 1
-  }
-  return count
+  return #clz(value)
 }
 // Zero bits below the lowest set bit; T's width for zero.
 pub fn trailing_zeros<T>(value: T) u32 {
-  bits := bits_of(value)
-  width := #cast(u32, #sizeof(T) * 8)
-  count: u32 = 0
-  for count < width && (bits & (#cast(u64, 1) << #cast(u64, count))) == 0 {
-    count += 1
-  }
-  return count
+  return #ctz(value)
 }
 pub fn rotate_left<T>(value: T, amount: u32) T {
   width := #cast(u64, #sizeof(T) * 8)

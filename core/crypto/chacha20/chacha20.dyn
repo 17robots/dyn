@@ -150,7 +150,7 @@ fn keystream(destination: []u8, key: []const u8, nonce: []const u8, counter: u32
 pub fn xor(destination: []u8, input: []const u8, key: []const u8, nonce: []const u8, counter: u32) ! {
   if destination.len < input.len || key.len != 32 || nonce.len != 12 { fail }
   if bytes.overlaps(destination, key) || bytes.overlaps(destination, nonce) { fail }
-  if bytes.overlaps(destination, input) && #cast(rawptr, &destination[0]) != #cast(rawptr, &input[0]) { fail }
+  if !core.valid_overlap(destination, input) { fail }
   blocks := input.len / 64
   if input.len % 64 != 0 {
     blocks += 1

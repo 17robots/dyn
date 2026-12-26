@@ -154,7 +154,7 @@ fn pool_alloc_fiber(pool: *WorkPool, work: fn(rawptr), context: rawptr, isolated
     work: work,
     context: context,
     isolated: isolated,
-    sp: first_frame(f, #cast(usize, &mapping[0]) + mapping.len),
+    sp: first_frame_for_stack(f, mapping),
   }
   return f
 }
@@ -351,7 +351,7 @@ fn pool_start(worker_count: usize, stack_size: usize) *WorkPool!FiberErr in regi
     w.pool = pool
     w.id = i
     w.rng = #wrapping(#cast(u64, i + 1) * 0x9e3779b97f4a7c15)
-    t := thread.spawn(worker_entry, w, thread.SpawnOptions{ stack_size: 262144 }) catch {
+    t := spawn_pool_worker(worker_entry, w) catch {
       atomic.store_u32(&pool.stopping, 1, atomic.Release)
       sync.lock(&pool.global_mu)
       sync.condition_broadcast(&pool.wake_cond)
@@ -370,7 +370,7 @@ fn pool_start(worker_count: usize, stack_size: usize) *WorkPool!FiberErr in regi
 // running pool fiber, pushes lock-free onto the worker's local Chase-Lev deque
 // (where idle peers can steal it); otherwise injects via the global queue.
 pub fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr {
-  f := try pool_alloc_fiber(pool, #cast(fn(rawptr), work), context, false)
+  f := try pool_alloc_fiber(pool, erase_fiber_work(work), context, false)
   _ = atomic.fetch_add_usize(&pool.pending, 1, atomic.AcqRel)
   _ = atomic.fetch_add_usize(&pool.queued, 1, atomic.SeqCst)
   w := active_worker

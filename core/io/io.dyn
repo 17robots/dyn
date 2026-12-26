@@ -392,8 +392,7 @@ pub fn cursor(data: []const u8) Cursor {
   return Cursor{ data: data, offset: 0 }
 }
 
-fn cursor_read(data: rawptr, destination: []u8) usize!IoErr {
-  state := #cast(*Cursor, data)
+fn cursor_read(state: *Cursor, destination: []u8) usize!IoErr {
   if state.offset > state.data.len { fail .InvalidInput }
   remaining := state.data.len - state.offset
   take := remaining
@@ -408,19 +407,71 @@ fn cursor_read(data: rawptr, destination: []u8) usize!IoErr {
 }
 
 pub fn cursor_reader(state: *Cursor) Reader {
-  return Reader{ data: state, read: cursor_read }
+  return reader(state, cursor_read)
 }
 
 // A Writer into a fmt.Buffer, the one fixed-storage byte writer. A write that
 // does not fit fails with Capacity and stops the buffer, as fmt.write does:
 // fmt.finish then fails too.
 pub fn buffer_writer(state: *fmt.Buffer) Writer {
-  return Writer{ data: state, write: buffer_write }
+  return writer(state, buffer_write)
 }
 
-fn buffer_write(data: rawptr, source: []const u8) usize!IoErr {
-  state := #cast(*fmt.Buffer, data)
+fn buffer_write(state: *fmt.Buffer, source: []const u8) usize!IoErr {
   fmt.write(state, source)
   if fmt.overflowed(state) { fail .Capacity }
   return source.len
+}
+
+// Zero-allocation structured context attached to an IoErr chain.
+// op names the failing operation (for example "fs.open"), subject names the
+// target (such as a path or host), code holds an optional native or protocol
+// code, and detail holds a short supplement.
+pub struct ErrorContext {
+  err: IoErr,
+  op: str,
+  subject: str,
+  code: isize,
+  detail: str,
+}
+
+pub fn error_context(err: IoErr, op: str, subject: str, code: isize, detail: str) ErrorContext {
+  return ErrorContext{ err: err, op: op, subject: subject, code: code, detail: detail }
+}
+
+pub fn error_has_context(ctx: ErrorContext) bool {
+  return ctx.op.len > 0 || ctx.subject.len > 0 || ctx.code != 0 || ctx.detail.len > 0
+}
+
+pub fn write_error_context(w: Writer, ctx: ErrorContext) !IoErr {
+  if ctx.op.len > 0 {
+    try write_str(w, ctx.op)
+    if ctx.subject.len > 0 {
+      try write(w, " ")
+      try write_str(w, ctx.subject)
+    }
+    try write(w, ": ")
+  } else if ctx.subject.len > 0 {
+    try write_str(w, ctx.subject)
+    try write(w, ": ")
+  }
+  try write_str(w, text(ctx.err))
+  if ctx.code != 0 {
+    try write(w, " (code ")
+    num_buf: [32]u8
+    rendered := fmt.buffer(num_buf[..])
+    fmt.write_i64(&rendered, ctx.code)
+    try write(w, fmt.bytes(&rendered))
+    try write(w, ")")
+  }
+  if ctx.detail.len > 0 {
+    try write(w, ": ")
+    try write_str(w, ctx.detail)
+  }
+}
+
+pub fn format_error_context_to(dst: []u8, ctx: ErrorContext) str!IoErr {
+  buf := fmt.buffer(dst)
+  try write_error_context(buffer_writer(&buf), ctx)
+  return fmt.text(&buf)
 }

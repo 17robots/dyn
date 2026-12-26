@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Known-zero aggregate copies retain exact byte extents and use target zero fills."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import platform
@@ -29,7 +31,8 @@ expect(backing[i]==expected) }}
         if guard:
             checks += [f'''zero{size}(#cast(*Z{size},&page[0]))
 zero{size}(#cast(*Z{size},#cast(usize,&page[0])+4096-{size}))''']
-    declarations += ['''struct Padded { a:u8,b:u64,c:u8 }
+    declarations += ['''#raw
+struct Padded { a:u8,b:u64,c:u8 }
 pub fn padded(p:*Padded) { r:Padded
 p.*=r }
 pub fn partial(p:*Z64) { r:Z64
@@ -89,13 +92,13 @@ def shape(binary, expected=True):
     return assembly
 
 
-UNIT = '#define DYN_BACKEND_EMBEDDED\n#include "backend/driver.c"\n#include <assert.h>\nint main(void) {\n  SsaValue values[1]={{.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux=32,.aux2=1}};\n  uint32_t ids[1]={0}; SsaBlock blocks[1]={0};\n  blocks[0].values.items=ids; blocks[0].values.count=1;\n  Ssa s={.values=values,.value_count=1,.blocks=blocks,.block_count=1};\n  int32_t owner[64]; for(unsigned i=0;i<64;i++)owner[i]=SSA_ZERO;\n  assert(ssa_copy_known(&s,0,0,owner,NULL));\n  assert(values[0].op==SO_ZEROMEM && values[0].a==17 && values[0].aux==32);\n  assert(values[0].b==-1 && values[0].c==-1 && values[0].aux2==0 && s.value_count==1);\n  values[0]=(SsaValue){.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux=0,.aux2=1};\n  assert(!ssa_copy_known(&s,0,0,NULL,NULL));\n  assert(values[0].op==SO_COPYMEM && values[0].aux2==1 && s.value_count==1);\n  return 0;\n}\n'
+UNIT = '#define DYN_BACKEND_EMBEDDED\n#include "backend/ssa_mem.c"\n#include <assert.h>\nint main(void) {\n  SsaValue values[1]={{.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux32=32,.aux2_32=1}};\n  SsaValLink links[1]; SsaBlock blocks[1]={0};\n  ssa_block_init_values(&blocks[0]);\n  Ssa s={.values=values,.val_links=links,.value_count=1,.blocks=blocks,.block_count=1};\n  ssa_block_append(&s,0,0);\n  int32_t owner[64], resume=-1; for(unsigned i=0;i<64;i++)owner[i]=SSA_ZERO;\n  assert(ssa_copy_known(&s,0,0,owner,NULL,&resume));\n  assert(resume==0 && values[0].op==SO_ZEROMEM && values[0].a==17 && ssa_aux(&s,&values[0])==32);\n  assert(values[0].b==-1 && values[0].c==-1 && ssa_aux2(&s,&values[0])==0 && s.value_count==1);\n  values[0]=(SsaValue){.op=SO_COPYMEM,.a=17,.b=23,.c=-1,.aux32=0,.aux2_32=1};\n  assert(!ssa_copy_known(&s,0,0,NULL,NULL,&resume));\n  assert(values[0].op==SO_COPYMEM && ssa_aux2(&s,&values[0])==1 && s.value_count==1);\n  return 0;\n}\n'
 
 def run(work):
     # Constructed zero-size and pre-marked nonoverlap copies exercise guards
     # that source-level zero-sized aggregates cannot reach on this backend.
     (work/'unit.c').write_text(UNIT)
-    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-O2','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),str(work/'unit.c'),'-Wl,--gc-sections','-o',str(work/'unit')],check=True,timeout=120)
+    subprocess.run([os.environ.get('CC','cc'),'-std=c11','-D_POSIX_C_SOURCE=200809L','-O2','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),str(work/'unit.c'),str(ROOT/'src/backend/ssa_build.c'),str(ROOT/'src/backend/ssa_opt.c'),str(ROOT/'src/backend/ssa_prove.c'),'-Wl,--gc-sections','-o',str(work/'unit')],check=True,timeout=120)
     subprocess.run([str(work/'unit')],check=True,timeout=10)
     print('PASS zero copy constructed zero-size/nonoverlap controls',flush=True)
     project=work/'source';project.mkdir(exist_ok=True)
@@ -111,29 +114,27 @@ def run(work):
         else:print('SKIP',target,'missing',program,flush=True)
     for target,runner in targets:
         guard=target=='host' and platform.system()=='Linux' and platform.machine()=='x86_64'
-        (project/'main.dyn').write_text(source(guard))
-        modes=['ssa','tree']
-        for mode in modes:
+        (project/'main.dyn').write_text(_with_raw(source(guard)))
+        for mode,flags in (('release',['--release','--opt-level','2','--opt-remarks']),('debug',['--debug'])):
             output=work/(target+'-'+mode)
-            env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0')
-            command=[DYN,'build',str(project),'--release','--opt-level','2','--no-cache','--quiet','--opt-remarks','--output',str(output)]
+            command=[DYN,'build',str(project),*flags,'--no-cache','--quiet','--output',str(output)]
             if target!='host':command += ['--target',target]
-            result=subprocess.run(command,cwd=ROOT,env=env,capture_output=True,timeout=120)
+            result=subprocess.run(command,cwd=ROOT,capture_output=True,timeout=120)
             assert result.returncode==0,result.stderr
             (work/(output.name+'.build.log')).write_bytes(result.stderr)
-            if mode=='ssa':
+            if mode=='release':
                 # zero64 compiles with SSA on its own, or inlined into main
                 # when main's budget lets every call of it expand.
                 assert b'remark: zero64: SSA code generation,' in result.stderr or (
                     b'zero64: tree emitter' not in result.stderr and b'remark: main: SSA code generation,' in result.stderr),result.stderr
             result=subprocess.run([*runner,str(output)],capture_output=True,timeout=15)
             assert result.returncode==0 and result.stdout.replace(b'\r\n',b'\n')==b'ZERO COPY PASS\n',(target,mode,result.returncode,result.stdout,result.stderr)
-            if target=='host' and mode=='ssa' and guard:
+            if target=='host' and mode=='release' and guard:
                 (work/'fixed.asm').write_text(shape(output))
             print('PASS zero copy',target,mode,flush=True)
     baseline=os.environ.get('DYN_ZERO_BASELINE')
     if baseline and platform.system()=='Linux' and platform.machine()=='x86_64':
-        (project/'main.dyn').write_text(source(True));output=work/'baseline'
+        (project/'main.dyn').write_text(_with_raw(source(True)));output=work/'baseline'
         subprocess.run([baseline,'build',str(project),'--release','--opt-level','2','--no-cache','--quiet','--output',str(output)],cwd=ROOT,check=True,timeout=120)
         subprocess.run([str(output)],check=True,capture_output=True,timeout=15)
         (work/'baseline.asm').write_text(shape(output,False))

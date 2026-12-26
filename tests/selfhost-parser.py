@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-selfhost-parser-') as temporary:
     oracle = work / 'oracle'
     program = work / 'parser'
     subprocess.run([*CC, '-O2', '-o', str(oracle), str(ROOT / 'tests/selfhost-parser-oracle.c'),
-                    str(ROOT / 'src/parser.c')], check=True, timeout=120)
+                    str(ROOT / 'src/parser.c'), str(ROOT / 'src/parser_source.c')], check=True, timeout=120)
     subprocess.run([DYN, 'build', str(ROOT / 'tests/selfhost-parser'), '--release', '--no-cache',
                     '--quiet', '--output', str(program)], check=True, timeout=180)
     generated = {

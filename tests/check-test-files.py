@@ -37,14 +37,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-test-files-') as temporary:
     (project / 'main.dyn').write_text('''use "std/thread"
 use "std/thread/posix"
 
-fn work(context: *i32) {
-  context.* += 1
+fn work(context: i32) {
+  _ = context
 }
 
 fn main() {
   region {
     counter: i32 = 0
-    t := posix.spawn(work, &counter, thread.SpawnOptions{}) catch { return }
+    t := posix.spawn(work, counter, thread.SpawnOptions{}) catch { return }
     thread.join(t) catch {}
   }
 }

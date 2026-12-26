@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-support-', dir=args.output.parent) 
     # Runtime support is checked like any program: its intentional wrapping is
     # marked #wrapping, so a failed check here is a real bug, reported once.
     subprocess.run([str(args.compiler.resolve()), 'build', str(source),
-                    '--backend', 'native', '--release', '--shared', '--emit-object',
+                    '--release', '--shared', '--emit-object',
                     '--no-link', '--runtime-support', '--target', args.target,
                     '--output', str(output), '--quiet'], check=True)
     os.replace(output.with_suffix('.o'), args.output)

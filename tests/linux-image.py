@@ -47,7 +47,8 @@ def run(*command, timeout=120):
     return subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=timeout)
 
 
-BOOT = """#target(kernel: none)
+BOOT = """#raw
+#target(kernel: none)
 use "std/console"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {

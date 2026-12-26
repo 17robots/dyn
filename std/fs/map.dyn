@@ -1,0 +1,31 @@
+#raw
+use io "core/io"
+
+// A read-only view of the whole file, owned by the caller until unmap. The
+// bytes reflect the file when mapped; another writer may change them later.
+// Truncating the file while mapped can fault on access. The file position is
+// unchanged, and the file may be closed while the mapping stays valid. A
+// zero-length file maps to an empty view without a native mapping.
+pub fn map(file: *const File) []const u8!io.IoErr {
+  try usable(file)
+  empty: []const u8
+  info := try file_metadata(file)
+  if !is_file(info) { fail .InvalidInput }
+  if info.size == 0 { return empty }
+  if info.size > #max(usize) { fail .Capacity }
+  size := #cast(usize, info.size)
+  address := native_map(file.descriptor, size)
+  if address >= -4095 && address < 0 { fail native_err(address) }
+  start := #cast(*const u8, #cast(usize, address))
+  return #slice(start, size)
+}
+
+// Releases a mapping and empties it. Unmapping an empty view does nothing.
+pub fn unmap(mapping: *[]const u8) {
+  view := mapping.*
+  if view.len != 0 {
+    _ = native_unmap(#cast(usize, &view[0]), view.len)
+  }
+  empty: []const u8
+  mapping.* = empty
+}

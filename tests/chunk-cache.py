@@ -42,7 +42,7 @@ fn main() {{
 }}
 ''')
     # Validate body/interface invalidation in both native build modes.
-    for extra in (['--backend', 'native'], ['--release']):
+    for extra in ([], ['--release']):
         expected = sum(range(files))
         output, _ = build(project, cache, *extra)
         assert output == str(expected), output

@@ -28,8 +28,8 @@ IMPORTS = ['core/bytes', 'core/strings', 'core/fmt', 'core/encoding/json', 'std/
            'core/text/position plain', 'core/io', 'std/console']
 # Measured values; the budget allows 25 percent more. Peak RSS is the highest
 # seen on 2 to 32 cores; allocation counts did not vary with the core count.
-ALLOCATIONS = {'--release': 36793, '--debug': 59720, 'check': 23592}
-PEAK_MIB = {'--release': 91, '--debug': 68, 'check': 39}
+ALLOCATIONS = {'--release': 9230, '--debug': 6605, 'check': 3427}
+PEAK_MIB = {'--release': 60, '--debug': 46, 'check': 31}
 WALL_CEILING_MS = 5000
 MARGIN = 1.25
 

@@ -37,7 +37,7 @@ def corpus():
     prefix = text[:text.index('\ndef run(args')]
     scope = {'__name__': 'a64_corpus', '__file__': str(HERE/'test.py')}
     exec(compile(prefix, str(HERE/'test.py'), 'exec'), scope)
-    return scope['SOURCE']
+    return scope['SOURCE'].removeprefix('#raw\n')
 
 
 # Aggregate and runtime features beyond the scalar test.py corpus. Each public
@@ -184,7 +184,9 @@ pub fn agg_nested_loops(a: u64) u64 {
   total: u64 = 0
   stop := false
   for i in 0..(a % 10) {
-    for j in #reverse(0..=(a % 7)) {
+    j := (a % 7) + 1
+    for j > 0 {
+      j -= 1
       if j == 3 { break }
       if i * j > 20 {
         stop = true
@@ -405,7 +407,8 @@ def build_program(rng, per_function):
         dispatch_arms.append(f'    {group} => {{ dispatch_{group}(index) }}')
     dispatch_source = '\n'.join(dispatchers)
     arms = '\n'.join(dispatch_arms)
-    program = f'''use "std/console"
+    program = f'''#raw
+use "std/console"
 use "std/process"
 use numbers "core/parse"
 {source}

@@ -241,7 +241,8 @@ with tempfile.TemporaryDirectory() as directory:
     # x86_64-none: a higher-half image loaded at 2 MiB.
     kernel = work / 'kernel'
     kernel.mkdir()
-    (kernel / 'main.dyn').write_text('''export fn entry "kmain"() {
+    (kernel / 'main.dyn').write_text('''#raw
+export fn entry "kmain"() {
   for true {
   }
 }

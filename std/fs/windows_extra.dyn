@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use io "core/io"
 use utf16 "core/unicode/utf16"
@@ -20,7 +21,7 @@ struct SecurityAttributes { length: u32, descriptor: rawptr, inherit: i32 }
 // A second handle to an open file with access, leaving the File alone.
 fn reopened(file: *const File, access: u32) isize {
   handle := #cast(isize, #cast(usize, win_reopen(pointer(file.descriptor), access, 7, 0)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   return handle
 }
 
@@ -28,7 +29,7 @@ fn reopened(file: *const File, access: u32) isize {
 // (FILE_PERSISTENT_ACLS); 1 yes, 0 no, or a negative error.
 fn persistent_acls(handle: rawptr) isize {
   flags: u32 = 0
-  if win_volume(handle, nil, 0, nil, nil, &flags, nil, 0) == 0 { return last_error() }
+  if win_volume(handle, nil, 0, nil, nil, &flags, nil, 0) == 0 { return win_last_error() }
   if (flags & 8) == 0 { return 0 }
   return 1
 }
@@ -59,7 +60,7 @@ fn native_create_private(path: []const u8, executable: bool) isize {
   security := SecurityAttributes{ length: #cast(u32, #sizeof(SecurityAttributes)), descriptor: &descriptor[0] }
   // GENERIC_WRITE, CREATE_NEW.
   handle := #cast(isize, #cast(usize, win_open(&wide.units[0], 1073741824, 7, &security, 1, 128, nil)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   kept := persistent_acls(pointer(handle))
   if kept == 1 { return handle }
   _ = win_close(pointer(handle))
@@ -73,7 +74,7 @@ fn native_create_private(path: []const u8, executable: bool) isize {
 // stay as they are.
 fn set_read_only(handle: rawptr, read_only: bool) isize {
   basic: [5]u64
-  if win_information_ex(handle, 0, &basic[0], 40) == 0 { return last_error() }
+  if win_information_ex(handle, 0, &basic[0], 40) == 0 { return win_last_error() }
   attributes := #cast(u32, basic[4] & 4294967295) & ~#cast(u32, 128)
   if read_only {
     attributes |= 1
@@ -127,7 +128,7 @@ fn native_preserve_permissions(file: *const File, source_path: []const u8) isize
   if replacement < 0 { return replacement }
   defer _ = win_close(pointer(replacement))
   basic: [5]u64
-  if win_information_ex(pointer(original), 0, &basic[0], 40) == 0 { return last_error() }
+  if win_information_ex(pointer(original), 0, &basic[0], 40) == 0 { return win_last_error() }
   read_only := (basic[4] & 1) != 0
   kept := persistent_acls(pointer(original))
   if kept < 0 { return kept }
@@ -255,7 +256,7 @@ fn native_clone(_source: *const File, path: []const u8, _mode: usize, cloned: *b
   if !wide.ok { return -123 }
   // GENERIC_WRITE, CREATE_NEW.
   handle := #cast(isize, #cast(usize, win_open(&wide.units[0], 1073741824, 7, nil, 1, 128, nil)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   return handle
 }
 

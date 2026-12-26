@@ -6,7 +6,7 @@ divides it further, a quotient of such a value), x / d is (x * m) >> (32 +
 s) with m < 2^32 (ssa_magic32): one IMUL and a shift instead of MUL's
 128-bit product. Checked: 61 divisors (small, powers of ten, primes, near
 2^31 and 2^32) on dividends at both ends of the range and next to multiples
-of each divisor, for / and %, against Python and the tree emitter; a digit
+of each divisor, for / and %, against Python and a debug build; a digit
 loop `for rest != 0 { ... rest /= 10 }` on a u32 has no MUL; a u64 dividend
 (negative test) still has one."""
 import os
@@ -64,13 +64,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-divide-narrow-') as temporary:
     path = Path(temporary) / 'main.dyn'
     path.write_text(source())
     outputs = {}
-    for label, extra in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+    for label, flags in (('release', ['--release']), ('debug', ['--debug'])):
         program = Path(temporary) / label
-        subprocess.run([DYN, 'build', str(path), '--release', '--no-cache', '--quiet', '--output', str(program)],
-                       check=True, env=dict(os.environ, DYN_NO_INLINE='1', **extra))
+        subprocess.run([DYN, 'build', str(path), *flags, '--no-cache', '--quiet', '--output', str(program)],
+                       check=True, env=dict(os.environ, DYN_NO_INLINE='1'))
         outputs[label] = subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=60).stdout
-    assert outputs['ssa'] == outputs['tree'] == expected(), (outputs, expected())
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'ssa')],
+    assert outputs['release'] == outputs['debug'] == expected(), (outputs, expected())
+    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'release')],
                              capture_output=True, text=True, check=True).stdout
     def body(name):
         found = re.search(rf'<{name}>:\n(.*?)(?:\n\n|\Z)', listing, re.S)

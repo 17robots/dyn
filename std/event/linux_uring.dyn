@@ -1,0 +1,389 @@
+#raw
+#target(os: linux)
+use atomic "core/sync/atomic"
+
+// Linux io_uring readiness engine (IORING_OP_POLL_ADD + batched SQ ring).
+// Automatically falls back to epoll in linux.dyn if io_uring_setup fails.
+
+const IoUringOpPollAdd: u8 = 6
+const IoUringOpPollRemove: u8 = 7
+const IoUringOpTimeout: u8 = 11
+const IoUringOpTimeoutRemove: u8 = 12
+const IoUringEnterGetEvents: usize = 1
+const IoUringFeatSingleMmap: u32 = 1
+const IoUringOffSqRing: usize = 0
+const IoUringOffCqRing: usize = 0x8000000
+const IoUringOffSqes: usize = 0x10000000
+const MmapProtRw: usize = 3
+const MmapSharedPopulate: usize = 32769
+const FcntlGetFd: usize = 1
+
+const UringTagBit: u64 = 0x8000000000000000
+const UringTagTimeout: u64 = 0x8000000000000000
+const UringTagIgnore: u64 = 0xC000000000000000
+const UringTagSeqMask: u64 = 0x3fffffffffffffff
+
+struct KernelTimespec {
+  tv_sec: i64,
+  tv_nsec: i64,
+}
+
+struct UringSlot {
+  gen: u32,
+  armed: bool,
+  dirty: bool,
+}
+
+struct UringState {
+  sq_ring_ptr: usize,
+  sq_ring_size: usize,
+  cq_ring_ptr: usize,
+  cq_ring_size: usize,
+  sqes_ptr: usize,
+  sqes_size: usize,
+  single_mmap: bool,
+  sq_head: *const atomic.AtomicU32,
+  sq_tail: *const atomic.AtomicU32,
+  sq_mask: u32,
+  sq_entries: u32,
+  sq_array: usize,
+  sq_tail_local: u32,
+  sq_pending: u32,
+  cq_head: *const atomic.AtomicU32,
+  cq_tail: *const atomic.AtomicU32,
+  cq_mask: u32,
+  cqes: usize,
+  slots: []UringSlot,
+  dirty_list: []u32,
+  dirty_count: usize,
+  ts: KernelTimespec,
+  timeout_seq: u64,
+  pending_cancels: bool,
+}
+
+fn uring_state(queue: *Queue) *UringState {
+  return #cast(*UringState, queue.native_state)
+}
+
+fn mmap_failed(result: isize) bool {
+  return result < 0 && result >= -4095
+}
+
+fn uring_poll_tag(index: usize, gen: u32) u64 {
+  return (#cast(u64, gen & 0x7fffffff) << 32) | #cast(u64, index & 0xffffffff)
+}
+
+fn uring_mark_dirty(state: *UringState, index: usize) {
+  slot := &state.slots[index]
+  if slot.dirty { return }
+  slot.dirty = true
+  state.dirty_list[state.dirty_count] = #cast(u32, index)
+  state.dirty_count += 1
+}
+
+fn uring_flush_sq(queue: *Queue, state: *UringState) !io.IoErr {
+  if state.sq_pending == 0 { return }
+  atomic.store_u32(state.sq_tail, state.sq_tail_local, atomic.Release)
+  for state.sq_pending > 0 {
+    code := sys.syscall6(sys.IoUringEnter, queue.handle, state.sq_pending, 0, 0, 0, 0)
+    if code == -4 { continue }
+    if code < 0 { fail io.linux_err(code) }
+    submitted := #cast(u32, code)
+    if submitted >= state.sq_pending {
+      state.sq_pending = 0
+    } else {
+      state.sq_pending -= submitted
+    }
+    if submitted == 0 { break }
+  }
+}
+
+fn uring_next_sqe(queue: *Queue, state: *UringState) []u8!io.IoErr {
+  head := atomic.load_u32(state.sq_head, atomic.Acquire)
+  if #wrapping(state.sq_tail_local - head) >= state.sq_entries {
+    try uring_flush_sq(queue, state)
+  }
+  idx: usize = state.sq_tail_local & state.sq_mask
+  sq_arr_slot := #cast(*u32, state.sq_array + idx * 4)
+  sq_arr_slot.* = #cast(u32, idx)
+  state.sq_tail_local = #wrapping(state.sq_tail_local + 1)
+  state.sq_pending += 1
+  sqe_ptr := #cast(*u8, state.sqes_ptr + idx * 64)
+  sqe := #slice(sqe_ptr, 64)
+  for i in 0..64 {
+    sqe[i] = 0
+  }
+  return sqe
+}
+
+fn uring_queue_poll_add(queue: *Queue, state: *UringState, index: usize, fd: isize, events: u32) !io.IoErr {
+  sqe := try uring_next_sqe(queue, state)
+  sqe[0] = IoUringOpPollAdd
+  binary.store_u32_le(sqe[4..8], #cast(u32, fd))
+  binary.store_u32_le(sqe[28..32], events)
+  binary.store_u64_le(sqe[32..40], uring_poll_tag(index, state.slots[index].gen))
+}
+
+fn uring_queue_poll_remove(queue: *Queue, state: *UringState, tag: u64) !io.IoErr {
+  sqe := try uring_next_sqe(queue, state)
+  sqe[0] = IoUringOpPollRemove
+  binary.store_u64_le(sqe[16..24], tag)
+  binary.store_u64_le(sqe[32..40], UringTagIgnore)
+  state.pending_cancels = true
+}
+
+fn uring_queue_timeout(queue: *Queue, state: *UringState, milliseconds: i32) u64!io.IoErr {
+  state.ts.tv_sec = milliseconds / 1000
+  state.ts.tv_nsec = #cast(i64, milliseconds % 1000) * 1000000
+  state.timeout_seq = #wrapping(state.timeout_seq + 1) & UringTagSeqMask
+  if state.timeout_seq == 0 { state.timeout_seq = 1 }
+  tag := UringTagTimeout | state.timeout_seq
+  sqe := try uring_next_sqe(queue, state)
+  sqe[0] = IoUringOpTimeout
+  binary.store_u32_le(sqe[4..8], 0xffffffff)
+  binary.store_u64_le(sqe[8..16], 1)
+  binary.store_u64_le(sqe[16..24], #cast(usize, &state.ts))
+  binary.store_u32_le(sqe[24..28], 1)
+  binary.store_u64_le(sqe[32..40], tag)
+  return tag
+}
+
+fn uring_queue_timeout_remove(queue: *Queue, state: *UringState, tag: u64) {
+  sqe := uring_next_sqe(queue, state) catch { return }
+  sqe[0] = IoUringOpTimeoutRemove
+  binary.store_u64_le(sqe[16..24], tag)
+  binary.store_u64_le(sqe[32..40], UringTagIgnore)
+  state.pending_cancels = true
+}
+
+fn uring_try_init(queue: *Queue) bool in region {
+  sq_entries: usize = 64
+  for sq_entries < queue.entries.len && sq_entries < 1024 {
+    sq_entries *= 2
+  }
+  params: [120]u8
+  ring_fd := sys.syscall2(sys.IoUringSetup, sq_entries, &params[0])
+  if ring_fd < 0 { return false }
+
+  actual_sq := binary.load_u32_le(params[0..4])
+  actual_cq := binary.load_u32_le(params[4..8])
+  features := binary.load_u32_le(params[20..24])
+  sq_off_head: usize = binary.load_u32_le(params[40..44])
+  sq_off_tail: usize = binary.load_u32_le(params[44..48])
+  sq_off_mask: usize = binary.load_u32_le(params[48..52])
+  sq_off_array: usize = binary.load_u32_le(params[64..68])
+  cq_off_head: usize = binary.load_u32_le(params[80..84])
+  cq_off_tail: usize = binary.load_u32_le(params[84..88])
+  cq_off_mask: usize = binary.load_u32_le(params[88..92])
+  cq_off_cqes: usize = binary.load_u32_le(params[100..104])
+
+  actual_sq_u: usize = actual_sq
+  actual_cq_u: usize = actual_cq
+  sring_sz := sq_off_array + actual_sq_u * 4
+  cring_sz := cq_off_cqes + actual_cq_u * 16
+  single := (features & IoUringFeatSingleMmap) != 0
+  if single && cring_sz > sring_sz {
+    sring_sz = cring_sz
+  }
+  sqes_sz := actual_sq_u * 64
+
+  sptr := sys.syscall6(sys.Mmap, 0, sring_sz, MmapProtRw, MmapSharedPopulate, ring_fd, IoUringOffSqRing)
+  if mmap_failed(sptr) {
+    _ = sys.syscall1(sys.Close, ring_fd)
+    return false
+  }
+  cptr := sptr
+  if !single {
+    cptr = sys.syscall6(sys.Mmap, 0, cring_sz, MmapProtRw, MmapSharedPopulate, ring_fd, IoUringOffCqRing)
+    if mmap_failed(cptr) {
+      _ = sys.syscall2(sys.Munmap, sptr, sring_sz)
+      _ = sys.syscall1(sys.Close, ring_fd)
+      return false
+    }
+  }
+  eptr := sys.syscall6(sys.Mmap, 0, sqes_sz, MmapProtRw, MmapSharedPopulate, ring_fd, IoUringOffSqes)
+  if mmap_failed(eptr) {
+    if !single {
+      _ = sys.syscall2(sys.Munmap, cptr, cring_sz)
+    }
+    _ = sys.syscall2(sys.Munmap, sptr, sring_sz)
+    _ = sys.syscall1(sys.Close, ring_fd)
+    return false
+  }
+
+  su := #cast(usize, sptr)
+  cu := #cast(usize, cptr)
+  eu := #cast(usize, eptr)
+  state := #alloc(UringState)
+  state.sq_ring_ptr = su
+  state.sq_ring_size = sring_sz
+  state.cq_ring_ptr = cu
+  state.cq_ring_size = cring_sz
+  state.sqes_ptr = eu
+  state.sqes_size = sqes_sz
+  state.single_mmap = single
+  state.sq_head = #cast(*const atomic.AtomicU32, su + sq_off_head)
+  state.sq_tail = #cast(*const atomic.AtomicU32, su + sq_off_tail)
+  state.sq_mask = (#cast(*const u32, su + sq_off_mask)).*
+  state.sq_entries = actual_sq
+  state.sq_array = su + sq_off_array
+  state.sq_tail_local = atomic.load_u32(state.sq_tail, atomic.Relaxed)
+  state.cq_head = #cast(*const atomic.AtomicU32, cu + cq_off_head)
+  state.cq_tail = #cast(*const atomic.AtomicU32, cu + cq_off_tail)
+  state.cq_mask = (#cast(*const u32, cu + cq_off_mask)).*
+  state.cqes = cu + cq_off_cqes
+  state.slots = #alloc([]UringSlot, queue.entries.len)
+  state.dirty_list = #alloc([]u32, queue.entries.len)
+  queue.handle = ring_fd
+  queue.native_state = state
+  return true
+}
+
+fn uring_close(queue: *Queue) {
+  state := uring_state(queue)
+  if state == nil { return }
+  if state.sqes_ptr != 0 {
+    _ = sys.syscall2(sys.Munmap, state.sqes_ptr, state.sqes_size)
+    state.sqes_ptr = 0
+  }
+  if !state.single_mmap && state.cq_ring_ptr != 0 {
+    _ = sys.syscall2(sys.Munmap, state.cq_ring_ptr, state.cq_ring_size)
+    state.cq_ring_ptr = 0
+  }
+  if state.sq_ring_ptr != 0 {
+    _ = sys.syscall2(sys.Munmap, state.sq_ring_ptr, state.sq_ring_size)
+    state.sq_ring_ptr = 0
+  }
+  queue.native_state = nil
+}
+
+fn uring_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
+  state := uring_state(queue)
+  old := queue.entries[index]
+  slot := &state.slots[index]
+  if !old.active && entry.active {
+    rc := sys.syscall2(sys.Fcntl, entry.descriptor, FcntlGetFd)
+    if rc < 0 { fail io.linux_err(rc) }
+    slot.gen = #wrapping(slot.gen + 1)
+    if (slot.gen & 0x7fffffff) == 0 { slot.gen = 1 }
+    slot.armed = false
+    uring_mark_dirty(state, index)
+    return
+  }
+  if old.active && !entry.active {
+    if slot.armed {
+      try uring_queue_poll_remove(queue, state, uring_poll_tag(index, slot.gen))
+      slot.armed = false
+    }
+    slot.gen = #wrapping(slot.gen + 1)
+    if (slot.gen & 0x7fffffff) == 0 { slot.gen = 1 }
+    return
+  }
+  if old.active && entry.active && old.events != entry.events {
+    if slot.armed {
+      try uring_queue_poll_remove(queue, state, uring_poll_tag(index, slot.gen))
+      slot.armed = false
+    }
+    slot.gen = #wrapping(slot.gen + 1)
+    if (slot.gen & 0x7fffffff) == 0 { slot.gen = 1 }
+    uring_mark_dirty(state, index)
+  }
+}
+
+fn uring_drain_cq(queue: *Queue, state: *UringState, out: []Event, count: *usize,
+  watch_timeout: u64, timed_out: *bool) {
+  head := atomic.load_u32(state.cq_head, atomic.Relaxed)
+  tail := atomic.load_u32(state.cq_tail, atomic.Acquire)
+  for head != tail && count.* < out.len {
+    slot_i: usize = head & state.cq_mask
+    cqe_ptr := #cast(*u8, state.cqes + slot_i * 16)
+    cqe := #slice(cqe_ptr, 16)
+    ud := binary.load_u64_le(cqe[0..8])
+    res := #cast(i32, binary.load_u32_le(cqe[8..12]))
+    head = #wrapping(head + 1)
+
+    if (ud & UringTagBit) != 0 {
+      if watch_timeout != 0 && ud == watch_timeout && res == -62 {
+        timed_out.* = true
+      }
+      continue
+    }
+    idx := #cast(usize, ud & 0xffffffff)
+    gen := #cast(u32, (ud >> 32) & 0x7fffffff)
+    if idx >= queue.entries.len { continue }
+    slot := &state.slots[idx]
+    if (slot.gen & 0x7fffffff) != gen { continue }
+    slot.armed = false
+    entry := queue.entries[idx]
+    if !entry.active { continue }
+    uring_mark_dirty(state, idx)
+    if res > 0 {
+      ev := #cast(u32, res) & Reported
+      if ev != 0 {
+        out[count.*] = Event{ descriptor: entry.descriptor, token: entry.token, events: ev }
+        count.* += 1
+      }
+    }
+  }
+  atomic.store_u32(state.cq_head, head, atomic.Release)
+}
+
+fn uring_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
+  state := uring_state(queue)
+  dirty_n := state.dirty_count
+  state.dirty_count = 0
+  for i in 0..dirty_n {
+    idx: usize = state.dirty_list[i]
+    slot := &state.slots[idx]
+    slot.dirty = false
+    entry := queue.entries[idx]
+    if !entry.active || slot.armed { continue }
+    try uring_queue_poll_add(queue, state, idx, entry.descriptor, entry.events)
+    slot.armed = true
+  }
+
+  events := #alloc([]Event, queue.batch)
+  ready_count: usize = 0
+  timed_out := false
+
+  if state.sq_pending > 0 {
+    try uring_flush_sq(queue, state)
+    state.pending_cancels = false
+  }
+  uring_drain_cq(queue, state, events, &ready_count, 0, &timed_out)
+  if ready_count > 0 || timeout == 0 { return events[..ready_count] }
+
+  timeout_tag: u64 = 0
+  if timeout > 0 {
+    timeout_tag = try uring_queue_timeout(queue, state, timeout)
+  }
+  to_submit := state.sq_pending
+  if to_submit > 0 {
+    atomic.store_u32(state.sq_tail, state.sq_tail_local, atomic.Release)
+  }
+  code := sys.syscall6(sys.IoUringEnter, queue.handle, to_submit, 1, IoUringEnterGetEvents, 0, 0)
+  if code >= 0 {
+    submitted := #cast(u32, code)
+    if submitted >= state.sq_pending {
+      state.sq_pending = 0
+    } else {
+      state.sq_pending -= submitted
+    }
+  } else {
+    if timeout_tag != 0 {
+      uring_queue_timeout_remove(queue, state, timeout_tag)
+    }
+    fail io.linux_err(code)
+  }
+
+  uring_drain_cq(queue, state, events, &ready_count, timeout_tag, &timed_out)
+  if timeout_tag != 0 && !timed_out {
+    uring_queue_timeout_remove(queue, state, timeout_tag)
+  }
+  if ready_count > 0 { return events[..ready_count] }
+  if timed_out {
+    empty: []Event
+    return empty
+  }
+  fail .Interrupted
+}

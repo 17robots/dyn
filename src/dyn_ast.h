@@ -19,11 +19,12 @@ typedef struct {
 /* Append-only declaration index (open-addressed, inline 32-bit hash).
    Spans borrow the AST's source revision. */
 typedef struct {
-  uint32_t hash, id;
+  uint32_t hash, id, mod;
 } DynNameSlot;
 typedef struct {
   DynNameSlot *slots;
   size_t count, capacity;
+  bool has_prelude;
 } DynNameIndex;
 uint32_t dyn_name_index_find(DynNameIndex *, const void *, size_t, size_t, DynSpan, const DynSource *, bool, bool *);
 
@@ -50,7 +51,6 @@ enum {
   DYN_TYPE_ANY,
   DYN_TYPE_I128,
   DYN_TYPE_U128,
-  DYN_TYPE_F16,
   DYN_TYPE_U8X16,
   DYN_TYPE_I8X16,
   DYN_TYPE_U16X8,
@@ -61,18 +61,6 @@ enum {
   DYN_TYPE_I64X2,
   DYN_TYPE_F32X4,
   DYN_TYPE_F64X2,
-  DYN_TYPE_U32X8,
-  DYN_TYPE_I32X8,
-  DYN_TYPE_F32X8,
-  DYN_TYPE_F64X4,
-  DYN_TYPE_U8X4,
-  DYN_TYPE_I32X2,
-  DYN_TYPE_I32X3,
-  DYN_TYPE_U32X2,
-  DYN_TYPE_U32X3,
-  DYN_TYPE_F32X2,
-  DYN_TYPE_F32X3,
-  DYN_TYPE_F64X3,
   DYN_TYPE_CSTR,
   DYN_TYPE_REGION,
   /* 27-bit index per composite kind (134,217,728 types per kind, all <= INT_MAX). */
@@ -82,7 +70,6 @@ enum {
   DYN_TYPE_ARRAY_BASE = 0x20000000,
   DYN_TYPE_SLICE_BASE = 0x28000000,
   DYN_TYPE_FN_BASE = 0x30000000,
-  DYN_TYPE_DISTINCT_BASE = 0x38000000,
   /* Type parameter k of the generic being declared; only in signatures. */
   DYN_TYPE_PARAM_BASE = 0x40000000,
 };
@@ -149,7 +136,6 @@ typedef enum {
   DYN_EXPR_ALLOC,
   DYN_EXPR_TRY_ALLOC,
   DYN_EXPR_CLEAR,
-  DYN_EXPR_ADOPT,
   DYN_EXPR_CLONE,
   DYN_EXPR_PUSH,
   DYN_EXPR_POP,
@@ -157,82 +143,56 @@ typedef enum {
   DYN_EXPR_RESERVE,
   DYN_EXPR_UPSERT,
   DYN_EXPR_TIE,
-  DYN_EXPR_RACE_SYNC
+  DYN_EXPR_RACE_SYNC,
+  /* #metaof(T, M): sema replaces with the const metadata literal on T. */
+  DYN_EXPR_METAOF,
+  /* #meta(subject, MetaType): compile-time bool querying metadata presence. */
+  DYN_EXPR_HAS_META,
+  /* x.(f) / E.(v) / .(v): compile-time field or enum-variant member lookup. */
+  DYN_EXPR_COMPTIME_MEMBER
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
 }
 static inline bool dyn_type_is_simd(DynType t) {
-  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X3;
+  return t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2;
 }
 static inline DynType dyn_simd_elem(DynType t) {
   switch (t) {
-  case DYN_TYPE_U8X16: case DYN_TYPE_U8X4: return DYN_TYPE_U8;
+  case DYN_TYPE_U8X16: return DYN_TYPE_U8;
   case DYN_TYPE_I8X16: return DYN_TYPE_I8;
   case DYN_TYPE_U16X8: return DYN_TYPE_U16;
   case DYN_TYPE_I16X8: return DYN_TYPE_I16;
-  case DYN_TYPE_U32X2: case DYN_TYPE_U32X3: case DYN_TYPE_U32X4: case DYN_TYPE_U32X8: return DYN_TYPE_U32;
-  case DYN_TYPE_I32X2: case DYN_TYPE_I32X3: case DYN_TYPE_I32X4: case DYN_TYPE_I32X8: return DYN_TYPE_I32;
+  case DYN_TYPE_U32X4: return DYN_TYPE_U32;
+  case DYN_TYPE_I32X4: return DYN_TYPE_I32;
   case DYN_TYPE_U64X2: return DYN_TYPE_U64;
   case DYN_TYPE_I64X2: return DYN_TYPE_I64;
-  case DYN_TYPE_F32X2: case DYN_TYPE_F32X3: case DYN_TYPE_F32X4: case DYN_TYPE_F32X8: return DYN_TYPE_F32;
-  case DYN_TYPE_F64X2: case DYN_TYPE_F64X3: case DYN_TYPE_F64X4: return DYN_TYPE_F64;
+  case DYN_TYPE_F32X4: return DYN_TYPE_F32;
+  case DYN_TYPE_F64X2: return DYN_TYPE_F64;
   default: return DYN_TYPE_ERROR;
   }
 }
 static inline unsigned dyn_simd_lanes(DynType t) {
   switch (t) {
   case DYN_TYPE_U8X16: case DYN_TYPE_I8X16: return 16;
-  case DYN_TYPE_U16X8: case DYN_TYPE_I16X8:
-  case DYN_TYPE_U32X8: case DYN_TYPE_I32X8: case DYN_TYPE_F32X8: return 8;
-  case DYN_TYPE_U8X4: case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: case DYN_TYPE_F64X4: return 4;
-  case DYN_TYPE_U32X3: case DYN_TYPE_I32X3: case DYN_TYPE_F32X3: case DYN_TYPE_F64X3: return 3;
-  case DYN_TYPE_U32X2: case DYN_TYPE_I32X2: case DYN_TYPE_F32X2:
+  case DYN_TYPE_U16X8: case DYN_TYPE_I16X8: return 8;
+  case DYN_TYPE_U32X4: case DYN_TYPE_I32X4: case DYN_TYPE_F32X4: return 4;
   case DYN_TYPE_U64X2: case DYN_TYPE_I64X2: case DYN_TYPE_F64X2: return 2;
   default: return 0;
   }
 }
 static inline unsigned dyn_simd_bytes(DynType t) {
-  if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
-  if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
-  switch (t) {
-  case DYN_TYPE_U8X4: return 4;
-  case DYN_TYPE_I32X2: case DYN_TYPE_U32X2: case DYN_TYPE_F32X2: return 8;
-  case DYN_TYPE_I32X3: case DYN_TYPE_U32X3: case DYN_TYPE_F32X3: return 12;
-  case DYN_TYPE_F64X3: return 24;
-  default: return 0;
-  }
+  return dyn_type_is_simd(t) ? 16 : 0;
 }
 static inline unsigned dyn_simd_align(DynType t) {
-  if (t >= DYN_TYPE_U8X16 && t <= DYN_TYPE_F64X2) return 16;
-  if (t >= DYN_TYPE_U32X8 && t <= DYN_TYPE_F64X4) return 32;
-  switch (t) {
-  case DYN_TYPE_U8X4: return 1;
-  case DYN_TYPE_I32X2: case DYN_TYPE_I32X3:
-  case DYN_TYPE_U32X2: case DYN_TYPE_U32X3:
-  case DYN_TYPE_F32X2: case DYN_TYPE_F32X3: return 4;
-  case DYN_TYPE_F64X3: return 8;
-  default: return 0;
-  }
-}
-static inline DynType dyn_simd_with_lanes(DynType elem, unsigned lanes) {
-  if (elem == DYN_TYPE_F32) return lanes == 2 ? DYN_TYPE_F32X2 : lanes == 3 ? DYN_TYPE_F32X3 : lanes == 4 ? DYN_TYPE_F32X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_F64) return lanes == 2 ? DYN_TYPE_F64X2 : lanes == 3 ? DYN_TYPE_F64X3 : lanes == 4 ? DYN_TYPE_F64X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_I32) return lanes == 2 ? DYN_TYPE_I32X2 : lanes == 3 ? DYN_TYPE_I32X3 : lanes == 4 ? DYN_TYPE_I32X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_U32) return lanes == 2 ? DYN_TYPE_U32X2 : lanes == 3 ? DYN_TYPE_U32X3 : lanes == 4 ? DYN_TYPE_U32X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_U8) return lanes == 4 ? DYN_TYPE_U8X4 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_I64) return lanes == 2 ? DYN_TYPE_I64X2 : DYN_TYPE_ERROR;
-  if (elem == DYN_TYPE_U64) return lanes == 2 ? DYN_TYPE_U64X2 : DYN_TYPE_ERROR;
-  return DYN_TYPE_ERROR;
+  return dyn_type_is_simd(t) ? 16 : 0;
 }
 static inline bool dyn_simd_is_float(DynType t) {
-  return t == DYN_TYPE_F32X2 || t == DYN_TYPE_F32X3 || t == DYN_TYPE_F32X4 || t == DYN_TYPE_F32X8 ||
-         t == DYN_TYPE_F64X2 || t == DYN_TYPE_F64X3 || t == DYN_TYPE_F64X4;
+  return t == DYN_TYPE_F32X4 || t == DYN_TYPE_F64X2;
 }
 static inline bool dyn_simd_is_signed(DynType t) {
   return t == DYN_TYPE_I8X16 || t == DYN_TYPE_I16X8 ||
-         t == DYN_TYPE_I32X2 || t == DYN_TYPE_I32X3 || t == DYN_TYPE_I32X4 || t == DYN_TYPE_I32X8 ||
-         t == DYN_TYPE_I64X2;
+         t == DYN_TYPE_I32X4 || t == DYN_TYPE_I64X2;
 }
 
 typedef enum {
@@ -290,7 +250,7 @@ typedef struct {
   };
 } DynAstExpr;
 _Static_assert(sizeof(DynAstExpr) <= 48, "DynAstExpr grew past 48 bytes");
-_Static_assert(DYN_EXPR_UPSERT <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
+_Static_assert(DYN_EXPR_COMPTIME_MEMBER <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
 static inline bool dyn_expr_has_block(const DynAstExpr *e) {
   return (e->kind == DYN_EXPR_CATCH && e->boolean) ||
          e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE;
@@ -301,17 +261,36 @@ typedef struct {
   DynExprId expression;
   uint32_t field_index;
 } DynAstItem;
+typedef enum {
+  DYN_CONSTRAINT_ANY    = 0,
+  DYN_CONSTRAINT_STRUCT = 1 << 0,
+  DYN_CONSTRAINT_ENUM   = 1 << 1,
+  DYN_CONSTRAINT_SEND   = 1 << 2,
+  DYN_CONSTRAINT_SYNC   = 1 << 3
+} DynConstraintKindMask;
+typedef struct {
+  DynSpan span;
+  uint16_t kind_mask;
+  uint32_t type_start, type_count;
+  uint32_t meta_start, meta_count;
+} DynAstTypeConstraint;
+typedef struct {
+  DynSpan span;
+  DynType type;
+  DynExprId value;
+  uint32_t const_global; /* 0 until materialized for TypeInfo.meta, then gid + 1 */
+  bool bare_tag;
+} DynAstMeta;
 typedef struct {
   DynSpan name;
   DynType type;
   uint64_t offset;
-  /* Packed struct bitfield: bit_width == 0 for ordinary fields, 1..64 for bitfields. */
-  uint32_t bit_offset;
-  uint8_t bit_width;
   /* name: T = value. Sema keeps an unchecked copy that each new value of
      the struct copies again. */
   bool has_default;
   DynExprId default_value;
+  uint32_t meta_start, meta_count;
+  uint32_t source_alias; /* 0 unless declared via a transparent alias with #meta (1-based: alias_id + 1) */
 } DynAstField;
 typedef struct {
   DynSpan span, name;
@@ -340,6 +319,12 @@ typedef struct {
   uint32_t template_of, type_param_count;
   DynType type_args[DYN_MAX_TYPE_PARAMS];
   DynType type_defaults[DYN_MAX_TYPE_PARAMS];
+  DynAstTypeConstraint type_constraints[DYN_MAX_TYPE_PARAMS];
+  uint32_t meta_start, meta_count;
+  bool metas_checked;
+  bool is_trusted_sync;
+  uint8_t send_state; /* 0=unknown, 1=yes, 2=no, 3=checking */
+  uint8_t sync_state; /* 0=unknown, 1=yes, 2=no, 3=checking */
 } DynAstStruct;
 typedef struct {
   DynSpan name;
@@ -373,6 +358,11 @@ typedef struct {
   /* Synthetic return-only `T!E` (variant 0 = Ok(T), variant 1 = Err(E)). */
   bool is_fallible;
   DynType ok_type, err_type;
+  DynAstTypeConstraint type_constraints[DYN_MAX_TYPE_PARAMS];
+  uint32_t meta_start, meta_count;
+  bool metas_checked;
+  uint8_t send_state;
+  uint8_t sync_state;
 } DynAstEnum;
 typedef struct {
   DynSpan name;
@@ -418,10 +408,11 @@ typedef struct {
   DynSpan name;
   DynType target;
   DynAstCompactRef compact_type;
-  bool distinct;
-  /* nocopy distinct type: values move with #take, never copy. */
-  bool nocopy;
   bool is_public;
+  bool is_type_set;
+  uint32_t set_start, set_count;
+  uint32_t meta_start, meta_count;
+  bool metas_checked;
   uint64_t module_owner;
   unsigned char state;
 } DynAstAlias;
@@ -444,8 +435,12 @@ typedef struct {
      arguments' (sema). */
   bool asm_only, asm_ends, asm_kept;
   /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
-  bool is_generic, is_instance, body_pending;
-  uint32_t generic, instance;
+  bool is_generic, is_instance, body_pending, is_anon, sema_checked;
+  uint32_t generic;
+  union {
+    uint32_t instance;
+    uint32_t enclosing_fn_plus1; /* when is_anon: enclosing DynAstFn id + 1 */
+  };
   uint64_t module_owner;
   DynType variadic_type;
   uint32_t variadic_local_id;
@@ -476,6 +471,7 @@ typedef struct {
   DynType return_pattern;
   DynSpan type_names[DYN_MAX_TYPE_PARAMS];
   DynType type_defaults[DYN_MAX_TYPE_PARAMS];
+  DynAstTypeConstraint type_constraints[DYN_MAX_TYPE_PARAMS];
   bool variadic;
   DynSpan variadic_name;
   DynType variadic_pattern;
@@ -513,13 +509,19 @@ typedef struct {
   uint8_t kind;
   uint8_t assignment_op;
   /* Range for-in stores the first bound in target and the last in expression. */
-  bool defer_block : 1, for_pointer : 1, is_const : 1, for_range : 1, for_inclusive : 1, for_reverse : 1;
+  bool defer_block : 1, for_pointer : 1, is_const : 1, for_range : 1, for_inclusive : 1;
   /* for x, i in xs: the index local is local_id + 1. */
   bool for_index : 1;
   /* `{ ... }` as a statement: an if on literal true that ends when its body does. */
   bool bare_block : 1;
   /* A for loop that some break leaves; sema sets it. */
   bool for_broken : 1;
+  /* #if / #for / #case before sema expands it (fits in existing padding byte). */
+  bool is_comptime : 1;
+  /* Lowered from a #for or #case unroll: caps inlining in native_opt.c. */
+  bool from_unroll : 1;
+  /* Lowered from #init(p): initializes potentially uninitialized memory, so skip region drop on old bytes. */
+  bool skip_region_drop : 1;
   DynType declared_type;
   DynSpan span, name, label, control_label, index_name;
   DynExprId expression, target;
@@ -541,6 +543,8 @@ typedef struct {
      memory that outlives this function's frame (vet). */
   bool from_call;
   bool thread_local_capture;
+  bool no_payload_binding;
+  uint32_t no_payload_variant;
   DynExprId untyped;
   /* x := 0: the integer literal that gave this local its default type, so an
      assignment of a wider value can suggest declaring x wider instead. */
@@ -562,10 +566,18 @@ typedef struct {
   bool range, inclusive, is_enum, is_signed, is_type;
 } DynAstPattern;
 typedef struct {
-  DynSpan span, binding;
+  DynSpan span, binding, variant_binding;
   uint32_t pattern_start, pattern_count, body_start, body_count, local_id;
-  bool wildcard, pointer_binding;
+  uint32_t comptime_variant;
+  bool wildcard, pointer_binding, comptime_expand;
 } DynAstCaseArm;
+typedef struct {
+  DynSpan span;
+  uint32_t fn_id;
+  uint32_t expanded_stmts;
+  bool is_if_constant;
+  bool taken_branch;
+} DynAstComptimeVet;
 
 typedef struct DynAstStringChunk {
   struct DynAstStringChunk *next;
@@ -654,7 +666,24 @@ typedef struct {
   /* Lowering scope: names introduced while declaring a generic signature, or bound to concrete types while lowering an instance. */
   DynSpan scope_names[DYN_MAX_TYPE_PARAMS];
   DynType scope_types[DYN_MAX_TYPE_PARAMS];
+  DynAstTypeConstraint scope_constraints[DYN_MAX_TYPE_PARAMS];
   uint32_t scope_count;
+  /* Flat side-tables for generic constraints, type-set aliases, and #meta(...) (0 bytes when unused). */
+  DynType *constraint_types;
+  size_t constraint_type_count, constraint_type_capacity;
+  DynType *constraint_metas;
+  size_t constraint_meta_count, constraint_meta_capacity;
+  DynType *type_set_members;
+  size_t type_set_member_count, type_set_member_capacity;
+  DynAstMeta *metas;
+  size_t meta_count, meta_capacity;
+  /* Deferred source nodes for #if / #for / #case bodies (0 bytes when unused). */
+  DynAstCompactRef *comptime_nodes;
+  size_t comptime_node_count, comptime_node_capacity;
+  /* Vet records for #if rot checks and #for/#case expansion counts (0 bytes when unused). */
+  DynAstComptimeVet *comptime_vets;
+  size_t comptime_vet_count, comptime_vet_capacity;
+  bool uses_type_meta;
   bool declaring_generic;
   /* While reading a generic function's parameter types: `$T` binds or matches T. */
   bool binding_params;
@@ -673,6 +702,11 @@ typedef struct {
   unsigned instance_errors;
   /* Top-level declarations of every root, valid only while lowering. */
   uint32_t decl_count;
+  /* Pre-registered inline function literal ids (for parallel body lowering). */
+  uint32_t *anon_fn_ids;
+  size_t anon_fn_count, anon_fn_capacity;
+  uint32_t current_lowering_fn_plus1;
+  bool has_custom_maps;
 } DynAstProgram;
 
 bool dyn_ast_lower_compact(const DynSource *, DynAstProgram *, unsigned *, const char *owner_key);
@@ -682,6 +716,8 @@ bool dyn_ast_lower_compact_lazy(const DynSource *, DynAstProgram *, unsigned *, 
    merged module's files. */
 bool dyn_reflection_prelude_span(DynSpan span, const DynSource *s);
 void dyn_ast_program_free(DynAstProgram *ast);
+bool ast_reserve_meta(DynAstProgram *a);
+bool ast_reserve_global(DynAstProgram *a);
 unsigned char *dyn_ast_string_alloc(DynAstProgram *a, size_t size);
 void dyn_ast_string_chunks_free(DynAstStringChunk *chunks);
 /* The struct type for a template and arguments, created on first use. */
@@ -697,6 +733,14 @@ bool dyn_ast_type_is_open(DynAstProgram *, DynType);
 /* Add an instance of a generic with concrete type arguments. The body is lowered later by dyn_ast_lower_instance. Returns the function id. */
 uint32_t dyn_ast_instantiate(DynAstProgram *, const DynSource *, uint32_t generic, const DynType *args, uint32_t depth, DynSpan call, uint64_t hash);
 bool dyn_ast_lower_instance(DynAstProgram *, const DynSource *, uint32_t function, unsigned *errors);
+bool ast_lower_comptime_block(DynAstProgram *a, const DynSource *s, uint32_t fn_id,
+                              uint32_t ref_idx, uint32_t loop_depth, bool from_unroll,
+                              unsigned *errors, uint32_t *out_start, uint32_t *out_count);
+uint32_t ast_lower_comptime_if_branch(DynAstProgram *a, const DynSource *s, uint32_t fn_id,
+                                      uint32_t ref_idx, bool take_then, uint32_t loop_depth,
+                                      bool from_unroll, unsigned *errors,
+                                      uint32_t *out_start, uint32_t *out_count);
+void ast_record_comptime_vet(DynAstProgram *a, DynAstComptimeVet entry);
 DynType dyn_ast_substitute(DynAstProgram *, DynType pattern, const DynType *args);
 /* The struct, enum or alias with this name, or DYN_TYPE_ERROR. */
 DynType dyn_ast_named_type(DynAstProgram *, DynSpan name, const DynSource *);
@@ -719,14 +763,12 @@ static inline bool dyn_type_is_slice(DynType t) {
   return t >= DYN_TYPE_SLICE_BASE && t < DYN_TYPE_FN_BASE;
 }
 static inline bool dyn_type_is_function(DynType t) {
-  return t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_DISTINCT_BASE;
-}
-static inline bool dyn_type_is_distinct(DynType t) {
-  return t >= DYN_TYPE_DISTINCT_BASE && t < DYN_TYPE_PARAM_BASE;
+  return t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_PARAM_BASE;
 }
 void dyn_type_format(DynAstProgram *, DynType, const DynSource *, char *, size_t);
 /* The same, with module types keeping their dyn_m<hex>_ names (symbols). */
 void dyn_type_format_qualified(DynAstProgram *, DynType, const DynSource *, char *, size_t);
+void dyn_ast_take_gap_module(char *out, size_t capacity);
 
 
 /* The constant an expanded literal use names: a global or a local index. */

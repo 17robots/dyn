@@ -1,0 +1,18 @@
+#raw
+// Address-overlap checks for fast-path HTML escaping into fmt.Buffer.
+use fmt "core/fmt"
+
+fn escape_regions_disjoint(buffer: *const fmt.Buffer, destination: []const u8, text: []const u8) bool {
+  output_address := #cast(usize, &destination[0])
+  input_address := #cast(usize, &text[0])
+  disjoint := false
+  if output_address >= input_address {
+    disjoint = output_address - input_address >= text.len
+  } else {
+    disjoint = input_address - output_address >= destination.len
+  }
+  if !disjoint { return false }
+  state_address := #cast(usize, buffer)
+  if state_address >= input_address { return state_address - input_address >= text.len }
+  return input_address - state_address >= #sizeof(fmt.Buffer)
+}

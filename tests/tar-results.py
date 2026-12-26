@@ -27,7 +27,8 @@ def literal(data):
     return '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
 
-SOURCE = r'''use tar "core/archive/tar"
+SOURCE = r'''#raw
+use tar "core/archive/tar"
 use io "core/io"
 use bytes "core/bytes"
 use parse "core/parse"

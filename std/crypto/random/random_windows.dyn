@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 extern fn entropy "dyn_crypto_random"(algorithm: rawptr, destination: *u8, size: u32, flags: u32) i32
 fn native_fill(destination: []u8) ! {

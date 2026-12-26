@@ -25,7 +25,7 @@ exit code when it is not 0.
 | [03-todo](03-todo/README.md) | a task list saved to a file | modules of several files, enums, `case` on text, `[..]T`, a parser that fails, your own error enum, atomic saves |
 | [04-journal](04-journal/README.md) | an interactive note keeper | regions and lifetimes: permanent, per-command frame, `in region`, `bufio` input |
 | [05-calc](05-calc/README.md) | a calculator with variables | tagged enums, recursive descent parsing, trees in a region, sticky failures, `map[K]V` |
-| [06-ledger](06-ledger/README.md) | an expense report from CSV | `distinct type`, `core/encoding/csv`, totals in a map, `sort.sort_by`, function values, tables |
+| [06-ledger](06-ledger/README.md) | an expense report from CSV | newtype `struct Cents`, `core/encoding/csv`, totals in a map, `sort.sort_by`, function values, tables |
 | [07-editor](07-editor/README.md) | a line editor with undo and redo | writing a generic type, `<T>`, a local module, edits as data |
 | [08-site](08-site/README.md) | a static site generator | directories, paths, HTML escaping, scratch memory per page |
 | [09-primes](09-primes/README.md) | a multi-threaded prime counter | threads with typed context, atomics, sharing work without locks, `join` |

@@ -15,8 +15,8 @@ pub fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const
   connection := connection_of(response)
   if data == nil || chunk == nil || finish == nil { fail .InvalidInput }
   if connection != nil && connection.h2 != nil {
-    try connection.worker.config.http2.receive_body(connection, response, data, #cast(fn(rawptr, []const u8) bool, chunk),
-      #cast(fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr, finish))
+    try connection.worker.config.http2.receive_body(connection, response, data, raw_erase_body_chunk(chunk),
+      raw_erase_body_finish(finish))
     return
   }
   if connection == nil || connection.mode != Mode.Body || connection.body_started || response.started || response.finished { fail .InvalidInput }
@@ -25,8 +25,8 @@ pub fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const
     connection.continue_sent = true
   }
   connection.body_data = data
-  connection.body_chunk = #cast(fn(rawptr, []const u8) bool, chunk)
-  connection.body_finish = #cast(fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr, finish)
+  connection.body_chunk = raw_erase_body_chunk(chunk)
+  connection.body_finish = raw_erase_body_finish(finish)
   connection.body_started = true
   // The handler returns before any response: mark it so the server waits.
   response.finished = true

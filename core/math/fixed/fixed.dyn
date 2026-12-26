@@ -1,0 +1,275 @@
+// Binary fixed-point arithmetic (Q16.16, Q1.15, Q1.31) with zero floating-point
+// types or operations. Safe for --no-float soft targets such as thumbv7em-none-soft
+// and riscv32-none-soft.
+
+// Signed Q16.16 fixed-point number (16 integer bits, 16 fractional bits, scale = 65536).
+pub struct Q16 { raw: i32 }
+
+// Signed Q1.15 fixed-point number in [-1, 1 - 2^-15] (scale = 32768).
+pub struct Q15 { raw: i16 }
+
+// Signed Q1.31 fixed-point number in [-1, 1 - 2^-31] (scale = 2147483648).
+pub struct Q31 { raw: i32 }
+
+pub const Q16_ZERO := Q16{ raw: 0 }
+pub const Q16_ONE := Q16{ raw: 65536 }
+pub const Q16_HALF := Q16{ raw: 32768 }
+pub const Q16_PI := Q16{ raw: 205887 }
+pub const Q16_HALF_PI := Q16{ raw: 102944 }
+pub const Q16_TAU := Q16{ raw: 411775 }
+pub const Q16_MIN := Q16{ raw: #min(i32) }
+pub const Q16_MAX := Q16{ raw: #max(i32) }
+
+pub const Q15_ZERO := Q15{ raw: 0 }
+pub const Q15_HALF := Q15{ raw: 16384 }
+pub const Q15_MIN := Q15{ raw: #min(i16) }
+pub const Q15_MAX := Q15{ raw: #max(i16) }
+
+pub const Q31_ZERO := Q31{ raw: 0 }
+pub const Q31_HALF := Q31{ raw: 1073741824 }
+pub const Q31_MIN := Q31{ raw: #min(i32) }
+pub const Q31_MAX := Q31{ raw: #max(i32) }
+
+fn sat_i32(v: i64) i32 {
+  lo := #cast(i64, #min(i32))
+  hi := #cast(i64, #max(i32))
+  if v < lo { return #min(i32) }
+  if v > hi { return #max(i32) }
+  return #cast(i32, v)
+}
+
+fn sat_i16(v: i32) i16 {
+  lo := #cast(i32, #min(i16))
+  hi := #cast(i32, #max(i16))
+  if v < lo { return #min(i16) }
+  if v > hi { return #max(i16) }
+  return #cast(i16, v)
+}
+
+// Saturating conversion from integer to Q16.16.
+pub fn q16_from_int(v: i32) Q16 {
+  return Q16{ raw: sat_i32(#cast(i64, v) * 65536) }
+}
+
+// Saturating conversion of exact rational num / den to Q16.16.
+// Division by zero saturates to Q16_MAX (num > 0), Q16_MIN (num < 0), or Q16_ZERO (num == 0).
+pub fn q16_from_ratio(num, den: i32) Q16 {
+  if den == 0 {
+    if num > 0 { return Q16_MAX }
+    if num < 0 { return Q16_MIN }
+    return Q16_ZERO
+  }
+  q := (#cast(i64, num) * 65536) / #cast(i64, den)
+  return Q16{ raw: sat_i32(q) }
+}
+
+// Truncates Q16.16 toward zero to an integer.
+pub fn q16_to_int(a: Q16) i32 {
+  return a.raw / 65536
+}
+
+pub fn q16_add_sat(a, b: Q16) Q16 {
+  return Q16{ raw: sat_i32(#cast(i64, a.raw) + #cast(i64, b.raw)) }
+}
+
+pub fn q16_sub_sat(a, b: Q16) Q16 {
+  return Q16{ raw: sat_i32(#cast(i64, a.raw) - #cast(i64, b.raw)) }
+}
+
+// Wrapping Q16.16 multiply with half-up rounding.
+pub fn q16_mul(a, b: Q16) Q16 {
+  prod := #cast(i64, a.raw) * #cast(i64, b.raw)
+  return Q16{ raw: #cast(i32, (prod + 32768) >> 16) }
+}
+
+// Saturating Q16.16 multiply with half-up rounding.
+pub fn q16_mul_sat(a, b: Q16) Q16 {
+  prod := #cast(i64, a.raw) * #cast(i64, b.raw)
+  return Q16{ raw: sat_i32((prod + 32768) >> 16) }
+}
+
+// Saturating Q16.16 divide. Division by zero saturates by sign of numerator.
+pub fn q16_div(a, b: Q16) Q16 {
+  if b.raw == 0 {
+    if a.raw > 0 { return Q16_MAX }
+    if a.raw < 0 { return Q16_MIN }
+    return Q16_ZERO
+  }
+  q := (#cast(i64, a.raw) * 65536) / #cast(i64, b.raw)
+  return Q16{ raw: sat_i32(q) }
+}
+
+pub fn q16_abs_sat(a: Q16) Q16 {
+  if a.raw == #min(i32) { return Q16_MAX }
+  if a.raw < 0 { return Q16{ raw: -a.raw } }
+  return a
+}
+
+pub fn q16_clamp(v, lo, hi: Q16) Q16 {
+  if v.raw < lo.raw { return lo }
+  if v.raw > hi.raw { return hi }
+  return v
+}
+
+pub fn q16_lerp(a, b, t: Q16) Q16 {
+  diff := #cast(i64, b.raw) - #cast(i64, a.raw)
+  scaled := (diff * t.raw + 32768) >> 16
+  return Q16{ raw: sat_i32(a.raw + scaled) }
+}
+
+// Square root via integer Newton-Raphson on u64. Non-positive inputs return 0.
+pub fn q16_sqrt(a: Q16) Q16 {
+  if a.raw <= 0 { return Q16_ZERO }
+  n := #cast(u64, a.raw) << 16
+  lz := #cast(u64, #clz(n))
+  bit := 63 - lz
+  x := #cast(u64, 1) << ((bit >> 1) + 1)
+  for {
+    next := (x + n / x) >> 1
+    if next >= x { break }
+    x = next
+  }
+  // Round to nearest LSB.
+  if (x + 1) * (x + 1) - n < n - x * x {
+    x += 1
+  }
+  return Q16{ raw: #cast(i32, x) }
+}
+
+// Internal Q2.30 CORDIC constants (scale = 2^30 = 1073741824).
+const CordicPi30: i64 = 3373259426
+const CordicHalfPi30: i64 = 1686629713
+const CordicTau30: i64 = 6746518852
+const CordicGain30: i64 = 652032874
+
+const CordicAtan30: [28]i64 = [
+  843314857, 497837829, 263043837, 133525159,
+  67021687, 33543516, 16775851, 8388437,
+  4194283, 2097149, 1048576, 524288,
+  262144, 131072, 65536, 32768,
+  16384, 8192, 4096, 2048,
+  1024, 512, 256, 128,
+  64, 32, 16, 8,
+]
+
+struct CordicPair { cos_val: Q16, sin_val: Q16 }
+
+fn cordic_sincos(angle: Q16) CordicPair {
+  // Widen Q16.16 to Q2.30 and reduce into [-pi, pi].
+  ang := #cast(i64, angle.raw) << 14
+  rem := ang % CordicTau30
+  if rem > CordicPi30 { rem -= CordicTau30 }
+  if rem < -CordicPi30 { rem += CordicTau30 }
+
+  flip := false
+  if rem > CordicHalfPi30 {
+    rem -= CordicPi30
+    flip = true
+  } else if rem < -CordicHalfPi30 {
+    rem += CordicPi30
+    flip = true
+  }
+
+  x := CordicGain30
+  y: i64 = 0
+  z := rem
+  for i in 0..28 {
+    shift := #cast(u64, i)
+    if z >= 0 {
+      nx := x - (y >> shift)
+      ny := y + (x >> shift)
+      z -= CordicAtan30[i]
+      x = nx
+      y = ny
+    } else {
+      nx := x + (y >> shift)
+      ny := y - (x >> shift)
+      z += CordicAtan30[i]
+      x = nx
+      y = ny
+    }
+  }
+
+  if flip {
+    x = -x
+    y = -y
+  }
+  c := sat_i32((x + 8192) >> 14)
+  s := sat_i32((y + 8192) >> 14)
+  return CordicPair{ cos_val: Q16{ raw: c }, sin_val: Q16{ raw: s } }
+}
+
+// Sine of angle (in radians as Q16.16) using integer CORDIC.
+pub fn q16_sin(angle: Q16) Q16 {
+  return cordic_sincos(angle).sin_val
+}
+
+// Cosine of angle (in radians as Q16.16) using integer CORDIC.
+pub fn q16_cos(angle: Q16) Q16 {
+  return cordic_sincos(angle).cos_val
+}
+
+// Four-quadrant arctangent atan2(y, x) returning radians in [-pi, pi] as Q16.16.
+pub fn q16_atan2(y, x: Q16) Q16 {
+  if x.raw == 0 && y.raw == 0 { return Q16_ZERO }
+  // Scale left by 28 bits so tiny inputs retain full precision without overflow.
+  xi := #cast(i64, x.raw) << 28
+  yi := #cast(i64, y.raw) << 28
+  z: i64 = 0
+  if xi < 0 {
+    if yi >= 0 {
+      xi = -xi
+      yi = -yi
+      z = CordicPi30
+    } else {
+      xi = -xi
+      yi = -yi
+      z = -CordicPi30
+    }
+  }
+  for i in 0..28 {
+    shift := #cast(u64, i)
+    if yi >= 0 {
+      nx := xi + (yi >> shift)
+      ny := yi - (xi >> shift)
+      z += CordicAtan30[i]
+      xi = nx
+      yi = ny
+    } else {
+      nx := xi - (yi >> shift)
+      ny := yi + (xi >> shift)
+      z -= CordicAtan30[i]
+      xi = nx
+      yi = ny
+    }
+  }
+  return Q16{ raw: sat_i32((z + 8192) >> 14) }
+}
+
+// Q1.15 saturating operations.
+pub fn q15_add_sat(a, b: Q15) Q15 {
+  return Q15{ raw: sat_i16(#cast(i32, a.raw) + #cast(i32, b.raw)) }
+}
+
+pub fn q15_sub_sat(a, b: Q15) Q15 {
+  return Q15{ raw: sat_i16(#cast(i32, a.raw) - #cast(i32, b.raw)) }
+}
+
+pub fn q15_mul_sat(a, b: Q15) Q15 {
+  prod := #cast(i32, a.raw) * #cast(i32, b.raw)
+  return Q15{ raw: sat_i16((prod + 16384) >> 15) }
+}
+
+// Q1.31 saturating operations.
+pub fn q31_add_sat(a, b: Q31) Q31 {
+  return Q31{ raw: sat_i32(#cast(i64, a.raw) + #cast(i64, b.raw)) }
+}
+
+pub fn q31_sub_sat(a, b: Q31) Q31 {
+  return Q31{ raw: sat_i32(#cast(i64, a.raw) - #cast(i64, b.raw)) }
+}
+
+pub fn q31_mul_sat(a, b: Q31) Q31 {
+  prod := #cast(i64, a.raw) * #cast(i64, b.raw)
+  return Q31{ raw: sat_i32((prod + 1073741824) >> 31) }
+}

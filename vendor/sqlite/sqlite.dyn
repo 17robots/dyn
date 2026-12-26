@@ -1,3 +1,4 @@
+#raw
 use io "core/io"
 use "core/c"
 #link("sqlite3")
@@ -5,12 +6,47 @@ use "core/c"
 pub type Database = rawptr
 
 extern fn sqlite_error_text "sqlite3_errstr"(code: i32) c.string
+extern fn sqlite_extended_errcode "sqlite3_extended_errcode"(database: rawptr) i32
+
+// Rich thread-local error detail for SQLite failures (primary code, extended
+// result code, failing scan column index or -1, and operation name).
+pub struct SqliteErrorDetail {
+  code: i32,
+  extended_code: i32,
+  column_index: i32,
+  op: str,
+}
+
+sqlite_last_detail: SqliteErrorDetail
+
+fn record_error_detail(code: i32, extended_code: i32, column_index: i32, op: str) {
+  sqlite_last_detail = SqliteErrorDetail{
+    code: code,
+    extended_code: extended_code,
+    column_index: column_index,
+    op: op,
+  }
+}
+
+// Returns rich context for the most recent failed SQLite call on this thread.
+pub fn last_error_detail() SqliteErrorDetail {
+  return sqlite_last_detail
+}
+
+// Clears the thread-local SQLite error detail.
+pub fn clear_error_detail() {
+  sqlite_last_detail = SqliteErrorDetail{}
+}
 
 // The io.IoErr for a SQLite result code, or for one of the wrapper's negative
 // codes below. A code with no portable meaning, a constraint among them, stays
 // Library with SQLite's extended code, which constraint and error_text read.
 fn sqlite_err(code: i32) io.IoErr {
-  primary := code & 255
+  primary := code
+  if code >= 0 {
+    primary = code & 255
+  }
+  record_error_detail(primary, code, -1, "sqlite")
   if code == InvalidArgument { return .InvalidInput }
   if code == Capacity || code == Overflow { return .Capacity }
   if primary == 7 || primary == 13 || primary == 18 { return .Capacity }
@@ -43,7 +79,9 @@ pub fn open(name: []const u8) Database!io.IoErr {
     if database != nil {
       _ = sqlite_close(database)
     }
-    fail sqlite_err(code)
+    err := sqlite_err(code)
+    record_error_detail(code & 255, code, -1, "sqlite.open")
+    fail err
   }
   return database
 }
@@ -64,7 +102,9 @@ pub fn open_with_options(name: []const u8, options: OpenOptions) Database!io.IoE
   code := sqlite_open_flags(path, &database, 0x8006, nil)
   if code != 0 {
     if database != nil { _ = sqlite_close(database) }
-    fail sqlite_err(code)
+    err := sqlite_err(code)
+    record_error_detail(code & 255, code, -1, "sqlite.open")
+    fail err
   }
   return database
 }
@@ -84,14 +124,36 @@ extern fn sqlite_close_v2 "sqlite3_close_v2"(database: rawptr) c.int
 // Runs one or more SQL statements separated by semicolons. SQL is borrowed only
 // for the call; error_message(database) gives SQLite's description of a failure.
 pub fn execute(database: Database, sql: []const u8) !io.IoErr {
-  if database == nil { fail .InvalidInput }
+  if database == nil {
+    record_error_detail(InvalidArgument, InvalidArgument, -1, "sqlite.execute")
+    fail .InvalidInput
+  }
   rest := sql
   for rest.len > 0 {
-    prepared := try prepare(database, rest)
+    prepared := prepare(database, rest) catch err {
+      ext := sqlite_extended_errcode(database)
+      if ext != 0 {
+        record_error_detail(ext & 255, ext, -1, "sqlite.prepare")
+      } else {
+        sqlite_last_detail.op = "sqlite.prepare"
+      }
+      fail err
+    }
     if !prepared.empty {
       stmt := prepared.statement
       defer finalize(&stmt)
-      for try step(&stmt) == .Row {}
+      for {
+        st := step(&stmt) catch err {
+          ext := sqlite_extended_errcode(database)
+          if ext != 0 {
+            record_error_detail(ext & 255, ext, -1, "sqlite.step")
+          } else {
+            sqlite_last_detail.op = "sqlite.step"
+          }
+          fail err
+        }
+        if st != .Row { break }
+      }
     }
     if prepared.consumed == 0 { break }
     rest = rest[prepared.consumed..]

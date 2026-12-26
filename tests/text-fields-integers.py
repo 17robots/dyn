@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 with tempfile.TemporaryDirectory(prefix='dyn-text-fields-integers-') as temporary:
-    for name, flags, emulator in (('debug', ['--debug', '--check-overflow'], []), ('release', ['--release'], []),
+    for name, flags, emulator in (('debug', ['--debug'], []), ('release', ['--release'], []),
                                   ('arm', ['--target', 'aarch64-linux', '--release'], ['qemu-aarch64'])):
         program = Path(temporary) / name
         subprocess.run([DYN, 'build', str(ROOT / 'tests/text-fields-integers'), *flags, '--quiet', '--no-cache',

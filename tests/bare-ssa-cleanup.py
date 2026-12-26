@@ -112,18 +112,13 @@ def remark_controls(names):
         except AssertionError:
             continue
         raise AssertionError(('missing named SSA remark accepted', name))
-    c.check_remarks('', 'tree', names)
-    try:
-        c.check_remarks('\n'.join(lines), 'tree', names)
-    except AssertionError:
-        return
-    raise AssertionError('tree accepted SSA remarks')
 
 
 def fixtures():
     # A panic or a failed check runs no defers (rules.md, rule 22): the
     # expected output of a panicking case is its message alone.
-    source=r'''use "std/console"
+    source=r'''#raw
+use "std/console"
     extern fn cpacr() u32
     extern fn opaque() u32
     extern fn touch(p:rawptr)
@@ -222,7 +217,8 @@ def fixtures():
     groups = [("cleanup", source, cases)]
     original = source
     source = original
-    source=r'''use "std/console"
+    source=r'''#raw
+use "std/console"
     extern fn opaque() u32
     extern fn cpacr() u32
     fn mark(s:[]const u8) { console.print("{}", s) }
@@ -297,7 +293,8 @@ def fixtures():
     cases=[('scalarshot','if scalarshot(0xdeadbeef87654321)!=0xdeadbeef87654321 { #panic("scalar snapshot") }',0,b'S\n'),('descshot',r'mark(descshot("ORIGINAL\n"))',0,b'D\nORIGINAL\n')]
     groups.append(('snapshots', source, cases))
     source = original
-    source=r'''use "std/console"
+    source=r'''#raw
+use "std/console"
     extern fn cpacr() u32
     fn mark(s:[]const u8) { console.print("{}", s) }
     fn checkany(x:any) { case x { u64(n) => { if n!=0x1122334455667788 { #panic("any") }
@@ -342,7 +339,7 @@ def abi_fixtures():
         ('aggregate-abi', aggregate['source'], aggregate['c'], aggregate['names'], b'ABI OK\n'),
         ('varargs-abi', varargs.src, varargs.c, varargs.names, b'VARARGS OK\n'),
     ):
-        source = 'extern fn clean(x:u64)\n' + re.sub(
+        source = '#raw\nextern fn clean(x:u64)\n' + re.sub(
             r'(pub fn [^\n{]+\{)', r'\1 defer clean(0x1122334455667788)\n', source)
         if label == 'aggregate-abi':
             # Destructive cleanup proves the return is a snapshot across ABI shapes.
@@ -350,7 +347,7 @@ def abi_fixtures():
                 r'(pub fn id\w+\(x:[^)]+\) \w+ \{) defer clean\(0x1122334455667788\)\n',
                 r'\1 defer { x.a=x.a+x.a\nclean(0x1122334455667788) }\n', source)
             assert count == 14, count
-            source = 'extern fn cpacr() u32\n' + source
+            source = '#raw\nextern fn cpacr() u32\n' + source
             oracle += CLEAN
         else:
             oracle += CLEAN.split('unsigned cpacr')[0]
@@ -367,15 +364,11 @@ def build_run(work, source, oracle, names, expected, target, flags, qemu, board,
                     '-O2', '-c', str(work/'oracle.c'), '-o', str(obj)], check=True, timeout=120)
     if target.startswith('thumb'):
         b.arm_addends(obj)
-    for mode in ('ssa', 'tree'):
-        env = dict(os.environ)
-        env.pop('DYN_NO_SSA', None)
-        if mode == 'tree':
-            env['DYN_NO_SSA'] = '1'
+    for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
         image = work/(mode+'.elf')
-        result = subprocess.run([b.DYN, 'build', '--no-check-overflow', str(work), '--release', '--target', target,
+        result = subprocess.run([b.DYN, 'build', '--no-check-overflow', str(work), *opt_flags, '--target', target,
             '--no-cache', '--opt-remarks', '--output', str(image), '--link', str(obj)],
-            env=env, capture_output=True, text=True, timeout=120)
+            env=os.environ, capture_output=True, text=True, timeout=120)
         log = result.stdout + result.stderr
         assert result.returncode == 0, (target, work.name, mode, log[-8000:])
         c.check_remarks(log, mode, names)

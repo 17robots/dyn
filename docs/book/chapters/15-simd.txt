@@ -1,6 +1,6 @@
 Chapter 15: SIMD vector math
 
-Modern CPUs have wide vector registers that add, multiply, clamp, or compare 4, 8, or 16 numbers in a single instruction (**Single Instruction, Multiple Data — SIMD**). Dyn builds fixed-width vector types (`u8x16` through `f64x4`) directly into the language so portable vectorized loops lower cleanly to SSE2/AVX2 on x86-64, NEON on ARM64, RVV 1.0 on RISC-V, and SIMD128 on WebAssembly.
+Modern CPUs have wide vector registers that add, multiply, clamp, or compare 2, 4, 8, or 16 numbers in a single instruction (**Single Instruction, Multiple Data — SIMD**). Dyn builds 10 portable 128-bit fixed-width vector types (`u8x16` through `f64x2`) directly into the language so portable vectorized loops lower cleanly to SSE2 on x86-64, NEON on ARM64, and SIMD128 on WebAssembly (with scalar fallback on RISC-V/Thumb).
 
 # Start with plain operators (zero imports)
 A `f32x4` holds four 32-bit floats packed together. Lane-by-lane `+`, `-`, `*`, `/` work directly with **zero imports**, and `#cast(f32x4, 2.0)` broadcasts ("splats") a scalar across all four lanes:
@@ -54,8 +54,8 @@ Each iteration loads 4 elements into `p` and `w`, accumulates their 4-wide dot p
 
 > Tip: For slices whose length is not a multiple of 4, keep `i` after the vector loop and add a plain scalar tail loop `for i < prices.len { ...; i += 1 }` to handle the final 1 to 3 elements cleanly.
 
-> Note: Build with `dyn build --release --cpu native` (or `--opt-level 3`) to let the backend emit wider host instructions like AVX2 on x86-64.
+> Note: Build with `dyn build --release --cpu native` (or `--opt-level 3`) to let the backend emit wider host instructions like AVX2 or AVX-512 on x86-64. Add `--fp-contract=fast` when fused multiply-add contraction (`a * b + c`) is acceptable instead of strict IEEE-754 intermediate rounding (the default `--fp-contract=off`).
 
 # Try it
-- Switch the loop to 8-wide `f32x8` with `simd.dot_f32x8` and measure it with `dyn bench`.
+- Switch the loop to `f64x2` with `simd.dot_f64x2` and measure it with `dyn bench`.
 - Add a scalar tail loop so the function handles slices of arbitrary length.

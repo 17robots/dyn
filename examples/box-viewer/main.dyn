@@ -1,3 +1,4 @@
+#raw
 // A log viewer built on core/ui/box: a toolbar, a filter field and a virtual
 // list of 100,000 rows, drawn by the batched OpenGL renderer. The loop sleeps
 // until input arrives unless something is animating.

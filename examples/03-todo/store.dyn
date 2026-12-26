@@ -16,7 +16,7 @@ enum StoreErr { BadLine(usize) }
 
 // Loads the list at path into tasks. A missing file is not a failure: it is
 // an empty list. A line that is not a task fails with its line number.
-fn load(tasks: *[..]Task, path: str) !(io.IoErr | StoreErr) in region {
+fn load(tasks: *[..]Task, path: str) !io.IoErr | StoreErr in region {
   // "Not found" means an empty list; any other failure goes on to the
   // caller.
   read := fs.read_all(path, MaxFileBytes) catch err {

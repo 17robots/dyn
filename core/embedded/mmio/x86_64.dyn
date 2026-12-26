@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64)
 // No instruction orders device accesses with memory here; see mmio.dyn.
 

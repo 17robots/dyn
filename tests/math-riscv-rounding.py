@@ -7,9 +7,8 @@ The program prints edge values (signed zeros, halves, the largest
 fractions, 2^52 neighbours, infinities, NaN, subnormals) and hashes 400000
 pseudo-random f64 and f32 values. The x86-64 generic build runs the
 software routine (no SSE4.1, and #round is always software there); the
-riscv64 release, debug and tree-emitter (DYN_NO_SSA=1) builds under qemu
-must print the same, and the release build must hold fcvt.l.d, not the
-routine."""
+riscv64 release and debug builds under qemu must print the same, and the
+release build must hold fcvt.l.d, not the routine."""
 import os
 from pathlib import Path
 import platform
@@ -40,10 +39,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-riscv-rounding-') as temporary:
     build(DYN, work / 'reference', '--release')
     expected = subprocess.run([str(work / 'reference')], capture_output=True, text=True, timeout=120, check=True).stdout
     assert expected.count('\n') == 27, expected
-    for label, compiler, flags, extra in (('release', DYN, ['--release'], {}), ('debug', DEBUG, [], {}),
-                                          ('tree', DYN, ['--release'], {'DYN_NO_SSA': '1'})):
+    for label, compiler, flags in (('release', DYN, ['--release']), ('debug', DEBUG, [])):
         program = work / label
-        build(compiler, program, *flags, '--target', 'riscv64-linux', env=dict(os.environ, **extra))
+        build(compiler, program, *flags, '--target', 'riscv64-linux')
         run = subprocess.run(['qemu-riscv64', str(program)], capture_output=True, text=True, timeout=300)
         assert run.returncode == 0 and run.stdout == expected, (label, run.returncode, run.stdout, run.stderr)
     disassembler = shutil.which('llvm-objdump')

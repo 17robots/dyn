@@ -5,11 +5,13 @@
  * after lowering, so neither temporary counts nor frame sizes require a
  * prepass. The object uses the standard linking v2 and reloc.CODE conventions.
  */
-#include "backend/output.h"
-#include "dyn_int128.h"
-#include "ir.h"
-
-#include <setjmp.h>
+#include "codegen_wasm_internal.h"
+#include "backend/wasm_ssa.h"
+#undef malloc
+#undef calloc
+#undef realloc
+#undef free
+#undef strdup
 /* Allocation lifetime is one emission. A local recovery boundary prevents an
  * exhausted compiler heap from publishing a partial object or aborting the
  * process; the registry also releases allocations on the exceptional path. */
@@ -22,43 +24,43 @@ typedef struct WHeap {
   WAllocation *allocations;
   struct WHeap *previous;
 } WHeap;
-static _Thread_local WHeap *wasm_heap;
-static void allocation_failure(void) { longjmp(wasm_heap->failure, 1); }
-static void *wasm_allocate(size_t n) {
+static DYN_THREAD_LOCAL WHeap *wasm_heap;
+void wasm_cg_allocation_failure(void) { longjmp(wasm_heap->failure, 1); }
+void *wasm_cg_allocate(size_t n) {
   void *p = malloc(n ? n : 1);
   WAllocation *a = p ? malloc(sizeof(*a)) : NULL;
   if (!a) {
     free(p);
-    allocation_failure();
+    wasm_cg_allocation_failure();
   }
   a->pointer = p;
   a->next = wasm_heap->allocations;
   wasm_heap->allocations = a;
   return p;
 }
-static void *wasm_calloc(size_t n, size_t size) {
+void *wasm_cg_calloc(size_t n, size_t size) {
   if (size && n > SIZE_MAX / size)
-    allocation_failure();
+    wasm_cg_allocation_failure();
   size_t bytes = n * size;
-  void *p = wasm_allocate(bytes);
+  void *p = wasm_cg_allocate(bytes);
   memset(p, 0, bytes);
   return p;
 }
-static void *wasm_reallocate(void *old, size_t n) {
+void *wasm_cg_reallocate(void *old, size_t n) {
   if (!old)
-    return wasm_allocate(n);
+    return wasm_cg_allocate(n);
   for (WAllocation *a = wasm_heap->allocations; a; a = a->next)
     if (a->pointer == old) {
       void *p = realloc(old, n ? n : 1);
       if (!p)
-        allocation_failure();
+        wasm_cg_allocation_failure();
       a->pointer = p;
       return p;
     }
-  allocation_failure();
+  wasm_cg_allocation_failure();
   return NULL;
 }
-static void wasm_free(void *p) {
+void wasm_cg_free(void *p) {
   if (!p)
     return;
   WAllocation **at = &wasm_heap->allocations;
@@ -71,9 +73,9 @@ static void wasm_free(void *p) {
     free(a);
   }
 }
-static char *wasm_strdup(const char *s) {
+char *wasm_cg_strdup(const char *s) {
   size_t n = strlen(s) + 1;
-  char *p = wasm_allocate(n);
+  char *p = wasm_cg_allocate(n);
   memcpy(p, s, n);
   return p;
 }
@@ -87,24 +89,20 @@ static void wasm_heap_destroy(WHeap *h) {
   }
   free(h);
 }
-#define malloc wasm_allocate
-#define calloc wasm_calloc
-#define realloc wasm_reallocate
-#define free wasm_free
-#define strdup wasm_strdup
+#define malloc wasm_cg_allocate
+#define calloc wasm_cg_calloc
+#define realloc wasm_cg_reallocate
+#define free wasm_cg_free
+#define strdup wasm_cg_strdup
 
-typedef struct {
-  unsigned char *p;
-  size_t n, cap;
-} WB;
 static void wb(WB *b, unsigned v) {
   if (b->n == b->cap) {
     if (b->cap > SIZE_MAX / 2)
-      allocation_failure();
+      wasm_cg_allocation_failure();
     b->cap = b->cap ? b->cap * 2 : 128;
     b->p = realloc(b->p, b->cap);
     if (!b->p)
-      allocation_failure();
+      wasm_cg_allocation_failure();
   }
   b->p[b->n++] = (unsigned char)v;
 }
@@ -124,14 +122,14 @@ static void ws(WB *b, int64_t v) {
     wb(b, c | (more ? 128 : 0));
   } while (more);
 }
-static void wn(WB *b, const void *p, size_t n) {
+void wasm_cg_wn(WB *b, const void *p, size_t n) {
   const unsigned char *s = p;
   for (size_t i = 0; i < n; i++)
     wb(b, s[i]);
 }
 static void wstr(WB *b, const char *s) {
   wu(b, strlen(s));
-  wn(b, s, strlen(s));
+  wasm_cg_wn(b, s, strlen(s));
 }
 static void wp(WB *b, uint32_t v) {
   for (int i = 0; i < 4; i++) {
@@ -143,71 +141,21 @@ static void wp(WB *b, uint32_t v) {
 static void wsec(WB *b, unsigned id, WB *s) {
   wb(b, id);
   wu(b, s->n);
-  wn(b, s->p, s->n);
+  wasm_cg_wn(b, s->p, s->n);
   free(s->p);
   *s = (WB){0};
 }
-typedef struct {
-  uint32_t type, offset, symbol;
-  int32_t addend;
-} WR;
-typedef struct {
-  WR *p;
-  size_t n, cap;
-} WRs;
 static void wradd(WRs *r, WR x) {
   if (r->n == r->cap) {
     if (r->cap > SIZE_MAX / (2 * sizeof(*r->p)))
-      allocation_failure();
+      wasm_cg_allocation_failure();
     r->cap = r->cap ? r->cap * 2 : 64;
     r->p = realloc(r->p, r->cap * sizeof(*r->p));
     if (!r->p)
-      allocation_failure();
+      wasm_cg_allocation_failure();
   }
   r->p[r->n++] = x;
 }
-typedef struct {
-  char *name;
-  unsigned kind, flags, index, offset, size;
-} WSym;
-typedef struct {
-  unsigned break_depth, continue_depth;
-  size_t defer_count;
-} WLoop;
-typedef struct {
-  size_t start, end, reloc_start, reloc_end;
-} WSpan;
-typedef struct {
-  const DynIrProgram *ir;
-  const DynSource *source;
-  bool failed, unwinding, base_used;
-  WB code, data, types, imports, exports;
-  unsigned type_count, import_count, export_count;
-  WSym *symbols;
-  size_t ns, cs;
-  unsigned *fn_symbol, *fn_index, *fn_type, *global_symbol, *string_symbol;
-  unsigned stack_symbol, stack_low_symbol, init_symbol, guard_symbol,
-      init_index;
-  unsigned browser_console_fn, browser_console_sym;
-  bool has_browser_console;
-  WB body, localtypes;
-  size_t temp_cursor;
-  WRs relocs, bodyrelocs;
-  unsigned param_count, base, frame, depth;
-  unsigned *localoffset, *localalias, *captured;
-  uint32_t *captured_gen, body_gen;
-  /* By expression: the data symbol of an array literal that a read-only
-     slice takes (see static_literals), or UINT32_MAX. */
-  unsigned *static_literal;
-  uint32_t *defers;
-  size_t ndefer;
-  WLoop *loops;
-  const DynIrFunction *function;
-  unsigned return_ptr;
-  size_t frame_patch, prologue_end, prologue_relocs;
-  WSpan *restores;
-  size_t restore_count, restore_cap;
-} WG;
 static unsigned wal(unsigned n, unsigned a) { return (n + a - 1) & ~(a - 1); }
 static bool wen(DynType t) {
   return t >= DYN_TYPE_ENUM_BASE && t < DYN_TYPE_POINTER_BASE;
@@ -225,10 +173,10 @@ static bool wsl(DynType t) {
 static bool wptr(DynType t) {
   return t >= DYN_TYPE_POINTER_BASE && t < DYN_TYPE_ARRAY_BASE;
 }
-static DynType wtag(WG *g, DynType t) {
+DynType wasm_cg_wtag(WG *g, DynType t) {
   return wen(t) ? g->ir->enums[t - DYN_TYPE_ENUM_BASE].tag_type : t;
 }
-static bool wsign(DynType t) {
+bool wasm_cg_wsign(DynType t) {
   return t == DYN_TYPE_I8 || t == DYN_TYPE_I16 || t == DYN_TYPE_I32 ||
          t == DYN_TYPE_I64 || t == DYN_TYPE_ISIZE || t == DYN_TYPE_I128;
 }
@@ -281,7 +229,7 @@ static unsigned wa(WG *g, DynType t) {
   if (t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ||
       t == DYN_TYPE_VOID)
     return 1;
-  if (t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16)
+  if (t == DYN_TYPE_I16 || t == DYN_TYPE_U16)
     return 2;
   return 4;
 }
@@ -338,8 +286,8 @@ static bool wagg(WG *g, DynType t) {
          t == DYN_TYPE_I128 || t == DYN_TYPE_U128 || dyn_type_is_simd(t) ||
          (wen(t) && g->ir->enums[t - DYN_TYPE_ENUM_BASE].has_payload);
 }
-static unsigned wvt(WG *g, DynType t) {
-  t = wtag(g, t);
+unsigned wasm_cg_wvt(WG *g, DynType t) {
+  t = wasm_cg_wtag(g, t);
   return t == DYN_TYPE_I64 || t == DYN_TYPE_U64 ? 0x7e
          : t == DYN_TYPE_F32                    ? 0x7d
          : t == DYN_TYPE_F64                    ? 0x7c
@@ -355,16 +303,16 @@ static DynType wflat(WG *g, DynType t) {
     return wflat(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].element);
   return wagg(g, t) ? DYN_TYPE_VOID : t;
 }
-static void op(WG *g, unsigned c) { wb(&g->body, c); }
-static void get(WG *g, unsigned n) {
-  op(g, 0x20);
+void wasm_cg_op(WG *g, unsigned c) { wb(&g->body, c); }
+void wasm_cg_get(WG *g, unsigned n) {
+  wasm_cg_op(g, 0x20);
   wu(&g->body, n);
 }
-static void set(WG *g, unsigned n) {
-  op(g, 0x21);
+void wasm_cg_set(WG *g, unsigned n) {
+  wasm_cg_op(g, 0x21);
   wu(&g->body, n);
 }
-static unsigned tmp(WG *g, unsigned vt) {
+unsigned wasm_cg_tmp(WG *g, unsigned vt) {
   /* Aggregate initializer scopes can release completed element temporaries.
      Keep the physical declarations at their high-water mark and reuse only a
      matching value type above the current live prefix. Outer expression values
@@ -377,35 +325,35 @@ static unsigned tmp(WG *g, unsigned vt) {
   g->temp_cursor = at + 1;
   return g->param_count + (unsigned)at;
 }
-static unsigned save(WG *g, unsigned vt) {
-  unsigned n = tmp(g, vt);
-  set(g, n);
+unsigned wasm_cg_save(WG *g, unsigned vt) {
+  unsigned n = wasm_cg_tmp(g, vt);
+  wasm_cg_set(g, n);
   return n;
 }
-static void icon(WG *g, uint64_t v, unsigned vt) {
-  op(g, vt == 0x7e ? 0x42 : 0x41);
+void wasm_cg_icon(WG *g, uint64_t v, unsigned vt) {
+  wasm_cg_op(g, vt == 0x7e ? 0x42 : 0x41);
   ws(&g->body, vt == 0x7e ? (int64_t)v : (int32_t)(uint32_t)v);
 }
-static unsigned constant(WG *g, uint64_t v, unsigned vt) {
-  icon(g, v, vt);
-  return save(g, vt);
+unsigned wasm_cg_constant(WG *g, uint64_t v, unsigned vt) {
+  wasm_cg_icon(g, v, vt);
+  return wasm_cg_save(g, vt);
 }
 static void reloc(WG *g, unsigned kind, unsigned sym, int add) {
   wradd(&g->bodyrelocs, (WR){kind, (uint32_t)g->body.n, sym, add});
   wp(&g->body, 0);
 }
 static unsigned symaddr(WG *g, unsigned s) {
-  op(g, 0x41);
+  wasm_cg_op(g, 0x41);
   reloc(g, 4, s, 0);
-  return save(g, 0x7f);
+  return wasm_cg_save(g, 0x7f);
 }
-static unsigned offset(WG *g, unsigned p, unsigned n) {
+unsigned wasm_cg_offset(WG *g, unsigned p, unsigned n) {
   if (!n)
     return p;
-  get(g, p);
-  icon(g, n, 0x7f);
-  op(g, 0x6a);
-  return save(g, 0x7f);
+  wasm_cg_get(g, p);
+  wasm_cg_icon(g, n, 0x7f);
+  wasm_cg_op(g, 0x6a);
+  return wasm_cg_save(g, 0x7f);
 }
 static unsigned frame_reserve(WG *g, unsigned n, unsigned a) {
   g->base_used = true;
@@ -419,226 +367,95 @@ static unsigned frame_reserve(WG *g, unsigned n, unsigned a) {
   g->frame = (unsigned)(off + n);
   return (unsigned)off;
 }
-static unsigned slot(WG *g, unsigned n, unsigned a) {
+unsigned wasm_cg_slot(WG *g, unsigned n, unsigned a) {
   if (a <= 16)
-    return offset(g, g->base, frame_reserve(g, n, a));
-  unsigned raw = offset(g, g->base, frame_reserve(g, n + a - 1, 16));
-  get(g, raw);
-  icon(g, a - 1, 0x7f);
-  op(g, 0x6a); /* i32.add */
-  icon(g, (uint64_t)(uint32_t)~(a - 1), 0x7f);
-  op(g, 0x71); /* i32.and */
-  return save(g, 0x7f);
+    return wasm_cg_offset(g, g->base, frame_reserve(g, n, a));
+  unsigned raw = wasm_cg_offset(g, g->base, frame_reserve(g, n + a - 1, 16));
+  wasm_cg_get(g, raw);
+  wasm_cg_icon(g, a - 1, 0x7f);
+  wasm_cg_op(g, 0x6a); /* i32.add */
+  wasm_cg_icon(g, (uint64_t)(uint32_t)~(a - 1), 0x7f);
+  wasm_cg_op(g, 0x71); /* i32.and */
+  return wasm_cg_save(g, 0x7f);
 }
 static void loadop(WG *g, DynType t) {
-  t = wtag(g, t);
+  t = wasm_cg_wtag(g, t);
   unsigned c = t == DYN_TYPE_I8                           ? 0x2c
                : (t == DYN_TYPE_U8 || t == DYN_TYPE_BOOL) ? 0x2d
                : t == DYN_TYPE_I16                        ? 0x2e
-               : (t == DYN_TYPE_U16 || t == DYN_TYPE_F16) ? 0x2f
+               : t == DYN_TYPE_U16 ? 0x2f
                : t == DYN_TYPE_F32                        ? 0x2a
                : t == DYN_TYPE_F64                        ? 0x2b
-               : wvt(g, t) == 0x7e                        ? 0x29
+               : wasm_cg_wvt(g, t) == 0x7e                        ? 0x29
                                                           : 0x28;
-  op(g, c);
+  wasm_cg_op(g, c);
   wu(&g->body, 0);
   wu(&g->body, 0);
 }
-static unsigned load(WG *g, unsigned p, DynType t) {
+unsigned wasm_cg_load(WG *g, unsigned p, DynType t) {
   if (wagg(g, t))
     return p;
-  get(g, p);
+  wasm_cg_get(g, p);
   loadop(g, t);
-  return save(g, wvt(g, t));
+  return wasm_cg_save(g, wasm_cg_wvt(g, t));
 }
 static unsigned expr(WG *, DynExprId);
 static unsigned address(WG *, DynExprId);
 static void pointer_check(WG *, unsigned, DynType);
-static const DynIrField *wbitfield(WG *g, const DynIrExpr *e) {
-  if (e->kind != DYN_EXPR_FIELD || e->left >= g->ir->expression_count)
-    return NULL;
-  DynType base = g->ir->expressions[e->left].type;
-  if (wptr(base))
-    base = g->ir->pointers[base - DYN_TYPE_POINTER_BASE].pointee;
-  if (!wst(base))
-    return NULL;
-  const DynIrStruct *s = &g->ir->structs[base - DYN_TYPE_STRUCT_BASE];
-  if (e->integer >= s->field_count)
-    return NULL;
-  const DynIrField *f = &g->ir->fields[s->field_start + e->integer];
-  return f->bit_width ? f : NULL;
-}
-static unsigned wfield_base(WG *g, const DynIrExpr *e) {
-  DynType base = g->ir->expressions[e->left].type;
-  if (wptr(base)) {
-    unsigned p = expr(g, e->left);
-    pointer_check(g, p, g->ir->pointers[base - DYN_TYPE_POINTER_BASE].pointee);
-    return p;
-  }
-  return address(g, e->left);
-}
-static unsigned wload_bf(WG *g, unsigned base, uint32_t bit_offset, uint8_t bit_width, DynType t) {
-  unsigned byte_start = bit_offset / 8, bit_in_byte = bit_offset % 8;
-  unsigned span = (bit_in_byte + bit_width + 7) / 8;
-  unsigned low_span = span > 8 ? 8 : span, off = 0;
-  unsigned acc = 0;
-  bool has_acc = false;
-  while (off < low_span) {
-    unsigned rem = low_span - off;
-    unsigned chunk = rem >= 8 ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
-    get(g, base);
-    unsigned ld = chunk == 8 ? 0x29 : chunk == 4 ? 0x35 : chunk == 2 ? 0x33 : 0x31;
-    op(g, ld);
-    wu(&g->body, 0);
-    wu(&g->body, byte_start + off);
-    if (off) {
-      icon(g, off * 8, 0x7e);
-      op(g, 0x86); /* i64.shl */
-    }
-    if (has_acc) {
-      get(g, acc);
-      op(g, 0x84); /* i64.or */
-    }
-    acc = save(g, 0x7e);
-    has_acc = true;
-    off += chunk;
-  }
-  get(g, acc);
-  if (bit_in_byte) {
-    icon(g, bit_in_byte, 0x7e);
-    op(g, 0x88); /* i64.shr_u */
-  }
-  if (span == 9) {
-    get(g, base);
-    op(g, 0x31); /* i64.load8_u */
-    wu(&g->body, 0);
-    wu(&g->body, byte_start + 8);
-    icon(g, 64 - bit_in_byte, 0x7e);
-    op(g, 0x86); /* i64.shl */
-    op(g, 0x84); /* i64.or */
-  }
-  if (bit_width < 64) {
-    if (wsign(wtag(g, t))) {
-      icon(g, 64 - bit_width, 0x7e);
-      op(g, 0x86); /* i64.shl */
-      icon(g, 64 - bit_width, 0x7e);
-      op(g, 0x87); /* i64.shr_s */
-    } else {
-      icon(g, (UINT64_C(1) << bit_width) - 1, 0x7e);
-      op(g, 0x83); /* i64.and */
-    }
-  }
-  if (wvt(g, t) == 0x7f) {
-    op(g, 0xa7); /* i32.wrap_i64 */
-    return save(g, 0x7f);
-  }
-  return save(g, 0x7e);
-}
-static void wstore_bf(WG *g, unsigned base, uint32_t bit_offset, uint8_t bit_width, unsigned v, DynType t) {
-  unsigned byte_start = bit_offset / 8, bit_in_byte = bit_offset % 8;
-  unsigned span = (bit_in_byte + bit_width + 7) / 8;
-  get(g, v);
-  if (wvt(g, t) == 0x7f)
-    op(g, 0xad); /* i64.extend_i32_u */
-  if (bit_width < 64) {
-    icon(g, (UINT64_C(1) << bit_width) - 1, 0x7e);
-    op(g, 0x83); /* i64.and */
-  }
-  unsigned val64 = save(g, 0x7e);
-  unsigned off = 0;
-  while (off < span) {
-    unsigned rem = span - off;
-    unsigned chunk = rem >= 8 ? 8 : rem >= 4 ? 4 : rem >= 2 ? 2 : 1;
-    unsigned c_start = off * 8, c_end = c_start + chunk * 8;
-    unsigned f_start = bit_in_byte, f_end = bit_in_byte + bit_width;
-    unsigned lo = c_start > f_start ? c_start : f_start;
-    unsigned hi = c_end < f_end ? c_end : f_end;
-    unsigned bits = hi - lo;
-    uint64_t cmask = bits == 64 ? ~UINT64_C(0) : (((UINT64_C(1) << bits) - 1) << (lo - c_start));
-    get(g, base);
-    get(g, val64);
-    if (lo > f_start) {
-      icon(g, lo - f_start, 0x7e);
-      op(g, 0x88); /* i64.shr_u */
-    }
-    if (lo > c_start) {
-      icon(g, lo - c_start, 0x7e);
-      op(g, 0x86); /* i64.shl */
-    }
-    if (bits < chunk * 8) {
-      icon(g, cmask, 0x7e);
-      op(g, 0x83); /* i64.and */
-      get(g, base);
-      unsigned ld = chunk == 8 ? 0x29 : chunk == 4 ? 0x35 : chunk == 2 ? 0x33 : 0x31;
-      op(g, ld);
-      wu(&g->body, 0);
-      wu(&g->body, byte_start + off);
-      uint64_t full = chunk == 8 ? ~UINT64_C(0) : ((UINT64_C(1) << (chunk * 8)) - 1);
-      icon(g, full & ~cmask, 0x7e);
-      op(g, 0x83); /* i64.and */
-      op(g, 0x84); /* i64.or */
-    }
-    unsigned st = chunk == 8 ? 0x37 : chunk == 4 ? 0x3e : chunk == 2 ? 0x3d : 0x3c;
-    op(g, st);
-    wu(&g->body, 0);
-    wu(&g->body, byte_start + off);
-    off += chunk;
-  }
-}
-static void store(WG *g, unsigned p, unsigned v, DynType t) {
-  get(g, p);
-  get(g, v);
+void wasm_cg_store(WG *g, unsigned p, unsigned v, DynType t) {
+  wasm_cg_get(g, p);
+  wasm_cg_get(g, v);
   if (wagg(g, t)) {
-    icon(g, wsize(g, t), 0x7f);
-    op(g, 0xfc);
+    wasm_cg_icon(g, wsize(g, t), 0x7f);
+    wasm_cg_op(g, 0xfc);
     wu(&g->body, 10);
-    op(g, 0);
-    op(g, 0);
+    wasm_cg_op(g, 0);
+    wasm_cg_op(g, 0);
     return;
   }
-  t = wtag(g, t);
+  t = wasm_cg_wtag(g, t);
   unsigned c = t == DYN_TYPE_I8 || t == DYN_TYPE_U8 || t == DYN_TYPE_BOOL ? 0x3a
-               : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16 ? 0x3b
+               : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 ? 0x3b
                : t == DYN_TYPE_F32                                        ? 0x38
                : t == DYN_TYPE_F64                                        ? 0x39
-               : wvt(g, t) == 0x7e ? 0x37
+               : wasm_cg_wvt(g, t) == 0x7e ? 0x37
                                    : 0x36;
-  op(g, c);
+  wasm_cg_op(g, c);
   wu(&g->body, 0);
   wu(&g->body, 0);
 }
 static void zero(WG *g, unsigned p, unsigned n) {
-  get(g, p);
-  icon(g, 0, 0x7f);
-  icon(g, n, 0x7f);
-  op(g, 0xfc);
+  wasm_cg_get(g, p);
+  wasm_cg_icon(g, 0, 0x7f);
+  wasm_cg_icon(g, n, 0x7f);
+  wasm_cg_op(g, 0xfc);
   wu(&g->body, 11);
-  op(g, 0);
+  wasm_cg_op(g, 0);
 }
-static void begin(WG *g, unsigned c, unsigned type) {
-  op(g, c);
-  op(g, type);
+void wasm_cg_begin(WG *g, unsigned c, unsigned type) {
+  wasm_cg_op(g, c);
+  wasm_cg_op(g, type);
   g->depth++;
 }
-static void end(WG *g) {
-  op(g, 0x0b);
+void wasm_cg_end(WG *g) {
+  wasm_cg_op(g, 0x0b);
   g->depth--;
 }
 static void defers(WG *, size_t);
-static void guard(WG *g) {
-  op(g, 0x45);
-  begin(g, 4, 0x40);
+void wasm_cg_guard(WG *g) {
+  wasm_cg_op(g, 0x45);
+  wasm_cg_begin(g, 4, 0x40);
   /* A failed check traps without running defers, as a panic does. */
-  op(g, 0);
-  end(g);
+  wasm_cg_op(g, 0);
+  wasm_cg_end(g);
 }
-static void branch(WG *g, unsigned depth, bool cond) {
+void wasm_cg_branch(WG *g, unsigned depth, bool cond) {
   if (depth >= g->depth) {
     fprintf(stderr, "error: invalid Wasm branch in %s: target %u at depth %u\n", g->function ? g->function->name : "initializer", depth, g->depth);
     g->failed = true;
     return;
   }
-  op(g, cond ? 0x0d : 0x0c);
+  wasm_cg_op(g, cond ? 0x0d : 0x0c);
   wu(&g->body, g->depth - depth - 1);
 }
 static unsigned expr(WG *, DynExprId);
@@ -646,27 +463,27 @@ static unsigned address(WG *, DynExprId);
 static void block(WG *, unsigned, unsigned);
 static unsigned usize(WG *g, DynExprId id) {
   unsigned v = expr(g, id);
-  if (wvt(g, g->ir->expressions[id].type) == 0x7e) {
-    get(g, v);
-    icon(g, UINT32_MAX, 0x7e);
-    op(g, 0x58);
-    guard(g);
-    get(g, v);
-    op(g, 0xa7);
-    return save(g, 0x7f);
+  if (wasm_cg_wvt(g, g->ir->expressions[id].type) == 0x7e) {
+    wasm_cg_get(g, v);
+    wasm_cg_icon(g, UINT32_MAX, 0x7e);
+    wasm_cg_op(g, 0x58);
+    wasm_cg_guard(g);
+    wasm_cg_get(g, v);
+    wasm_cg_op(g, 0xa7);
+    return wasm_cg_save(g, 0x7f);
   }
   return v;
 }
 static void pointer_check(WG *g, unsigned p, DynType t) {
-  get(g, p);
-  guard(g);
+  wasm_cg_get(g, p);
+  wasm_cg_guard(g);
   unsigned a = wa(g, t);
   if (a > 1) {
-    get(g, p);
-    icon(g, a - 1, 0x7f);
-    op(g, 0x71);
-    op(g, 0x45);
-    guard(g);
+    wasm_cg_get(g, p);
+    wasm_cg_icon(g, a - 1, 0x7f);
+    wasm_cg_op(g, 0x71);
+    wasm_cg_op(g, 0x45);
+    wasm_cg_guard(g);
   }
 }
 static unsigned address(WG *g, DynExprId id) {
@@ -674,7 +491,7 @@ static unsigned address(WG *g, DynExprId id) {
   if (e->kind == DYN_EXPR_NAME)
     return g->localalias[e->integer] != UINT32_MAX
                ? g->localalias[e->integer]
-               : offset(g, g->base, g->localoffset[e->integer]);
+               : wasm_cg_offset(g, g->base, g->localoffset[e->integer]);
   if (e->kind == DYN_EXPR_GLOBAL)
     return symaddr(g, g->global_symbol[e->integer]);
   if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF) {
@@ -689,164 +506,162 @@ static unsigned address(WG *g, DynExprId id) {
       t = g->ir->pointers[t - DYN_TYPE_POINTER_BASE].pointee;
       pointer_check(g, p, t);
     }
-    return offset(g, p, wfield(g, t, (unsigned)e->integer));
+    return wasm_cg_offset(g, p, wfield(g, t, (unsigned)e->integer));
   }
   if (e->kind == DYN_EXPR_INDEX) {
     unsigned ix = usize(g, e->right), p = expr(g, e->left), n;
     DynType t = g->ir->expressions[e->left].type;
     if (war(t))
-      n = constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
+      n = wasm_cg_constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
     else if (dyn_type_is_simd(t))
-      n = constant(g, dyn_simd_lanes(t), 0x7f);
+      n = wasm_cg_constant(g, dyn_simd_lanes(t), 0x7f);
     else {
-      n = load(g, offset(g, p, 4), DYN_TYPE_U32);
-      p = load(g, p, DYN_TYPE_RAWPTR);
+      n = wasm_cg_load(g, wasm_cg_offset(g, p, 4), DYN_TYPE_U32);
+      p = wasm_cg_load(g, p, DYN_TYPE_RAWPTR);
     }
     if (!e->boolean) {
-      get(g, ix);
-      get(g, n);
-      op(g, 0x49);
-      guard(g);
+      wasm_cg_get(g, ix);
+      wasm_cg_get(g, n);
+      wasm_cg_op(g, 0x49);
+      wasm_cg_guard(g);
     }
-    get(g, ix);
-    icon(g, wsize(g, e->type), 0x7f);
-    op(g, 0x6c);
-    get(g, p);
-    op(g, 0x6a);
-    return save(g, 0x7f);
+    wasm_cg_get(g, ix);
+    wasm_cg_icon(g, wsize(g, e->type), 0x7f);
+    wasm_cg_op(g, 0x6c);
+    wasm_cg_get(g, p);
+    wasm_cg_op(g, 0x6a);
+    return wasm_cg_save(g, 0x7f);
   }
   /* &T{...}: a struct literal evaluates into its own frame slot. */
   if (e->kind == DYN_EXPR_STRUCT)
     return expr(g, id);
   g->failed = true;
-  return constant(g, 0, 0x7f);
+  return wasm_cg_constant(g, 0, 0x7f);
 }
-static unsigned normalize(WG *g, unsigned v, DynType t) {
-  t = wtag(g, t);
+unsigned wasm_cg_normalize(WG *g, unsigned v, DynType t) {
+  t = wasm_cg_wtag(g, t);
   unsigned bits = wsize(g, t) * 8;
   if (bits < 32) {
-    get(g, v);
-    if (wsign(t)) {
-      icon(g, 32 - bits, 0x7f);
-      op(g, 0x74);
-      icon(g, 32 - bits, 0x7f);
-      op(g, 0x75);
+    wasm_cg_get(g, v);
+    if (wasm_cg_wsign(t)) {
+      wasm_cg_icon(g, 32 - bits, 0x7f);
+      wasm_cg_op(g, 0x74);
+      wasm_cg_icon(g, 32 - bits, 0x7f);
+      wasm_cg_op(g, 0x75);
     } else {
-      icon(g, (1u << bits) - 1, 0x7f);
-      op(g, 0x71);
+      wasm_cg_icon(g, (1u << bits) - 1, 0x7f);
+      wasm_cg_op(g, 0x71);
     }
-    return save(g, 0x7f);
+    return wasm_cg_save(g, 0x7f);
   }
   return v;
 }
 /* Exact fmod reduction: multiplying/dividing the divisor by powers of two
  * preserves its significand. Each subtraction is between nearby values and
  * exact (Sterbenz's lemma), including subnormal operands. */
-static unsigned float_constant(WG *g, double value, unsigned vt) {
-  op(g, vt == 0x7d ? 0x43 : 0x44);
+unsigned wasm_cg_float_constant(WG *g, double value, unsigned vt) {
+  wasm_cg_op(g, vt == 0x7d ? 0x43 : 0x44);
   if (vt == 0x7d) {
     float f = (float)value;
     uint32_t b;
     memcpy(&b, &f, 4);
     for (unsigned i = 0; i < 4; i++)
-      op(g, b >> (i * 8));
+      wasm_cg_op(g, b >> (i * 8));
   } else {
     uint64_t b;
     memcpy(&b, &value, 8);
     for (unsigned i = 0; i < 8; i++)
-      op(g, b >> (i * 8));
+      wasm_cg_op(g, b >> (i * 8));
   }
-  return save(g, vt);
+  return wasm_cg_save(g, vt);
 }
 static unsigned float_remainder(WG *g, unsigned l, unsigned r, unsigned vt) {
   unsigned d = vt == 0x7c ? 14 : 0, cmp = vt == 0x7c ? 6 : 0;
-  get(g, l);
-  op(g, 0x8b + d);
-  unsigned x = save(g, vt);
-  get(g, r);
-  op(g, 0x8b + d);
-  unsigned y = save(g, vt);
-  unsigned z = float_constant(g, 0, vt), two = float_constant(g, 2, vt),
-           half = float_constant(g, 0.5, vt);
-  unsigned result = tmp(g, vt);
+  wasm_cg_get(g, l);
+  wasm_cg_op(g, 0x8b + d);
+  unsigned x = wasm_cg_save(g, vt);
+  wasm_cg_get(g, r);
+  wasm_cg_op(g, 0x8b + d);
+  unsigned y = wasm_cg_save(g, vt);
+  unsigned z = wasm_cg_float_constant(g, 0, vt), two = wasm_cg_float_constant(g, 2, vt),
+           half = wasm_cg_float_constant(g, 0.5, vt);
+  unsigned result = wasm_cg_tmp(g, vt);
   /* x-x is NaN precisely for infinity/NaN; y!=y catches a NaN divisor. */
-  get(g, x);
-  get(g, x);
-  op(g, 0x93 + d);
-  get(g, z);
-  op(g, 0x5c + cmp);
-  get(g, y);
-  get(g, y);
-  op(g, 0x5c + cmp);
-  op(g, 0x72);
-  get(g, y);
-  get(g, z);
-  op(g, 0x5b + cmp);
-  op(g, 0x72);
-  begin(g, 4, 0x40);
-  get(g, z);
-  get(g, z);
-  op(g, 0x95 + d);
-  set(g, result);
-  op(g, 5);
-  get(g, y);
-  unsigned scale = save(g, vt);
+  wasm_cg_get(g, x);
+  wasm_cg_get(g, x);
+  wasm_cg_op(g, 0x93 + d);
+  wasm_cg_get(g, z);
+  wasm_cg_op(g, 0x5c + cmp);
+  wasm_cg_get(g, y);
+  wasm_cg_get(g, y);
+  wasm_cg_op(g, 0x5c + cmp);
+  wasm_cg_op(g, 0x72);
+  wasm_cg_get(g, y);
+  wasm_cg_get(g, z);
+  wasm_cg_op(g, 0x5b + cmp);
+  wasm_cg_op(g, 0x72);
+  wasm_cg_begin(g, 4, 0x40);
+  wasm_cg_get(g, z);
+  wasm_cg_get(g, z);
+  wasm_cg_op(g, 0x95 + d);
+  wasm_cg_set(g, result);
+  wasm_cg_op(g, 5);
+  wasm_cg_get(g, y);
+  unsigned scale = wasm_cg_save(g, vt);
   unsigned outer = g->depth;
-  begin(g, 2, 0x40);
+  wasm_cg_begin(g, 2, 0x40);
   unsigned loop = g->depth;
-  begin(g, 3, 0x40);
-  get(g, scale);
-  get(g, x);
-  get(g, half);
-  op(g, 0x94 + d);
-  op(g, 0x5e + cmp);
-  branch(g, outer, true);
-  get(g, scale);
-  get(g, two);
-  op(g, 0x94 + d);
-  set(g, scale);
-  branch(g, loop, false);
-  end(g);
-  end(g);
+  wasm_cg_begin(g, 3, 0x40);
+  wasm_cg_get(g, scale);
+  wasm_cg_get(g, x);
+  wasm_cg_get(g, half);
+  wasm_cg_op(g, 0x94 + d);
+  wasm_cg_op(g, 0x5e + cmp);
+  wasm_cg_branch(g, outer, true);
+  wasm_cg_get(g, scale);
+  wasm_cg_get(g, two);
+  wasm_cg_op(g, 0x94 + d);
+  wasm_cg_set(g, scale);
+  wasm_cg_branch(g, loop, false);
+  wasm_cg_end(g);
+  wasm_cg_end(g);
   outer = g->depth;
-  begin(g, 2, 0x40);
+  wasm_cg_begin(g, 2, 0x40);
   loop = g->depth;
-  begin(g, 3, 0x40);
-  get(g, x);
-  get(g, scale);
-  op(g, 0x60 + cmp);
-  begin(g, 4, 0x40);
-  get(g, x);
-  get(g, scale);
-  op(g, 0x93 + d);
-  set(g, x);
-  end(g);
-  get(g, scale);
-  get(g, y);
-  op(g, 0x5f + cmp);
-  branch(g, outer, true);
-  get(g, scale);
-  get(g, half);
-  op(g, 0x94 + d);
-  set(g, scale);
-  branch(g, loop, false);
-  end(g);
-  end(g);
-  get(g, x);
-  get(g, l);
-  op(g, 0x98 + d);
-  set(g, result);
-  end(g);
+  wasm_cg_begin(g, 3, 0x40);
+  wasm_cg_get(g, x);
+  wasm_cg_get(g, scale);
+  wasm_cg_op(g, 0x60 + cmp);
+  wasm_cg_begin(g, 4, 0x40);
+  wasm_cg_get(g, x);
+  wasm_cg_get(g, scale);
+  wasm_cg_op(g, 0x93 + d);
+  wasm_cg_set(g, x);
+  wasm_cg_end(g);
+  wasm_cg_get(g, scale);
+  wasm_cg_get(g, y);
+  wasm_cg_op(g, 0x5f + cmp);
+  wasm_cg_branch(g, outer, true);
+  wasm_cg_get(g, scale);
+  wasm_cg_get(g, half);
+  wasm_cg_op(g, 0x94 + d);
+  wasm_cg_set(g, scale);
+  wasm_cg_branch(g, loop, false);
+  wasm_cg_end(g);
+  wasm_cg_end(g);
+  wasm_cg_get(g, x);
+  wasm_cg_get(g, l);
+  wasm_cg_op(g, 0x98 + d);
+  wasm_cg_set(g, result);
+  wasm_cg_end(g);
   return result;
 }
-static unsigned convert(WG *, unsigned, DynType, DynType, bool);
-#include "codegen_wasm_wide.inc"
 static void wsimd_op(WG *g, unsigned sub) {
-  op(g, 0xfd);
+  wasm_cg_op(g, 0xfd);
   wu(&g->body, sub);
 }
 static void wsimd_load(WG *g, unsigned ptr, unsigned off) {
-  get(g, ptr);
+  wasm_cg_get(g, ptr);
   wsimd_op(g, 0);
   wu(&g->body, 0);
   wu(&g->body, off);
@@ -903,27 +718,27 @@ static unsigned wsimd_unary_opcode(DynOperator o, DynType elem) {
 }
 static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
                        unsigned r, bool wrap, bool proven) {
-  t = wtag(g, t);
+  t = wasm_cg_wtag(g, t);
   if (dyn_type_is_simd(t)) {
     DynType elem = dyn_simd_elem(t);
     unsigned bytes = dyn_simd_bytes(t);
     unsigned lanes = dyn_simd_lanes(t), esize = bytes / lanes;
     if (o == DYN_OP_EQ || o == DYN_OP_NE) {
-      unsigned acc = constant(g, 1, 0x7f);
+      unsigned acc = wasm_cg_constant(g, 1, 0x7f);
       for (unsigned i = 0; i < lanes; i++) {
-        unsigned lv = load(g, offset(g, l, i * esize), elem);
-        unsigned rv = load(g, offset(g, r, i * esize), elem);
+        unsigned lv = wasm_cg_load(g, wasm_cg_offset(g, l, i * esize), elem);
+        unsigned rv = wasm_cg_load(g, wasm_cg_offset(g, r, i * esize), elem);
         unsigned eq = binary(g, DYN_OP_EQ, elem, elem, lv, rv, true, false);
-        get(g, acc); get(g, eq); op(g, 0x71); acc = save(g, 0x7f);
+        wasm_cg_get(g, acc); wasm_cg_get(g, eq); wasm_cg_op(g, 0x71); acc = wasm_cg_save(g, 0x7f);
       }
-      if (o == DYN_OP_NE) { get(g, acc); op(g, 0x45); acc = save(g, 0x7f); }
+      if (o == DYN_OP_NE) { wasm_cg_get(g, acc); wasm_cg_op(g, 0x45); acc = wasm_cg_save(g, 0x7f); }
       return acc;
     }
-    unsigned dst = slot(g, bytes, dyn_simd_align(t));
+    unsigned dst = wasm_cg_slot(g, bytes, dyn_simd_align(t));
     unsigned simd_op = wsimd_bin_opcode(o, elem);
     if (simd_op && (bytes == 16 || bytes == 32)) {
       for (unsigned off = 0; off < bytes; off += 16) {
-        get(g, dst);
+        wasm_cg_get(g, dst);
         wsimd_load(g, l, off);
         wsimd_load(g, r, off);
         wsimd_op(g, simd_op);
@@ -932,24 +747,17 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
       return dst;
     }
     for (unsigned i = 0; i < lanes; i++) {
-      unsigned lv = load(g, offset(g, l, i * esize), elem);
-      unsigned rv = load(g, offset(g, r, i * esize), elem);
+      unsigned lv = wasm_cg_load(g, wasm_cg_offset(g, l, i * esize), elem);
+      unsigned rv = wasm_cg_load(g, wasm_cg_offset(g, r, i * esize), elem);
       unsigned res = binary(g, o, elem, elem, lv, rv, true, false);
-      store(g, offset(g, dst, i * esize), res, elem);
+      wasm_cg_store(g, wasm_cg_offset(g, dst, i * esize), res, elem);
     }
     return dst;
   }
-  if (w128(t))
-    return w128_binary(g, o, t, wtag(g, rt), l, r, wrap, proven);
-  if (wf16(t)) {
-    unsigned lf = wf16_to_f32(g, l), rf = wf16_to_f32(g, r);
-    unsigned res = binary(g, o, DYN_TYPE_F32, DYN_TYPE_F32, lf, rf, wrap, proven);
-    if (o >= DYN_OP_EQ && o <= DYN_OP_GE)
-      return res;
-    return wf32_to_f16(g, res);
-  }
-  unsigned vt = wvt(g, t);
-  bool wide = vt == 0x7e, sign = wsign(t), flt = vt == 0x7c || vt == 0x7d;
+  if (wasm_w128(t))
+    return wasm_w128_binary(g, o, t, wasm_cg_wtag(g, rt), l, r, wrap, proven);
+  unsigned vt = wasm_cg_wvt(g, t);
+  bool wide = vt == 0x7e, sign = wasm_cg_wsign(t), flt = vt == 0x7c || vt == 0x7d;
   unsigned c = 0;
   if (o >= DYN_OP_EQ && o <= DYN_OP_GE) {
     unsigned s[] = {0x46, 0x47, 0x48, 0x4c, 0x4a, 0x4e},
@@ -958,10 +766,10 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
     unsigned idx = (unsigned)(o - DYN_OP_EQ);
     c = flt ? f[idx] + (vt == 0x7c ? 6 : 0)
             : (sign ? s[idx] : u[idx]) + (wide ? 11 : 0);
-    get(g, l);
-    get(g, r);
-    op(g, c);
-    return save(g, 0x7f);
+    wasm_cg_get(g, l);
+    wasm_cg_get(g, r);
+    wasm_cg_op(g, c);
+    return wasm_cg_save(g, 0x7f);
   }
   if (flt) {
     if (o == DYN_OP_REM)
@@ -975,41 +783,41 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
       g->failed = true;
       return l;
     }
-    get(g, l);
-    get(g, r);
-    op(g, c + (vt == 0x7c ? 14 : 0));
-    return save(g, vt);
+    wasm_cg_get(g, l);
+    wasm_cg_get(g, r);
+    wasm_cg_op(g, c + (vt == 0x7c ? 14 : 0));
+    return wasm_cg_save(g, vt);
   }
   if (o == DYN_OP_DIV || o == DYN_OP_REM) {
-    get(g, r);
-    icon(g, 0, vt);
-    op(g, wide ? 0x52 : 0x47);
-    guard(g);
+    wasm_cg_get(g, r);
+    wasm_cg_icon(g, 0, vt);
+    wasm_cg_op(g, wide ? 0x52 : 0x47);
+    wasm_cg_guard(g);
   }
   if (sign && (o == DYN_OP_DIV || o == DYN_OP_REM)) {
     unsigned bits = wsize(g, t) * 8;
-    get(g, l);
-    icon(g,
+    wasm_cg_get(g, l);
+    wasm_cg_icon(g,
          bits == 64 ? UINT64_C(0x8000000000000000)
                     : (uint64_t)(-(INT64_C(1) << (bits - 1))),
          vt);
-    op(g, wide ? 0x51 : 0x46);
-    get(g, r);
-    icon(g, UINT64_MAX, vt);
-    op(g, wide ? 0x51 : 0x46);
-    op(g, 0x71);
-    op(g, 0x45);
-    guard(g);
+    wasm_cg_op(g, wide ? 0x51 : 0x46);
+    wasm_cg_get(g, r);
+    wasm_cg_icon(g, UINT64_MAX, vt);
+    wasm_cg_op(g, wide ? 0x51 : 0x46);
+    wasm_cg_op(g, 0x71);
+    wasm_cg_op(g, 0x45);
+    wasm_cg_guard(g);
   }
   if (o == DYN_OP_SHL || o == DYN_OP_SHR) {
-    get(g, r);
-    icon(g, wsize(g, t) * 8 - 1, wvt(g, rt));
-    op(g, wvt(g, rt) == 0x7e ? 0x83 : 0x71);
-    r = save(g, wvt(g, rt));
-    if (wvt(g, rt) != vt) {
-      get(g, r);
-      op(g, wide ? 0xad : 0xa7);
-      r = save(g, vt);
+    wasm_cg_get(g, r);
+    wasm_cg_icon(g, wsize(g, t) * 8 - 1, wasm_cg_wvt(g, rt));
+    wasm_cg_op(g, wasm_cg_wvt(g, rt) == 0x7e ? 0x83 : 0x71);
+    r = wasm_cg_save(g, wasm_cg_wvt(g, rt));
+    if (wasm_cg_wvt(g, rt) != vt) {
+      wasm_cg_get(g, r);
+      wasm_cg_op(g, wide ? 0xad : 0xa7);
+      r = wasm_cg_save(g, vt);
     }
   }
   c = o == DYN_OP_ADD       ? 0x6a
@@ -1032,132 +840,119 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
                  (o == DYN_OP_ADD || o == DYN_OP_SUB || o == DYN_OP_MUL ||
                   o == DYN_OP_SHL);
   if (checked && !wide) {
-    get(g, l);
-    op(g, sign ? 0xac : 0xad);
-    get(g, r);
-    op(g, sign ? 0xac : 0xad);
-    op(g, c + 0x12);
-    unsigned v = save(g, 0x7e);
+    wasm_cg_get(g, l);
+    wasm_cg_op(g, sign ? 0xac : 0xad);
+    wasm_cg_get(g, r);
+    wasm_cg_op(g, sign ? 0xac : 0xad);
+    wasm_cg_op(g, c + 0x12);
+    unsigned v = wasm_cg_save(g, 0x7e);
     unsigned bits = wsize(g, t) * 8;
-    get(g, v);
-    icon(g, sign ? (UINT64_C(1) << (bits - 1)) - 1 : (UINT64_C(1) << bits) - 1,
+    wasm_cg_get(g, v);
+    wasm_cg_icon(g, sign ? (UINT64_C(1) << (bits - 1)) - 1 : (UINT64_C(1) << bits) - 1,
          0x7e);
-    op(g, sign ? 0x57 : 0x58);
-    guard(g);
+    wasm_cg_op(g, sign ? 0x57 : 0x58);
+    wasm_cg_guard(g);
     if (sign) {
-      get(g, v);
-      icon(g, (uint64_t)(-(INT64_C(1) << (bits - 1))), 0x7e);
-      op(g, 0x59);
-      guard(g);
+      wasm_cg_get(g, v);
+      wasm_cg_icon(g, (uint64_t)(-(INT64_C(1) << (bits - 1))), 0x7e);
+      wasm_cg_op(g, 0x59);
+      wasm_cg_guard(g);
     }
-    get(g, v);
-    op(g, 0xa7);
-    return save(g, 0x7f);
+    wasm_cg_get(g, v);
+    wasm_cg_op(g, 0xa7);
+    return wasm_cg_save(g, 0x7f);
   }
-  get(g, l);
-  get(g, r);
-  op(g, c + (wide ? 0x12 : 0));
-  unsigned v = save(g, vt);
+  wasm_cg_get(g, l);
+  wasm_cg_get(g, r);
+  wasm_cg_op(g, c + (wide ? 0x12 : 0));
+  unsigned v = wasm_cg_save(g, vt);
   if (checked && wide) {
     if (o == DYN_OP_ADD || o == DYN_OP_SUB) {
       if (sign) {
-        get(g, l);
-        get(g, v);
-        op(g, 0x85);
-        get(g, o == DYN_OP_ADD ? r : l);
-        get(g, o == DYN_OP_ADD ? v : r);
-        op(g, 0x85);
-        op(g, 0x83);
-        icon(g, 0, vt);
-        op(g, 0x59);
-        guard(g);
+        wasm_cg_get(g, l);
+        wasm_cg_get(g, v);
+        wasm_cg_op(g, 0x85);
+        wasm_cg_get(g, o == DYN_OP_ADD ? r : l);
+        wasm_cg_get(g, o == DYN_OP_ADD ? v : r);
+        wasm_cg_op(g, 0x85);
+        wasm_cg_op(g, 0x83);
+        wasm_cg_icon(g, 0, vt);
+        wasm_cg_op(g, 0x59);
+        wasm_cg_guard(g);
       } else {
-        get(g, o == DYN_OP_ADD ? v : l);
-        get(g, o == DYN_OP_ADD ? l : r);
-        op(g, 0x5a);
-        guard(g);
+        wasm_cg_get(g, o == DYN_OP_ADD ? v : l);
+        wasm_cg_get(g, o == DYN_OP_ADD ? l : r);
+        wasm_cg_op(g, 0x5a);
+        wasm_cg_guard(g);
       }
     } else if (o == DYN_OP_SHL) {
-      get(g, v);
-      get(g, r);
-      op(g, sign ? 0x87 : 0x88);
-      get(g, l);
-      op(g, 0x51);
-      guard(g);
+      wasm_cg_get(g, v);
+      wasm_cg_get(g, r);
+      wasm_cg_op(g, sign ? 0x87 : 0x88);
+      wasm_cg_get(g, l);
+      wasm_cg_op(g, 0x51);
+      wasm_cg_guard(g);
     } else if (o == DYN_OP_MUL) { /* Division check must avoid MIN / -1. */
-      get(g, r);
-      op(g, 0x50);
-      begin(g, 4, 0x40);
-      op(g, 5);
+      wasm_cg_get(g, r);
+      wasm_cg_op(g, 0x50);
+      wasm_cg_begin(g, 4, 0x40);
+      wasm_cg_op(g, 5);
       if (sign) {
-        get(g, l);
-        icon(g, INT64_MIN, vt);
-        op(g, 0x51);
-        get(g, r);
-        icon(g, UINT64_MAX, vt);
-        op(g, 0x51);
-        op(g, 0x71);
-        op(g, 0x45);
-        guard(g);
-        get(g, r);
-        icon(g, INT64_MIN, vt);
-        op(g, 0x51);
-        get(g, l);
-        icon(g, UINT64_MAX, vt);
-        op(g, 0x51);
-        op(g, 0x71);
-        op(g, 0x45);
-        guard(g);
+        wasm_cg_get(g, l);
+        wasm_cg_icon(g, INT64_MIN, vt);
+        wasm_cg_op(g, 0x51);
+        wasm_cg_get(g, r);
+        wasm_cg_icon(g, UINT64_MAX, vt);
+        wasm_cg_op(g, 0x51);
+        wasm_cg_op(g, 0x71);
+        wasm_cg_op(g, 0x45);
+        wasm_cg_guard(g);
+        wasm_cg_get(g, r);
+        wasm_cg_icon(g, INT64_MIN, vt);
+        wasm_cg_op(g, 0x51);
+        wasm_cg_get(g, l);
+        wasm_cg_icon(g, UINT64_MAX, vt);
+        wasm_cg_op(g, 0x51);
+        wasm_cg_op(g, 0x71);
+        wasm_cg_op(g, 0x45);
+        wasm_cg_guard(g);
       }
-      get(g, v);
-      get(g, r);
-      op(g, sign ? 0x7f : 0x80);
-      get(g, l);
-      op(g, 0x51);
-      guard(g);
-      end(g);
+      wasm_cg_get(g, v);
+      wasm_cg_get(g, r);
+      wasm_cg_op(g, sign ? 0x7f : 0x80);
+      wasm_cg_get(g, l);
+      wasm_cg_op(g, 0x51);
+      wasm_cg_guard(g);
+      wasm_cg_end(g);
     }
   }
-  return normalize(g, v, t);
+  return wasm_cg_normalize(g, v, t);
 }
-static unsigned convert(WG *g, unsigned v, DynType from, DynType to,
+unsigned wasm_cg_convert(WG *g, unsigned v, DynType from, DynType to,
                         bool bitcast) {
-  if (!bitcast && (wf16(from) || wf16(to))) {
-    if (wf16(from) && wf16(to))
-      return v;
-    if (wf16(from))
-      return convert(g, wf16_to_f32(g, v), DYN_TYPE_F32, to, false);
-    if (from == DYN_TYPE_F64)
-      return wf64_to_f16(g, v);
-    if (from == DYN_TYPE_F32)
-      return wf32_to_f16(g, v);
-    if (wvt(g, from) == 0x7e)
-      return wf64_to_f16(g, convert(g, v, from, DYN_TYPE_F64, false));
-    return wf32_to_f16(g, convert(g, v, from, DYN_TYPE_F32, false));
-  }
-  unsigned a = wvt(g, from), b = wvt(g, to);
+  unsigned a = wasm_cg_wvt(g, from), b = wasm_cg_wvt(g, to);
   if (a == b)
-    return normalize(g, v, to);
+    return wasm_cg_normalize(g, v, to);
   if (!bitcast && (a == 0x7d || a == 0x7c) && (b == 0x7f || b == 0x7e)) {
     /* trunc_sat clamps at 32 and 64 bits and gives 0 for NaN. Narrower types
        clamp first; min and max keep NaN, so it still reaches trunc_sat. */
     unsigned size = wsize(g, to);
     if (size < 4) {
-      double high = wsign(to) ? (size == 1 ? 127.0 : 32767.0) : (size == 1 ? 255.0 : 65535.0);
-      double low = wsign(to) ? -high - 1.0 : 0.0;
-      unsigned low_bound = float_constant(g, low, a), high_bound = float_constant(g, high, a);
-      get(g, v);
-      get(g, low_bound);
-      op(g, a == 0x7d ? 0x97 : 0xa5);
-      get(g, high_bound);
-      op(g, a == 0x7d ? 0x96 : 0xa4);
+      double high = wasm_cg_wsign(to) ? (size == 1 ? 127.0 : 32767.0) : (size == 1 ? 255.0 : 65535.0);
+      double low = wasm_cg_wsign(to) ? -high - 1.0 : 0.0;
+      unsigned low_bound = wasm_cg_float_constant(g, low, a), high_bound = wasm_cg_float_constant(g, high, a);
+      wasm_cg_get(g, v);
+      wasm_cg_get(g, low_bound);
+      wasm_cg_op(g, a == 0x7d ? 0x97 : 0xa5);
+      wasm_cg_get(g, high_bound);
+      wasm_cg_op(g, a == 0x7d ? 0x96 : 0xa4);
     } else
-      get(g, v);
-    op(g, 0xfc);
-    wu(&g->body, (b == 0x7e ? 4u : 0u) + (a == 0x7c ? 2u : 0u) + (wsign(to) ? 0u : 1u));
-    return normalize(g, save(g, b), to);
+      wasm_cg_get(g, v);
+    wasm_cg_op(g, 0xfc);
+    wu(&g->body, (b == 0x7e ? 4u : 0u) + (a == 0x7c ? 2u : 0u) + (wasm_cg_wsign(to) ? 0u : 1u));
+    return wasm_cg_normalize(g, wasm_cg_save(g, b), to);
   }
-  get(g, v);
+  wasm_cg_get(g, v);
   unsigned c = 0;
   if (bitcast)
     c = a == 0x7f && b == 0x7d   ? 0xbe
@@ -1166,44 +961,55 @@ static unsigned convert(WG *g, unsigned v, DynType from, DynType to,
         : a == 0x7c && b == 0x7e ? 0xbd
                                  : 0;
   else if (a == 0x7f)
-    c = b == 0x7e   ? (wsign(from) ? 0xac : 0xad)
-        : b == 0x7d ? (wsign(from) ? 0xb2 : 0xb3)
-                    : (wsign(from) ? 0xb7 : 0xb8);
+    c = b == 0x7e   ? (wasm_cg_wsign(from) ? 0xac : 0xad)
+        : b == 0x7d ? (wasm_cg_wsign(from) ? 0xb2 : 0xb3)
+                    : (wasm_cg_wsign(from) ? 0xb7 : 0xb8);
   else if (a == 0x7e)
     c = b == 0x7f   ? 0xa7
-        : b == 0x7d ? (wsign(from) ? 0xb4 : 0xb5)
-                    : (wsign(from) ? 0xb9 : 0xba);
+        : b == 0x7d ? (wasm_cg_wsign(from) ? 0xb4 : 0xb5)
+                    : (wasm_cg_wsign(from) ? 0xb9 : 0xba);
   else if (a == 0x7d)
     c = b == 0x7c   ? 0xbb
-        : b == 0x7f ? (wsign(to) ? 0xa8 : 0xa9)
-                    : (wsign(to) ? 0xae : 0xaf);
+        : b == 0x7f ? (wasm_cg_wsign(to) ? 0xa8 : 0xa9)
+                    : (wasm_cg_wsign(to) ? 0xae : 0xaf);
   else
     c = b == 0x7d   ? 0xb6
-        : b == 0x7f ? (wsign(to) ? 0xaa : 0xab)
-                    : (wsign(to) ? 0xb0 : 0xb1);
+        : b == 0x7f ? (wasm_cg_wsign(to) ? 0xaa : 0xab)
+                    : (wasm_cg_wsign(to) ? 0xb0 : 0xb1);
   if (!c)
     g->failed = true;
   else
-    op(g, c);
-  return normalize(g, save(g, b), to);
+    wasm_cg_op(g, c);
+  return wasm_cg_normalize(g, wasm_cg_save(g, b), to);
 }
-static unsigned signature(WG *g, DynType ret, const DynType *args, unsigned n) {
+static unsigned signature_ex(WG *g, DynType ret, bool use_mv, const DynType *args, unsigned n) {
   WB b = {0};
   wb(&b, 0x60);
-  bool sr = wagg(g, ret) && wflat(g, ret) == DYN_TYPE_VOID;
+  WasmMvLeaf leaves[4];
+  unsigned lc = 0;
+  if (use_mv && !wasm_mv_leaves(g->ir, ret, leaves, &lc)) use_mv = false;
+  bool sr = !use_mv && wagg(g, ret) && wflat(g, ret) == DYN_TYPE_VOID;
   wu(&b, n + sr);
   if (sr)
     wb(&b, 0x7f);
   for (unsigned i = 0; i < n; i++) {
     DynType t = wflat(g, args[i]);
-    wb(&b, t == DYN_TYPE_VOID ? 0x7f : wvt(g, t));
+    wb(&b, t == DYN_TYPE_VOID ? 0x7f : wasm_cg_wvt(g, t));
   }
-  wu(&b, ret != DYN_TYPE_VOID && !sr);
-  if (ret != DYN_TYPE_VOID && !sr)
-    wb(&b, wvt(g, wflat(g, ret)));
-  wn(&g->types, b.p, b.n);
+  if (use_mv) {
+    wu(&b, lc);
+    for (unsigned k = 0; k < lc; ++k) wb(&b, leaves[k].vt);
+  } else {
+    wu(&b, ret != DYN_TYPE_VOID && !sr);
+    if (ret != DYN_TYPE_VOID && !sr)
+      wb(&b, wasm_cg_wvt(g, wflat(g, ret)));
+  }
+  wasm_cg_wn(&g->types, b.p, b.n);
   free(b.p);
   return g->type_count++;
+}
+static unsigned signature(WG *g, DynType ret, const DynType *args, unsigned n) {
+  return signature_ex(g, ret, false, args, n);
 }
 static unsigned call(WG *g, const DynIrExpr *e) {
   bool indirect = e->kind == DYN_EXPR_INDIRECT_CALL;
@@ -1213,19 +1019,19 @@ static unsigned call(WG *g, const DynIrExpr *e) {
   bool packed = f && f->variadic && !f->foreign;
   unsigned *args = calloc(e->item_count + 3, sizeof(*args));
   if (!args)
-    allocation_failure();
+    wasm_cg_allocation_failure();
   unsigned callee = indirect ? expr(g, e->left) : 0;
   if (indirect) {
-    get(g, callee);
-    guard(g);
+    wasm_cg_get(g, callee);
+    wasm_cg_guard(g);
   }
   for (unsigned i = 0; i < e->item_count; i++) {
     unsigned id = g->ir->items[e->item_start + i].expression;
     args[i] = expr(g, id);
     DynType t = g->ir->expressions[id].type;
     if (wagg(g, t)) {
-      unsigned copy = slot(g, wsize(g, t), wa(g, t));
-      store(g, copy, args[i], t);
+      unsigned copy = wasm_cg_slot(g, wsize(g, t), wa(g, t));
+      wasm_cg_store(g, copy, args[i], t);
       args[i] = copy;
     }
   }
@@ -1243,10 +1049,10 @@ static unsigned call(WG *g, const DynIrExpr *e) {
     default: break; /* nearest is not ties-away round; Wasm has no fused FMA. */
     }
     if (opcode && n == count) {
-      for (unsigned i = 0; i < count; ++i) get(g, args[i]);
-      op(g, opcode);
+      for (unsigned i = 0; i < count; ++i) wasm_cg_get(g, args[i]);
+      wasm_cg_op(g, opcode);
       free(args);
-      return save(g, 0x7c);
+      return wasm_cg_save(g, 0x7c);
     }
   }
   if (f && f->variadic && f->foreign) {
@@ -1256,63 +1062,72 @@ static unsigned call(WG *g, const DynIrExpr *e) {
   }
   unsigned result = 0;
   DynType flat = wflat(g, e->type);
-  bool sr = wagg(g, e->type) && flat == DYN_TYPE_VOID;
+  bool mv = !indirect && g->fn_mv && g->fn_mv[e->integer];
+  bool sr = !mv && wagg(g, e->type) && flat == DYN_TYPE_VOID;
   if (wagg(g, e->type))
-    result = slot(g, wsize(g, e->type), wa(g, e->type));
+    result = wasm_cg_slot(g, wsize(g, e->type), wa(g, e->type));
   if (packed) {
     unsigned count = e->item_count - n;
     DynType et = g->ir->slices[f->variadic_type - DYN_TYPE_SLICE_BASE].element;
-    unsigned p = slot(g, wsize(g, et) * count, wa(g, et));
+    unsigned p = wasm_cg_slot(g, wsize(g, et) * count, wa(g, et));
     for (unsigned i = 0; i < count; i++) {
       unsigned v = args[n + i];
       DynType at =
           g->ir->expressions[g->ir->items[e->item_start + n + i].expression]
               .type;
       if (et == DYN_TYPE_ANY) {
-        unsigned item = offset(g, p, i * wsize(g, et)),
-                 box = slot(g, wsize(g, at), wa(g, at));
-        store(g, box, v, at);
-        store(g, item, constant(g, at, 0x7e), DYN_TYPE_U64);
-        store(g, offset(g, item, 8), box, DYN_TYPE_RAWPTR);
+        unsigned item = wasm_cg_offset(g, p, i * wsize(g, et)),
+                 box = wasm_cg_slot(g, wsize(g, at), wa(g, at));
+        wasm_cg_store(g, box, v, at);
+        wasm_cg_store(g, item, wasm_cg_constant(g, at, 0x7e), DYN_TYPE_U64);
+        wasm_cg_store(g, wasm_cg_offset(g, item, 8), box, DYN_TYPE_RAWPTR);
       } else
-        store(g, offset(g, p, i * wsize(g, et)), v, et);
+        wasm_cg_store(g, wasm_cg_offset(g, p, i * wsize(g, et)), v, et);
     }
     args[n] = p;
-    args[n + 1] = constant(g, count, 0x7f);
+    args[n + 1] = wasm_cg_constant(g, count, 0x7f);
   }
   if (sr) {
-    get(g, result);
+    wasm_cg_get(g, result);
   }
   for (unsigned i = 0; i < n; i++) {
     DynType t = indirect ? g->ir->fn_type_params[ft->param_start + i]
                          : g->ir->params[f->param_start + i].type;
     unsigned v = args[i];
     if (wagg(g, t) && wflat(g, t) != DYN_TYPE_VOID)
-      v = load(g, v, wflat(g, t));
-    get(g, v);
+      v = wasm_cg_load(g, v, wflat(g, t));
+    wasm_cg_get(g, v);
   }
   if (packed) {
-    get(g, args[n]);
-    get(g, args[n + 1]);
+    wasm_cg_get(g, args[n]);
+    wasm_cg_get(g, args[n + 1]);
   }
   if (indirect) {
-    get(g, callee);
+    wasm_cg_get(g, callee);
     DynType *ats = calloc(n, sizeof(*ats));
     for (unsigned i = 0; i < n; i++)
       ats[i] = g->ir->fn_type_params[ft->param_start + i];
     unsigned sig = signature(g, e->type, ats, n);
     free(ats);
-    op(g, 0x11);
+    wasm_cg_op(g, 0x11);
     reloc(g, 6, sig, 0);
-    op(g, 0);
+    wasm_cg_op(g, 0);
   } else {
-    op(g, 0x10);
+    wasm_cg_op(g, 0x10);
     reloc(g, 0, g->fn_symbol[e->integer], 0);
   }
-  if (e->type != DYN_TYPE_VOID && !sr) {
-    unsigned v = save(g, wvt(g, flat));
+  if (mv) {
+    WasmMvLeaf leaves[4];
+    unsigned lc = 0;
+    wasm_mv_leaves(g->ir, e->type, leaves, &lc);
+    unsigned tmp[4];
+    for (unsigned k = lc; k-- > 0;) tmp[k] = wasm_cg_save(g, leaves[k].vt);
+    for (unsigned k = 0; k < lc; ++k)
+      wasm_cg_store(g, wasm_cg_offset(g, result, leaves[k].offset), tmp[k], leaves[k].type);
+  } else if (e->type != DYN_TYPE_VOID && !sr) {
+    unsigned v = wasm_cg_save(g, wasm_cg_wvt(g, flat));
     if (wagg(g, e->type))
-      store(g, result, v, flat);
+      wasm_cg_store(g, result, v, flat);
     else
       result = v;
   }
@@ -1321,30 +1136,28 @@ static unsigned call(WG *g, const DynIrExpr *e) {
 }
 static unsigned expr(WG *g, DynExprId id) {
   if (id == DYN_NO_EXPR)
-    return constant(g, 0, 0x7f);
+    return wasm_cg_constant(g, 0, 0x7f);
   if (g->captured && g->captured_gen[id] == g->body_gen && g->captured[id] != UINT32_MAX)
     return g->captured[id];
   const DynIrExpr *e = &g->ir->expressions[id];
-  unsigned vt = wvt(g, e->type), p, v;
+  unsigned vt = wasm_cg_wvt(g, e->type), p, v;
   switch (e->kind) {
   case DYN_EXPR_INT:
-    if (w128(e->type))
-      return w128_pack(g, constant(g, e->integer, 0x7e), constant(g, 0, 0x7e));
-    return constant(g, e->integer, vt);
+    if (wasm_w128(e->type))
+      return wasm_w128_pack(g, wasm_cg_constant(g, e->integer, 0x7e), wasm_cg_constant(g, 0, 0x7e));
+    return wasm_cg_constant(g, e->integer, vt);
   case DYN_EXPR_INT128: {
     DynU128 val = g->ir->int128s[e->integer];
-    return w128_pack(g, constant(g, val.lo, 0x7e), constant(g, val.hi, 0x7e));
+    return wasm_w128_pack(g, wasm_cg_constant(g, val.lo, 0x7e), wasm_cg_constant(g, val.hi, 0x7e));
   }
   case DYN_EXPR_CHAR:
-    return constant(g, e->integer, vt);
+    return wasm_cg_constant(g, e->integer, vt);
   case DYN_EXPR_BOOL:
-    return constant(g, e->boolean, 0x7f);
+    return wasm_cg_constant(g, e->boolean, 0x7f);
   case DYN_EXPR_NIL:
-    return constant(g, 0, vt);
+    return wasm_cg_constant(g, 0, vt);
   case DYN_EXPR_FLOAT:
-    if (wf16(e->type))
-      return constant(g, dyn_f64_to_f16(e->floating), 0x7f);
-    op(g, vt == 0x7d ? 0x43 : 0x44);
+    wasm_cg_op(g, vt == 0x7d ? 0x43 : 0x44);
     if (vt == 0x7d) {
       float f = (float)e->floating;
       uint32_t x;
@@ -1357,37 +1170,32 @@ static unsigned expr(WG *g, DynExprId id) {
       for (int i = 0; i < 8; i++)
         wb(&g->body, x >> (i * 8));
     }
-    return save(g, vt);
-  case DYN_EXPR_FIELD: {
-    const DynIrField *bf = wbitfield(g, e);
-    if (bf)
-      return wload_bf(g, wfield_base(g, e), bf->bit_offset, bf->bit_width, e->type);
-    return load(g, address(g, id), e->type);
-  }
+    return wasm_cg_save(g, vt);
+  case DYN_EXPR_FIELD:
   case DYN_EXPR_NAME:
   case DYN_EXPR_GLOBAL:
   case DYN_EXPR_INDEX:
-    return load(g, address(g, id), e->type);
+    return wasm_cg_load(g, address(g, id), e->type);
   case DYN_EXPR_STRING:
     if (e->type == DYN_TYPE_CSTR)
       return symaddr(g, g->string_symbol[e->integer]);
-    p = slot(g, 8, 4);
-    store(g, p, symaddr(g, g->string_symbol[e->integer]), DYN_TYPE_RAWPTR);
-    store(g, offset(g, p, 4),
-          constant(g, g->ir->strings[e->integer].length, 0x7f), DYN_TYPE_U32);
+    p = wasm_cg_slot(g, 8, 4);
+    wasm_cg_store(g, p, symaddr(g, g->string_symbol[e->integer]), DYN_TYPE_RAWPTR);
+    wasm_cg_store(g, wasm_cg_offset(g, p, 4),
+          wasm_cg_constant(g, g->ir->strings[e->integer].length, 0x7f), DYN_TYPE_U32);
     return p;
   case DYN_EXPR_CALL:
   case DYN_EXPR_INDIRECT_CALL:
     return call(g, e);
   case DYN_EXPR_FUNCTION:
-    op(g, 0x41);
+    wasm_cg_op(g, 0x41);
     reloc(g, 1, g->fn_symbol[e->integer], 0);
-    return save(g, 0x7f);
+    return wasm_cg_save(g, 0x7f);
   case DYN_EXPR_STRUCT:
   case DYN_EXPR_ARRAY: {
     if (g->static_literal && g->static_literal[id] != UINT32_MAX)
       return symaddr(g, g->static_literal[id]);
-    p = slot(g, wsize(g, e->type), wa(g, e->type));
+    p = wasm_cg_slot(g, wsize(g, e->type), wa(g, e->type));
     zero(g, p, wsize(g, e->type));
     size_t element_temps = g->temp_cursor;
     for (unsigned i = 0; i < e->item_count; i++) {
@@ -1395,14 +1203,9 @@ static unsigned expr(WG *g, DynExprId id) {
       DynType t = g->ir->expressions[it->expression].type;
       v = expr(g, it->expression);
       if (e->kind == DYN_EXPR_STRUCT) {
-        DynIrStruct *st = &g->ir->structs[e->type - DYN_TYPE_STRUCT_BASE];
-        DynIrField *fld = &g->ir->fields[st->field_start + it->field_index];
-        if (fld->bit_width)
-          wstore_bf(g, p, fld->bit_offset, fld->bit_width, v, fld->type);
-        else
-          store(g, offset(g, p, wfield(g, e->type, it->field_index)), v, t);
+        wasm_cg_store(g, wasm_cg_offset(g, p, wfield(g, e->type, it->field_index)), v, t);
       } else {
-        store(g, offset(g, p, i * wsize(g, t)), v, t);
+        wasm_cg_store(g, wasm_cg_offset(g, p, i * wsize(g, t)), v, t);
       }
       g->temp_cursor = element_temps;
     }
@@ -1412,65 +1215,65 @@ static unsigned expr(WG *g, DynExprId id) {
     DynIrVariant *x = &g->ir->variants[e->integer];
     DynIrEnum *en = &g->ir->enums[e->type - DYN_TYPE_ENUM_BASE];
     if (!en->has_payload)
-      return constant(g, x->tag, wvt(g, en->tag_type));
-    p = slot(g, wsize(g, e->type), wa(g, e->type));
+      return wasm_cg_constant(g, x->tag, wasm_cg_wvt(g, en->tag_type));
+    p = wasm_cg_slot(g, wsize(g, e->type), wa(g, e->type));
     zero(g, p, wsize(g, e->type));
-    store(g, p, constant(g, x->tag, wvt(g, en->tag_type)), en->tag_type);
-    if (x->payload_type != DYN_TYPE_VOID)
-      store(g, offset(g, p, wpayload(g, e->type)),
+    wasm_cg_store(g, p, wasm_cg_constant(g, x->tag, wasm_cg_wvt(g, en->tag_type)), en->tag_type);
+    if (x->payload_type != DYN_TYPE_VOID && e->item_count > 0)
+      wasm_cg_store(g, wasm_cg_offset(g, p, wpayload(g, e->type)),
             expr(g, g->ir->items[e->item_start].expression), x->payload_type);
     return p;
   }
   case DYN_EXPR_LEN: {
     DynType t = g->ir->expressions[e->left].type;
     if (war(t))
-      return constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
+      return wasm_cg_constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
     if (dyn_type_is_simd(t))
-      return constant(g, dyn_simd_lanes(t), 0x7f);
-    return load(g, offset(g, expr(g, e->left), 4), DYN_TYPE_U32);
+      return wasm_cg_constant(g, dyn_simd_lanes(t), 0x7f);
+    return wasm_cg_load(g, wasm_cg_offset(g, expr(g, e->left), 4), DYN_TYPE_U32);
   }
   case DYN_EXPR_SLICE: {
     DynType t = g->ir->expressions[e->left].type;
     unsigned data = expr(g, e->left), length = 0;
     if (war(t))
-      length = constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
+      length = wasm_cg_constant(g, g->ir->arrays[t - DYN_TYPE_ARRAY_BASE].length, 0x7f);
     else if (!wptr(t)) {
-      length = load(g, offset(g, data, 4), DYN_TYPE_U32);
-      data = load(g, data, DYN_TYPE_RAWPTR);
+      length = wasm_cg_load(g, wasm_cg_offset(g, data, 4), DYN_TYPE_U32);
+      data = wasm_cg_load(g, data, DYN_TYPE_RAWPTR);
     } else {
       pointer_check(g, data,
                     g->ir->pointers[t - DYN_TYPE_POINTER_BASE].pointee);
     }
-    unsigned start = e->right == DYN_NO_EXPR ? constant(g, 0, 0x7f)
+    unsigned start = e->right == DYN_NO_EXPR ? wasm_cg_constant(g, 0, 0x7f)
                                              : usize(g, e->right),
              stop = e->integer == DYN_NO_EXPR ? length
                                               : usize(g, (DynExprId)e->integer);
-    get(g, start);
-    get(g, stop);
-    op(g, 0x4d);
-    guard(g);
+    wasm_cg_get(g, start);
+    wasm_cg_get(g, stop);
+    wasm_cg_op(g, 0x4d);
+    wasm_cg_guard(g);
     if (!wptr(t)) {
-      get(g, stop);
-      get(g, length);
-      op(g, 0x4d);
-      guard(g);
+      wasm_cg_get(g, stop);
+      wasm_cg_get(g, length);
+      wasm_cg_op(g, 0x4d);
+      wasm_cg_guard(g);
     }
-    get(g, start);
+    wasm_cg_get(g, start);
     DynType et = e->type == DYN_TYPE_STRING
                      ? DYN_TYPE_U8
                      : g->ir->slices[e->type - DYN_TYPE_SLICE_BASE].element;
-    icon(g, wsize(g, et), 0x7f);
-    op(g, 0x6c);
-    get(g, data);
-    op(g, 0x6a);
-    data = save(g, 0x7f);
-    get(g, stop);
-    get(g, start);
-    op(g, 0x6b);
-    length = save(g, 0x7f);
-    p = slot(g, 8, 4);
-    store(g, p, data, DYN_TYPE_RAWPTR);
-    store(g, offset(g, p, 4), length, DYN_TYPE_U32);
+    wasm_cg_icon(g, wsize(g, et), 0x7f);
+    wasm_cg_op(g, 0x6c);
+    wasm_cg_get(g, data);
+    wasm_cg_op(g, 0x6a);
+    data = wasm_cg_save(g, 0x7f);
+    wasm_cg_get(g, stop);
+    wasm_cg_get(g, start);
+    wasm_cg_op(g, 0x6b);
+    length = wasm_cg_save(g, 0x7f);
+    p = wasm_cg_slot(g, 8, 4);
+    wasm_cg_store(g, p, data, DYN_TYPE_RAWPTR);
+    wasm_cg_store(g, wasm_cg_offset(g, p, 4), length, DYN_TYPE_U32);
     return p;
   }
   case DYN_EXPR_CONVERT:
@@ -1479,11 +1282,11 @@ static unsigned expr(WG *g, DynExprId id) {
     DynType from = g->ir->expressions[e->left].type;
     v = expr(g, e->left);
     if (e->type == DYN_TYPE_ANY && from != DYN_TYPE_ANY) {
-      unsigned box = slot(g, wsize(g, from), wa(g, from));
-      store(g, box, v, from);
-      p = slot(g, 16, 8);
-      store(g, p, constant(g, from, 0x7e), DYN_TYPE_U64);
-      store(g, offset(g, p, 8), box, DYN_TYPE_RAWPTR);
+      unsigned box = wasm_cg_slot(g, wsize(g, from), wa(g, from));
+      wasm_cg_store(g, box, v, from);
+      p = wasm_cg_slot(g, 16, 8);
+      wasm_cg_store(g, p, wasm_cg_constant(g, from, 0x7e), DYN_TYPE_U64);
+      wasm_cg_store(g, wasm_cg_offset(g, p, 8), box, DYN_TYPE_RAWPTR);
       return p;
     }
     if (e->kind == DYN_EXPR_CAST && dyn_type_is_simd(e->type)) {
@@ -1492,61 +1295,61 @@ static unsigned expr(WG *g, DynExprId id) {
       DynType elem = dyn_simd_elem(e->type);
       unsigned bytes = dyn_simd_bytes(e->type);
       unsigned lanes = dyn_simd_lanes(e->type), esize = bytes / lanes;
-      p = slot(g, bytes, dyn_simd_align(e->type));
+      p = wasm_cg_slot(g, bytes, dyn_simd_align(e->type));
       unsigned splat_op = wsimd_splat_opcode(elem);
-      if (splat_op && (bytes == 16 || bytes == 32) && !wagg(g, from) && !w128(from) && !wf16(from)) {
-        unsigned cv = convert(g, v, wtag(g, from), wtag(g, elem), false);
+      if (splat_op && (bytes == 16 || bytes == 32) && !wagg(g, from) && !wasm_w128(from)) {
+        unsigned cv = wasm_cg_convert(g, v, wasm_cg_wtag(g, from), wasm_cg_wtag(g, elem), false);
         for (unsigned off = 0; off < bytes; off += 16) {
-          get(g, p);
-          get(g, cv);
+          wasm_cg_get(g, p);
+          wasm_cg_get(g, cv);
           wsimd_op(g, splat_op);
           wsimd_store_suffix(g, off);
         }
         return p;
       }
       for (unsigned i = 0; i < lanes; i++)
-        store(g, offset(g, p, i * esize), v, elem);
+        wasm_cg_store(g, wasm_cg_offset(g, p, i * esize), v, elem);
       return p;
     }
     if (e->kind == DYN_EXPR_BITCAST && (wagg(g, from) || wagg(g, e->type))) {
-      unsigned box = slot(g, wsize(g, from), wa(g, from));
-      store(g, box, v, from);
-      return load(g, box, e->type);
+      unsigned box = wasm_cg_slot(g, wsize(g, from), wa(g, from));
+      wasm_cg_store(g, box, v, from);
+      return wasm_cg_load(g, box, e->type);
     }
-    if (w128(from) || w128(e->type))
-      return w128_convert(g, v, from, e->type);
+    if (wasm_w128(from) || wasm_w128(e->type))
+      return wasm_w128_convert(g, v, from, e->type);
     if (wagg(g, e->type))
       return v;
-    return convert(g, v, wtag(g, from), wtag(g, e->type),
+    return wasm_cg_convert(g, v, wasm_cg_wtag(g, from), wasm_cg_wtag(g, e->type),
                    e->kind == DYN_EXPR_BITCAST);
   }
   case DYN_EXPR_UNARY:
     if (e->op == DYN_OP_ADDRESS)
       return address(g, e->left);
     if (e->op == DYN_OP_DEREF)
-      return load(g, address(g, id), e->type);
+      return wasm_cg_load(g, address(g, id), e->type);
     if (e->op == DYN_OP_NEG && e->boolean) {
-      if (w128(e->type)) {
+      if (wasm_w128(e->type)) {
         const DynIrExpr *opnd = &g->ir->expressions[e->left];
         DynU128 val = opnd->kind == DYN_EXPR_INT128
                           ? g->ir->int128s[opnd->integer]
                           : (DynU128){opnd->integer, 0};
         DynU128 neg = dyn_u128_neg(val);
-        return w128_pack(g, constant(g, neg.lo, 0x7e), constant(g, neg.hi, 0x7e));
+        return wasm_w128_pack(g, wasm_cg_constant(g, neg.lo, 0x7e), wasm_cg_constant(g, neg.hi, 0x7e));
       }
-      return constant(g, 0 - g->ir->expressions[e->left].integer, vt);
+      return wasm_cg_constant(g, 0 - g->ir->expressions[e->left].integer, vt);
     }
     v = expr(g, e->left);
     if (dyn_type_is_simd(e->type)) {
       DynType elem = dyn_simd_elem(e->type);
       unsigned bytes = dyn_simd_bytes(e->type);
       unsigned lanes = dyn_simd_lanes(e->type), esize = bytes / lanes;
-      unsigned evt = wvt(g, elem);
-      p = slot(g, bytes, dyn_simd_align(e->type));
+      unsigned evt = wasm_cg_wvt(g, elem);
+      p = wasm_cg_slot(g, bytes, dyn_simd_align(e->type));
       unsigned un_op = wsimd_unary_opcode(e->op, elem);
       if (un_op && (bytes == 16 || bytes == 32)) {
         for (unsigned off = 0; off < bytes; off += 16) {
-          get(g, p);
+          wasm_cg_get(g, p);
           wsimd_load(g, v, off);
           wsimd_op(g, un_op);
           wsimd_store_suffix(g, off);
@@ -1554,86 +1357,80 @@ static unsigned expr(WG *g, DynExprId id) {
         return p;
       }
       for (unsigned i = 0; i < lanes; i++) {
-        unsigned lv = load(g, offset(g, v, i * esize), elem);
+        unsigned lv = wasm_cg_load(g, wasm_cg_offset(g, v, i * esize), elem);
         unsigned res;
         if (e->op == DYN_OP_BIT_NOT) {
-          get(g, lv); icon(g, UINT64_MAX, evt); op(g, evt == 0x7e ? 0x85 : 0x73);
-          res = normalize(g, save(g, evt), elem);
+          wasm_cg_get(g, lv); wasm_cg_icon(g, UINT64_MAX, evt); wasm_cg_op(g, evt == 0x7e ? 0x85 : 0x73);
+          res = wasm_cg_normalize(g, wasm_cg_save(g, evt), elem);
         } else if (evt == 0x7d || evt == 0x7c) {
-          get(g, lv); op(g, evt == 0x7d ? 0x8c : 0x9a);
-          res = save(g, evt);
+          wasm_cg_get(g, lv); wasm_cg_op(g, evt == 0x7d ? 0x8c : 0x9a);
+          res = wasm_cg_save(g, evt);
         } else {
-          res = binary(g, DYN_OP_SUB, elem, elem, constant(g, 0, evt), lv, true, false);
+          res = binary(g, DYN_OP_SUB, elem, elem, wasm_cg_constant(g, 0, evt), lv, true, false);
         }
-        store(g, offset(g, p, i * esize), res, elem);
+        wasm_cg_store(g, wasm_cg_offset(g, p, i * esize), res, elem);
       }
       return p;
     }
-    if (wf16(e->type)) {
-      get(g, v);
-      icon(g, 0x8000u, 0x7f);
-      op(g, 0x73);
-      return save(g, 0x7f);
-    }
-    if (w128(e->type)) {
-      unsigned lo = w128_lo(g, v), hi = w128_hi(g, v);
+    if (wasm_w128(e->type)) {
+      unsigned lo = wasm_w128_lo(g, v), hi = wasm_w128_hi(g, v);
       if (e->op == DYN_OP_BIT_NOT) {
-        get(g, lo); icon(g, ~UINT64_C(0), 0x7e); op(g, 0x85); unsigned rlo = save(g, 0x7e);
-        get(g, hi); icon(g, ~UINT64_C(0), 0x7e); op(g, 0x85); unsigned rhi = save(g, 0x7e);
-        return w128_pack(g, rlo, rhi);
+        wasm_cg_get(g, lo); wasm_cg_icon(g, ~UINT64_C(0), 0x7e); wasm_cg_op(g, 0x85); unsigned rlo = wasm_cg_save(g, 0x7e);
+        wasm_cg_get(g, hi); wasm_cg_icon(g, ~UINT64_C(0), 0x7e); wasm_cg_op(g, 0x85); unsigned rhi = wasm_cg_save(g, 0x7e);
+        return wasm_w128_pack(g, rlo, rhi);
       }
       if (!e->wrap) {
         if (e->type == DYN_TYPE_U128) {
-          get(g, lo); get(g, hi); op(g, 0x84); icon(g, 0, 0x7e); op(g, 0x51);
-          guard(g);
+          wasm_cg_get(g, lo); wasm_cg_get(g, hi); wasm_cg_op(g, 0x84); wasm_cg_icon(g, 0, 0x7e); wasm_cg_op(g, 0x51);
+          wasm_cg_guard(g);
         } else {
-          get(g, lo); icon(g, 0, 0x7e); op(g, 0x51);
-          get(g, hi); icon(g, UINT64_C(1) << 63, 0x7e); op(g, 0x51);
-          op(g, 0x71); op(g, 0x45); guard(g);
+          wasm_cg_get(g, lo); wasm_cg_icon(g, 0, 0x7e); wasm_cg_op(g, 0x51);
+          wasm_cg_get(g, hi); wasm_cg_icon(g, UINT64_C(1) << 63, 0x7e); wasm_cg_op(g, 0x51);
+          wasm_cg_op(g, 0x71); wasm_cg_op(g, 0x45); wasm_cg_guard(g);
         }
       }
       unsigned nlo, nhi;
-      w128_neg_words(g, lo, hi, &nlo, &nhi);
-      return w128_pack(g, nlo, nhi);
+      wasm_w128_neg_words(g, lo, hi, &nlo, &nhi);
+      return wasm_w128_pack(g, nlo, nhi);
     }
     if (e->op == DYN_OP_NOT) {
-      get(g, v);
-      op(g, vt == 0x7e ? 0x50 : 0x45);
-      return save(g, 0x7f);
+      wasm_cg_get(g, v);
+      wasm_cg_op(g, vt == 0x7e ? 0x50 : 0x45);
+      return wasm_cg_save(g, 0x7f);
     }
     if (e->op == DYN_OP_BIT_NOT) {
-      get(g, v);
-      icon(g, UINT64_MAX, vt);
-      op(g, vt == 0x7e ? 0x85 : 0x73);
-      return normalize(g, save(g, vt), e->type);
+      wasm_cg_get(g, v);
+      wasm_cg_icon(g, UINT64_MAX, vt);
+      wasm_cg_op(g, vt == 0x7e ? 0x85 : 0x73);
+      return wasm_cg_normalize(g, wasm_cg_save(g, vt), e->type);
     }
     if (vt == 0x7d || vt == 0x7c) {
-      get(g, v);
-      op(g, vt == 0x7d ? 0x8c : 0x9a);
-      return save(g, vt);
+      wasm_cg_get(g, v);
+      wasm_cg_op(g, vt == 0x7d ? 0x8c : 0x9a);
+      return wasm_cg_save(g, vt);
     }
-    return binary(g, DYN_OP_SUB, e->type, e->type, constant(g, 0, vt), v,
+    return binary(g, DYN_OP_SUB, e->type, e->type, wasm_cg_constant(g, 0, vt), v,
                   e->wrap, false);
   case DYN_EXPR_BINARY: {
     unsigned l = expr(g, e->left);
     if (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR) {
-      unsigned result = tmp(g, 0x7f);
-      get(g, l);
-      begin(g, 4, 0x40);
+      unsigned result = wasm_cg_tmp(g, 0x7f);
+      wasm_cg_get(g, l);
+      wasm_cg_begin(g, 4, 0x40);
       if (e->op == DYN_OP_LOGICAL_AND) {
         v = expr(g, e->right);
-        get(g, v);
+        wasm_cg_get(g, v);
       } else
-        icon(g, 1, 0x7f);
-      set(g, result);
-      op(g, 5);
+        wasm_cg_icon(g, 1, 0x7f);
+      wasm_cg_set(g, result);
+      wasm_cg_op(g, 5);
       if (e->op == DYN_OP_LOGICAL_OR) {
         v = expr(g, e->right);
-        get(g, v);
+        wasm_cg_get(g, v);
       } else
-        icon(g, 0, 0x7f);
-      set(g, result);
-      end(g);
+        wasm_cg_icon(g, 0, 0x7f);
+      wasm_cg_set(g, result);
+      wasm_cg_end(g);
       return result;
     }
     unsigned r = expr(g, e->right);
@@ -1644,7 +1441,7 @@ static unsigned expr(WG *g, DynExprId id) {
     fprintf(stderr, "error: independent Wasm expression %u is unsupported\n",
             (unsigned)e->kind);
     g->failed = true;
-    return constant(g, 0, vt);
+    return wasm_cg_constant(g, 0, vt);
   }
 }
 static void defers(WG *g, size_t to) {
@@ -1659,19 +1456,19 @@ static void defers(WG *g, size_t to) {
 static void restore(WG *g) {
   size_t start = g->body.n;
   size_t reloc_start = g->bodyrelocs.n;
-  get(g, g->base);
-  icon(g, 0, 0x7f); /* patched at function completion */
+  wasm_cg_get(g, g->base);
+  wasm_cg_icon(g, 0, 0x7f); /* patched at function completion */
   size_t at = g->body.n - 1;
   g->body.n = at;
   wradd(&g->bodyrelocs, (WR){UINT32_MAX, (unsigned)at, 0, 0});
   wp(&g->body, 0);
-  op(g, 0x6a);
-  op(g, 0x24);
+  wasm_cg_op(g, 0x6a);
+  wasm_cg_op(g, 0x24);
   reloc(g, 7, g->stack_symbol, 0);
   if (g->restore_count == g->restore_cap) {
     size_t cap = g->restore_cap ? g->restore_cap * 2 : 8;
     WSpan *p = realloc(g->restores, cap * sizeof(*p));
-    if (!p) allocation_failure();
+    if (!p) wasm_cg_allocation_failure();
     g->restores = p;
     g->restore_cap = cap;
   }
@@ -1681,56 +1478,42 @@ static void statement(WG *g, const DynIrStmt *s) {
   unsigned p, v;
   switch (s->kind) {
   case DYN_STMT_LOCAL:
-    p = offset(g, g->base, g->localoffset[s->local_id]);
+    p = wasm_cg_offset(g, g->base, g->localoffset[s->local_id]);
     if (s->expression == DYN_NO_EXPR)
       zero(g, p, wsize(g, g->ir->locals[s->local_id].type));
     else {
       v = expr(g, s->expression);
-      store(g, p, v, g->ir->locals[s->local_id].type);
+      wasm_cg_store(g, p, v, g->ir->locals[s->local_id].type);
     }
     break;
   case DYN_STMT_ASSIGN: {
     if (s->target == DYN_NO_EXPR) {
       v = expr(g, s->expression);
       if (s->local_id != UINT32_MAX)
-        store(g,
+        wasm_cg_store(g,
               g->localalias[s->local_id] != UINT32_MAX
                   ? g->localalias[s->local_id]
-                  : offset(g, g->base, g->localoffset[s->local_id]),
+                  : wasm_cg_offset(g, g->base, g->localoffset[s->local_id]),
               v, g->ir->locals[s->local_id].type);
       break;
     }
     DynType t = g->ir->expressions[s->target].type;
-    const DynIrField *bf = wbitfield(g, &g->ir->expressions[s->target]);
-    if (bf) {
-      p = wfield_base(g, &g->ir->expressions[s->target]);
-      if (s->assignment_op) {
-        v = wload_bf(g, p, bf->bit_offset, bf->bit_width, t);
-        unsigned r = expr(g, s->expression);
-        v = binary(g, s->assignment_op, t, g->ir->expressions[s->expression].type,
-                   v, r, s->assignment_wrap, false);
-      } else {
-        v = expr(g, s->expression);
-      }
-      wstore_bf(g, p, bf->bit_offset, bf->bit_width, v, t);
-      break;
-    }
     if (s->assignment_op) {
       p = address(g, s->target);
-      v = load(g, p, t);
+      v = wasm_cg_load(g, p, t);
       unsigned r = expr(g, s->expression);
       v = binary(g, s->assignment_op, t, g->ir->expressions[s->expression].type,
                  v, r, s->assignment_wrap, false);
     } else {
       v = expr(g, s->expression);
       if (wagg(g, t)) {
-        unsigned copy = slot(g, wsize(g, t), wa(g, t));
-        store(g, copy, v, t);
+        unsigned copy = wasm_cg_slot(g, wsize(g, t), wa(g, t));
+        wasm_cg_store(g, copy, v, t);
         v = copy;
       }
       p = address(g, s->target);
     }
-    store(g, p, v, t);
+    wasm_cg_store(g, p, v, t);
     break;
   }
   case DYN_STMT_EXPR:
@@ -1740,42 +1523,55 @@ static void statement(WG *g, const DynIrStmt *s) {
     DynType t = g->function ? g->function->return_type : DYN_TYPE_VOID;
     v = t == DYN_TYPE_VOID ? 0 : expr(g, s->expression);
     if (wagg(g, t)) {
-      unsigned copy = slot(g, wsize(g, t), wa(g, t));
-      store(g, copy, v, t);
+      unsigned copy = wasm_cg_slot(g, wsize(g, t), wa(g, t));
+      wasm_cg_store(g, copy, v, t);
       v = copy;
     }
     defers(g, 0);
+    bool ret_mv = g->function && g->fn_mv && g->fn_mv[g->fn_cur];
+    if (ret_mv) {
+      WasmMvLeaf leaves[4];
+      unsigned lc = 0;
+      wasm_mv_leaves(g->ir, t, leaves, &lc);
+      unsigned lv[4];
+      for (unsigned k = 0; k < lc; ++k)
+        lv[k] = wasm_cg_load(g, wasm_cg_offset(g, v, leaves[k].offset), leaves[k].type);
+      restore(g);
+      for (unsigned k = 0; k < lc; ++k) wasm_cg_get(g, lv[k]);
+      wasm_cg_op(g, 0x0f);
+      break;
+    }
     if (wagg(g, t) && wflat(g, t) == DYN_TYPE_VOID)
-      store(g, g->return_ptr, v, t);
+      wasm_cg_store(g, g->return_ptr, v, t);
     else if (wagg(g, t))
-      v = load(g, v, wflat(g, t));
+      v = wasm_cg_load(g, v, wflat(g, t));
     restore(g);
     if (g->function && g->function->is_main && t != DYN_TYPE_I32)
-      icon(g, 0, 0x7f);
+      wasm_cg_icon(g, 0, 0x7f);
     else if (t != DYN_TYPE_VOID &&
              !(wagg(g, t) && wflat(g, t) == DYN_TYPE_VOID))
-      get(g, v);
-    op(g, 0x0f);
+      wasm_cg_get(g, v);
+    wasm_cg_op(g, 0x0f);
     break;
   }
   case DYN_STMT_PANIC:
     v = expr(g, s->expression);
     if (g->has_browser_console && s->expression < g->ir->expression_count &&
         wsl(g->ir->expressions[s->expression].type)) {
-      icon(g, 2, 0x7f);
-      get(g, v);
-      op(g, 0x28);
+      wasm_cg_icon(g, 2, 0x7f);
+      wasm_cg_get(g, v);
+      wasm_cg_op(g, 0x28);
       wu(&g->body, 2);
       wu(&g->body, 0);
-      get(g, v);
-      op(g, 0x28);
+      wasm_cg_get(g, v);
+      wasm_cg_op(g, 0x28);
       wu(&g->body, 2);
       wu(&g->body, 4);
-      op(g, 0x10);
+      wasm_cg_op(g, 0x10);
       reloc(g, 0, g->browser_console_sym, 0);
     }
     defers(g, 0);
-    op(g, 0);
+    wasm_cg_op(g, 0);
     break;
   case DYN_STMT_IF:
     if (s->expression < g->ir->expression_count &&
@@ -1786,20 +1582,20 @@ static void statement(WG *g, const DynIrStmt *s) {
       break;
     }
     v = expr(g, s->expression);
-    get(g, v);
-    begin(g, 4, 0x40);
+    wasm_cg_get(g, v);
+    wasm_cg_begin(g, 4, 0x40);
     block(g, s->body_start, s->body_count);
     if (s->else_count) {
-      op(g, 5);
+      wasm_cg_op(g, 5);
       block(g, s->else_start, s->else_count);
     }
-    end(g);
+    wasm_cg_end(g);
     break;
   case DYN_STMT_BREAK:
   case DYN_STMT_CONTINUE: {
     WLoop *l = &g->loops[s->target_loop_id];
     defers(g, l->defer_count);
-    branch(g, s->kind == DYN_STMT_BREAK ? l->break_depth : l->continue_depth,
+    wasm_cg_branch(g, s->kind == DYN_STMT_BREAK ? l->break_depth : l->continue_depth,
            false);
     break;
   }
@@ -1817,8 +1613,8 @@ static void statement(WG *g, const DynIrStmt *s) {
           unsigned val = expr(g, id);
           DynType t = g->ir->expressions[id].type;
           if (wagg(g, t)) {
-            unsigned copy = slot(g, wsize(g, t), wa(g, t));
-            store(g, copy, val, t);
+            unsigned copy = wasm_cg_slot(g, wsize(g, t), wa(g, t));
+            wasm_cg_store(g, copy, val, t);
             val = copy;
           }
           g->captured[id] = val;
@@ -1832,108 +1628,94 @@ static void statement(WG *g, const DynIrStmt *s) {
   case DYN_STMT_FOR: {
     bool range = s->for_range, collection = !range && s->target != DYN_NO_EXPR;
     DynType t = range ? g->ir->expressions[s->target].type : DYN_TYPE_USIZE;
-    unsigned vt = wvt(g, t), counter = 0, stop = 0, data = 0;
+    unsigned vt = wasm_cg_wvt(g, t), counter = 0, stop = 0, data = 0;
     DynType element = DYN_TYPE_VOID;
     if (range) {
       unsigned first = expr(g, s->target), last = expr(g, s->expression);
-      counter = tmp(g, vt);
-      get(g, s->for_reverse ? last : first);
-      set(g, counter);
-      stop = s->for_reverse ? first : last;
+      counter = wasm_cg_tmp(g, vt);
+      wasm_cg_get(g, first);
+      wasm_cg_set(g, counter);
+      stop = last;
     } else if (collection) {
       DynType ct = g->ir->expressions[s->target].type;
       data = expr(g, s->target);
       if (war(ct)) {
         element = g->ir->arrays[ct - DYN_TYPE_ARRAY_BASE].element;
         stop =
-            constant(g, g->ir->arrays[ct - DYN_TYPE_ARRAY_BASE].length, 0x7f);
+            wasm_cg_constant(g, g->ir->arrays[ct - DYN_TYPE_ARRAY_BASE].length, 0x7f);
         if (!s->for_pointer) {
-          unsigned copy = slot(g, wsize(g, ct), wa(g, ct));
-          store(g, copy, data, ct);
+          unsigned copy = wasm_cg_slot(g, wsize(g, ct), wa(g, ct));
+          wasm_cg_store(g, copy, data, ct);
           data = copy;
         }
       } else {
         element = ct == DYN_TYPE_STRING
                       ? DYN_TYPE_U8
                       : g->ir->slices[ct - DYN_TYPE_SLICE_BASE].element;
-        stop = load(g, offset(g, data, 4), DYN_TYPE_U32);
-        data = load(g, data, DYN_TYPE_RAWPTR);
+        stop = wasm_cg_load(g, wasm_cg_offset(g, data, 4), DYN_TYPE_U32);
+        data = wasm_cg_load(g, data, DYN_TYPE_RAWPTR);
       }
-      counter = tmp(g, vt);
-      if (s->for_reverse)
-        get(g, stop);
-      else
-        icon(g, 0, vt);
-      set(g, counter);
+      counter = wasm_cg_tmp(g, vt);
+      wasm_cg_icon(g, 0, vt);
+      wasm_cg_set(g, counter);
     }
     unsigned bd = g->depth;
-    begin(g, 2, 0x40);
+    wasm_cg_begin(g, 2, 0x40);
     unsigned ld = g->depth;
-    begin(g, 3, 0x40);
+    wasm_cg_begin(g, 3, 0x40);
     if (range) {
-      DynOperator cmp = s->for_reverse
-                            ? (s->for_inclusive ? DYN_OP_GE : DYN_OP_GT)
-                            : (s->for_inclusive ? DYN_OP_LE : DYN_OP_LT);
+      DynOperator cmp = s->for_inclusive ? DYN_OP_LE : DYN_OP_LT;
       v = binary(g, cmp, t, t, counter, stop, true, true);
-      get(g, v);
+      wasm_cg_get(g, v);
     } else if (collection) {
-      get(g, counter);
-      if (s->for_reverse) {
-        icon(g, 0, vt);
-        op(g, 0x4b);
-      } else {
-        get(g, stop);
-        op(g, 0x49);
-      }
+      wasm_cg_get(g, counter);
+      wasm_cg_get(g, stop);
+      wasm_cg_op(g, 0x49);
     } else if (s->expression != DYN_NO_EXPR) {
       v = expr(g, s->expression);
-      get(g, v);
+      wasm_cg_get(g, v);
     } else
-      icon(g, 1, 0x7f);
-    op(g, 0x45);
-    branch(g, bd, true);
+      wasm_cg_icon(g, 1, 0x7f);
+    wasm_cg_op(g, 0x45);
+    wasm_cg_branch(g, bd, true);
     if (range || collection) {
-      get(g, counter);
-      if (s->for_reverse && (!range || !s->for_inclusive)) {
-        icon(g, 1, vt);
-        op(g, vt == 0x7e ? 0x7d : 0x6b);
-      }
-      v = save(g, vt);
+      wasm_cg_get(g, counter);
+      v = wasm_cg_save(g, vt);
       if (collection && s->for_index)
-        store(g, offset(g, g->base, g->localoffset[s->local_id + 1]), v, DYN_TYPE_USIZE);
+        wasm_cg_store(g, wasm_cg_offset(g, g->base, g->localoffset[s->local_id + 1]), v, DYN_TYPE_USIZE);
       if (collection) {
-        get(g, v);
-        icon(g, wsize(g, element), 0x7f);
-        op(g, 0x6c);
-        get(g, data);
-        op(g, 0x6a);
-        v = save(g, 0x7f);
+        wasm_cg_get(g, v);
+        wasm_cg_icon(g, wsize(g, element), 0x7f);
+        wasm_cg_op(g, 0x6c);
+        wasm_cg_get(g, data);
+        wasm_cg_op(g, 0x6a);
+        v = wasm_cg_save(g, 0x7f);
         if (!s->for_pointer)
-          v = load(g, v, element);
+          v = wasm_cg_load(g, v, element);
       }
-      p = offset(g, g->base, g->localoffset[s->local_id]);
-      store(g, p, v, g->ir->locals[s->local_id].type);
+      p = wasm_cg_offset(g, g->base, g->localoffset[s->local_id]);
+      wasm_cg_store(g, p, v, g->ir->locals[s->local_id].type);
     }
     unsigned cd = g->depth;
-    begin(g, 2, 0x40);
+    wasm_cg_begin(g, 2, 0x40);
     g->loops[s->loop_id] = (WLoop){bd, cd, g->ndefer};
     block(g, s->body_start, s->body_count);
-    end(g);
+    wasm_cg_end(g);
     if (range && s->for_inclusive) {
-      get(g, counter);
-      get(g, stop);
-      op(g, vt == 0x7e ? 0x51 : 0x46);
-      branch(g, bd, true);
+      wasm_cg_get(g, counter);
+      wasm_cg_get(g, stop);
+      wasm_cg_op(g, vt == 0x7e ? 0x51 : 0x46);
+      wasm_cg_branch(g, bd, true);
     }
     if (range || collection) {
-      get(g, counter);
-      icon(g, 1, vt);
-      op(g, (s->for_reverse ? 0x6b : 0x6a) + (vt == 0x7e ? 0x12 : 0));
-      set(g, counter);
+      wasm_cg_get(g, counter);
+      wasm_cg_icon(g, 1, vt);
+      wasm_cg_op(g, 0x6a + (vt == 0x7e ? 0x12 : 0));
+      wasm_cg_set(g, counter);
     }
-    branch(g, ld, false);
-    end(g);
-    end(g);
+    wasm_cg_branch(g, ld, false);
+    wasm_cg_end(g);
+    wasm_cg_end(g);
     break;
   }
   case DYN_STMT_CASE: {
@@ -1942,59 +1724,59 @@ static void statement(WG *g, const DynIrStmt *s) {
     DynType tt = t;
     if (t == DYN_TYPE_ANY) {
       tt = DYN_TYPE_U64;
-      test = load(g, subject, tt);
+      test = wasm_cg_load(g, subject, tt);
     } else if (wen(t)) {
-      tt = wtag(g, t);
+      tt = wasm_cg_wtag(g, t);
       if (wagg(g, t))
-        test = load(g, subject, tt);
+        test = wasm_cg_load(g, subject, tt);
     }
     unsigned done = g->depth;
-    begin(g, 2, 0x40);
+    wasm_cg_begin(g, 2, 0x40);
     for (unsigned i = 0; i < s->case_arm_count; i++) {
       DynIrCaseArm *a = &g->ir->case_arms[s->case_arm_start + i];
-      unsigned ok = constant(g, a->wildcard, 0x7f);
+      unsigned ok = wasm_cg_constant(g, a->wildcard, 0x7f);
       for (unsigned j = 0; j < a->pattern_count; j++) {
         DynIrPattern *x = &g->ir->patterns[a->pattern_start + j];
         unsigned match;
         if (x->is_type || x->is_enum) {
           uint64_t k = x->is_type ? x->type : g->ir->variants[x->variant].tag;
-          match = binary(g, DYN_OP_EQ, tt, tt, test, constant(g, k, wvt(g, tt)),
+          match = binary(g, DYN_OP_EQ, tt, tt, test, wasm_cg_constant(g, k, wasm_cg_wvt(g, tt)),
                          true, true);
         } else {
           unsigned lo = binary(g, DYN_OP_GE, tt, tt, test,
-                               constant(g, x->first, wvt(g, tt)), true, true),
+                               wasm_cg_constant(g, x->first, wasm_cg_wvt(g, tt)), true, true),
                    hi = binary(g, DYN_OP_LE, tt, tt, test,
-                               constant(g, x->last, wvt(g, tt)), true, true);
-          get(g, lo);
-          get(g, hi);
-          op(g, 0x71);
-          match = save(g, 0x7f);
+                               wasm_cg_constant(g, x->last, wasm_cg_wvt(g, tt)), true, true);
+          wasm_cg_get(g, lo);
+          wasm_cg_get(g, hi);
+          wasm_cg_op(g, 0x71);
+          match = wasm_cg_save(g, 0x7f);
         }
-        get(g, ok);
-        get(g, match);
-        op(g, 0x72);
-        set(g, ok);
+        wasm_cg_get(g, ok);
+        wasm_cg_get(g, match);
+        wasm_cg_op(g, 0x72);
+        wasm_cg_set(g, ok);
       }
-      get(g, ok);
-      begin(g, 4, 0x40);
+      wasm_cg_get(g, ok);
+      wasm_cg_begin(g, 4, 0x40);
       if (a->local_id != UINT32_MAX) {
         DynIrPattern *x = &g->ir->patterns[a->pattern_start];
         DynType bt = g->ir->locals[a->local_id].type;
-        p = x->is_type ? load(g, offset(g, subject, 8), DYN_TYPE_RAWPTR)
-                       : offset(g, subject, wpayload(g, t));
+        p = x->is_type ? wasm_cg_load(g, wasm_cg_offset(g, subject, 8), DYN_TYPE_RAWPTR)
+                       : wasm_cg_offset(g, subject, wpayload(g, t));
         if (a->pointer_binding)
-          store(g, offset(g, g->base, g->localoffset[a->local_id]), p, bt);
+          wasm_cg_store(g, wasm_cg_offset(g, g->base, g->localoffset[a->local_id]), p, bt);
         else {
-          v = load(g, p, bt);
-          store(g, offset(g, g->base, g->localoffset[a->local_id]), v, bt);
+          v = wasm_cg_load(g, p, bt);
+          wasm_cg_store(g, wasm_cg_offset(g, g->base, g->localoffset[a->local_id]), v, bt);
         }
       }
       block(g, a->body_start, a->body_count);
-      branch(g, done, false);
-      end(g);
+      wasm_cg_branch(g, done, false);
+      wasm_cg_end(g);
     }
-    op(g, 0);
-    end(g);
+    wasm_cg_op(g, 0);
+    wasm_cg_end(g);
     break;
   }
   default:
@@ -2015,11 +1797,11 @@ static unsigned symbol(WG *g, const char *name, unsigned kind, unsigned flags,
                        unsigned index, unsigned offset_, unsigned size) {
   if (g->ns == g->cs) {
     if (g->cs > SIZE_MAX / (2 * sizeof(*g->symbols)))
-      allocation_failure();
+      wasm_cg_allocation_failure();
     g->cs = g->cs ? g->cs * 2 : 128;
     g->symbols = realloc(g->symbols, g->cs * sizeof(*g->symbols));
     if (!g->symbols)
-      allocation_failure();
+      wasm_cg_allocation_failure();
   }
   unsigned n = (unsigned)g->ns++;
   g->symbols[n] = (WSym){strdup(name), kind, flags, index, offset_, size};
@@ -2031,7 +1813,7 @@ static unsigned datasym(WG *g, const char *name, unsigned size, unsigned align,
   while (g->data.n < off)
     wb(&g->data, 0);
   if (bytes)
-    wn(&g->data, bytes, size);
+    wasm_cg_wn(&g->data, bytes, size);
   else
     for (unsigned i = 0; i < size; i++)
       wb(&g->data, 0);
@@ -2065,7 +1847,7 @@ static void static_literals(WG *g) {
   const DynIrProgram *ir = g->ir;
   g->static_literal = malloc((ir->expression_count ? ir->expression_count : 1) * sizeof(unsigned));
   if (!g->static_literal)
-    allocation_failure();
+    wasm_cg_allocation_failure();
   for (size_t i = 0; i < ir->expression_count; i++)
     g->static_literal[i] = UINT32_MAX;
   for (size_t i = 0; i < ir->expression_count; i++) {
@@ -2101,33 +1883,33 @@ static void startbody(WG *g, const DynIrFunction *f, unsigned params) {
     for (unsigned i = 0; i < f->local_count; i++)
       g->localalias[f->local_start + i] = UINT32_MAX;
   }
-  g->base = tmp(g, 0x7f);
+  g->base = wasm_cg_tmp(g, 0x7f);
   if (++g->body_gen == 0) {
     memset(g->captured_gen, 0, g->ir->expression_count * sizeof(*g->captured_gen));
     g->body_gen = 1;
   }
-  op(g, 0x23);
+  wasm_cg_op(g, 0x23);
   reloc(g, 7, g->stack_symbol, 0);
-  unsigned old = save(g, 0x7f);
-  get(g, old);
-  op(g, 0x41);
+  unsigned old = wasm_cg_save(g, 0x7f);
+  wasm_cg_get(g, old);
+  wasm_cg_op(g, 0x41);
   wradd(&g->bodyrelocs, (WR){UINT32_MAX, (unsigned)g->body.n, 0, 0});
   wp(&g->body, 0);
-  op(g, 0x4f);
-  guard(g);
-  get(g, old);
-  op(g, 0x41);
+  wasm_cg_op(g, 0x4f);
+  wasm_cg_guard(g);
+  wasm_cg_get(g, old);
+  wasm_cg_op(g, 0x41);
   g->frame_patch = g->body.n;
   wp(&g->body, 0);
-  op(g, 0x6b);
-  set(g, g->base);
+  wasm_cg_op(g, 0x6b);
+  wasm_cg_set(g, g->base);
   unsigned low = symaddr(g, g->stack_low_symbol);
-  get(g, g->base);
-  get(g, low);
-  op(g, 0x4f);
-  guard(g);
-  get(g, g->base);
-  op(g, 0x24);
+  wasm_cg_get(g, g->base);
+  wasm_cg_get(g, low);
+  wasm_cg_op(g, 0x4f);
+  wasm_cg_guard(g);
+  wasm_cg_get(g, g->base);
+  wasm_cg_op(g, 0x24);
   reloc(g, 7, g->stack_symbol, 0);
   g->prologue_end = g->body.n;
   g->prologue_relocs = g->bodyrelocs.n;
@@ -2152,7 +1934,7 @@ static void finishbody(WG *g) {
   }
   unsigned prefix = (unsigned)body.n;
   if (!omit_frame) {
-    wn(&body, g->body.p, g->body.n);
+    wasm_cg_wn(&body, g->body.p, g->body.n);
     wb(&body, 0x0b);
     wu(&g->code, body.n);
     unsigned base = (unsigned)g->code.n + prefix;
@@ -2172,11 +1954,11 @@ static void finishbody(WG *g) {
     for (size_t s = 0; s < g->restore_count; s++) {
       WSpan sp = g->restores[s];
       if (sp.start > src_pos)
-        wn(&body, g->body.p + src_pos, sp.start - src_pos);
+        wasm_cg_wn(&body, g->body.p + src_pos, sp.start - src_pos);
       src_pos = sp.end;
     }
     if (g->body.n > src_pos)
-      wn(&body, g->body.p + src_pos, g->body.n - src_pos);
+      wasm_cg_wn(&body, g->body.p + src_pos, g->body.n - src_pos);
     wb(&body, 0x0b);
     wu(&g->code, body.n);
     unsigned base = (unsigned)g->code.n + prefix;
@@ -2197,14 +1979,13 @@ static void finishbody(WG *g) {
       wradd(&g->relocs, r);
     }
   }
-  wn(&g->code, body.p, body.n);
+  wasm_cg_wn(&g->code, body.p, body.n);
   free(body.p);
   free(g->body.p);
   g->body = (WB){0};
   g->localtypes.n = 0;
   g->bodyrelocs.n = 0;
 }
-#include "codegen_wasm_asm.inc"
 
 /* Inlining rebuilds only live bodies and their local/child tables. Dead
    function metadata still refers to the original tables and must not be emitted. */
@@ -2213,13 +1994,48 @@ static bool wasm_function_live(const DynIrProgram *ir, size_t i) {
          !(ir->functions[i].generic && !ir->functions[i].instance);
 }
 
+static unsigned wasm_ssa_sig_cb(void *user, DynType ret, const DynType *args, unsigned n) {
+  return signature((WG *)user, ret, args, n);
+}
+
+static void wasm_commit_ssa_body(WG *g, const WasmSsaBody *ssa_body) {
+  /* Run-length encode contiguous identical local types. */
+  WB body = {0};
+  size_t groups = 0;
+  for (size_t i = 0; i < ssa_body->local_count; ) {
+    unsigned char vt = ssa_body->local_types[i];
+    while (i < ssa_body->local_count && ssa_body->local_types[i] == vt) ++i;
+    ++groups;
+  }
+  wu(&body, groups);
+  for (size_t i = 0; i < ssa_body->local_count; ) {
+    unsigned char vt = ssa_body->local_types[i];
+    size_t start = i;
+    while (i < ssa_body->local_count && ssa_body->local_types[i] == vt) ++i;
+    wu(&body, i - start);
+    wb(&body, vt);
+  }
+  unsigned prefix = (unsigned)body.n;
+  if (ssa_body->code_len) wasm_cg_wn(&body, ssa_body->code, ssa_body->code_len);
+  wb(&body, 0x0b);
+  wu(&g->code, body.n);
+  unsigned base = (unsigned)g->code.n + prefix;
+  for (size_t i = 0; i < ssa_body->reloc_count; ++i) {
+    WasmSsaReloc r = ssa_body->relocs[i];
+    wradd(&g->relocs, (WR){r.type, base + r.offset, r.symbol, r.addend});
+  }
+  wasm_cg_wn(&g->code, body.p, body.n);
+  free(body.p);
+}
+
 static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
-                            const char *path, bool report, bool assembly) {
+                            const char *path, bool debug, bool report, bool assembly) {
   WG g = {.ir = ir, .source = source};
   size_t nf = ir->function_count;
   g.fn_symbol = calloc(nf, sizeof(unsigned));
   g.fn_index = calloc(nf, sizeof(unsigned));
   g.fn_type = calloc(nf, sizeof(unsigned));
+  g.fn_mv = calloc(nf + 1, sizeof(uint8_t));
   g.global_symbol = calloc(ir->global_count, sizeof(unsigned));
   g.string_symbol = calloc(ir->string_count, sizeof(unsigned));
   g.localoffset = calloc(ir->local_count, sizeof(unsigned));
@@ -2230,7 +2046,9 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   g.loops = calloc(ir->statement_count + 1, sizeof(WLoop));
   if (!g.fn_symbol || !g.fn_index || !g.fn_type || !g.captured || !g.captured_gen || !g.defers ||
       !g.loops)
-    allocation_failure();
+    wasm_cg_allocation_failure();
+  for (size_t i = 0; i < nf; i++)
+    g.fn_symbol[i] = UINT32_MAX;
   for (size_t i = 0; i < ir->local_count; i++)
     g.localalias[i] = UINT32_MAX;
   bool browser = !strcmp(dyn_context_target(&source->context)->kernel, "browser");
@@ -2257,6 +2075,29 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       g.fn_index[i] = next++;
   }
   g.init_index = next;
+  /* Identify strictly internal release functions whose sret return flattens cleanly
+     into 2..4 scalar Wasm multi-value stack results (eliminating sret frames). */
+  if (!debug && !rt && g.fn_mv) {
+    uint8_t *addr_taken = calloc(nf + 1, 1);
+    if (addr_taken) {
+      for (size_t ei = 0; ei < ir->expression_count; ++ei) {
+        if (ir->expressions[ei].kind == DYN_EXPR_FUNCTION && ir->expressions[ei].integer < nf)
+          addr_taken[ir->expressions[ei].integer] = 1;
+      }
+      for (size_t i = 0; i < nf; ++i) {
+        const DynIrFunction *f = &ir->functions[i];
+        if (!wasm_function_live(ir, i) || f->foreign || f->exported || f->is_main || f->variadic)
+          continue;
+        if (f->is_public && f->module_owner == 0) continue;
+        if (addr_taken[i]) continue;
+        WasmMvLeaf leaves[4];
+        unsigned lc = 0;
+        if (wasm_mv_leaves(ir, f->return_type, leaves, &lc))
+          g.fn_mv[i] = (uint8_t)lc;
+      }
+      free(addr_taken);
+    }
+  }
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
     if (!wasm_function_live(ir, i))
@@ -2269,8 +2110,8 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       args[n - 2] = DYN_TYPE_RAWPTR;
       args[n - 1] = DYN_TYPE_USIZE;
     }
-    g.fn_type[i] =
-        signature(&g, f->is_main ? DYN_TYPE_I32 : f->return_type, args, n);
+    g.fn_type[i] = signature_ex(&g, f->is_main ? DYN_TYPE_I32 : f->return_type,
+                                g.fn_mv && g.fn_mv[i] != 0, args, n);
     free(args);
     /* A browser app's main is exported as "main" for its JavaScript glue
        to call after dyn_initialize; WASI's _start calls __original_main. */
@@ -2280,7 +2121,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
         : f->symbol ? f->symbol
                        : f->name; /* Root functions keep their own names; others heap.io.println. */
     bool exp = !rt && (f->exported || (f->is_main && browser) ||
-               (f->is_public && !f->foreign && !dyn_module_prefix_length(f->name, strlen(f->name))));
+               (f->is_public && !f->foreign && f->module_owner == 0));
     unsigned sym_flags = f->foreign ? 0x10
                        : (rt && !f->is_public) ? 2
                        : exp ? 0x20
@@ -2345,7 +2186,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     snprintf(name, sizeof(name), ".dyn.string.%zu", i);
     size_t slen = ir->strings[i].length;
     unsigned char *zbuf = malloc(slen + 1);
-    if (!zbuf) allocation_failure();
+    if (!zbuf) wasm_cg_allocation_failure();
     if (slen) memcpy(zbuf, ir->strings[i].data, slen);
     zbuf[slen] = 0;
     g.string_symbol[i] = datasym(&g, name, (unsigned)(slen + 1), 1, zbuf, 2);
@@ -2353,11 +2194,30 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   }
   static_literals(&g);
   wu(&g.code, rt ? defined : defined + 1);
+  const char *ssa_env = getenv("DYN_WASM_SSA");
+  bool use_ssa = !debug;
+  if (ssa_env && *ssa_env) use_ssa = strcmp(ssa_env, "0") != 0;
+  WasmSsaSession *ssa_sess = use_ssa
+      ? wasm_ssa_begin(source, ir, g.fn_symbol, g.global_symbol, g.string_symbol,
+                       g.static_literal, g.fn_mv, !rt, g.init_symbol, g.stack_symbol,
+                       g.stack_low_symbol, g.has_browser_console, g.browser_console_sym,
+                       debug)
+      : NULL;
   for (size_t i = 0; i < nf; i++) {
     const DynIrFunction *f = &ir->functions[i];
     if (f->foreign || !wasm_function_live(ir, i))
       continue;
-    bool sr =
+    g.fn_cur = i;
+    if (ssa_sess) {
+      WasmSsaBody ssa_body = {0};
+      if (wasm_ssa_emit_function(ssa_sess, i, wasm_ssa_sig_cb, &g, &ssa_body)) {
+        wasm_commit_ssa_body(&g, &ssa_body);
+        wasm_ssa_body_free(&ssa_body);
+        continue;
+      }
+      wasm_ssa_body_free(&ssa_body);
+    }
+    bool sr = (!g.fn_mv || !g.fn_mv[i]) &&
         wagg(&g, f->return_type) && wflat(&g, f->return_type) == DYN_TYPE_VOID;
     unsigned params = f->param_count + sr + (f->variadic ? 2 : 0);
     startbody(&g, f, params);
@@ -2369,37 +2229,38 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     }
     for (unsigned j = 0; j < f->param_count; j++) {
       DynIrParam *a = &ir->params[f->param_start + j];
-      unsigned p = offset(&g, g.base, g.localoffset[a->local_id]);
+      unsigned p = wasm_cg_offset(&g, g.base, g.localoffset[a->local_id]);
       if (wagg(&g, a->type) && wflat(&g, a->type) != DYN_TYPE_VOID)
-        store(&g, p, j + sr, wflat(&g, a->type));
+        wasm_cg_store(&g, p, j + sr, wflat(&g, a->type));
       else
-        store(&g, p, j + sr, a->type);
+        wasm_cg_store(&g, p, j + sr, a->type);
     }
     if (f->variadic) {
-      unsigned p = offset(&g, g.base, g.localoffset[f->variadic_local_id]);
-      store(&g, p, f->param_count + sr, DYN_TYPE_RAWPTR);
-      store(&g, offset(&g, p, 4), f->param_count + sr + 1, DYN_TYPE_USIZE);
+      unsigned p = wasm_cg_offset(&g, g.base, g.localoffset[f->variadic_local_id]);
+      wasm_cg_store(&g, p, f->param_count + sr, DYN_TYPE_RAWPTR);
+      wasm_cg_store(&g, wasm_cg_offset(&g, p, 4), f->param_count + sr + 1, DYN_TYPE_USIZE);
     }
     if (f->is_main) {
-      op(&g, 0x10);
+      wasm_cg_op(&g, 0x10);
       reloc(&g, 0, g.init_symbol, 0);
     }
     block(&g, f->body_start, f->body_count);
     restore(&g);
     if (f->is_main && f->return_type == DYN_TYPE_VOID)
-      icon(&g, 0, 0x7f);
+      wasm_cg_icon(&g, 0, 0x7f);
     else if (f->return_type != DYN_TYPE_VOID)
-      op(&g, 0);
+      wasm_cg_op(&g, 0);
     finishbody(&g);
   }
+  wasm_ssa_end(ssa_sess);
   if (!rt) {
     startbody(&g, NULL, 0);
     unsigned guardp = symaddr(&g, g.guard_symbol);
-    unsigned initialized = load(&g, guardp, DYN_TYPE_U32);
-    get(&g, initialized);
-    op(&g, 0x45);
-    begin(&g, 4, 0x40);
-    store(&g, guardp, constant(&g, 1, 0x7f), DYN_TYPE_U32);
+    unsigned initialized = wasm_cg_load(&g, guardp, DYN_TYPE_U32);
+    wasm_cg_get(&g, initialized);
+    wasm_cg_op(&g, 0x45);
+    wasm_cg_begin(&g, 4, 0x40);
+    wasm_cg_store(&g, guardp, wasm_cg_constant(&g, 1, 0x7f), DYN_TYPE_U32);
     /* Static literals first: a global's initializer may slice one. */
     for (size_t i = 0; i < ir->expression_count; i++) {
       unsigned data = g.static_literal[i];
@@ -2407,7 +2268,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
         continue;
       g.static_literal[i] = UINT32_MAX;
       unsigned v = expr(&g, (DynExprId)i);
-      store(&g, symaddr(&g, data), v, ir->expressions[i].type);
+      wasm_cg_store(&g, symaddr(&g, data), v, ir->expressions[i].type);
       g.static_literal[i] = data;
     }
     for (size_t j = 0; j < ir->global_init_count; j++) {
@@ -2415,20 +2276,20 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
       DynIrGlobal *x = &ir->globals[i];
       if (!x->foreign && x->initializer != DYN_NO_EXPR) {
         unsigned v = expr(&g, x->initializer);
-        store(&g, symaddr(&g, g.global_symbol[i]), v, x->type);
+        wasm_cg_store(&g, symaddr(&g, g.global_symbol[i]), v, x->type);
       }
     }
-    end(&g);
+    wasm_cg_end(&g);
     restore(&g);
     finishbody(&g);
   }
   WB out = {0}, s = {0};
-  wn(&out, "\0asm\1\0\0\0", 8);
+  wasm_cg_wn(&out, "\0asm\1\0\0\0", 8);
   wu(&s, g.type_count);
-  wn(&s, g.types.p, g.types.n);
+  wasm_cg_wn(&s, g.types.p, g.types.n);
   wsec(&out, 1, &s);
   wu(&s, g.import_count);
-  wn(&s, g.imports.p, g.imports.n);
+  wasm_cg_wn(&s, g.imports.p, g.imports.n);
   wsec(&out, 2, &s);
   wu(&s, rt ? defined : defined + 1);
   for (size_t i = 0; i < nf; i++)
@@ -2438,10 +2299,10 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     wu(&s, init_type);
   wsec(&out, 3, &s);
   wu(&s, g.export_count);
-  wn(&s, g.exports.p, g.exports.n);
+  wasm_cg_wn(&s, g.exports.p, g.exports.n);
   wsec(&out, 7, &s);
   unsigned code_section = 4;
-  wn(&s, g.code.p, g.code.n);
+  wasm_cg_wn(&s, g.code.p, g.code.n);
   wsec(&out, 10, &s);
   wu(&s, 1);
   wu(&s, 0);
@@ -2449,7 +2310,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   ws(&s, 0);
   wb(&s, 0x0b);
   wu(&s, g.data.n);
-  wn(&s, g.data.p, g.data.n);
+  wasm_cg_wn(&s, g.data.p, g.data.n);
   wsec(&out, 11, &s);
   wstr(&s, "linking");
   wu(&s, 2);
@@ -2460,7 +2321,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   wu(&sub, 0);
   wb(&s, 5);
   wu(&s, sub.n);
-  wn(&s, sub.p, sub.n);
+  wasm_cg_wn(&s, sub.p, sub.n);
   free(sub.p);
   sub = (WB){0};
   wu(&sub, g.ns);
@@ -2483,7 +2344,7 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   }
   wb(&s, 8);
   wu(&s, sub.n);
-  wn(&s, sub.p, sub.n);
+  wasm_cg_wn(&s, sub.p, sub.n);
   free(sub.p);
   wsec(&out, 0, &s);
   wstr(&s, "reloc.CODE");
@@ -2507,13 +2368,13 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
     const char *wasi = "wasi_proc_exit\nwasi_fd_write\nwasi_fd_read\nwasi_fd_"
                        "close\nwasi_args_sizes_get\nwasi_args_get\nwasi_path_"
                        "open\nwasi_random_get\nwasi_clock_time_get\n";
-    wn(&allowed, wasi, strlen(wasi));
+    wasm_cg_wn(&allowed, wasi, strlen(wasi));
   }
   for (size_t i = 0; i < nf; i++)
     if (ir->functions[i].foreign) {
       const char *name = ir->functions[i].link_name ? ir->functions[i].link_name
                                                     : ir->functions[i].name;
-      wn(&allowed, name, strlen(name));
+      wasm_cg_wn(&allowed, name, strlen(name));
       wb(&allowed, '\n');
     }
   bool ok = !g.failed && (assembly ? wasm_assembly_write(&g, path, init_type)
@@ -2547,12 +2408,13 @@ static int wasm_object_impl(const DynSource *source, const DynIrProgram *ir,
   free(g.localtypes.p);
   free(g.relocs.p);
   free(g.bodyrelocs.p);
+  free(g.fn_mv);
   free(out.p);
   return ok ? 0 : 2;
 }
 
 static int wasm_emit(const DynSource *source, const DynIrProgram *ir,
-                     const char *path, bool report, bool assembly) {
+                     const char *path, bool debug, bool report, bool assembly) {
   WHeap *heap = wasm_heap_new();
   if (!heap) {
     if (report)
@@ -2567,16 +2429,16 @@ static int wasm_emit(const DynSource *source, const DynIrProgram *ir,
       fprintf(stderr, "error: Wasm compiler allocation failed\n");
     result = 2;
   } else
-    result = wasm_object_impl(source, ir, path, report, assembly);
+    result = wasm_object_impl(source, ir, path, debug, report, assembly);
   wasm_heap = heap->previous;
   wasm_heap_destroy(heap);
   return result;
 }
 
-int dyn_wasm_object(const DynSource *source, const DynIrProgram *ir, const char *path, bool report) {
-  return wasm_emit(source, ir, path, report, false);
+int dyn_wasm_object(const DynSource *source, const DynIrProgram *ir, const char *path, bool debug, bool report) {
+  return wasm_emit(source, ir, path, debug, report, false);
 }
 
-int dyn_wasm_assembly(const DynSource *source, const DynIrProgram *ir, const char *path, bool report) {
-  return wasm_emit(source, ir, path, report, true);
+int dyn_wasm_assembly(const DynSource *source, const DynIrProgram *ir, const char *path, bool debug, bool report) {
+  return wasm_emit(source, ir, path, debug, report, true);
 }

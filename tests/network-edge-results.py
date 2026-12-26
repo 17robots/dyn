@@ -12,7 +12,8 @@ if sys.platform not in ('linux', 'darwin', 'win32'):
     print('SKIP network edge results: unsupported native host')
     raise SystemExit(0)
 
-SOURCE = r'''use http "std/net/http"
+SOURCE = r'''#raw
+use http "std/net/http"
 use ws "std/net/websocket"
 use io "core/io"
 use parse "core/parse"

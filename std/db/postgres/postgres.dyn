@@ -16,7 +16,7 @@ use base64 "core/encoding/base64"
 use random "std/crypto/random"
 use net "std/net"
 use socket "std/net/socket"
-use tls13 "std/net/tls13"
+use tls13 "std/net/tls"
 use sync "std/sync"
 
 pub const PROTOCOL_V3: u32 = 196608 // (3 << 16) | 0
@@ -39,11 +39,111 @@ pub struct Row {
   fields: []Field,
 }
 
+// Structured PostgreSQL ErrorResponse ('E') fields and decode-error context.
+pub struct PgError {
+  code: str,
+  message: str,
+  detail: str,
+  hint: str,
+  constraint: str,
+  table: str,
+  column: str,
+  position: str,
+}
+
+struct PgErrorSlot {
+  buf: [1024]u8,
+  used: usize,
+  code_off: usize,
+  code_len: usize,
+  msg_off: usize,
+  msg_len: usize,
+  detail_off: usize,
+  detail_len: usize,
+  hint_off: usize,
+  hint_len: usize,
+  constraint_off: usize,
+  constraint_len: usize,
+  table_off: usize,
+  table_len: usize,
+  column_off: usize,
+  column_len: usize,
+  pos_off: usize,
+  pos_len: usize,
+}
+
+thread_local pg_decode_last_err: PgErrorSlot
+
+fn pg_slot_clear(slot: *PgErrorSlot) {
+  slot.used = 0
+  slot.code_off = 0
+  slot.code_len = 0
+  slot.msg_off = 0
+  slot.msg_len = 0
+  slot.detail_off = 0
+  slot.detail_len = 0
+  slot.hint_off = 0
+  slot.hint_len = 0
+  slot.constraint_off = 0
+  slot.constraint_len = 0
+  slot.table_off = 0
+  slot.table_len = 0
+  slot.column_off = 0
+  slot.column_len = 0
+  slot.pos_off = 0
+  slot.pos_len = 0
+}
+
+fn pg_slot_append(slot: *PgErrorSlot, src: str, off: *usize, length: *usize) {
+  off.* = slot.used
+  if src.len == 0 || slot.used >= slot.buf.len {
+    length.* = 0
+    return
+  }
+  avail := slot.buf.len - slot.used
+  n := src.len
+  if n > avail { n = avail }
+  _ = slice.copy(slot.buf[slot.used..slot.used + n], #cast([]const u8, src)[..n])
+  slot.used += n
+  length.* = n
+}
+
+fn pg_slot_slice(slot: *const PgErrorSlot, off: usize, length: usize) str {
+  if length == 0 || off + length > slot.buf.len { return "" }
+  return #cast(str, slot.buf[off..off + length])
+}
+
+fn pg_slot_store(slot: *PgErrorSlot, err: PgError) {
+  pg_slot_clear(slot)
+  pg_slot_append(slot, err.code, &slot.code_off, &slot.code_len)
+  pg_slot_append(slot, err.message, &slot.msg_off, &slot.msg_len)
+  pg_slot_append(slot, err.detail, &slot.detail_off, &slot.detail_len)
+  pg_slot_append(slot, err.hint, &slot.hint_off, &slot.hint_len)
+  pg_slot_append(slot, err.constraint, &slot.constraint_off, &slot.constraint_len)
+  pg_slot_append(slot, err.table, &slot.table_off, &slot.table_len)
+  pg_slot_append(slot, err.column, &slot.column_off, &slot.column_len)
+  pg_slot_append(slot, err.position, &slot.pos_off, &slot.pos_len)
+}
+
+fn pg_slot_read(slot: *const PgErrorSlot) PgError {
+  return PgError{
+    code: pg_slot_slice(slot, slot.code_off, slot.code_len),
+    message: pg_slot_slice(slot, slot.msg_off, slot.msg_len),
+    detail: pg_slot_slice(slot, slot.detail_off, slot.detail_len),
+    hint: pg_slot_slice(slot, slot.hint_off, slot.hint_len),
+    constraint: pg_slot_slice(slot, slot.constraint_off, slot.constraint_len),
+    table: pg_slot_slice(slot, slot.table_off, slot.table_len),
+    column: pg_slot_slice(slot, slot.column_off, slot.column_len),
+    position: pg_slot_slice(slot, slot.pos_off, slot.pos_len),
+  }
+}
+
 pub struct QueryResult {
   columns: []Column,
   rows: []Row,
   command_tag: str,
   error_message: str,
+  error: PgError,
   has_error: bool,
 }
 
@@ -60,10 +160,23 @@ pub struct Client {
   wlen: usize,
   broken: bool,
   in_copy: bool,
+  last_err_slot: PgErrorSlot,
 }
 
 pub fn client(input: io.Reader, output: io.Writer) Client {
   return Client{ input: input, output: output, tx_status: 'I' }
+}
+
+// Returns the most recent server or row-decode PgError recorded on c.
+// Strings borrow c until the next operation on c.
+pub fn last_error(c: *const Client) PgError {
+  if c == nil { return PgError{} }
+  return pg_slot_read(&c.last_err_slot)
+}
+
+// Returns the most recent thread-local decode_rows error (including failing column name).
+pub fn last_decode_error() PgError {
+  return pg_slot_read(&pg_decode_last_err)
 }
 
 fn put_u16(dst: []u8, pos: usize, v: u16) {
@@ -230,16 +343,38 @@ fn cstr_end(buf: []const u8, start: usize) usize {
   return start + rel
 }
 
-fn parse_error_message(body: []const u8) []const u8 {
+// Parses all PostgreSQL ErrorResponse ('E') fields ('C', 'M', 'D', 'H', 'n',
+// 't', 'c', 'P') into PgError. Returned strings borrow body.
+pub fn parse_error_response(body: []const u8) PgError {
+  err := PgError{}
   pos: usize = 0
   for pos < body.len && body[pos] != 0 {
     code := body[pos]
     pos += 1
     end := cstr_end(body, pos)
-    if code == 'M' { return body[pos..end] }
+    val := #cast(str, body[pos..end])
+    case code {
+      'C' => { err.code = val }
+      'M' => { err.message = val }
+      'D' => { err.detail = val }
+      'H' => { err.hint = val }
+      'n' => { err.constraint = val }
+      't' => { err.table = val }
+      'c' => { err.column = val }
+      'P' => { err.position = val }
+      _ => {}
+    }
+    if end >= body.len { break }
     pos = end + 1
   }
-  return "postgres error"
+  if err.message.len == 0 {
+    err.message = "postgres error"
+  }
+  return err
+}
+
+fn parse_error_message(body: []const u8) []const u8 {
+  return #cast([]const u8, parse_error_response(body).message)
 }
 
 // Encodes a PostgreSQL v3.0 StartupMessage into the active region.
@@ -325,6 +460,7 @@ pub fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfi
 
 // Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
+  pg_slot_clear(&c.last_err_slot)
   if has_nul(user) || has_nul(database) || has_nul(password) { fail .InvalidInput }
   region start_scratch {
     msg := encode_startup(user, database)
@@ -479,7 +615,10 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
         }
         return
       }
-      if m.tag == 'E' { fail .PermissionDenied }
+      if m.tag == 'E' {
+        pg_slot_store(&c.last_err_slot, parse_error_response(m.body))
+        fail .PermissionDenied
+      }
       fail .InvalidInput
     }
   }
@@ -638,6 +777,7 @@ pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.Io
 }
 
 fn collect_query_result(c: *Client) QueryResult!io.IoErr in region {
+  pg_slot_clear(&c.last_err_slot)
   res := QueryResult{}
   rows: [..]Row
   #reserve(&rows, 16)
@@ -706,8 +846,11 @@ fn collect_query_result(c: *Client) QueryResult!io.IoErr in region {
       continue
     }
     if m.tag == 'E' {
+      pg_err := parse_error_response(m.body)
+      pg_slot_store(&c.last_err_slot, pg_err)
       res.has_error = true
-      res.error_message = #cast(str, parse_error_message(m.body))
+      res.error = pg_err
+      res.error_message = pg_err.message
       continue
     }
     if m.tag == 'Z' {
@@ -1151,6 +1294,7 @@ pub fn release_savepoint(c: *Client, name: str) QueryResult!io.IoErr in region o
 
 // Starts a COPY ... FROM STDIN operation; expects CopyInResponse ('G').
 pub fn copy_in_start(c: *Client, sql: str) !io.IoErr {
+  pg_slot_clear(&c.last_err_slot)
   if has_nul(sql) { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
   region scratch {
@@ -1166,6 +1310,7 @@ pub fn copy_in_start(c: *Client, sql: str) !io.IoErr {
         return
       }
       if m.tag == 'E' {
+        pg_slot_store(&c.last_err_slot, parse_error_response(m.body))
         had_error = true
         continue
       }
@@ -1194,6 +1339,7 @@ pub fn copy_in_end(c: *Client) QueryResult!io.IoErr in region {
 
 // Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
 pub fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out {
+  pg_slot_clear(&c.last_err_slot)
   if has_nul(sql) { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
   region req_scratch {
@@ -1214,6 +1360,7 @@ pub fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out 
     }
     if m.tag == 'c' || m.tag == 'C' || m.tag == 'N' { continue }
     if m.tag == 'E' {
+      pg_slot_store(&c.last_err_slot, parse_error_response(m.body))
       had_error = true
       continue
     }
@@ -1262,96 +1409,148 @@ pub fn close(conn: *Conn) {
   net.connection_close(&conn.tcp)
 }
 
-fn pg_decode_field(at: usize, type_id: u64, value: str) !io.IoErr {
-  if type_id == #typeof(str).id {
-    #cast(*str, at).* = value
-    return
-  }
-  if type_id == #typeof([]const u8).id {
-    #cast(*[]const u8, at).* = #cast([]const u8, value)
-    return
-  }
-  if type_id == #typeof(bool).id {
-    if value == "t" || value == "true" || value == "1" {
-      #cast(*bool, at).* = true
-      return
+// Returns the most recent PgError recorded on conn.
+pub fn conn_last_error(conn: *const Conn) PgError {
+  if conn == nil { return PgError{} }
+  return last_error(&conn.pg)
+}
+
+// Field metadata tags for postgres.decode_rows / query_rows / query_one:
+//   struct User {
+//     id: i64 #meta(postgres.Col{ name: "user_id" }),
+//     cached: i32 #meta(postgres.Skip),
+//   }
+pub struct Skip {}
+pub struct Col { name: str }
+
+fn pg_decode_ptr_elem<E>(value: str, _sample: *E) *E!io.IoErr in region {
+  out := #alloc(E)
+  try pg_decode_typed(out, value)
+  return out
+}
+
+fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
+  #case F {
+    str => { dst.* = value }
+    []const u8 => { dst.* = #cast([]const u8, value) }
+    bool => {
+      if value == "t" || value == "true" || value == "1" {
+        dst.* = true
+        return
+      }
+      if value == "f" || value == "false" || value == "0" {
+        dst.* = false
+        return
+      }
+      fail .InvalidInput
     }
-    if value == "f" || value == "false" || value == "0" {
-      #cast(*bool, at).* = false
-      return
+    i64 => {
+      dst.* = parse.value<i64>(value) catch { fail .InvalidInput }
     }
-    fail .InvalidInput
+    i32 => {
+      dst.* = parse.value<i32>(value) catch { fail .InvalidInput }
+    }
+    i16 => {
+      dst.* = parse.value<i16>(value) catch { fail .InvalidInput }
+    }
+    i8 => {
+      dst.* = parse.value<i8>(value) catch { fail .InvalidInput }
+    }
+    isize => {
+      dst.* = parse.value<isize>(value) catch { fail .InvalidInput }
+    }
+    u64 => {
+      dst.* = parse.value<u64>(value) catch { fail .InvalidInput }
+    }
+    u32 => {
+      dst.* = parse.value<u32>(value) catch { fail .InvalidInput }
+    }
+    u16 => {
+      dst.* = parse.value<u16>(value) catch { fail .InvalidInput }
+    }
+    u8 => {
+      dst.* = parse.value<u8>(value) catch { fail .InvalidInput }
+    }
+    usize => {
+      dst.* = parse.value<usize>(value) catch { fail .InvalidInput }
+    }
+    f64 => {
+      dst.* = parse.value<f64>(value) catch { fail .InvalidInput }
+    }
+    f32 => {
+      dst.* = parse.value<f32>(value) catch { fail .InvalidInput }
+    }
+    _ => {
+      #if #typeof(F).kind == TypeKind.Pointer {
+        dst.* = try pg_decode_ptr_elem(value, dst.*)
+      } else #if #typeof(F).kind == TypeKind.Enum {
+        matched := false
+        #for v in #typeof(F).variants {
+          #if v.type_id == 0 {
+            if !matched && value == #cast(str, v.name) {
+              dst.* = F.(v)
+              matched = true
+            }
+          }
+        }
+        if !matched { fail .InvalidInput }
+      } else {
+        fail .Unsupported
+      }
+    }
   }
-  if type_id == #typeof(i64).id {
-    #cast(*i64, at).* = parse.value<i64>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(i32).id {
-    #cast(*i32, at).* = parse.value<i32>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(i16).id {
-    #cast(*i16, at).* = parse.value<i16>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(u64).id {
-    #cast(*u64, at).* = parse.value<u64>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(u32).id {
-    #cast(*u32, at).* = parse.value<u32>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(usize).id {
-    #cast(*usize, at).* = parse.value<usize>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(f64).id {
-    #cast(*f64, at).* = parse.value<f64>(value) catch { fail .InvalidInput }
-    return
-  }
-  if type_id == #typeof(f32).id {
-    #cast(*f32, at).* = parse.value<f32>(value) catch { fail .InvalidInput }
-    return
-  }
-  fail .Unsupported
 }
 
 // Decodes rows of res into a slice of structs T by matching column names to
-// struct field names. NULL columns leave fields at T's defaults.
-pub fn decode_rows<T>(res: *const QueryResult) []T!io.IoErr in region out {
-  #assert(#typeof(T).kind == TypeKind.Struct, "postgres.decode_rows: T must be a struct")
-  if res.has_error { fail .InvalidInput }
-  info := #typeof(T)
+// struct field names (or #meta(postgres.Col{ name: "..." }), skipping fields
+// with #meta(postgres.Skip)). NULL columns leave fields at T's defaults.
+pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
+  pg_slot_clear(&pg_decode_last_err)
+  if res.has_error {
+    if res.error.message.len > 0 || res.error.code.len > 0 {
+      pg_slot_store(&pg_decode_last_err, res.error)
+    } else if res.error_message.len > 0 {
+      pg_slot_store(&pg_decode_last_err, PgError{ message: res.error_message })
+    }
+    fail .InvalidInput
+  }
   decoded := #alloc([]T, res.rows.len)
   if res.rows.len == 0 { return decoded }
-  // Precompute column -> struct field offset/type mapping once for all rows.
-  region scratch {
-    col_offsets := #alloc([]usize, res.columns.len)
-    col_types := #alloc([]u64, res.columns.len)
-    col_matched := #alloc([]bool, res.columns.len)
-    for col_idx in 0..res.columns.len {
-      col_name := res.columns[col_idx].name
-      for member in info.fields {
-        if bytes.equal(member.name, #cast([]const u8, col_name)) {
-          col_offsets[col_idx] = #cast(usize, member.value)
-          col_types[col_idx] = member.type_id
-          col_matched[col_idx] = true
+  for r in 0..res.rows.len {
+    #init(&decoded[r])
+  }
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      col_name: str
+      #if #meta(f, Col) {
+        col_name = #metaof(f, Col).name
+      } else {
+        col_name = #cast(str, f.name)
+      }
+      col_idx := res.columns.len
+      for c in 0..res.columns.len {
+        if res.columns[c].name == col_name {
+          col_idx = c
           break
         }
       }
-    }
-    for r in 0..res.rows.len {
-      #init(&decoded[r])
-      row := res.rows[r]
-      base := #cast(usize, &decoded[r])
-      limit := res.columns.len
-      if row.fields.len < limit { limit = row.fields.len }
-      for col_idx in 0..limit {
-        if !col_matched[col_idx] { continue }
-        field := row.fields[col_idx]
-        if field.is_null { continue }
-        try pg_decode_field(base + col_offsets[col_idx], col_types[col_idx], field.value)
+      if col_idx < res.columns.len {
+        for r in 0..res.rows.len {
+          row := res.rows[r]
+          if col_idx < row.fields.len {
+            field := row.fields[col_idx]
+            if !field.is_null {
+              pg_decode_typed(&decoded[r].(f), field.value) catch err {
+                pg_slot_store(&pg_decode_last_err, PgError{
+                  message: "column decode failed",
+                  column: col_name,
+                  detail: field.value,
+                })
+                fail err
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -1478,21 +1677,31 @@ pub fn connect_url(url_text: str) *Conn!io.IoErr in region out {
 }
 
 // Runs a simple SQL query and decodes every returned row into a slice of T.
-pub fn query_rows<T>(c: *Client, sql: str) []T!io.IoErr in region {
+pub fn query_rows<T: struct>(c: *Client, sql: str) []T!io.IoErr in region {
   res := try query(c, sql)
-  return try decode_rows<T>(&res)
+  return decode_rows<T>(&res) catch err {
+    if !res.has_error {
+      pg_slot_store(&c.last_err_slot, last_decode_error())
+    }
+    fail err
+  }
 }
 
 // Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row
 // into a slice of T.
-pub fn query_rows_params<T>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region {
+pub fn query_rows_params<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region {
   res := try query_params(c, sql, params)
-  return try decode_rows<T>(&res)
+  return decode_rows<T>(&res) catch err {
+    if !res.has_error {
+      pg_slot_store(&c.last_err_slot, last_decode_error())
+    }
+    fail err
+  }
 }
 
 // Runs a simple SQL query expected to return exactly one row, decoded into T.
 // Fails with NotFound when 0 rows match and InvalidInput when more than 1 match.
-pub fn query_one<T>(c: *Client, sql: str) T!io.IoErr in region {
+pub fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region {
   rows := try query_rows<T>(c, sql)
   if rows.len == 0 { fail .NotFound }
   if rows.len > 1 { fail .InvalidInput }
@@ -1501,7 +1710,7 @@ pub fn query_one<T>(c: *Client, sql: str) T!io.IoErr in region {
 
 // Runs a parameterized SQL query expected to return exactly one row, decoded
 // into T. Fails with NotFound on 0 rows and InvalidInput on >1 rows.
-pub fn query_one_params<T>(c: *Client, sql: str, params: []const str) T!io.IoErr in region {
+pub fn query_one_params<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region {
   rows := try query_rows_params<T>(c, sql, params)
   if rows.len == 0 { fail .NotFound }
   if rows.len > 1 { fail .InvalidInput }

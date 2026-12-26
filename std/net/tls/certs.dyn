@@ -1,0 +1,1073 @@
+// X.509 multi-certificate chain validation (RSA, ECDSA P-256, Ed25519),
+// SAN/wildcard hostname matching, ASN.1 DER ECDSA codecs, and PEM/OS root
+// trust-store loading for std/net/tls.
+
+use bytes "core/bytes"
+use sync "std/sync"
+use time "std/time"
+use der "core/crypto/der"
+use ed "core/crypto/ed25519"
+use p256 "core/crypto/p256"
+use p384 "core/crypto/p384"
+use rsa "core/crypto/rsa"
+use x509 "core/crypto/x509"
+use io "core/io"
+use slice "core/slice"
+use pem "core/crypto/pem"
+use fs "std/fs"
+use dns "std/net/dns"
+use process "std/process"
+
+const OID_RSA_ENC: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x01"
+const OID_RSA_SHA256: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0b"
+const OID_RSA_SHA384: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0c"
+const OID_RSA_SHA512: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0d"
+const OID_RSA_PSS: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x0a"
+const OID_MGF1: []const u8 = "\x2a\x86\x48\x86\xf7\x0d\x01\x01\x08"
+const OID_EC_PUB: []const u8 = "\x2a\x86\x48\xce\x3d\x02\x01"
+const OID_P256: []const u8 = "\x2a\x86\x48\xce\x3d\x03\x01\x07"
+const OID_P384: []const u8 = "\x2b\x81\x04\x00\x22"
+const OID_ECDSA_SHA256: []const u8 = "\x2a\x86\x48\xce\x3d\x04\x03\x02"
+const OID_ECDSA_SHA384: []const u8 = "\x2a\x86\x48\xce\x3d\x04\x03\x03"
+const OID_ED25519: []const u8 = "\x2b\x65\x70"
+const OID_SHA256: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x01"
+const OID_SHA384: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x02"
+const OID_SHA512: []const u8 = "\x60\x86\x48\x01\x65\x03\x04\x02\x03"
+const OID_EXT_KEY_USAGE: []const u8 = "\x55\x1d\x0f"
+const OID_EXT_BASIC_CONSTRAINTS: []const u8 = "\x55\x1d\x13"
+const OID_EXT_SAN: []const u8 = "\x55\x1d\x11"
+const OID_EXT_EXT_KEY_USAGE: []const u8 = "\x55\x1d\x25"
+const OID_EXT_NAME_CONSTRAINTS: []const u8 = "\x55\x1d\x1e"
+const OID_EXT_POLICY_CONSTRAINTS: []const u8 = "\x55\x1d\x24"
+const OID_EXT_INHIBIT_ANY_POLICY: []const u8 = "\x55\x1d\x36"
+const OID_EKU_SERVER_AUTH: []const u8 = "\x2b\x06\x01\x05\x05\x07\x03\x01"
+const OID_EKU_ANY: []const u8 = "\x55\x1d\x25\x00"
+const OID_ATTR_CN: []const u8 = "\x55\x04\x03"
+
+enum CertKeyKind {
+  Unknown,
+  Ed25519,
+  P256,
+  P384,
+  Rsa,
+}
+
+enum CertSigKind {
+  Unknown,
+  Ed25519,
+  EcdsaP256Sha256,
+  EcdsaP384Sha384,
+  RsaPkcs1Sha256,
+  RsaPkcs1Sha384,
+  RsaPkcs1Sha512,
+  RsaPssSha256,
+  RsaPssSha384,
+  RsaPssSha512,
+}
+
+struct ParsedCert {
+  raw: []const u8,
+  tbs: []const u8,
+  issuer: []const u8,
+  subject: []const u8,
+  not_before: i64,
+  not_after: i64,
+  sig_kind: CertSigKind,
+  sig_bits: []const u8,
+  key_kind: CertKeyKind,
+  key_bytes: []const u8,
+  rsa_key: rsa.PublicKey,
+  is_ca: bool,
+  has_path_len: bool,
+  path_len: usize,
+  has_key_usage: bool,
+  key_cert_sign: bool,
+  digital_signature: bool,
+  has_eku: bool,
+  eku_server_auth: bool,
+  has_unknown_critical_ext: bool,
+  has_san: bool,
+  san_der: []const u8,
+  cn: []const u8,
+}
+
+// Decodes strict canonical ASN.1 DER ECDSA signature SEQUENCE { INTEGER r, INTEGER s }
+// into raw 2*half-byte big-endian r || s.
+fn der_ecdsa_to_raw(sig: []const u8, out: []u8, half: usize) bool {
+  total := half * 2
+  if out.len < total || sig.len < 6 { return false }
+  cur := der.cursor(sig)
+  seq := der.next(&cur) catch { return false }
+  if cur.ended || seq.tag != 48 || !der.finished(&cur) { return false }
+  inner := der.enter(seq)
+  r_el := der.next(&inner) catch { return false }
+  if inner.ended || r_el.tag != 2 { return false }
+  s_el := der.next(&inner) catch { return false }
+  if inner.ended || s_el.tag != 2 || !der.finished(&inner) { return false }
+  r := r_el.content
+  s := s_el.content
+  // Canonical positive DER INTEGER: non-empty, sign bit clear, no redundant leading 0x00.
+  if r.len == 0 || (r[0] & 0x80) != 0 { return false }
+  if r.len > 1 && r[0] == 0 && (r[1] & 0x80) == 0 { return false }
+  if s.len == 0 || (s[0] & 0x80) != 0 { return false }
+  if s.len > 1 && s[0] == 0 && (s[1] & 0x80) == 0 { return false }
+  if r.len > 1 && r[0] == 0 { r = r[1..] }
+  if s.len > 1 && s[0] == 0 { s = s[1..] }
+  if r.len == 0 || (r.len == 1 && r[0] == 0) || r.len > half { return false }
+  if s.len == 0 || (s.len == 1 && s[0] == 0) || s.len > half { return false }
+  for i in 0..total { out[i] = 0 }
+  _ = slice.copy(out[half - r.len..half], r)
+  _ = slice.copy(out[total - s.len..total], s)
+  return true
+}
+
+fn der_ecdsa_to_raw64(sig: []const u8, out: []u8) bool {
+  return der_ecdsa_to_raw(sig, out, 32)
+}
+
+fn der_ecdsa_to_raw96(sig: []const u8, out: []u8) bool {
+  return der_ecdsa_to_raw(sig, out, 48)
+}
+
+// Encodes raw 64-byte r || s into ASN.1 DER SEQUENCE { INTEGER r, INTEGER s }.
+fn raw64_to_der_ecdsa(raw64: []const u8, out: []u8) usize {
+  r := raw64[..32]
+  s := raw64[32..64]
+  for r.len > 1 && r[0] == 0 { r = r[1..] }
+  for s.len > 1 && s[0] == 0 { s = s[1..] }
+  r_pad: usize = 0
+  if (r[0] & 0x80) != 0 { r_pad = 1 }
+  s_pad: usize = 0
+  if (s[0] & 0x80) != 0 { s_pad = 1 }
+  r_len := r.len + r_pad
+  s_len := s.len + s_pad
+  body_len := 2 + r_len + 2 + s_len
+  pos: usize = 0
+  out[pos] = 0x30
+  pos += 1
+  out[pos] = #cast(u8, body_len)
+  pos += 1
+  out[pos] = 0x02
+  pos += 1
+  out[pos] = #cast(u8, r_len)
+  pos += 1
+  if r_pad == 1 {
+    out[pos] = 0
+    pos += 1
+  }
+  _ = slice.copy(out[pos..pos + r.len], r)
+  pos += r.len
+  out[pos] = 0x02
+  pos += 1
+  out[pos] = #cast(u8, s_len)
+  pos += 1
+  if s_pad == 1 {
+    out[pos] = 0
+    pos += 1
+  }
+  _ = slice.copy(out[pos..pos + s.len], s)
+  pos += s.len
+  return pos
+}
+
+fn parse_sig_alg(encoded: []const u8) CertSigKind {
+  cur := der.cursor(encoded)
+  seq := der.next(&cur) catch { return .Unknown }
+  if cur.ended || seq.tag != 48 { return .Unknown }
+  inner := der.enter(seq)
+  oid_el := der.next(&inner) catch { return .Unknown }
+  if inner.ended || oid_el.tag != 6 { return .Unknown }
+  oid := oid_el.content
+  if bytes.equal(oid, OID_ED25519) { return .Ed25519 }
+  if bytes.equal(oid, OID_ECDSA_SHA256) { return .EcdsaP256Sha256 }
+  if bytes.equal(oid, OID_ECDSA_SHA384) { return .EcdsaP384Sha384 }
+  if bytes.equal(oid, OID_RSA_SHA256) { return .RsaPkcs1Sha256 }
+  if bytes.equal(oid, OID_RSA_SHA384) { return .RsaPkcs1Sha384 }
+  if bytes.equal(oid, OID_RSA_SHA512) { return .RsaPkcs1Sha512 }
+  if bytes.equal(oid, OID_RSA_PSS) {
+    // Parse RSASSA-PSS-params (RFC 4055 / RFC 8017):
+    //   [0] hashAlgorithm (SHA-256/384/512)
+    //   [1] maskGenAlgorithm (MGF1 with matching hash)
+    //   [2] saltLength (must match digest length: 32/48/64)
+    //   [3] trailerField (optional, default 1; if present must be 1)
+    if der.finished(&inner) { return .Unknown }
+    params := der.next(&inner) catch { return .Unknown }
+    if params.tag != 48 || !der.finished(&inner) { return .Unknown }
+    pc := der.enter(params)
+    hash_oid: []const u8
+    kind := CertSigKind.Unknown
+    expected_salt: usize = 0
+    got_hash := false
+    got_mgf := false
+    got_salt := false
+    got_trailer := false
+    for !der.finished(&pc) {
+      item := der.next(&pc) catch { return .Unknown }
+      if item.tag == 0xa0 {
+        if got_hash || got_mgf || got_salt || got_trailer { return .Unknown }
+        hc := der.enter(item)
+        hseq := der.next(&hc) catch { return .Unknown }
+        if hc.ended || hseq.tag != 48 || !der.finished(&hc) { return .Unknown }
+        hinner := der.enter(hseq)
+        hoid := der.next(&hinner) catch { return .Unknown }
+        if hinner.ended || hoid.tag != 6 { return .Unknown }
+        if !der.finished(&hinner) {
+          hparam := der.next(&hinner) catch { return .Unknown }
+          if hparam.tag != 5 || hparam.content.len != 0 || !der.finished(&hinner) { return .Unknown }
+        }
+        if bytes.equal(hoid.content, OID_SHA256) {
+          kind = .RsaPssSha256
+          expected_salt = 32
+          hash_oid = OID_SHA256
+        } else if bytes.equal(hoid.content, OID_SHA384) {
+          kind = .RsaPssSha384
+          expected_salt = 48
+          hash_oid = OID_SHA384
+        } else if bytes.equal(hoid.content, OID_SHA512) {
+          kind = .RsaPssSha512
+          expected_salt = 64
+          hash_oid = OID_SHA512
+        } else {
+          return .Unknown
+        }
+        got_hash = true
+      } else if item.tag == 0xa1 {
+        if !got_hash || got_mgf || got_salt || got_trailer { return .Unknown }
+        mc := der.enter(item)
+        mseq := der.next(&mc) catch { return .Unknown }
+        if mc.ended || mseq.tag != 48 || !der.finished(&mc) { return .Unknown }
+        minner := der.enter(mseq)
+        moid := der.next(&minner) catch { return .Unknown }
+        if minner.ended || moid.tag != 6 || !bytes.equal(moid.content, OID_MGF1) { return .Unknown }
+        mhash_seq := der.next(&minner) catch { return .Unknown }
+        if minner.ended || mhash_seq.tag != 48 || !der.finished(&minner) { return .Unknown }
+        mhinner := der.enter(mhash_seq)
+        mhoid := der.next(&mhinner) catch { return .Unknown }
+        if mhinner.ended || mhoid.tag != 6 || !bytes.equal(mhoid.content, hash_oid) { return .Unknown }
+        if !der.finished(&mhinner) {
+          mhparam := der.next(&mhinner) catch { return .Unknown }
+          if mhparam.tag != 5 || mhparam.content.len != 0 || !der.finished(&mhinner) { return .Unknown }
+        }
+        got_mgf = true
+      } else if item.tag == 0xa2 {
+        if !got_hash || got_salt || got_trailer { return .Unknown }
+        sc := der.enter(item)
+        s_el := der.next(&sc) catch { return .Unknown }
+        if sc.ended || !der.finished(&sc) { return .Unknown }
+        salt_len := parse_small_nonneg_int(s_el) catch { return .Unknown }
+        if salt_len != expected_salt { return .Unknown }
+        got_salt = true
+      } else if item.tag == 0xa3 {
+        if got_trailer { return .Unknown }
+        tc := der.enter(item)
+        t_el := der.next(&tc) catch { return .Unknown }
+        if tc.ended || !der.finished(&tc) { return .Unknown }
+        trailer := parse_small_nonneg_int(t_el) catch { return .Unknown }
+        if trailer != 1 { return .Unknown }
+        got_trailer = true
+      } else {
+        return .Unknown
+      }
+    }
+    if !got_hash || !got_mgf || !got_salt { return .Unknown }
+    return kind
+  }
+  return .Unknown
+}
+
+fn extract_subject_cn(name_der: []const u8) []const u8 {
+  cur := der.cursor(name_der)
+  seq := der.next(&cur) catch { return "" }
+  if cur.ended || seq.tag != 48 { return "" }
+  sets := der.enter(seq)
+  for !der.finished(&sets) {
+    set_el := der.next(&sets) catch { break }
+    if set_el.tag != 49 { continue }
+    attrs := der.enter(set_el)
+    for !der.finished(&attrs) {
+      atv := der.next(&attrs) catch { break }
+      if atv.tag != 48 { continue }
+      pair := der.enter(atv)
+      oid_el := der.next(&pair) catch { break }
+      val_el := der.next(&pair) catch { break }
+      if oid_el.tag == 6 && bytes.equal(oid_el.content, OID_ATTR_CN) { return val_el.content }
+    }
+  }
+  return ""
+}
+
+fn ascii_digit(b: u8) bool {
+  return b >= '0' && b <= '9'
+}
+
+fn parse_two_digits(s: []const u8, at: usize) u8 {
+  return (s[at] - '0') * 10 + (s[at + 1] - '0')
+}
+
+fn parse_x509_time(el: der.Element) i64!io.IoErr {
+  c := el.content
+  year: i32 = 0
+  off: usize = 0
+  if el.tag == 23 {
+    // UTCTime: YYMMDDHHMMSSZ (RFC 5280 §4.1.2.5.1)
+    if c.len != 13 || c[12] != 'Z' { fail .InvalidInput }
+    for i in 0..12 {
+      if !ascii_digit(c[i]) { fail .InvalidInput }
+    }
+    yy := #cast(i32, parse_two_digits(c, 0))
+    if yy >= 50 {
+      year = 1900 + yy
+    } else {
+      year = 2000 + yy
+    }
+    off = 2
+  } else if el.tag == 24 {
+    // GeneralizedTime: YYYYMMDDHHMMSSZ (RFC 5280 §4.1.2.5.2)
+    if c.len != 15 || c[14] != 'Z' { fail .InvalidInput }
+    for i in 0..14 {
+      if !ascii_digit(c[i]) { fail .InvalidInput }
+    }
+    year = #cast(i32, parse_two_digits(c, 0)) * 100 + #cast(i32, parse_two_digits(c, 2))
+    off = 4
+  } else {
+    fail .InvalidInput
+  }
+  dt := time.DateTime{
+    year: year,
+    month: parse_two_digits(c, off),
+    day: parse_two_digits(c, off + 2),
+    hour: parse_two_digits(c, off + 4),
+    minute: parse_two_digits(c, off + 6),
+    second: parse_two_digits(c, off + 8),
+  }
+  if !time.valid(&dt) || dt.second > 59 { fail .InvalidInput }
+  return time.instant_of(&dt, 0).seconds
+}
+
+fn parse_small_nonneg_int(el: der.Element) usize!io.IoErr {
+  if el.tag != 2 || el.content.len == 0 || (el.content[0] & 0x80) != 0 { fail .InvalidInput }
+  if el.content.len > 1 && el.content[0] == 0 && (el.content[1] & 0x80) == 0 { fail .InvalidInput }
+  v: usize = 0
+  for i in 0..el.content.len {
+    if v > 0xffff { fail .InvalidInput }
+    v = (v << 8) | el.content[i]
+  }
+  return v
+}
+
+fn parse_extensions(ext_wrapper: der.Element, out: *ParsedCert) !io.IoErr {
+  wc := der.enter(ext_wrapper)
+  seq := der.next(&wc) catch { fail .InvalidInput }
+  if wc.ended || seq.tag != 48 || seq.content.len == 0 || !der.finished(&wc) { fail .InvalidInput }
+  exts := der.enter(seq)
+  seen_oids: [64][]const u8
+  seen_count: usize = 0
+  for !der.finished(&exts) {
+    ext := der.next(&exts) catch { fail .InvalidInput }
+    if ext.tag != 48 { fail .InvalidInput }
+    ec := der.enter(ext)
+    oid_el := der.next(&ec) catch { fail .InvalidInput }
+    if ec.ended || oid_el.tag != 6 { fail .InvalidInput }
+    if seen_count >= seen_oids.len { fail .InvalidInput }
+    for si in 0..seen_count {
+      if bytes.equal(seen_oids[si], oid_el.content) { fail .InvalidInput }
+    }
+    seen_oids[seen_count] = oid_el.content
+    seen_count += 1
+    next_el := der.next(&ec) catch { fail .InvalidInput }
+    if ec.ended { fail .InvalidInput }
+    is_critical := false
+    val_el := next_el
+    if val_el.tag == 1 {
+      // critical BOOLEAN
+      if val_el.content.len != 1 { fail .InvalidInput }
+      is_critical = val_el.content[0] != 0
+      val_el = der.next(&ec) catch { fail .InvalidInput }
+      if ec.ended { fail .InvalidInput }
+    }
+    if val_el.tag != 4 || !der.finished(&ec) { fail .InvalidInput }
+    if bytes.equal(oid_el.content, OID_EXT_BASIC_CONSTRAINTS) {
+      bc_cur := der.cursor(val_el.content)
+      bc_seq := der.next(&bc_cur) catch { fail .InvalidInput }
+      if bc_cur.ended || bc_seq.tag != 48 || !der.finished(&bc_cur) { fail .InvalidInput }
+      bc_in := der.enter(bc_seq)
+      if !der.finished(&bc_in) {
+        first_el := der.next(&bc_in) catch { fail .InvalidInput }
+        if !bc_in.ended && first_el.tag == 1 {
+          if first_el.content.len != 1 { fail .InvalidInput }
+          if first_el.content[0] != 0 {
+            out.is_ca = true
+          }
+          if !der.finished(&bc_in) {
+            pl_el := der.next(&bc_in) catch { fail .InvalidInput }
+            if !out.is_ca { fail .InvalidInput }
+            out.path_len = try parse_small_nonneg_int(pl_el)
+            out.has_path_len = true
+          }
+        } else if !bc_in.ended && first_el.tag == 2 {
+          // pathLenConstraint without cA=TRUE is invalid per RFC 5280 §4.2.1.9.
+          fail .InvalidInput
+        } else {
+          fail .InvalidInput
+        }
+        if !der.finished(&bc_in) { fail .InvalidInput }
+      }
+    } else if bytes.equal(oid_el.content, OID_EXT_KEY_USAGE) {
+      ku_cur := der.cursor(val_el.content)
+      ku_bs := der.next(&ku_cur) catch { fail .InvalidInput }
+      if ku_cur.ended || ku_bs.tag != 3 || !der.finished(&ku_cur) || ku_bs.content.len < 2 || ku_bs.content[0] > 7 {
+        fail .InvalidInput
+      }
+      bits0 := ku_bs.content[1]
+      out.has_key_usage = true
+      out.digital_signature = (bits0 & 0x80) != 0
+      out.key_cert_sign = (bits0 & 0x04) != 0
+    } else if bytes.equal(oid_el.content, OID_EXT_SAN) {
+      out.has_san = true
+      out.san_der = val_el.content
+    } else if bytes.equal(oid_el.content, OID_EXT_EXT_KEY_USAGE) {
+      eku_cur := der.cursor(val_el.content)
+      eku_seq := der.next(&eku_cur) catch { fail .InvalidInput }
+      if eku_cur.ended || eku_seq.tag != 48 || !der.finished(&eku_cur) { fail .InvalidInput }
+      out.has_eku = true
+      ekus := der.enter(eku_seq)
+      for !der.finished(&ekus) {
+        kp := der.next(&ekus) catch { fail .InvalidInput }
+        if kp.tag != 6 { fail .InvalidInput }
+        if bytes.equal(kp.content, OID_EKU_SERVER_AUTH) || bytes.equal(kp.content, OID_EKU_ANY) {
+          out.eku_server_auth = true
+        }
+      }
+    } else if bytes.equal(oid_el.content, OID_EXT_NAME_CONSTRAINTS) || bytes.equal(oid_el.content, OID_EXT_POLICY_CONSTRAINTS) || bytes.equal(oid_el.content, OID_EXT_INHIBIT_ANY_POLICY) || is_critical {
+      out.has_unknown_critical_ext = true
+    }
+  }
+}
+
+fn try_parse_cert(cert_der: []const u8, out: *ParsedCert) bool {
+  out.* = parse_cert(cert_der) catch { return false }
+  return true
+}
+
+fn parse_cert(cert_der: []const u8) ParsedCert!io.IoErr {
+  env := x509.parse(cert_der) catch { fail .InvalidInput }
+  out := ParsedCert{
+    raw: cert_der,
+    tbs: env.tbs,
+    sig_kind: parse_sig_alg(env.signature_algorithm),
+    sig_bits: env.signature_bits,
+  }
+
+  // Parse TBSCertificate SEQUENCE.
+  tcur := der.cursor(env.tbs)
+  tseq := der.next(&tcur) catch { fail .InvalidInput }
+  if tcur.ended || tseq.tag != 48 { fail .InvalidInput }
+  f := der.enter(tseq)
+
+  el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended { fail .InvalidInput }
+  // Optional [0] EXPLICIT version (tag 0xa0): v1=0 (default), v2=1, v3=2.
+  version: usize = 0
+  if el.tag == 0xa0 {
+    vc := der.enter(el)
+    v_el := der.next(&vc) catch { fail .InvalidInput }
+    if vc.ended || !der.finished(&vc) { fail .InvalidInput }
+    version = try parse_small_nonneg_int(v_el)
+    if version > 2 { fail .InvalidInput }
+    el = der.next(&f) catch { fail .InvalidInput }
+    if f.ended { fail .InvalidInput }
+  }
+  // serialNumber (INTEGER)
+  if el.tag != 2 { fail .InvalidInput }
+  // signature AlgorithmIdentifier (SEQUENCE) — must match outer signatureAlgorithm (RFC 5280 §4.1.1.2).
+  tbs_sig_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || tbs_sig_el.tag != 48 { fail .InvalidInput }
+  if !bytes.equal(tbs_sig_el.encoded, env.signature_algorithm) { fail .InvalidInput }
+  // issuer Name (SEQUENCE)
+  issuer_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || issuer_el.tag != 48 { fail .InvalidInput }
+  out.issuer = issuer_el.encoded
+  // validity (SEQUENCE { notBefore Time, notAfter Time })
+  val_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || val_el.tag != 48 { fail .InvalidInput }
+  vc := der.enter(val_el)
+  nb_el := der.next(&vc) catch { fail .InvalidInput }
+  if vc.ended { fail .InvalidInput }
+  na_el := der.next(&vc) catch { fail .InvalidInput }
+  if vc.ended || !der.finished(&vc) { fail .InvalidInput }
+  out.not_before = try parse_x509_time(nb_el)
+  out.not_after = try parse_x509_time(na_el)
+  if out.not_before > out.not_after { fail .InvalidInput }
+  // subject Name (SEQUENCE)
+  subject_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || subject_el.tag != 48 { fail .InvalidInput }
+  out.subject = subject_el.encoded
+  out.cn = extract_subject_cn(subject_el.encoded)
+  // subjectPublicKeyInfo (SEQUENCE)
+  spki_el := der.next(&f) catch { fail .InvalidInput }
+  if f.ended || spki_el.tag != 48 { fail .InvalidInput }
+
+  // Parse SPKI algorithm and key bits.
+  sc := der.enter(spki_el)
+  alg_seq := der.next(&sc) catch { fail .InvalidInput }
+  key_bits := der.next(&sc) catch { fail .InvalidInput }
+  if sc.ended || alg_seq.tag != 48 || key_bits.tag != 3 || key_bits.content.len < 2 || key_bits.content[0] != 0 {
+    fail .InvalidInput
+  }
+  ac := der.enter(alg_seq)
+  key_oid := der.next(&ac) catch { fail .InvalidInput }
+  if ac.ended || key_oid.tag != 6 { fail .InvalidInput }
+  kbytes := key_bits.content[1..]
+  if bytes.equal(key_oid.content, OID_ED25519) && kbytes.len == 32 {
+    out.key_kind = .Ed25519
+    out.key_bytes = kbytes
+  } else if bytes.equal(key_oid.content, OID_EC_PUB) {
+    curve_oid := der.next(&ac) catch { fail .InvalidInput }
+    if !ac.ended && curve_oid.tag == 6 && bytes.equal(curve_oid.content, OID_P256) && kbytes.len == 65 {
+      out.key_kind = .P256
+      out.key_bytes = kbytes
+    } else if !ac.ended && curve_oid.tag == 6 && bytes.equal(curve_oid.content, OID_P384) && kbytes.len == 97 {
+      out.key_kind = .P384
+      out.key_bytes = kbytes
+    }
+  } else if bytes.equal(key_oid.content, OID_RSA_ENC) {
+    rk := rsa.parse_pkcs1(kbytes) catch { fail .InvalidInput }
+    out.key_kind = .Rsa
+    out.rsa_key = rk
+  }
+
+  // Optional fields: issuerUniqueID [1], subjectUniqueID [2], extensions [3] (0xa3).
+  seen_extensions := false
+  for !der.finished(&f) {
+    opt := der.next(&f) catch { fail .InvalidInput }
+    if opt.tag == 0xa3 {
+      if version != 2 || seen_extensions { fail .InvalidInput }
+      seen_extensions = true
+      try parse_extensions(opt, &out)
+    }
+  }
+  if out.has_unknown_critical_ext { fail .PermissionDenied }
+  return out
+}
+
+fn verify_cert_sig(issuer: *const ParsedCert, sig_kind: CertSigKind, msg: []const u8, sig_bits: []const u8) bool {
+  case sig_kind {
+    .Ed25519 => {
+      return issuer.key_kind == .Ed25519 && ed.verify(sig_bits, msg, issuer.key_bytes)
+    }
+    .EcdsaP256Sha256 => {
+      if issuer.key_kind != .P256 { return false }
+      raw: [64]u8
+      if !der_ecdsa_to_raw64(sig_bits, raw[..]) { return false }
+      return p256.verify(raw[..], msg, issuer.key_bytes)
+    }
+    .EcdsaP384Sha384 => {
+      if issuer.key_kind != .P384 { return false }
+      raw: [96]u8
+      if !der_ecdsa_to_raw96(sig_bits, raw[..]) { return false }
+      digest: [48]u8
+      rsa.sha384_sum(digest[..], msg)
+      return p384.verify(issuer.key_bytes, digest[..], raw[..])
+    }
+    .RsaPkcs1Sha256 => {
+      return issuer.key_kind == .Rsa && rsa.verify_pkcs1v15(issuer.rsa_key, .Sha256, msg, sig_bits)
+    }
+    .RsaPkcs1Sha384 => {
+      return issuer.key_kind == .Rsa && rsa.verify_pkcs1v15(issuer.rsa_key, .Sha384, msg, sig_bits)
+    }
+    .RsaPkcs1Sha512 => {
+      return issuer.key_kind == .Rsa && rsa.verify_pkcs1v15(issuer.rsa_key, .Sha512, msg, sig_bits)
+    }
+    .RsaPssSha256 => {
+      return issuer.key_kind == .Rsa && rsa.verify_pss_salt(issuer.rsa_key, .Sha256, 32, msg, sig_bits)
+    }
+    .RsaPssSha384 => {
+      return issuer.key_kind == .Rsa && rsa.verify_pss_salt(issuer.rsa_key, .Sha384, 48, msg, sig_bits)
+    }
+    .RsaPssSha512 => {
+      return issuer.key_kind == .Rsa && rsa.verify_pss_salt(issuer.rsa_key, .Sha512, 64, msg, sig_bits)
+    }
+    .Unknown => { return false }
+  }
+}
+
+fn dns_pattern_matches(pattern: []const u8, host: []const u8) bool {
+  if pattern.len == 0 || host.len == 0 { return false }
+  if bytes.equal_ascii_fold(pattern, host) { return true }
+  // RFC 6125 single-label leftmost wildcard: *.example.com
+  // Require at least two non-empty labels after "*." to block overly broad wildcards like "*.com".
+  if pattern.len > 2 && pattern[0] == '*' && pattern[1] == '.' {
+    after_dot := pattern[2..]
+    if after_dot.len == 0 || after_dot[0] == '.' || after_dot[after_dot.len - 1] == '.' {
+      return false
+    }
+    has_dot := false
+    for i in 0..after_dot.len {
+      if after_dot[i] == '*' { return false }
+      if after_dot[i] == '.' {
+        if i + 1 < after_dot.len && after_dot[i + 1] == '.' { return false }
+        has_dot = true
+      }
+    }
+    if !has_dot { return false }
+    rest := pattern[1..] // ".example.com"
+    if host.len <= rest.len { return false }
+    // Ensure host has exactly one label before rest (no extra dots, wildcards, or punycode A-label).
+    prefix_len := host.len - rest.len
+    if prefix_len >= 4 && bytes.equal_ascii_fold(host[..4], "xn--") { return false }
+    for i in 0..prefix_len {
+      if host[i] == '.' || host[i] == '*' { return false }
+    }
+    return bytes.equal_ascii_fold(host[prefix_len..], rest)
+  }
+  return false
+}
+
+fn try_parse_ipv4(hostname: str, out: *dns.Ipv4) bool {
+  out.* = dns.parse_ipv4_literal(hostname) catch { return false }
+  return true
+}
+
+fn try_parse_ipv6(hostname: str, out: *dns.Ipv6) bool {
+  out.* = dns.parse_ipv6_literal(hostname) catch { return false }
+  return true
+}
+
+fn is_ip_literal(hostname: str) bool {
+  if hostname.len == 0 { return false }
+  p4: dns.Ipv4
+  if try_parse_ipv4(hostname, &p4) { return true }
+  p6: dns.Ipv6
+  return try_parse_ipv6(hostname, &p6)
+}
+
+fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
+  if hostname.len == 0 { return false }
+  ip4: [4]u8
+  parsed4: dns.Ipv4
+  is_ip4 := try_parse_ipv4(hostname, &parsed4)
+  if is_ip4 {
+    ip4 = [parsed4.a, parsed4.b, parsed4.c, parsed4.d]
+  }
+  ip6: [16]u8
+  is_ip6 := false
+  if !is_ip4 {
+    parsed6: dns.Ipv6
+    is_ip6 = try_parse_ipv6(hostname, &parsed6)
+    if is_ip6 {
+      ip6 = parsed6.bytes
+    }
+  }
+  is_ip := is_ip4 || is_ip6
+  if cert.has_san {
+    sc := der.cursor(cert.san_der)
+    seq := der.next(&sc) catch { return false }
+    if sc.ended || seq.tag != 48 { return false }
+    entries := der.enter(seq)
+    for !der.finished(&entries) {
+      entry := der.next(&entries) catch { break }
+      // dNSName [2] IMPLICIT IA5String (tag 0x82)
+      if !is_ip && entry.tag == 0x82 {
+        if dns_pattern_matches(entry.content, #cast([]const u8, hostname)) { return true }
+      }
+      // iPAddress [7] IMPLICIT OCTET STRING (tag 0x87)
+      if is_ip4 && entry.tag == 0x87 && entry.content.len == 4 {
+        if bytes.equal(entry.content, ip4[..]) { return true }
+      }
+      if is_ip6 && entry.tag == 0x87 && entry.content.len == 16 {
+        if bytes.equal(entry.content, ip6[..]) { return true }
+      }
+    }
+    return false
+  }
+  // Fallback to Subject CN when no SAN extension is present.
+  if !is_ip && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, #cast([]const u8, hostname)) }
+  return false
+}
+
+struct CertErrorSlot {
+  has_cert_error: bool,
+  last_cert_err: x509.CertErr,
+}
+
+thread_local tls_cert_error: CertErrorSlot
+
+fn record_cert_error(err: x509.CertErr) {
+  tls_cert_error.has_cert_error = true
+  tls_cert_error.last_cert_err = err
+}
+
+fn clear_cert_error() {
+  tls_cert_error.has_cert_error = false
+  tls_cert_error.last_cert_err = .Malformed
+}
+
+// Returns whether verify_cert_chain_at recorded a certificate error on this thread.
+pub fn has_last_cert_error() bool {
+  return tls_cert_error.has_cert_error
+}
+
+// Returns the exact x509.CertErr from the most recent failed certificate chain
+// verification on this thread.
+pub fn last_cert_error() x509.CertErr {
+  return tls_cert_error.last_cert_err
+}
+
+// Human-readable description of an x509.CertErr.
+pub fn cert_error_text(err: x509.CertErr) str {
+  case err {
+    .Malformed => { return "malformed certificate" }
+    .UnsupportedAlgorithm => { return "unsupported certificate algorithm" }
+    .UnsupportedExtension => { return "unsupported critical certificate extension" }
+    .Expired => { return "certificate expired" }
+    .NotYetValid => { return "certificate not yet valid" }
+    .Untrusted => { return "untrusted certificate chain" }
+    .Issuer => { return "certificate issuer mismatch" }
+    .Signature => { return "invalid certificate signature" }
+    .Constraints => { return "certificate constraints violated" }
+    .Hostname => { return "certificate hostname mismatch" }
+    .TooDeep => { return "certificate chain too deep" }
+  }
+}
+
+// Verifies a leaf-first X.509 certificate chain against explicit trust anchors,
+// optional hostname, and unix timestamp (0 defaults to current system wall clock).
+pub fn verify_cert_chain_at(
+  chain_ders: []const []const u8,
+  anchors: []const []const u8,
+  hostname: str,
+  now_unix: i64,
+) !io.IoErr {
+  clear_cert_error()
+  if chain_ders.len == 0 {
+    record_cert_error(.Malformed)
+    fail .PermissionDenied
+  }
+  if anchors.len == 0 {
+    record_cert_error(.Untrusted)
+    fail .PermissionDenied
+  }
+  if hostname.len == 0 {
+    record_cert_error(.Hostname)
+    fail .PermissionDenied
+  }
+  if now_unix < 0 {
+    record_cert_error(.Malformed)
+    fail .PermissionDenied
+  }
+  now := now_unix
+  if now == 0 {
+    now = time.realtime_now().seconds
+  }
+  if now <= 0 {
+    record_cert_error(.Malformed)
+    fail .PermissionDenied
+  }
+  region scratch {
+    parsed_chain := #alloc([]ParsedCert, chain_ders.len)
+    for i in 0..chain_ders.len {
+      parsed_chain[i] = parse_cert(chain_ders[i]) catch err {
+        case err {
+          .PermissionDenied => { record_cert_error(.UnsupportedExtension) }
+          _ => { record_cert_error(.Malformed) }
+        }
+        fail .PermissionDenied
+      }
+    }
+    leaf := parsed_chain[0]
+    if now < leaf.not_before {
+      record_cert_error(.NotYetValid)
+      fail .PermissionDenied
+    }
+    if now > leaf.not_after {
+      record_cert_error(.Expired)
+      fail .PermissionDenied
+    }
+    if leaf.has_eku && !leaf.eku_server_auth {
+      record_cert_error(.Constraints)
+      fail .PermissionDenied
+    }
+    if !match_hostname(&leaf, hostname) {
+      record_cert_error(.Hostname)
+      fail .PermissionDenied
+    }
+
+    // Walk from leaf upward (max 8 hops), lazily parsing only trust anchors
+    // whose DER bytes contain the current certificate's issuer Name sequence.
+    cur := leaf
+    intermediates_below: usize = 0
+    for hop in 0..8 {
+      // Direct match against a pinned anchor?
+      for ai in 0..anchors.len {
+        if bytes.equal(cur.raw, anchors[ai]) { return }
+      }
+      hop_reason: x509.CertErr = .Untrusted
+      // Signed directly by a trust anchor?
+      for ai in 0..anchors.len {
+        // Every signing anchor contains the issuer's exact DER Name as its subject.
+        if cur.issuer.len > 0 {
+          _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
+        }
+        anchor := parse_cert(anchors[ai]) catch { continue }
+        if !bytes.equal(cur.issuer, anchor.subject) { continue }
+        if !anchor.is_ca || (anchor.has_path_len && intermediates_below > anchor.path_len) ||
+          (anchor.has_key_usage && !anchor.key_cert_sign) || (anchor.has_eku && !anchor.eku_server_auth) {
+          hop_reason = .Constraints
+          continue
+        }
+        if now < anchor.not_before {
+          hop_reason = .NotYetValid
+          continue
+        }
+        if now > anchor.not_after {
+          hop_reason = .Expired
+          continue
+        }
+        if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
+        if cur.sig_kind == .Unknown || anchor.key_kind == .Unknown {
+          hop_reason = .UnsupportedAlgorithm
+        } else {
+          hop_reason = .Signature
+        }
+      }
+      // Otherwise find the next intermediate CA in the presented chain.
+      found_next := false
+      for ci in 1..chain_ders.len {
+        cand := parsed_chain[ci]
+        if !bytes.equal(cur.issuer, cand.subject) || bytes.equal(cur.raw, cand.raw) { continue }
+        if !cand.is_ca || (cand.has_key_usage && !cand.key_cert_sign) ||
+          (cand.has_eku && !cand.eku_server_auth) || (cand.has_path_len && intermediates_below > cand.path_len) {
+          hop_reason = .Constraints
+          continue
+        }
+        if now < cand.not_before {
+          hop_reason = .NotYetValid
+          continue
+        }
+        if now > cand.not_after {
+          hop_reason = .Expired
+          continue
+        }
+        if verify_cert_sig(&cand, cur.sig_kind, cur.tbs, cur.sig_bits) {
+          if !bytes.equal(cand.issuer, cand.subject) {
+            intermediates_below += 1
+          }
+          cur = cand
+          found_next = true
+          break
+        }
+        if cur.sig_kind == .Unknown || cand.key_kind == .Unknown {
+          hop_reason = .UnsupportedAlgorithm
+        } else {
+          hop_reason = .Signature
+        }
+      }
+      if !found_next {
+        record_cert_error(hop_reason)
+        fail .PermissionDenied
+      }
+      _ = hop
+    }
+    record_cert_error(.TooDeep)
+    fail .PermissionDenied
+  }
+}
+
+// Verifies a leaf-first X.509 certificate chain against explicit trust anchors
+// and optional hostname (supports Ed25519, ECDSA P-256/P-384, RSA-PKCS1, RSA-PSS).
+pub fn verify_cert_chain(
+  chain_ders: []const []const u8,
+  anchors: []const []const u8,
+  hostname: str,
+) !io.IoErr {
+  try verify_cert_chain_at(chain_ders, anchors, hostname, 0)
+}
+
+// ---- PEM root CA loader (delegating to core/crypto/pem) ----
+
+// Decodes every `-----BEGIN CERTIFICATE-----` block in pem_text into DER slices.
+pub fn load_pem_roots(pem_text: []const u8) []const []const u8!io.IoErr in region {
+  list: [..][]const u8
+  #reserve(&list, 8)
+  pos: usize = 0
+  for pos < pem_text.len {
+    rel := bytes.find(pem_text[pos..], "-----BEGIN ") catch { break }
+    block := pem.decode(pem_text[pos + rel..]) catch {
+      pos += rel + 11
+      continue
+    }
+    if block.data.len > 0 && bytes.equal(block.label, "CERTIFICATE") {
+      #push(&list, block.data)
+    }
+    pos += rel + block.consumed
+  }
+  return list[..]
+}
+
+// Process-wide cache of decoded OS system CA roots:
+// 1. Default OS bundle is loaded once into an immutable process-lifetime region
+//    so repeated lookups return a zero-copy, lock-free view without cloning ~200 KiB.
+// 2. SSL_CERT_FILE / CURL_CA_BUNDLE overrides are cached by path + size + mtime
+//    and cloned in a single contiguous allocation when reused.
+struct RootsCache {
+  mem: region,
+  ready: bool,
+  path: str,
+  size: u64,
+  mtime_s: i64,
+  mtime_ns: u32,
+  roots: []const []const u8,
+}
+
+struct DefaultRoots {
+  mem: region,
+  ready: bool,
+  roots: []const []const u8,
+}
+
+struct RootsCaches {
+  env: RootsCache,
+  defaults: DefaultRoots,
+}
+
+system_roots_state: sync.Locked<RootsCaches>
+
+fn install_default_roots(cache: *DefaultRoots, roots: []const []const u8) {
+  if cache.ready || roots.len == 0 { return }
+  in cache.mem {
+    cache.roots = clone_roots(roots)
+    cache.ready = true
+  }
+}
+
+fn cache_install_roots(cache: *RootsCache, env_file: str, roots: []const []const u8, meta: fs.Metadata) {
+  #clear(&cache.mem)
+  cache.ready = false
+  cache.path = ""
+  cache.size = 0
+  cache.mtime_s = 0
+  cache.mtime_ns = 0
+  empty_roots: []const []const u8
+  cache.roots = empty_roots
+  if roots.len == 0 { return }
+  in cache.mem {
+    copied := clone_roots(roots)
+    if env_file.len > 0 {
+      saved_path := #alloc([]u8, env_file.len)
+      _ = slice.copy(saved_path, #cast([]const u8, env_file))
+      cache.path = #cast(str, saved_path)
+      cache.size = meta.size
+      cache.mtime_s = meta.modified_seconds
+      cache.mtime_ns = meta.modified_nanoseconds
+    }
+    cache.roots = copied
+    cache.ready = true
+  }
+}
+
+fn load_default_system_roots() []const []const u8!io.IoErr in region out {
+  empty_roots: []const []const u8
+  native_roots := load_platform_roots() catch empty_roots
+  if native_roots.len > 0 { return native_roots }
+  candidates: [10]str = [
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+    "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+    "/usr/local/share/certs/ca-root-nss.crt",
+    "/opt/homebrew/etc/openssl@3/cert.pem",
+    "/usr/local/etc/openssl@3/cert.pem",
+    "C:\\Program Files\\Git\\mingw64\\etc\\ssl\\certs\\ca-bundle.crt",
+    "C:\\Program Files\\Common Files\\SSL\\cert.pem",
+  ]
+  for path in candidates {
+    region scratch {
+      raw := fs.read_all(path, 16 * 1024 * 1024) catch { continue }
+      in out {
+        roots := load_pem_roots(raw) catch { continue }
+        if roots.len > 0 { return roots }
+      }
+    }
+  }
+  fail .NotFound
+}
+
+fn clone_roots(src: []const []const u8) []const []const u8 in region {
+  dst := #alloc([][]const u8, src.len)
+  total: usize = 0
+  for i in 0..src.len {
+    total += src[i].len
+  }
+  if total == 0 { return dst }
+  blob := #alloc([]u8, total)
+  at: usize = 0
+  for i in 0..src.len {
+    n := src[i].len
+    if n > 0 {
+      _ = slice.copy(blob[at..at + n], src[i])
+      dst[i] = blob[at..at + n]
+      at += n
+    }
+  }
+  return dst
+}
+
+// Loads OS system root CA certificates from SSL_CERT_FILE / CURL_CA_BUNDLE
+// (when set), the native Windows ROOT certificate store, or standard system
+// PEM bundle locations on Linux, macOS, BSD, and Windows.
+pub fn load_system_roots() []const []const u8!io.IoErr in region out {
+  empty_bytes: []u8
+  empty_roots: []const []const u8
+  env_vars: [2]str = ["SSL_CERT_FILE", "CURL_CA_BUNDLE"]
+  for env_name in env_vars {
+    region scratch {
+      env_file := process.environment(env_name) catch ""
+      if env_file.len > 0 {
+        meta := fs.metadata(env_file) catch { continue }
+        caches := sync.acquire(&system_roots_state)
+        if caches.env.ready && caches.env.path.len > 0 && caches.env.path == env_file &&
+          caches.env.size == meta.size && caches.env.mtime_s == meta.modified_seconds &&
+          caches.env.mtime_ns == meta.modified_nanoseconds {
+          in out {
+            cloned := clone_roots(caches.env.roots)
+            sync.release(&system_roots_state)
+            return cloned
+          }
+        }
+        sync.release(&system_roots_state)
+        // Perform file I/O and PEM decoding outside the mutex.
+        raw := fs.read_all(env_file, 16 * 1024 * 1024) catch empty_bytes
+        if raw.len > 0 {
+          decoded := load_pem_roots(raw) catch empty_roots
+          if decoded.len > 0 {
+            install_caches := sync.acquire(&system_roots_state)
+            cache_install_roots(&install_caches.env, env_file, decoded, meta)
+            sync.release(&system_roots_state)
+            in out {
+              return clone_roots(decoded)
+            }
+          }
+        }
+      }
+    }
+  }
+  defaults := &sync.acquire(&system_roots_state).defaults
+  if defaults.ready {
+    roots := default_roots_view(defaults)
+    sync.release(&system_roots_state)
+    if roots.len > 0 { return roots }
+    fail .NotFound
+  }
+  sync.release(&system_roots_state)
+  // Perform default OS root file I/O and PEM decoding outside the mutex.
+  region scratch {
+    loaded := try load_default_system_roots()
+    if loaded.len == 0 { fail .NotFound }
+    install_defaults := &sync.acquire(&system_roots_state).defaults
+    install_default_roots(install_defaults, loaded)
+    roots := default_roots_view(install_defaults)
+    sync.release(&system_roots_state)
+    return roots
+  }
+}

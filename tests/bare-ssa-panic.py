@@ -41,7 +41,8 @@ b = module('bare-ssa')
 c = module('bare-ssa-checked')
 soft = module('bare-ssa-soft')
 helpers = module('bare-ssa-cases')
-SOURCE = r'''use "std/console"
+SOURCE = r'''#raw
+use "std/console"
 extern fn opaque() u32
 extern fn cpacr() u32
 pub fn literal() { #panic("hello") }
@@ -79,16 +80,14 @@ def controls():
     bad = [('\n'.join(lines[:i]+lines[i+1:]), 'ssa') for i in range(len(lines))]
     bad += [('\n'.join(lines+[f'remark: {n}: '+('SSA code generation, control'
              if n in FALLBACK else 'tree emitter (paired SSA boundary)')]), 'ssa') for n in NAMES]
-    bad.append(('\n'.join(lines), 'tree'))
     for log, mode in bad:
         try:
             c.check_remarks(log, mode, NAMES, FALLBACK)
         except AssertionError:
             continue
         raise AssertionError(('lowering negative control accepted', mode, log))
-    c.check_remarks('', 'tree', NAMES, FALLBACK)
     soft.controls(['wide'])
-    print('PASS panic: 17 production + 2 backend named-remark negative controls', flush=True)
+    print('PASS panic: 16 production + 1 backend named-remark negative controls', flush=True)
 
 
 def build_adapter(work):
@@ -96,29 +95,24 @@ def build_adapter(work):
         print('SKIP panic backend adapter: requires CC and release compiler objects', flush=True)
         return None
     work.mkdir()
-    (work.parent/'ir_reachability.inc').symlink_to(ROOT/'src/ir_reachability.inc')
-    # Copy only the two adapted implementation files and their include entry;
+    # Copy only the two adapted implementation files;
     # production sources and frontend are never modified.
     for path in (ROOT/'src/backend').iterdir():
-        if path.name not in ('driver.c', 'ssa.inc', 'compiler.c'):
+        if path.name not in ('driver.c', 'ssa_build.c'):
             (work/path.name).symlink_to(path)
-    source = (ROOT/'src/backend/ssa.inc').read_text()
+    source = (ROOT/'src/backend/ssa_build.c').read_text()
     anchor = 'ssa_emit(s, SO_PANIC, SC_NONE, data, length, -1, 0, 0);'
     source = soft.replace_once(source, anchor,
         'if (!strcmp(s->f->name,"wide")) length = ssa_load_value(s, ssa_local_address(s, 0), DYN_TYPE_U64, NULL);\n    '+anchor)
-    (work/'ssa.inc').write_text(source)
+    (work/'ssa_build.c').write_text(source)
     source = soft.replace_once((ROOT/'src/backend/driver.c').read_text(),
         '{"dyn_panic", "dyn_trace_start"', '{"oraclepanic", "dyn_trace_start"')
-    anchor = 'runtime_call(ctx, 0); isa_trap(ctx); reachable=false;'
-    source = soft.replace_once(source, anchor,
-        'if (!strcmp(f->name,"wide")) isa_load(ctx, isa_argument(ctx,1), ctx->local_offsets[0]);\n      '+anchor)
     (work/'driver.c').write_text(source)
-    (work/'compiler.c').write_text((ROOT/'src/backend/compiler.c').read_text())
     compiler = work/'dyn-wide'
     objects = sorted((BUILD/'obj/release').glob('*.o'))
     subprocess.run([*COMPILER_CC, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
-        '-I'+str(ROOT/'src'), str(work/'compiler.c'),
-        *[str(p) for p in objects if p.name != 'compiler.o'], '-pthread', '-o', str(compiler)],
+        '-I'+str(ROOT/'src'), str(work/'driver.c'), str(work/'ssa_build.c'),
+        *[str(p) for p in objects if p.name not in ('driver.o', 'ssa_build.o')], '-pthread', '-o', str(compiler)],
         check=True, timeout=120)
     for runtime in BUILD.glob('dynrt*.o'):
         (work/runtime.name).symlink_to(runtime.resolve())
@@ -138,12 +132,12 @@ def object_file(work, code, flags, rv):
 
 def pair(project, compiler, target, obj, board, qemu, audit, expected, backend=False):
     results = []
-    for mode in ('ssa', 'tree'):
+    for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
         image = project/(mode+'.elf')
         env = helpers.environment(mode)
         if backend:
             env['DYN_SDK'] = str(ROOT)
-        result = subprocess.run([compiler, 'build', str(project), '--release', '--target', target,
+        result = subprocess.run([compiler, 'build', str(project), *opt_flags, '--target', target,
             '--no-cache', '--opt-remarks', '--output', str(image), '--link', str(obj)],
             env=env, capture_output=True, text=True, timeout=120)
         log = result.stdout+result.stderr
@@ -197,7 +191,7 @@ def main():
                 for n in [0, 1, 17, 0x100000001, 0xfedcba9876543210, 'return']:
                     project = tw/('wide-'+str(n))
                     project.mkdir()
-                    (project/'main.dyn').write_text('extern fn opaque() u64\nextern fn keep(p:*u64)\nextern fn cpacr() u32\npub fn wide(n:u64) { keep(&n)\n#panic("X") }\nfn main(){'+check+'wide(opaque())}')
+                    (project/'main.dyn').write_text('#raw\nextern fn opaque() u64\nextern fn keep(p:*u64)\nextern fn cpacr() u32\npub fn wide(n:u64) { keep(&n)\n#panic("X") }\nfn main(){'+check+'wide(opaque())}')
                     code = ('typedef unsigned long long U; extern void dyn_panic(const char*,U); '
                             'void keep(U*p){__asm__ volatile(""::"r"(p):"memory");} '
                             'U opaque(void){return '+str(0 if n == 'return' else n)+'ULL;} '+cpacr+

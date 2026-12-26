@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use c "core/c"
 use io "core/io"

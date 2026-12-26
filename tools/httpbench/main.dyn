@@ -1,3 +1,4 @@
+#raw
 // HTTP/1.1 keep-alive load generator: one thread per connection to an IPv4
 // server, each sending GET requests back to back for a fixed duration.
 //
@@ -206,7 +207,7 @@ fn main() i32 {
     started: usize = 0
     for i in 0..count {
       clients[i].shared = shared
-      clients[i].thread = thread.spawn(client_main, &clients[i], thread.SpawnOptions{ stack_size: ReceiveSize + 128 * 1024 }) catch {
+      clients[i].thread = thread.spawn_raw(#cast(fn(rawptr), client_main), &clients[i], thread.SpawnOptions{ stack_size: ReceiveSize + 128 * 1024 }) catch {
         console.eprintln("httpbench: cannot start client threads")
         atomic.store_u32(&shared.stopping, 1, atomic.SeqCst)
         break

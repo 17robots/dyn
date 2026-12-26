@@ -85,11 +85,11 @@ int main(void) {
     calls = 0;
 #ifdef TEST_MODULE
     Resolver resolver = {0};
-    int status = extract_interface(&resolver, ".", &sources);
+    int status = mod_extract_interface(&resolver, ".", &sources);
     if (!fail_at) { assert(status == 0); total = calls; }
     if (status) assert(resolver.interface_count == 0);
     for (size_t i = 0; i < resolver.interface_count; ++i)
-      free_interface(&resolver.interfaces[i]);
+      mod_free_interface(&resolver.interfaces[i]);
     checked_free(resolver.interfaces);
     checked_free(resolver.interface_buckets);
 #else

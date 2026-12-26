@@ -127,21 +127,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-bounds-patterns-') as temporary
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     results = {}
-    for label, extra in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+    for label, flags in (('release', ['--release']), ('debug', ['--debug'])):
         program = Path(temporary) / label
-        subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
-                       check=True, env=dict(os.environ, DYN_NO_INLINE='1', **extra))
+        subprocess.run([DYN, 'build', '--no-check-overflow', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],
+                       check=True, env=dict(os.environ, DYN_NO_INLINE='1'))
         runs = []
         for argument in ([], ['a'], ['b'], ['c']):
             run = subprocess.run([str(program), *argument], capture_output=True, text=True, timeout=30)
             runs.append((run.returncode, run.stdout, 'index.ok' in run.stderr))
         results[label] = runs
-    assert results['ssa'] == results['tree'], results
-    plain, down, unchecked, read_past = results['ssa']
+    assert results['release'] == results['debug'], results
+    plain, down, unchecked, read_past = results['release']
     assert plain == (0, '2 51\ntrue false true\n', False), plain
     for name, outcome in (('down_to', down), ('unchecked_start', unchecked), ('past', read_past)):
         assert outcome[0] == 101 and outcome[2], (name, outcome)
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'ssa')],
+    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'release')],
                              capture_output=True, text=True, check=True).stdout
     assert index_checks(listing, 'fill_back') == 1, listing
     assert index_checks(listing, 'matches') == 0, listing

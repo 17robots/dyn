@@ -10,22 +10,50 @@ pub struct Uart {
   ready_mask: u32,
   ready_when_set: bool,
   width: RegisterWidth,
+  rx_ready_mask: u32,
+  rx_ready_when_set: bool,
 }
 
 // Byte-wide NS16550 registers, as on the QEMU virt board.
+// LSR bit 5 (0x20) set means TX holding empty; bit 0 (0x01) set means RX data ready.
 pub fn ns16550(base: usize) Uart {
-  return Uart{ data: base, status: base + 5, ready_mask: 0x20, ready_when_set: true, width: RegisterWidth.Byte }
+  return Uart{
+    data: base,
+    status: base + 5,
+    ready_mask: 0x20,
+    ready_when_set: true,
+    width: RegisterWidth.Byte,
+    rx_ready_mask: 0x01,
+    rx_ready_when_set: true,
+  }
 }
 
-// CMSDK UART registers, as on QEMU mps2-an500. State bit 0 set means TX full.
+// CMSDK UART registers, as on QEMU mps2-an500.
+// STATE bit 0 set means TX full; bit 1 (0x02) set means RX buffer full (data ready).
 pub fn cmsdk(base: usize) Uart {
-  return Uart{ data: base, status: base + 4, ready_mask: 1, ready_when_set: false, width: RegisterWidth.Word }
+  return Uart{
+    data: base,
+    status: base + 4,
+    ready_mask: 1,
+    ready_when_set: false,
+    width: RegisterWidth.Word,
+    rx_ready_mask: 0x02,
+    rx_ready_when_set: true,
+  }
 }
 
-// Arm PL011 registers, as on QEMU virt for AArch64 (0x09000000). The flag
-// register's TXFF bit (5) set means the transmit FIFO is full.
+// Arm PL011 registers, as on QEMU virt for AArch64 (0x09000000).
+// FR bit 5 (0x20) set means TX FIFO full; bit 4 (0x10) set means RX FIFO empty.
 pub fn pl011(base: usize) Uart {
-  return Uart{ data: base, status: base + 0x18, ready_mask: 0x20, ready_when_set: false, width: RegisterWidth.Word }
+  return Uart{
+    data: base,
+    status: base + 0x18,
+    ready_mask: 0x20,
+    ready_when_set: false,
+    width: RegisterWidth.Word,
+    rx_ready_mask: 0x10,
+    rx_ready_when_set: false,
+  }
 }
 
 pub fn ready(uart: *const Uart) bool {
@@ -53,4 +81,33 @@ pub fn write(uart: *const Uart, text: []const u8) {
   for byte in text {
     write_byte(uart, byte)
   }
+}
+
+pub fn rx_ready(u: *const Uart) bool {
+  if u.rx_ready_mask == 0 { return false }
+  status: u32 = 0
+  if u.width == RegisterWidth.Byte {
+    status = mmio.load_u8(u.status)
+  } else {
+    status = mmio.load_u32(u.status)
+  }
+  set := (status & u.rx_ready_mask) != 0
+  return set == u.rx_ready_when_set
+}
+
+fn load_rx_byte(u: *const Uart) u8 {
+  if u.width == RegisterWidth.Byte { return mmio.load_u8(u.data) }
+  return mmio.load_u32(u.data) & 0xff
+}
+
+// Non-blocking receive: returns one byte if ready, or fails when RX is empty.
+pub fn try_read_byte(u: *const Uart) u8! {
+  if !rx_ready(u) { fail }
+  return load_rx_byte(u)
+}
+
+// Polls until a byte is available and returns it.
+pub fn read_byte(u: *const Uart) u8 {
+  for !rx_ready(u) {}
+  return load_rx_byte(u)
 }

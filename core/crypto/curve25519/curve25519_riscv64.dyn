@@ -1,3 +1,4 @@
+#raw
 #target(arch: riscv64)
 
 // Each product: mul and mulhu give its low and high words; add and sltu add

@@ -1,3 +1,4 @@
+#raw
 // Panics and a process panic handler. A panic is for bugs: it prints its
 // message and a stack trace and exits with status 101, without running
 // defers. The handler runs once, right before that report, for work the

@@ -1,0 +1,250 @@
+// Lock-free atomic Counter, Gauge, and caller-backed Histogram with
+// Prometheus text exposition formatters (bare-metal safe, zero heap allocation).
+
+#raw
+#no_race_check
+use atomic "core/sync/atomic"
+use io "core/io"
+use fmt "core/fmt"
+
+// ---------------------------------------------------------------------------
+// Counter
+// ---------------------------------------------------------------------------
+
+pub nocopy struct Counter {
+  value: atomic.AtomicU64,
+}
+
+pub fn counter() Counter {
+  return Counter{}
+}
+
+pub fn counter_inc(c: *const Counter) u64 {
+  prev := atomic.fetch_add_u64(&c.value, 1, atomic.AcqRel)
+  return #wrapping(prev + 1)
+}
+
+pub fn counter_add(c: *const Counter, delta: u64) u64 {
+  prev := atomic.fetch_add_u64(&c.value, delta, atomic.AcqRel)
+  return #wrapping(prev + delta)
+}
+
+pub fn counter_get(c: *const Counter) u64 {
+  return atomic.load_u64(&c.value, atomic.Acquire)
+}
+
+pub fn counter_reset(c: *const Counter) {
+  atomic.store_u64(&c.value, 0, atomic.Release)
+}
+
+// ---------------------------------------------------------------------------
+// Gauge (signed i64 stored as bitcast u64)
+// ---------------------------------------------------------------------------
+
+pub nocopy struct Gauge {
+  value: atomic.AtomicU64,
+}
+
+pub fn gauge() Gauge {
+  return Gauge{}
+}
+
+pub fn gauge_set(g: *const Gauge, v: i64) {
+  atomic.store_u64(&g.value, #bitcast(u64, v), atomic.Release)
+}
+
+pub fn gauge_add(g: *const Gauge, delta: i64) i64 {
+  d := #bitcast(u64, delta)
+  prev := atomic.fetch_add_u64(&g.value, d, atomic.AcqRel)
+  return #bitcast(i64, #wrapping(prev + d))
+}
+
+pub fn gauge_sub(g: *const Gauge, delta: i64) i64 {
+  neg := #wrapping(0 - #bitcast(u64, delta))
+  prev := atomic.fetch_add_u64(&g.value, neg, atomic.AcqRel)
+  return #bitcast(i64, #wrapping(prev + neg))
+}
+
+pub fn gauge_get(g: *const Gauge) i64 {
+  return #bitcast(i64, atomic.load_u64(&g.value, atomic.Acquire))
+}
+
+// ---------------------------------------------------------------------------
+// Histogram (caller-owned cumulative buckets)
+// ---------------------------------------------------------------------------
+
+pub nocopy struct Histogram {
+  bounds: []const f64,
+  counts: []atomic.AtomicU64,
+  sum_bits: atomic.AtomicU64,
+  total: atomic.AtomicU64,
+}
+
+// Creates a Histogram backed by caller-owned `counts` (at least `bounds.len` slots).
+// Resets all bucket counters to zero.
+pub fn histogram_make(bounds: []const f64, counts: []atomic.AtomicU64) Histogram {
+  if counts.len < bounds.len {
+    #panic("observe.histogram_make: counts slice shorter than bounds")
+  }
+  for i in 0..counts.len {
+    atomic.store_u64(&counts[i], 0, atomic.Relaxed)
+  }
+  return Histogram{
+    bounds: bounds,
+    counts: counts,
+    sum_bits: atomic.atomic_u64(0),
+    total: atomic.atomic_u64(0),
+  }
+}
+
+// Records one observation into cumulative buckets, sum, and total count.
+pub fn histogram_observe(h: *const Histogram, value: f64) {
+  _ = atomic.fetch_add_u64(&h.total, 1, atomic.AcqRel)
+  for {
+    old_bits := atomic.load_u64(&h.sum_bits, atomic.Relaxed)
+    old_val := #bitcast(f64, old_bits)
+    new_bits := #bitcast(u64, old_val + value)
+    if atomic.compare_exchange_u64(&h.sum_bits, old_bits, new_bits, atomic.AcqRel) { break }
+  }
+  for i in 0..h.bounds.len {
+    if value <= h.bounds[i] {
+      _ = atomic.fetch_add_u64(&h.counts[i], 1, atomic.AcqRel)
+    }
+  }
+  if h.counts.len > h.bounds.len {
+    _ = atomic.fetch_add_u64(&h.counts[h.bounds.len], 1, atomic.AcqRel)
+  }
+}
+
+pub fn histogram_count(h: *const Histogram) u64 {
+  return atomic.load_u64(&h.total, atomic.Acquire)
+}
+
+pub fn histogram_sum(h: *const Histogram) f64 {
+  return #bitcast(f64, atomic.load_u64(&h.sum_bits, atomic.Acquire))
+}
+
+// Returns the cumulative count for bucket `index` (0..bounds.len-1), or the total
+// (+Inf) count when `index == bounds.len`. Returns 0 if out of range.
+pub fn histogram_bucket_count(h: *const Histogram, index: usize) u64 {
+  if index < h.bounds.len && index < h.counts.len {
+    return atomic.load_u64(&h.counts[index], atomic.Acquire)
+  }
+  if index == h.bounds.len { return histogram_count(h) }
+  return 0
+}
+
+// ---------------------------------------------------------------------------
+// Prometheus text exposition formatters
+// ---------------------------------------------------------------------------
+
+fn write_prom_help_escaped(w: io.Writer, text: str) !io.IoErr {
+  start: usize = 0
+  for i in 0..text.len {
+    ch := text[i]
+    if ch == '\\' || ch == '\n' {
+      if i > start {
+        try io.write_str(w, text[start..i])
+      }
+      if ch == '\\' {
+        try io.write_str(w, "\\\\")
+      } else {
+        try io.write_str(w, "\\n")
+      }
+      start = i + 1
+    }
+  }
+  if start < text.len {
+    try io.write_str(w, text[start..])
+  }
+}
+
+fn write_prom_header(w: io.Writer, name: str, help: str, kind: str) !io.IoErr {
+  if help.len > 0 {
+    try io.write_str(w, "# HELP ")
+    try io.write_str(w, name)
+    try io.write_str(w, " ")
+    try write_prom_help_escaped(w, help)
+    try io.write_str(w, "\n")
+  }
+  try io.write_str(w, "# TYPE ")
+  try io.write_str(w, name)
+  try io.write_str(w, " ")
+  try io.write_str(w, kind)
+  try io.write_str(w, "\n")
+}
+
+fn write_prom_u64(w: io.Writer, v: u64) !io.IoErr {
+  buf: [32]u8
+  rendered := fmt.u64_decimal_to(buf[..], v)
+  try io.write(w, rendered)
+}
+
+fn write_prom_i64(w: io.Writer, v: i64) !io.IoErr {
+  buf: [32]u8
+  rendered := fmt.i64_decimal_to(buf[..], v)
+  try io.write(w, rendered)
+}
+
+fn write_prom_f64(w: io.Writer, v: f64) !io.IoErr {
+  bits := #bitcast(u64, v)
+  exp := (bits >> 52) & 0x7ff
+  frac := bits & 0x000fffffffffffff
+  if exp == 0x7ff {
+    if frac != 0 {
+      try io.write_str(w, "NaN")
+      return
+    }
+    if (bits >> 63) != 0 {
+      try io.write_str(w, "-Inf")
+    } else {
+      try io.write_str(w, "+Inf")
+    }
+    return
+  }
+  storage: [64]u8
+  b := fmt.buffer(storage[..])
+  fmt.write_f64_shortest(&b, v)
+  try io.write(w, fmt.bytes(&b))
+}
+
+pub fn write_prometheus_counter(w: io.Writer, name: str, help: str, c: *const Counter) !io.IoErr {
+  try write_prom_header(w, name, help, "counter")
+  try io.write_str(w, name)
+  try io.write_str(w, " ")
+  try write_prom_u64(w, counter_get(c))
+  try io.write_str(w, "\n")
+}
+
+pub fn write_prometheus_gauge(w: io.Writer, name: str, help: str, g: *const Gauge) !io.IoErr {
+  try write_prom_header(w, name, help, "gauge")
+  try io.write_str(w, name)
+  try io.write_str(w, " ")
+  try write_prom_i64(w, gauge_get(g))
+  try io.write_str(w, "\n")
+}
+
+pub fn write_prometheus_histogram(w: io.Writer, name: str, help: str, h: *const Histogram) !io.IoErr {
+  try write_prom_header(w, name, help, "histogram")
+  for i in 0..h.bounds.len {
+    try io.write_str(w, name)
+    try io.write_str(w, "_bucket{le=\"")
+    try write_prom_f64(w, h.bounds[i])
+    try io.write_str(w, "\"} ")
+    try write_prom_u64(w, histogram_bucket_count(h, i))
+    try io.write_str(w, "\n")
+  }
+  total := histogram_count(h)
+  try io.write_str(w, name)
+  try io.write_str(w, "_bucket{le=\"+Inf\"} ")
+  try write_prom_u64(w, total)
+  try io.write_str(w, "\n")
+  try io.write_str(w, name)
+  try io.write_str(w, "_sum ")
+  try write_prom_f64(w, histogram_sum(h))
+  try io.write_str(w, "\n")
+  try io.write_str(w, name)
+  try io.write_str(w, "_count ")
+  try write_prom_u64(w, total)
+  try io.write_str(w, "\n")
+}

@@ -1,4 +1,4 @@
-// TLS for std/net/http/evented through std/net/tls (OpenSSL 3, Linux).
+// TLS for std/net/http/evented through vendor/openssl/tls (OpenSSL 3, Linux).
 // Importing this module links libssl and libcrypto; evented itself does not.
 //
 //   context := try tls.server_config_alloc("cert.pem", "key.pem")
@@ -20,10 +20,9 @@
 
 use io "core/io"
 use evented "std/net/http/evented"
-use provider "std/net/tls"
 use openssl "vendor/openssl/tls"
 
-pub fn transport(context: provider.Context) evented.Transport {
+pub fn transport(context: openssl.Context) evented.Transport {
   return evented.Transport{
     data: context,
     open: open,
@@ -37,37 +36,37 @@ pub fn transport(context: provider.Context) evented.Transport {
 }
 
 // ALPN preference for HTTP/2 servers: h2, then HTTP/1.1.
-alpn_http2: []const u8 = "\x02h2\x08http/1.1"
+const alpn_http2: []const u8 = "\x02h2\x08http/1.1"
 
 // Offers HTTP/2 through ALPN on context; with Config.http2 the server then
 // speaks HTTP/2 to clients that pick it. Without Config.http2 a client that
 // picks h2 gets HTTP/1.1 it cannot read, so set both or neither.
-pub fn offer_http2(context: provider.Context) !io.IoErr {
-  try provider.server_alpn(context, &alpn_http2)
+pub fn offer_http2(context: openssl.Context) !io.IoErr {
+  try openssl.server_alpn(context, &alpn_http2)
 }
 
 fn protocol(session: rawptr) []const u8 {
-  return provider.selected_alpn(session)
+  return openssl.selected_alpn(session)
 }
 
-fn transport_io(attempt: provider.Attempt) evented.TransportIo {
+fn transport_io(attempt: openssl.Attempt) evented.TransportIo {
   if attempt.want == .Read { return evented.TransportIo{ status: .WouldRead } }
   if attempt.want == .Write { return evented.TransportIo{ status: .WouldWrite } }
   return evented.TransportIo{ count: attempt.count }
 }
 
 fn open(data: rawptr, descriptor: isize) rawptr {
-  connection := provider.server_connection_alloc(data, descriptor) catch { return nil }
+  connection := openssl.server_connection_alloc(data, descriptor) catch { return nil }
   return connection
 }
 
 fn handshake(session: rawptr) evented.TransportIo!io.IoErr {
-  wanted := try provider.server_handshake(session)
-  return transport_io(provider.Attempt{ want: wanted })
+  wanted := try openssl.server_handshake(session)
+  return transport_io(openssl.Attempt{ want: wanted })
 }
 
 fn read(session: rawptr, destination: []u8) evented.TransportIo!io.IoErr {
-  attempt := try provider.read(session, destination)
+  attempt := try openssl.read(session, destination)
   result := transport_io(attempt)
   // A successful zero-byte read is the peer's close_notify.
   if result.status == .Ok && result.count == 0 && destination.len > 0 {
@@ -77,7 +76,7 @@ fn read(session: rawptr, destination: []u8) evented.TransportIo!io.IoErr {
 }
 
 fn write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
-  attempt := try provider.write(session, source)
+  attempt := try openssl.write(session, source)
   return transport_io(attempt)
 }
 
@@ -85,17 +84,17 @@ fn write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
 // the session.
 fn close(session: rawptr) {
   connection := session
-  _ = provider.shutdown(connection) catch .Nothing
-  provider.connection_release(&connection)
+  _ = openssl.shutdown(connection) catch .Nothing
+  openssl.connection_release(&connection)
 }
 
 // ---------------------------------------------------------------- HTTP/3
 
-alpn_h3: []const u8 = "\x02h3"
+const alpn_h3: []const u8 = "\x02h3"
 
 // A QUIC server context offering "h3" through ALPN, from PEM files. Release
 // it with tls.config_release after evented.join returns.
-pub fn quic_context(certificate: str, key: str) provider.Context!io.IoErr {
+pub fn quic_context(certificate: str, key: str) openssl.Context!io.IoErr {
   context := try openssl.quic_server_context_create(#cast([]const u8, certificate), #cast([]const u8, key))
   openssl.set_server_alpn(context, &alpn_h3) catch err {
     openssl.context_free_owned(context)
@@ -105,7 +104,7 @@ pub fn quic_context(certificate: str, key: str) provider.Context!io.IoErr {
 }
 
 // The QUIC stack for Config.quic. context must outlive the workers.
-pub fn quic(context: provider.Context) evented.Quic {
+pub fn quic(context: openssl.Context) evented.Quic {
   return evented.Quic{
     data: context,
     listen: quic_listen,

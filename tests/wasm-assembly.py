@@ -62,8 +62,7 @@ pub fn text() []const u8 { return "assembly data" }
         run([sys.executable, ROOT / 'tools/wasm-runtime.py', '--output', runtime])
     for mode in ('debug', 'release'):
         output = root / ('module-' + mode + '.wasm')
-        run([DYN, 'build', project, '--target', 'wasm32-browser', '--shared', '--backend', 'native',
-             '--' + mode, '--emit-asm', '--output', output], env=environment)
+        run([DYN, 'build', project, '--target', 'wasm32-browser', '--shared', '--' + mode, '--emit-asm', '--output', output], env=environment)
         assembly = Path(str(output) + '.s')
         assert assembly.exists(), list(root.iterdir())
         text = assembly.read_text()

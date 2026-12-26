@@ -111,8 +111,9 @@ Every app process runs under bionic's app seccomp filter, which kills the
 process (`SIGSYS`) at a system call outside it. The runtime and the
 standard library make only calls inside it on both architectures: on
 x86_64 too, `dup2` and `epoll_wait` are made as `dup3` and `epoll_pwait`,
-as bionic makes them. `std/fs/capability` needs `openat2`, which the filter
-does not allow, so it is not for Android. `tools/android-seccomp.tsv`
+as bionic makes them. `fs.Root` uses `openat2` only on `#target(os: linux)` and
+falls back to portable directory checks on Android so `openat2` is never called
+under the filter. `tools/android-seccomp.tsv`
 lists the filter's calls (from AOSP's bionic), and
 `tests/android-seccomp.py` checks every call the runtime and std can make
 against it and runs a program that uses files, sockets, threads, an event

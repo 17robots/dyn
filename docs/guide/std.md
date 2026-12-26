@@ -28,7 +28,7 @@ search for a word finds the function that does it.
 | CLI flags | `core/flags` | Typed flag parsing |
 | Files, paths, watching | `std/fs`, `core/path`, `std/fs/watch` | `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `path.stem` |
 | Processes, cwd, PTYs, terminal | `std/process`, `std/process/pty`, `std/terminal` | `start`, `current_directory`, `set_current_directory`, `spawn`, `exit` |
-| HTTP, TLS 1.3, WebSockets, URLs | `std/net/http`, `std/net/tls13`, `std/net/websocket`, `core/net/url` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3 (`std/net/tls` adapts OpenSSL) |
+| HTTP, TLS 1.3, WebSockets, URLs | `std/net/http`, `std/net/tls`, `std/net/websocket`, `core/net/url` | Evented HTTP/1.1 & HTTP/2, pure-Dyn TLS 1.3 (`vendor/openssl/tls` adapts OpenSSL) |
 | Databases (Postgres, Redis, SQLite) | `std/db/{postgres,redis}`, `vendor/sqlite` | Pure-Dyn Postgres & Redis clients in `std/`; SQLite C binding in `vendor/` |
 | Hashing & crypto | `core/crypto/{sha256,ed25519,aesgcm,pem}`, `std/crypto/random` | Primitives in `core/`, OS entropy in `std/` |
 | Threads, fibers, atomics, sync, time | `std/thread`, `std/fiber`, `core/sync/atomic`, `std/sync`, `std/time` | Scoped threads, work-stealing fibers, locks, channels, clocks |
@@ -124,10 +124,10 @@ There is no `heap/` layer.
   `println`, `stdin`, `stdout`, `stderr`), files (`std/fs`), sockets and HTTP
   (`std/net`), processes, threads, fibers, event queues, clocks, databases,
   browser bindings, and raw system bindings in `std/os/linux`, `std/os/macos`,
-  `std/os/windows`, `std/os/wasi`, and `std/os/android`. `std` depends on one
-  vendor package, `vendor/openssl` for `std/net/tls`; every other native binding
-  lives in `vendor/` with its Dyn facade (such as `vendor/zstd` and
-  `vendor/sqlite`).
+  `std/os/windows`, `std/os/wasi`, and `std/os/android`. Native C bindings live
+  in `vendor/` with their Dyn facades (such as `vendor/openssl/tls`, `vendor/zstd`,
+  and `vendor/sqlite`); `std/net/http/evented/tls` optionally adapts `vendor/openssl/tls`
+  for evented HTTP/2 & HTTP/3 ALPN.
 
 `core/` builds for every target, bare metal included, and never imports `std/`.
 A family such as bytes/text can pair zero-allocation and `in region` modules:
@@ -158,7 +158,7 @@ program image and the stack (see [bare metal](bare-metal.md)).
 | `core/container/list` | Intrusive stacks, queues, doubly linked lists, trees and free lists (`*T!` pops) |
 | `core/container/chain` | Intrusive chained hash tables (`*T!` lookups; use `core/hash` for SipHash-1-3) |
 | `core/container/chunk` | Chunk lists that grow in the active region without copying or moving elements (`*T!` `at`) |
-| `core/container/pool` | Fixed-capacity pools of values behind generation-checked handles |
+| `core/container/pool` | Owning generation-checked handle pools (fixed-capacity or zero-heap `make_in`, or explicitly grown via `reserve`) |
 | `core/container/slot_map` | Generation handles into caller slot arrays (`*T!` `resolve`) |
 | `core/container/pqueue` | Binary-heap priority queues backed by `[..]T` ordered by a `less` function |
 | `core/container/ring` | Ring buffer of any element type over caller storage |
@@ -244,7 +244,7 @@ loop simply does not run.
 | `std/console` | Standard streams (`stdin`, `stdout`, `stderr`) and `print`/`println`/`eprint`/`eprintln` |
 | `core/bufio` | Buffered readers and writers over caller storage |
 | `std/fs` | Files, directories, metadata, `exists`, links, permissions, private files, atomic writes, clones, locks, read-only mappings, and `Root` for files named from outside the program |
-| `std/fs/capability` | File access limited to a directory descriptor (Linux, not Android) |
+| `std/fs`, `std/fs/watch` | Files, directories, metadata, `fs.Root` (with kernel-enforced `openat2` on Linux), and filesystem watch events |
 | `std/fs/watch` | File watching: inotify, kqueue or ReadDirectoryChangesW |
 | `core/path` | Lexical slash-separated paths |
 | `core/flags` | Typed command-line flag parsing |
@@ -286,8 +286,7 @@ loop simply does not run.
 | `std/net/http`, `http/evented`, `http/session` | HTTP/1 client (with keep-alive pooling, redirects, and pure-Dyn `https://`), protocol core, typed router, cookies, static assets, pages, multipart, SSE and rate limits; the event-loop server (epoll/kqueue) with thread-pool jobs, streams, WebSockets, HTTP/2 and HTTP/3; and cookie sessions with a per-worker cache. See [web apps](web-apps.md) |
 | `std/net/websocket` | RFC 6455 handshake and frame codec |
 | `core/net/url` | URL parsing and component encoding |
-| `std/net/tls13` | Pure-Dyn RFC 8446 TLS 1.3 client and server (`AES_256_GCM_SHA384` and `CHACHA20_POLY1305_SHA256`, X25519, Ed25519/P-256/RSA, no C dependencies) |
-| `std/net/tls` | Verified TLS client and server through OpenSSL; link it explicitly |
+| `std/net/tls` | Pure-Dyn RFC 8446 TLS 1.3 client and server (`AES_256_GCM_SHA384` and `CHACHA20_POLY1305_SHA256`, X25519, Ed25519/P-256/RSA, no C dependencies); OpenSSL 3 interop lives in `vendor/openssl/tls` |
 | `std/db/redis`, `std/db/postgres` | Pure-Dyn RESP2/RESP3 Redis client and PostgreSQL v3.0 wire-protocol client (simple/extended query, SCRAM-SHA-256, TLS, pooling) |
 | `std/browser`, `browser/websocket`, `browser/webgl`, `browser/audio` | Browser DOM, dynamic listener tables, timers, fetch, canvas, WebSocket, WebGL2, and WebAudio bindings for `wasm32-browser` |
 | `core/crypto/sha256`, `sha512`, `blake2b`, `hmac`, `kdf`, `password` | SHA-256 and SHA-512, BLAKE2b, HMAC-SHA-256 with prepared keys, HKDF, PBKDF2 and Argon2id |
@@ -410,10 +409,11 @@ Five rules keep threads from reaching the same memory by accident, as the
 4. **Reading is fine** while nobody writes the data until the join.
 5. **Lock only what is left,** with the lock next to its data.
 
-`thread.parallel_for(count, &shared, body)` does the first four for a
-loop: it runs `body(shared, start, end)` over one
-part of `0..count` per core, hands every part `shared` as `*const C`, and joins
-them all before it returns. For the fifth, `sync.Locked<T>` keeps a value
+`thread.parallel_for(count, &shared, body)` runs `body(shared, start, end)` over one
+part of `0..count` per core, requiring `S: Sync` on `shared` (`*const S`), and joins
+them all before it returns. `thread.parallel_for_slice(items, &shared, body)` hands
+each core its own disjoint sub-slice `[]T` (`T: Send`, `S: Sync`) with zero locking
+inside the loop. For shared mutable state, `sync.Locked<T>` keeps a value
 behind its mutex, so it is reachable only through `sync.acquire`:
 
 ```dyn
@@ -425,15 +425,16 @@ count.* += 1
 
 `sync.Mutex` stays as the building block for `Locked` and condition waits.
 
-`thread.scope()` collects the threads that `thread.scope_spawn` (`in region`) starts,
+`thread.scope()` collects the threads that `thread.scope_spawn` (`C: Send`, moves `job` by value)
+or `thread.scope_spawn_shared` (`S: Sync`, shares `*const S`) starts (`in region`),
 and `thread.scope_join` waits for all of them. Defer the join right after
 making the scope: it then also runs when `try` or `fail` leaves early, so
-thread contexts can live on the caller's stack.
+shared `Sync` contexts can live on the caller's stack.
 
 ```dyn
 scope := thread.scope()
 defer thread.scope_join(&scope)
-try thread.scope_spawn(&scope, work, &job, thread.SpawnOptions{ stack_size: 65536 })
+try thread.scope_spawn(&scope, work, job, thread.SpawnOptions{ stack_size: 65536 })
 ```
 
 `sync.channel<T>(capacity)` (`in region`) makes a bounded queue whose storage all
@@ -452,20 +453,22 @@ sync.send(done, #take(&page)) catch {}
 ready := sync.receive(done) catch { return }
 ```
 
-Pick the narrowest primitive that fits (`dyn vet` also flags unsynchronized
-mutable globals reachable from spawned threads, and `dyn test --strict` runs
-under `--race`):
+Pick the narrowest primitive that fits (in multi-threaded programs, non-`#raw`
+code requires mutable globals to be `Sync` or `thread_local`, and `dyn test --strict`
+runs under `--race`):
 
 | Workload | Reach for |
 | --- | --- |
-| Split a loop across CPU cores | `thread.parallel_for` (disjoint `start..end` chunks) |
+| Split a slice or loop across CPU cores | `thread.parallel_for_slice` / `thread.parallel_for` |
 | Move variable-sized results or `mem: region` owners across threads | `sync.channel<T>` + `#take` (sleeps when empty/full) |
 | One independent scalar counter or stop flag | `core/sync/atomic` (not for multi-field invariants) |
 | Shared struct, collection, or multi-field state | `sync.Locked<T>` (`acquire` + `defer release`) |
 | Many short jobs on reusable OS workers | `std/thread/pool` (`pool.open` / `pool.submit`) |
+| Manual lock-free / custom-synchronized threads (`#raw`) | `thread.spawn_raw`, `thread.scope_spawn_raw`, `pool.submit_raw` |
 
-`pool.submit(pool, work, &context)` queues `work(context)` with `work` a
-`fn(*C)`; it returns false when the queue is full or the pool is stopping.
+`pool.submit(pool, work, &shared)` queues `work(shared)` with zero allocation for
+any `S: Sync` (`work: fn(*const S)`); it returns false when the queue is full or
+the pool is stopping. Manual `#raw` callers can use `pool.submit_raw(pool, work, rawptr)`.
 
 `std/fiber` runs functions on stacks of their own. `fiber.alloc(size, work, &context)` (`in region`)
 makes a suspended fiber; `fiber.resume` runs it until

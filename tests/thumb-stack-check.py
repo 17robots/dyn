@@ -2,8 +2,8 @@
 """The Thumb stack check at a function's entry runs before the prologue
 saves anything, so it may use only r12: a C caller keeps r10 (callee-saved)
 across a call to a Dyn function whose frame is too large for one immediate,
-in debug and release, SSA and tree emitter, hard and soft float, under
-QEMU when installed. Before, the check added the frame size through r10."""
+in debug and release, hard and soft float, under QEMU when installed.
+Before, the check added the frame size through r10."""
 import importlib.util
 import os
 from pathlib import Path
@@ -20,7 +20,8 @@ spec = importlib.util.spec_from_file_location('bare_ssa', ROOT / 'tests/bare-ssa
 bare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bare)
 
-DYN_SOURCE = '''use "std/console"
+DYN_SOURCE = '''#raw
+use "std/console"
 
 extern fn probe() i32
 extern fn touch(p: rawptr)
@@ -64,19 +65,17 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([clang, *flags, '-ffreestanding', '-O2', '-c', work / 'probe.c', '-o', obj], check=True)
         bare.arm_addends(obj)
         for mode in ([], ['--release']):
-            for tree in ('', '1'):
-                image = work / f'{target}{len(mode)}{tree}.elf'
-                env = dict(os.environ, DYN_NO_SSA=tree)
-                subprocess.run([DYN, 'build', work, '--target', target, *mode, '--no-cache', '--quiet', '--link', obj,
-                                '--output', image], check=True, env=env, timeout=120)
-                listing = subprocess.run(['llvm-objdump', '-d', '--triple=thumbv7em', image], capture_output=True,
-                                         text=True).stdout if shutil.which('llvm-objdump') else ''
-                if listing:
-                    entry = listing.split('<test_big>:')[1].split('push')[0]
-                    assert 'r10' not in entry, (target, mode, tree, entry)
-                if qemu:
-                    out = subprocess.run([qemu, '-machine', 'mps2-an500', '-semihosting-config', 'enable=on,target=native',
-                                          '-nographic', '-kernel', image], capture_output=True, text=True,
-                                         timeout=60).stdout.replace('\r', '')
-                    assert out == 'probe 0\n', (target, mode, tree, out)
-print('PASS thumb stack check: r10 survives a large-frame call (hard/soft, debug/release, SSA/tree)')
+            image = work / f'{target}{len(mode)}.elf'
+            subprocess.run([DYN, 'build', work, '--target', target, *mode, '--no-cache', '--quiet', '--link', obj,
+                            '--output', image], check=True, timeout=120)
+            listing = subprocess.run(['llvm-objdump', '-d', '--triple=thumbv7em', image], capture_output=True,
+                                     text=True).stdout if shutil.which('llvm-objdump') else ''
+            if listing:
+                entry = listing.split('<test_big>:')[1].split('push')[0]
+                assert 'r10' not in entry, (target, mode, entry)
+            if qemu:
+                out = subprocess.run([qemu, '-machine', 'mps2-an500', '-semihosting-config', 'enable=on,target=native',
+                                      '-nographic', '-kernel', image], capture_output=True, text=True,
+                                     timeout=60).stdout.replace('\r', '')
+                assert out == 'probe 0\n', (target, mode, out)
+print('PASS thumb stack check: r10 survives a large-frame call (hard/soft, debug/release)')

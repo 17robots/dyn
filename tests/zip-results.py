@@ -19,7 +19,8 @@ with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
 data = buffer.getvalue()
 literal = '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
-SOURCE = r'''use zip "core/archive/zip"
+SOURCE = r'''#raw
+use zip "core/archive/zip"
 use io "core/io"
 use bytes "core/bytes"
 fn check(ok: bool) { if !ok { #panic("zip fixture") } }

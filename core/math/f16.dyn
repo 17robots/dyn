@@ -1,0 +1,131 @@
+// IEEE-754 binary16 (half-precision float) conversion stored as u16.
+// Round-to-nearest-even for f32 -> f16; exact lossless widening for f16 -> f32.
+// Useful for GPU vertex attributes, HDR textures, animation compression, ML
+// weights, and compact network snapshots.
+
+pub fn f16_from_f32(x: f32) u16 {
+  bits := #bitcast(u32, x)
+  sign := #cast(u16, (bits >> 16) & 0x8000)
+  exp := #cast(i32, (bits >> 23) & 0xff)
+  mant := bits & 0x007fffff
+  if exp == 255 {
+    // Inf or NaN
+    if mant == 0 { return sign | 0x7c00 }
+    nan_mant := #cast(u16, mant >> 13)
+    if nan_mant == 0 { nan_mant = 1 }
+    return sign | 0x7c00 | nan_mant
+  }
+  unbiased := exp - 127
+  if unbiased > 15 {
+    // Overflow to signed infinity
+    return sign | 0x7c00
+  }
+  if unbiased >= -14 {
+    // Normal binary16 value with round-to-nearest-even
+    h_exp := #cast(u32, unbiased + 15)
+    round_bit := (mant >> 12) & 1
+    sticky := mant & 0x0fff
+    h_mant := mant >> 13
+    if round_bit != 0 && (sticky != 0 || (h_mant & 1) != 0) {
+      h_mant += 1
+      if h_mant == 0x400 {
+        h_mant = 0
+        h_exp += 1
+        if h_exp >= 31 { return sign | 0x7c00 }
+      }
+    }
+    return sign | #cast(u16, (h_exp << 10) | h_mant)
+  }
+  if unbiased >= -24 {
+    // Subnormal binary16 value
+    shift := #cast(u32, -14 - unbiased)
+    full := mant | 0x00800000
+    // Keep top bits at position (13 + shift)
+    total_shift := 13 + shift
+    h_mant := full >> total_shift
+    rem_mask := (#cast(u32, 1) << total_shift) - 1
+    rem := full & rem_mask
+    half := #cast(u32, 1) << (total_shift - 1)
+    if rem > half || (rem == half && (h_mant & 1) != 0) {
+      h_mant += 1
+    }
+    return sign | #cast(u16, h_mant)
+  }
+  // Underflow to signed zero
+  return sign
+}
+
+pub fn f16_to_f32(h: u16) f32 {
+  sign := #cast(u32, h & 0x8000) << 16
+  exp := #cast(u32, (h >> 10) & 0x1f)
+  mant := #cast(u32, h & 0x03ff)
+  if exp == 0 {
+    if mant == 0 { return #bitcast(f32, sign) }
+    // Normalize subnormal using hardware #clz!
+    // mant is in 1..=0x3ff (bits 0..9), so lz is in 22..=31 and k = lz - 21 is in 1..=10.
+    k := #clz(mant) - 21
+    norm_mant := #wrapping(mant << (13 + k)) & 0x007fffff
+    f_exp := (127 - 14 - k) << 23
+    return #bitcast(f32, sign | f_exp | norm_mant)
+  }
+  if exp == 31 {
+    if mant == 0 { return #bitcast(f32, sign | 0x7f800000) }
+    return #bitcast(f32, sign | 0x7fc00000 | (mant << 13))
+  }
+  f_exp := (exp + (127 - 15)) << 23
+  return #bitcast(f32, sign | f_exp | (mant << 13))
+}
+
+// IEEE-754 bfloat16 (brain floating point) conversion stored as u16.
+// Round-to-nearest-even with NaN preservation for f32 -> bf16; exact lossless
+// widening for bf16 -> f32.
+pub fn bf16_from_f32(x: f32) u16 {
+  bits := #bitcast(u32, x)
+  if (bits & 0x7fffffff) > 0x7f800000 {
+    // Preserve sign, quiet NaN bit, and upper payload bits.
+    return #cast(u16, (bits >> 16) | 0x0040)
+  }
+  lsb := (bits >> 16) & 1
+  rounding_bias := 0x7fff + lsb
+  return #wrapping(bits + rounding_bias) >> 16
+}
+
+pub fn bf16_to_f32(b: u16) f32 {
+  return #bitcast(f32, #cast(u32, b) << 16)
+}
+
+pub fn f16_to_f32_slice(src: []const u16, dst: []f32) {
+  if src.len != dst.len {
+    #panic("math.f16_to_f32_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = f16_to_f32(src[i])
+  }
+}
+
+pub fn f32_to_f16_slice(src: []const f32, dst: []u16) {
+  if src.len != dst.len {
+    #panic("math.f32_to_f16_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = f16_from_f32(src[i])
+  }
+}
+
+pub fn bf16_to_f32_slice(src: []const u16, dst: []f32) {
+  if src.len != dst.len {
+    #panic("math.bf16_to_f32_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = bf16_to_f32(src[i])
+  }
+}
+
+pub fn f32_to_bf16_slice(src: []const f32, dst: []u16) {
+  if src.len != dst.len {
+    #panic("math.f32_to_bf16_slice: slice lengths must match")
+  }
+  for i in 0..src.len {
+    dst[i] = bf16_from_f32(src[i])
+  }
+}

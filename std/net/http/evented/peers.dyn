@@ -11,14 +11,6 @@ fn peer_of(worker: *const Worker, index: usize) Peer {
 // reference h2_write_stream and link no HTTP/2, HTTP/3, HPACK or QPACK code.
 h2_writer: atomic.AtomicU64
 
-// The connection behind an evented response, or nil for any other response.
-fn connection_of(response: *http.Response) *Connection {
-  if response.output.write == output_write { return #cast(*Connection, response.output.data) }
-  writer := atomic.load_u64(&h2_writer, atomic.Acquire)
-  if writer == 0 || #cast(usize, #cast(rawptr, response.output.write)) != writer { return nil }
-  return #cast(*Connection, response.output.data)
-}
-
 fn live_peer(workers: []Worker, peer: Peer) bool {
   return peer.generation != 0 && #cast(usize, peer.worker) < workers.len &&
     #cast(usize, peer.index) < workers[peer.worker].connections.len

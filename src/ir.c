@@ -1,9 +1,13 @@
 #include "ir.h"
 #include "dyn_location.h"
+#include "dyn_pool.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include <stdatomic.h>
+#endif
 
 /* The compiler prelude's math builtins, which #sqrt(x) and the others call,
    carry their instruction's identity: the code generator emits the
@@ -20,7 +24,9 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
   size_t length, offset;
   dyn_source_position(source, fn->source_offset, &ignored_path, &original, &length, &offset);
   size_t end = offset;
-  while (end < length && ((original[end] >= 'a' && original[end] <= 'z') || original[end] == '_')) ++end;
+  while (end < length && ((original[end] >= 'a' && original[end] <= 'z') ||
+                          (original[end] >= '0' && original[end] <= '9') ||
+                          original[end] == '_')) ++end;
   /* The volatile access instances: (usize) T and (usize, T) void. */
   bool load = end - offset == 25 && !memcmp(original + offset, "dyn_builtin_volatile_load", 25);
   bool store = end - offset == 26 && !memcmp(original + offset, "dyn_builtin_volatile_store", 26);
@@ -32,6 +38,65 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
     if (load) return volatile_width(fn->return_type) ? DYN_MATH_INTRINSIC_VOLATILE_LOAD : DYN_MATH_INTRINSIC_NONE;
     return fn->return_type == DYN_TYPE_VOID && volatile_width(ir->params[fn->param_start + 1].type)
                ? DYN_MATH_INTRINSIC_VOLATILE_STORE : DYN_MATH_INTRINSIC_NONE;
+  }
+  /* Hardware 128-bit SIMD builtins. */
+  if (fn->instance && dyn_type_is_simd(fn->return_type)) {
+    static const struct { const char *name; DynMathIntrinsic kind; uint32_t count; bool cmp; } sbuiltins[] = {
+      {"dyn_builtin_simd_min", DYN_MATH_INTRINSIC_SIMD_MIN, 2, false},
+      {"dyn_builtin_simd_max", DYN_MATH_INTRINSIC_SIMD_MAX, 2, false},
+      {"dyn_builtin_sqrt",     DYN_MATH_INTRINSIC_SIMD_SQRT, 1, false},
+      {"dyn_builtin_simd_eq",  DYN_MATH_INTRINSIC_SIMD_EQ, 2, true},
+      {"dyn_builtin_simd_lt",  DYN_MATH_INTRINSIC_SIMD_LT, 2, true},
+      {"dyn_builtin_simd_le",  DYN_MATH_INTRINSIC_SIMD_LE, 2, true},
+      {"dyn_builtin_fma",         DYN_MATH_INTRINSIC_SIMD_FMA, 3, false},
+      {"dyn_builtin_simd_shuffle", DYN_MATH_INTRINSIC_SIMD_SHUFFLE, 6, false},
+    };
+    for (size_t i = 0; i < sizeof(sbuiltins) / sizeof(*sbuiltins); ++i) {
+      if (end - offset != strlen(sbuiltins[i].name) || memcmp(original + offset, sbuiltins[i].name, end - offset)) continue;
+      uint32_t count = sbuiltins[i].count;
+      if (fn->param_count != count || fn->param_start > ir->param_count || count > ir->param_count - fn->param_start) break;
+      DynType p0 = ir->params[fn->param_start].type;
+      if (!dyn_type_is_simd(p0)) return DYN_MATH_INTRINSIC_NONE;
+      if (sbuiltins[i].kind == DYN_MATH_INTRINSIC_SIMD_SHUFFLE) {
+        if (p0 != fn->return_type || ir->params[fn->param_start + 1].type != p0) return DYN_MATH_INTRINSIC_NONE;
+        return sbuiltins[i].kind;
+      }
+      if (!sbuiltins[i].cmp && p0 != fn->return_type) return DYN_MATH_INTRINSIC_NONE;
+      if (count >= 2 && ir->params[fn->param_start + 1].type != p0) return DYN_MATH_INTRINSIC_NONE;
+      if (count == 3 && ir->params[fn->param_start + 2].type != p0) return DYN_MATH_INTRINSIC_NONE;
+      return sbuiltins[i].kind;
+    }
+  }
+  /* Hardware SIMD movemask, byte-table shuffle, u8x16 eq, and horizontal reductions. */
+  if (fn->param_count >= 1 && fn->param_start < ir->param_count &&
+      dyn_type_is_simd(ir->params[fn->param_start].type)) {
+    size_t nlen = end - offset;
+    const char *np = original + offset;
+    if (fn->instance && nlen == 25 && !memcmp(np, "dyn_builtin_simd_movemask", 25) &&
+        fn->param_count == 1 && fn->return_type == DYN_TYPE_U32)
+      return DYN_MATH_INTRINSIC_SIMD_MOVEMASK;
+    if (nlen == 30 && !memcmp(np, "dyn_builtin_simd_shuffle_bytes", 30) &&
+        fn->param_count == 2 && fn->return_type == DYN_TYPE_U8X16)
+      return DYN_MATH_INTRINSIC_SIMD_SHUFFLE_BYTES;
+    if (nlen == 25 && !memcmp(np, "dyn_builtin_simd_eq_u8x16", 25) &&
+        fn->param_count == 2 && fn->return_type == DYN_TYPE_U8X16)
+      return DYN_MATH_INTRINSIC_SIMD_EQ;
+  }
+  if (fn->instance && fn->return_type == DYN_TYPE_U32 && fn->param_count == 1 &&
+      fn->param_start < ir->param_count) {
+    DynType p0 = ir->params[fn->param_start].type;
+    bool int64 = p0 == DYN_TYPE_U8 || p0 == DYN_TYPE_I8 || p0 == DYN_TYPE_U16 || p0 == DYN_TYPE_I16 ||
+                 p0 == DYN_TYPE_U32 || p0 == DYN_TYPE_I32 || p0 == DYN_TYPE_U64 || p0 == DYN_TYPE_I64 ||
+                 p0 == DYN_TYPE_USIZE || p0 == DYN_TYPE_ISIZE;
+    if (int64) {
+      size_t blen = end - offset;
+      if (blen == 15 && !memcmp(original + offset, "dyn_builtin_clz", 15))
+        return DYN_MATH_INTRINSIC_CLZ;
+      if (blen == 15 && !memcmp(original + offset, "dyn_builtin_ctz", 15))
+        return DYN_MATH_INTRINSIC_CTZ;
+      if (blen == 18 && !memcmp(original + offset, "dyn_builtin_popcnt", 18))
+        return DYN_MATH_INTRINSIC_POPCNT;
+    }
   }
   if (fn->return_type != DYN_TYPE_F32 && fn->return_type != DYN_TYPE_F64)
     return DYN_MATH_INTRINSIC_NONE;
@@ -62,6 +127,18 @@ static bool allocate(void **out, size_t count, size_t size) {
   *out = calloc(count, size);
   return *out != NULL;
 }
+static bool allocate_raw(void **out, size_t count, size_t size) {
+  if (!count) {
+    *out = NULL;
+    return true;
+  }
+  if (count > SIZE_MAX / size) {
+    *out = NULL;
+    return false;
+  }
+  *out = malloc(count * size);
+  return *out != NULL;
+}
 
 static void *ir_arena_alloc(DynIrProgram *ir, size_t bytes) {
   enum { CHUNK_DEFAULT = 64 * 1024 };
@@ -90,11 +167,24 @@ static void *ir_arena_alloc(DynIrProgram *ir, size_t bytes) {
 
 /* The object-file name: the link name of an extern or export, else the
    readable module path form (heap.io.println, math.min.u32). */
-static char *ir_symbol(DynIrProgram *ir, const char *name, const char *link_name, bool linked) {
+static char *ir_symbol(DynIrProgram *ir, const DynSource *source, uint32_t mod_id,
+                       const char *name, const char *link_name, bool linked) {
   const char *src = link_name;
   char readable[4096];
-  if (!linked)
-    src = dyn_symbol_readable(name, readable, sizeof(readable)) ? readable : name;
+  if (!linked) {
+    const char *mpath = source && source->modules.count ? dyn_source_module_symbol_path(source, mod_id) : NULL;
+    if (mpath) {
+      size_t used = 0;
+      if (dyn_symbol_readable_path(mpath, readable, sizeof(readable), &used) &&
+          dyn_symbol_append(readable, sizeof(readable), &used, ".", 1) &&
+          dyn_symbol_append(readable, sizeof(readable), &used, name, strlen(name)))
+        src = readable;
+      else
+        src = name;
+    } else {
+      src = dyn_symbol_readable(name, readable, sizeof(readable)) ? readable : name;
+    }
+  }
   size_t len = strlen(src);
   char *out = ir_arena_alloc(ir, len + 1);
   if (out) memcpy(out, src, len + 1);
@@ -156,13 +246,7 @@ static bool valid_expr_id(const DynIrProgram *ir, DynExprId id) {
 }
 
 static DynType lower_type(const DynAstProgram *a, DynType t) {
-  size_t guard = 0;
-  while (dyn_type_is_distinct(t) && guard++ <= a->alias_count) {
-    uint32_t id = t - DYN_TYPE_DISTINCT_BASE;
-    if (id >= a->alias_count)
-      return DYN_TYPE_ERROR;
-    t = a->aliases[id].target;
-  }
+  (void)a;
   if (t == DYN_TYPE_REGION) return DYN_TYPE_RAWPTR;
   return t;
 }
@@ -355,8 +439,9 @@ static void prove_unsigned_ranges(DynIrProgram *ir, unsigned pointer_bytes) {
   }
   free(buf);
 }
-static bool validate_ir(const DynIrProgram *ir) {
-  for (size_t i = 0; i < ir->expression_count; ++i) {
+static bool validate_ir_range(const DynIrProgram *ir, size_t e0, size_t e1, size_t i0, size_t i1,
+                              size_t c0, size_t c1, size_t s0, size_t s1, size_t a0, size_t a1) {
+  for (size_t i = e0; i < e1; ++i) {
     const DynIrExpr *e = &ir->expressions[i];
     /* A block catch keeps its body as a children range in item_start/count. */
     size_t range_limit = ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
@@ -370,19 +455,50 @@ static bool validate_ir(const DynIrProgram *ir) {
     if (e->kind == DYN_EXPR_INDIRECT_CALL && e->integer >= ir->fn_type_count) return false;
     if (e->kind == DYN_EXPR_STRUCT && e->integer >= ir->struct_count) return false;
   }
-  for (size_t i = 0; i < ir->item_count; ++i)
+  for (size_t i = i0; i < i1; ++i)
     if (!valid_expr_id(ir, ir->items[i].expression)) return false;
-  for (size_t i = 0; i < ir->child_count; ++i)
+  for (size_t i = c0; i < c1; ++i)
     if (ir->children[i] >= ir->statement_count) return false;
-  for (size_t i = 0; i < ir->statement_count; ++i) {
+  for (size_t i = s0; i < s1; ++i) {
     const DynIrStmt *st = &ir->statements[i];
     if (!valid_expr_id(ir, st->expression) || !valid_expr_id(ir, st->target) || (st->assignment_op != DYN_OP_NONE && st->target == DYN_NO_EXPR) || (size_t)st->case_arm_start + st->case_arm_count > ir->case_arm_count) return false;
     if ((st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_CONTINUE) && st->target_loop_id >= ir->statement_count) return false;
     if (st->kind == DYN_STMT_FOR && st->loop_id >= ir->statement_count) return false;
   }
-  for (size_t i = 0; i < ir->case_arm_count; ++i)
+  for (size_t i = a0; i < a1; ++i)
     if ((size_t)ir->case_arms[i].pattern_start + ir->case_arms[i].pattern_count > ir->pattern_count || (size_t)ir->case_arms[i].body_start + ir->case_arms[i].body_count > ir->child_count) return false;
   return true;
+}
+#ifndef _WIN32
+typedef struct {
+  const DynIrProgram *ir;
+  atomic_bool valid;
+} IrValidateTask;
+static void validate_ir_worker(void *raw, unsigned id, unsigned total) {
+  IrValidateTask *t = raw;
+  const DynIrProgram *ir = t->ir;
+  size_t e0 = ir->expression_count * id / total, e1 = ir->expression_count * (id + 1) / total;
+  size_t i0 = ir->item_count * id / total, i1 = ir->item_count * (id + 1) / total;
+  size_t c0 = ir->child_count * id / total, c1 = ir->child_count * (id + 1) / total;
+  size_t s0 = ir->statement_count * id / total, s1 = ir->statement_count * (id + 1) / total;
+  size_t a0 = ir->case_arm_count * id / total, a1 = ir->case_arm_count * (id + 1) / total;
+  if (!validate_ir_range(ir, e0, e1, i0, i1, c0, c1, s0, s1, a0, a1))
+    atomic_store_explicit(&t->valid, false, memory_order_relaxed);
+}
+#endif
+static bool validate_ir(const DynIrProgram *ir, unsigned workers) {
+#ifndef _WIN32
+  if (workers > 1 && ir->expression_count >= 16384) {
+    IrValidateTask task = {.ir = ir};
+    atomic_init(&task.valid, true);
+    dyn_pool_run(validate_ir_worker, &task, workers);
+    return atomic_load_explicit(&task.valid, memory_order_relaxed);
+  }
+#else
+  (void)workers;
+#endif
+  return validate_ir_range(ir, 0, ir->expression_count, 0, ir->item_count, 0, ir->child_count,
+                           0, ir->statement_count, 0, ir->case_arm_count);
 }
 /* Whether integer arithmetic wraps: always, except under --check-overflow,
    which checks every module alike. #wrapping(...) marks arithmetic that
@@ -823,6 +939,126 @@ static void ir_strset_insert(IrStrSet *set, const char *s) {
   set->slots[idx] = s;
 }
 
+static unsigned ir_lower_workers(const DynAstProgram *a, const DynSource *source) {
+#ifdef _WIN32
+  (void)a; (void)source;
+  return 1;
+#else
+  if ((source && source->context.work) || a->expression_count < 16384) return 1;
+  unsigned online = dyn_pool_online();
+  return online < 2 ? 1 : online > 8 ? 8 : online;
+#endif
+}
+typedef struct {
+  const DynAstProgram *a;
+  const DynSource *source;
+  DynIrProgram *ir;
+  bool default_wrap;
+  bool build_locations;
+#ifndef _WIN32
+  atomic_bool loc_failed;
+#else
+  bool loc_failed;
+#endif
+} IrLowerWave;
+static void lower_ir_wave(void *raw, unsigned id, unsigned total) {
+  IrLowerWave *w = raw;
+  const DynAstProgram *a = w->a;
+  const DynSource *source = w->source;
+  DynIrProgram *ir = w->ir;
+  bool default_wrap = w->default_wrap;
+  size_t e0 = a->expression_count * id / total, e1 = a->expression_count * (id + 1) / total;
+  for (size_t i = e0; i < e1; ++i) {
+    const DynAstExpr *src = &a->expressions[i];
+    DynType ty = lower_type(a, src->type);
+    if (ty == DYN_TYPE_INFER) {
+      ir->expressions[i] = (DynIrExpr){
+          .kind = DYN_EXPR_NIL, .type = DYN_TYPE_VOID,
+          .op = src->op, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+          .boolean = src->boolean, .item_start = src->item_start, .item_count = src->item_count,
+          .span = src->span, .wrap = src->wrap};
+      if (src->kind == DYN_EXPR_FLOAT) ir->expressions[i].floating = src->floating;
+      else ir->expressions[i].integer = src->integer;
+      continue;
+    }
+    bool wrap = src->wrap;
+    if (!wrap && ((src->kind == DYN_EXPR_BINARY && dyn_op_wraps(src->op)) ||
+                  (src->kind == DYN_EXPR_UNARY && src->op == DYN_OP_NEG)))
+      wrap = default_wrap || ir_wraps(source, src->span);
+    ir->expressions[i] = (DynIrExpr){
+        .kind = src->kind, .type = ty,
+        .op = src->op, .left = src->left,
+        .right = src->right, .boolean = src->boolean,
+        .item_start = src->item_start, .item_count = src->item_count,
+        .span = src->span, .wrap = wrap};
+    if (src->kind == DYN_EXPR_FLOAT)
+      ir->expressions[i].floating = src->floating;
+    else
+      ir->expressions[i].integer = src->integer;
+  }
+  size_t i0 = a->item_count * id / total, i1 = a->item_count * (id + 1) / total;
+  for (size_t i = i0; i < i1; ++i)
+    ir->items[i] = (DynIrItem){a->items[i].expression, a->items[i].field_index};
+  size_t s0 = a->statement_count * id / total, s1 = a->statement_count * (id + 1) / total;
+  for (size_t i = s0; i < s1; ++i) {
+    const DynAstStmt *from = &a->statements[i];
+    ir->statements[i] = (DynIrStmt){
+        .kind = from->kind, .expression = from->expression, .target = from->target,
+        .assignment_op = from->assignment_op, .local_id = from->local_id,
+        .body_start = from->body_start, .body_count = from->body_count,
+        .else_start = from->else_start, .else_count = from->else_count,
+        .loop_id = from->loop_id, .target_loop_id = from->target_loop_id,
+        .case_arm_start = from->case_arm_start, .case_arm_count = from->case_arm_count,
+        .defer_block = from->defer_block, .for_pointer = from->for_pointer,
+        .for_range = from->for_range, .for_inclusive = from->for_inclusive,
+        .for_index = from->for_index, .from_unroll = from->from_unroll, .span = from->span};
+  }
+  size_t p0 = a->pattern_count * id / total, p1 = a->pattern_count * (id + 1) / total;
+  for (size_t i = p0; i < p1; ++i)
+    ir->patterns[i] = (DynIrPattern){a->patterns[i].first_value, a->patterns[i].last_value,
+                                     lower_type(a, a->patterns[i].type), a->patterns[i].variant,
+                                     a->patterns[i].is_enum, a->patterns[i].is_signed, a->patterns[i].is_type};
+  size_t a0 = a->case_arm_count * id / total, a1 = a->case_arm_count * (id + 1) / total;
+  for (size_t i = a0; i < a1; ++i)
+    ir->case_arms[i] = (DynIrCaseArm){
+        a->case_arms[i].pattern_start, a->case_arms[i].pattern_count,
+        a->case_arms[i].body_start, a->case_arms[i].body_count,
+        a->case_arms[i].local_id, a->case_arms[i].wildcard,
+        a->case_arms[i].pointer_binding, false};
+  if (w->build_locations) {
+    size_t f0 = ir->locations.count * id / total, f1 = ir->locations.count * (id + 1) / total;
+    for (size_t i = f0; i < f1; ++i) {
+      DynLocationFile *file = &ir->locations.files[i];
+      file->text = i ? source->text + source->maps[i - 1].start : source->text;
+      size_t length = i ? source->maps[i - 1].end - source->maps[i - 1].start : source->length;
+      const char *text = file->text;
+      const char *end = text + length;
+      size_t count = 1;
+      for (const char *p = text; p < end;) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        if (!nl) break;
+        ++count;
+        p = nl + 1;
+      }
+      if (count > SIZE_MAX / sizeof(*file->lines) || !(file->lines = malloc(count * sizeof(*file->lines)))) {
+#ifndef _WIN32
+        atomic_store_explicit(&w->loc_failed, true, memory_order_relaxed);
+#else
+        w->loc_failed = true;
+#endif
+        break;
+      }
+      file->lines[file->count++] = 0;
+      for (const char *p = text; p < end;) {
+        const char *nl = memchr(p, '\n', (size_t)(end - p));
+        if (!nl) break;
+        file->lines[file->count++] = (size_t)(nl - text) + 1;
+        p = nl + 1;
+      }
+    }
+  }
+}
+
 static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgram *ir, bool proofs) {
   memset(ir, 0, sizeof(*ir));
   size_t extra = 0;
@@ -853,8 +1089,8 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   ir->case_arm_count = a->case_arm_count;
   ir->child_count = a->child_count;
   ir->local_count = a->local_count;
-  if (!allocate((void **)&ir->expressions, ir->expression_capacity, sizeof(*ir->expressions)) ||
-      !allocate((void **)&ir->items, ir->item_count, sizeof(*ir->items)) || !allocate((void **)&ir->fields, ir->field_count, sizeof(*ir->fields)) ||
+  if (!allocate_raw((void **)&ir->expressions, ir->expression_capacity, sizeof(*ir->expressions)) ||
+      !allocate_raw((void **)&ir->items, ir->item_count, sizeof(*ir->items)) || !allocate((void **)&ir->fields, ir->field_count, sizeof(*ir->fields)) ||
       !allocate((void **)&ir->structs, ir->struct_count, sizeof(*ir->structs)) || !allocate((void **)&ir->enums, ir->enum_count, sizeof(*ir->enums)) ||
       !allocate((void **)&ir->variants, ir->variant_count, sizeof(*ir->variants)) || !allocate((void **)&ir->params, ir->param_count, sizeof(*ir->params)) ||
       !allocate((void **)&ir->functions, ir->function_count, sizeof(*ir->functions)) || !allocate((void **)&ir->globals, ir->global_count, sizeof(*ir->globals)) ||
@@ -863,12 +1099,17 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       !allocate((void **)&ir->fn_types, ir->fn_type_count, sizeof(*ir->fn_types)) || !allocate((void **)&ir->fn_type_params, ir->fn_type_param_count, sizeof(*ir->fn_type_params)) ||
       !allocate((void **)&ir->strings, ir->string_count, sizeof(*ir->strings)) ||
       !allocate((void **)&ir->int128s, ir->int128_count, sizeof(*ir->int128s)) ||
-      !allocate((void **)&ir->statements, ir->statement_count + text.statements, sizeof(*ir->statements)) ||
-      !allocate((void **)&ir->patterns, ir->pattern_count + text.patterns, sizeof(*ir->patterns)) || !allocate((void **)&ir->case_arms, ir->case_arm_count + text.arms, sizeof(*ir->case_arms)) ||
-      !allocate((void **)&ir->children, ir->child_count + text.children, sizeof(*ir->children)) || !allocate((void **)&ir->locals, ir->local_count, sizeof(*ir->locals))) {
+      !allocate_raw((void **)&ir->statements, ir->statement_count + text.statements, sizeof(*ir->statements)) ||
+      !allocate_raw((void **)&ir->patterns, ir->pattern_count + text.patterns, sizeof(*ir->patterns)) || !allocate_raw((void **)&ir->case_arms, ir->case_arm_count + text.arms, sizeof(*ir->case_arms)) ||
+      !allocate_raw((void **)&ir->children, ir->child_count + text.children, sizeof(*ir->children)) || !allocate((void **)&ir->locals, ir->local_count, sizeof(*ir->locals))) {
     dyn_ir_free(ir);
     return false;
   }
+  if (extra) memset(ir->expressions + ir->expression_count, 0, extra * sizeof(*ir->expressions));
+  if (text.statements) memset(ir->statements + ir->statement_count, 0, text.statements * sizeof(*ir->statements));
+  if (text.patterns) memset(ir->patterns + ir->pattern_count, 0, text.patterns * sizeof(*ir->patterns));
+  if (text.arms) memset(ir->case_arms + ir->case_arm_count, 0, text.arms * sizeof(*ir->case_arms));
+  if (text.children) memset(ir->children + ir->child_count, 0, text.children * sizeof(*ir->children));
   /* One pool holds every declaration and local name. */
   size_t name_bytes = 1;
   for (size_t i = 0; i < a->field_count; ++i) name_bytes += span_bytes(a->fields[i].name);
@@ -888,39 +1129,31 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     return false;
   }
   char *cursor = ir->names;
-  for (size_t i = 0; i < a->expression_count; ++i) {
-    ir->expressions[i] = (DynIrExpr){
-        .kind = a->expressions[i].kind,             .type = lower_type(a, a->expressions[i].type),
-        .op = a->expressions[i].op,                 .left = a->expressions[i].left,
-        .right = a->expressions[i].right,           .boolean = a->expressions[i].boolean,
-        .item_start = a->expressions[i].item_start, .item_count = a->expressions[i].item_count,
-        .span = a->expressions[i].span,             .wrap = a->expressions[i].wrap};
-    if (a->expressions[i].kind == DYN_EXPR_FLOAT)
-      ir->expressions[i].floating = a->expressions[i].floating;
-    else
-      ir->expressions[i].integer = a->expressions[i].integer;
+  unsigned workers = ir_lower_workers(a, source);
+  const DynOptimization *optimization = source->context.optimization;
+  bool default_wrap = !optimization || !optimization->check_overflow;
+  bool build_locations = false;
+  ir->locations.files = calloc(source->map_count + 1, sizeof(*ir->locations.files));
+  if (ir->locations.files) {
+    ir->locations.count = source->map_count + 1;
+    build_locations = true;
   }
-  /* Runtime integer arithmetic wraps. Sema has already rejected constant
-     overflow. Division and shift counts have their own rules. */
-  for (size_t i = 0; i < ir->expression_count; ++i) {
-    DynIrExpr *e = &ir->expressions[i];
-    if ((e->kind == DYN_EXPR_BINARY && dyn_op_wraps(e->op)) ||
-        (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_NEG))
-      e->wrap = e->wrap || ir_wraps(source, e->span);
-  }
-  for (size_t i = 0; i < ir->expression_count; ++i)
-    if (ir->expressions[i].type == DYN_TYPE_INFER) {
-      ir->expressions[i].kind = DYN_EXPR_NIL;
-      ir->expressions[i].type = DYN_TYPE_VOID;
-      ir->expressions[i].left = ir->expressions[i].right = DYN_NO_EXPR;
-    }
-  for (size_t i = 0; i < a->item_count; ++i) ir->items[i] = (DynIrItem){a->items[i].expression, a->items[i].field_index};
+  IrLowerWave wave = {.a = a, .source = source, .ir = ir, .default_wrap = default_wrap, .build_locations = build_locations};
+#ifndef _WIN32
+  atomic_init(&wave.loc_failed, false);
+  if (workers > 1) dyn_pool_run(lower_ir_wave, &wave, workers);
+  else lower_ir_wave(&wave, 0, 1);
+  if (build_locations && atomic_load_explicit(&wave.loc_failed, memory_order_relaxed))
+    dyn_location_free(&ir->locations);
+#else
+  lower_ir_wave(&wave, 0, 1);
+  if (build_locations && wave.loc_failed)
+    dyn_location_free(&ir->locations);
+#endif
   for (size_t i = 0; i < a->field_count; ++i) {
     ir->fields[i] = (DynIrField){.name = copy_span(a->fields[i].name, source, &cursor),
                                  .type = lower_type(a, a->fields[i].type),
-                                 .offset = (uint32_t)a->fields[i].offset,
-                                 .bit_offset = a->fields[i].bit_offset,
-                                 .bit_width = a->fields[i].bit_width};
+                                 .offset = (uint32_t)a->fields[i].offset};
   }
   for (size_t i = 0; i < a->struct_count; ++i) {
     ir->structs[i] =
@@ -962,16 +1195,11 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   for (size_t i = 0; i < a->param_count; ++i) {
     ir->params[i] = (DynIrParam){.name = copy_span(a->params[i].name, source, &cursor), .type = lower_type(a, a->params[i].type), .local_id = a->params[i].local_id};
   }
-  /* Function locations share line tables instead of rescanning every prefix.
-     The index stays with the program for later passes. If indexing runs out
-     of memory, lookup retains its unindexed fallback. */
-  (void)dyn_location_build(&ir->locations, source);
   DynLocationIndex locations = ir->locations;
   size_t instance_count = 0;
   for (size_t i = 0; i < a->function_count; ++i)
     if (a->functions[i].is_instance) ++instance_count;
   IrStrSet instance_names = {0}, linked_set = {0};
-  const DynOptimization *optimization = source->context.optimization;
   if ((instance_count && !ir_strset_init(&instance_names, instance_count)) ||
       (optimization && optimization->linked_symbol_count &&
        !ir_strset_init(&linked_set, optimization->linked_symbol_count))) {
@@ -985,7 +1213,14 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       ir_strset_insert(&linked_set, optimization->linked_symbols[k]);
   }
   for (size_t i = 0; i < a->function_count; ++i) {
+    char anon_name[32];
+    const char *name_src = source->text + a->functions[i].name.start_byte;
     size_t n = a->functions[i].name.end_byte - a->functions[i].name.start_byte;
+    if (a->functions[i].is_anon && n == 0) {
+      int an = snprintf(anon_name, sizeof(anon_name), "__anon_fn_%zu", i);
+      name_src = anon_name;
+      n = an > 0 ? (size_t)an : 0;
+    }
     /* An instance is the generic's name plus its type arguments, so it reads
        well in symbols and traces and stays stable when other code changes. */
     char suffix[1024] = "";
@@ -1007,17 +1242,8 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       dyn_ir_free(ir);
       return false;
     }
-    memcpy(ir->functions[i].name, source->text + a->functions[i].name.start_byte, n);
+    memcpy(ir->functions[i].name, name_src, n);
     memcpy(ir->functions[i].name + n, suffix, suffix_length + 1);
-    /* Two instances whose arguments spell alike (it should not happen) keep
-       distinct names through their argument hash. */
-    if (a->functions[i].is_instance) {
-      if (ir_strset_has(&instance_names, ir->functions[i].name)) {
-        snprintf(ir->functions[i].name + n + suffix_length, 20, "#%016llx",
-                 (unsigned long long)a->instances[a->functions[i].instance].hash);
-      }
-      ir_strset_insert(&instance_names, ir->functions[i].name);
-    }
     ir->functions[i].generic = a->functions[i].is_generic;
     ir->functions[i].instance = a->functions[i].is_instance;
     size_t link_length = a->functions[i].link_name.end_byte - a->functions[i].link_name.start_byte;
@@ -1054,12 +1280,29 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].alignment = a->functions[i].explicit_align;
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
-    if (!(ir->functions[i].symbol = ir_symbol(ir, ir->functions[i].name, ir->functions[i].link_name,
+    uint32_t fn_mod = dyn_source_module_at(source, a->functions[i].name.start_byte);
+    if (!(ir->functions[i].symbol = ir_symbol(ir, source, fn_mod, ir->functions[i].name, ir->functions[i].link_name,
                                               ir->functions[i].foreign || ir->functions[i].exported))) {
       free(instance_names.slots);
       free(linked_set.slots);
       dyn_ir_free(ir);
       return false;
+    }
+    /* Two instances whose arguments spell alike (it should not happen) keep
+       distinct names through their argument hash. */
+    if (a->functions[i].is_instance) {
+      if (ir_strset_has(&instance_names, ir->functions[i].symbol)) {
+        snprintf(ir->functions[i].name + n + suffix_length, 20, "#%016llx",
+                 (unsigned long long)a->instances[a->functions[i].instance].hash);
+        if (!(ir->functions[i].symbol = ir_symbol(ir, source, fn_mod, ir->functions[i].name, ir->functions[i].link_name,
+                                                  ir->functions[i].foreign || ir->functions[i].exported))) {
+          free(instance_names.slots);
+          free(linked_set.slots);
+          dyn_ir_free(ir);
+          return false;
+        }
+      }
+      ir_strset_insert(&instance_names, ir->functions[i].symbol);
     }
     if (linked_set.cap && !ir->functions[i].foreign && ir_strset_has(&linked_set, ir->functions[i].symbol))
       ir->functions[i].linked = true;
@@ -1093,7 +1336,8 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].is_thread_local = a->globals[i].is_thread_local;
     ir->globals[i].module_owner = a->globals[i].module_owner;
     ir->globals[i].alignment = a->globals[i].explicit_align;
-    if (!(ir->globals[i].symbol = ir_symbol(ir, ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
+    uint32_t g_mod = dyn_source_module_at(source, a->globals[i].name.start_byte);
+    if (!(ir->globals[i].symbol = ir_symbol(ir, source, g_mod, ir->globals[i].name, ir->globals[i].link_name, ir->globals[i].foreign))) {
       dyn_ir_free(ir);
       return false;
     }
@@ -1117,21 +1361,6 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
   for (size_t i = 0; i < a->local_count; ++i) {
     ir->locals[i] = (DynIrLocal){.name = copy_span(a->locals[i].name, source, &cursor), .type = lower_type(a, a->locals[i].type)};
   }
-  for (size_t i = 0; i < a->statement_count; ++i) {
-    const DynAstStmt *from = &a->statements[i];
-    ir->statements[i] = (DynIrStmt){.kind = from->kind, .expression = from->expression, .target = from->target, .assignment_op = from->assignment_op,
-                                    .local_id = from->local_id, .body_start = from->body_start, .body_count = from->body_count, .else_start = from->else_start, .else_count = from->else_count,
-                                    .loop_id = from->loop_id, .target_loop_id = from->target_loop_id, .case_arm_start = from->case_arm_start, .case_arm_count = from->case_arm_count,
-                                    .defer_block = from->defer_block, .for_pointer = from->for_pointer, .for_range = from->for_range, .for_inclusive = from->for_inclusive, .for_reverse = from->for_reverse, .for_index = from->for_index, .span = from->span};
-  }
-  for (size_t i = 0; i < a->pattern_count; ++i)
-    ir->patterns[i] = (DynIrPattern){a->patterns[i].first_value, a->patterns[i].last_value, lower_type(a, a->patterns[i].type), a->patterns[i].variant, a->patterns[i].is_enum, a->patterns[i].is_signed, a->patterns[i].is_type};
-  for (size_t i = 0; i < a->case_arm_count; ++i)
-    ir->case_arms[i] = (DynIrCaseArm){
-        a->case_arms[i].pattern_start,  a->case_arms[i].pattern_count,
-        a->case_arms[i].body_start,     a->case_arms[i].body_count,
-        a->case_arms[i].local_id,       a->case_arms[i].wildcard,
-        a->case_arms[i].pointer_binding, false};
   for (size_t i = 0; i < ir->statement_count; ++i)
     if (ir->statements[i].kind == DYN_STMT_CASE) {
       DynIrStmt *st = &ir->statements[i];
@@ -1176,14 +1405,14 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
       return false;
     }
   }
-  if (!validate_ir(ir)) {
+  if (!validate_ir(ir, workers)) {
     dyn_ir_free(ir);
     return false;
   }
   return true;
 }
 
-#include "ir_reachability.inc"
+#include "ir_reachability.h"
 
 bool dyn_ir_lower(const DynAstProgram *a, const DynSource *source, DynIrProgram *ir) {
   return lower_ir(a, source, ir, true);
@@ -1265,19 +1494,19 @@ bool dyn_ir_prune_functions(DynIrProgram *ir) {
 }
 
 bool dyn_ir_prune_functions_imports(DynIrProgram *ir, bool called_foreign) {
-  Reachability p = {.ir = ir, .called_foreign = called_foreign};
+  DynIrReachability p = {.ir = ir, .called_foreign = called_foreign};
   p.live = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.live));
   p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);
   p.statements = calloc(ir->statement_count ? ir->statement_count : 1, 1);
   p.queue = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.queue));
-  bool ok = p.live && reachable_collect(&p, false, false);
+  bool ok = p.live && dyn_ir_reachable_collect(&p, false, false);
   free(p.queue);
   if (!ok) {
     free(p.live); free(p.expressions); free(p.statements);
     return false;
   }
   free(ir->live.functions); free(ir->live.expressions); free(ir->live.statements);
-  ir->live = (DynIrLiveness){p.live, p.expressions, p.statements};
+  ir->live = (DynIrLiveness){.functions = p.live, .expressions = p.expressions, .statements = p.statements, .prune_executable = true};
   return true;
 }
 

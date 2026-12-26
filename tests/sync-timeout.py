@@ -8,7 +8,8 @@ import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''use "std/sync"
+SOURCE=r'''#raw
+use "std/sync"
 use "std/time"
 #link("sync_timeout_probe")
 extern fn start "probe_start"(entry: fn(rawptr) rawptr, context: rawptr) i32

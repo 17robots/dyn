@@ -1,0 +1,812 @@
+// Pure-Dyn, zero-allocation dense linear algebra and ML inference kernels over
+// caller-owned row-major slices. Uses portable 128-bit SIMD (f32x4 / f64x2)
+// and auto-vectorized AXPY kernels (SSE2 / AVX2 / AVX-512 / NEON / Wasm SIMD)
+// for BLAS-1/2/3 hot loops, automatically contracting to FMA under --fp-contract=fast.
+
+use math "core/math"
+use simd "core/simd"
+
+pub enum LinalgErr {
+  ShapeMismatch,
+  Singular,
+  NotPositiveDefinite,
+}
+
+pub struct MatF32 {
+  data: []const f32,
+  rows: usize,
+  cols: usize,
+  stride: usize,
+}
+
+pub struct MatMutF32 {
+  data: []f32,
+  rows: usize,
+  cols: usize,
+  stride: usize,
+}
+
+pub struct MatF64 {
+  data: []const f64,
+  rows: usize,
+  cols: usize,
+  stride: usize,
+}
+
+pub struct MatMutF64 {
+  data: []f64,
+  rows: usize,
+  cols: usize,
+  stride: usize,
+}
+
+fn valid_bounds(len, rows, cols, stride: usize) bool {
+  if rows == 0 || cols == 0 { return true }
+  if stride < cols || len < cols { return false }
+  return (rows - 1) <= (len - cols) / stride
+}
+
+pub fn mat_f32(data: []const f32, rows: usize, cols: usize) MatF32 {
+  if !valid_bounds(data.len, rows, cols, cols) {
+    #panic("linalg.mat_f32: backing slice too small for shape")
+  }
+  return MatF32{ data: data, rows: rows, cols: cols, stride: cols }
+}
+
+pub fn mat_mut_f32(data: []f32, rows: usize, cols: usize) MatMutF32 {
+  if !valid_bounds(data.len, rows, cols, cols) {
+    #panic("linalg.mat_mut_f32: backing slice too small for shape")
+  }
+  return MatMutF32{ data: data, rows: rows, cols: cols, stride: cols }
+}
+
+pub fn mat_f64(data: []const f64, rows: usize, cols: usize) MatF64 {
+  if !valid_bounds(data.len, rows, cols, cols) {
+    #panic("linalg.mat_f64: backing slice too small for shape")
+  }
+  return MatF64{ data: data, rows: rows, cols: cols, stride: cols }
+}
+
+pub fn mat_mut_f64(data: []f64, rows: usize, cols: usize) MatMutF64 {
+  if !valid_bounds(data.len, rows, cols, cols) {
+    #panic("linalg.mat_mut_f64: backing slice too small for shape")
+  }
+  return MatMutF64{ data: data, rows: rows, cols: cols, stride: cols }
+}
+
+pub fn as_const_f32(m: MatMutF32) MatF32 {
+  return MatF32{ data: m.data, rows: m.rows, cols: m.cols, stride: m.stride }
+}
+
+pub fn as_const_f64(m: MatMutF64) MatF64 {
+  return MatF64{ data: m.data, rows: m.rows, cols: m.cols, stride: m.stride }
+}
+
+pub fn at_f32(m: MatF32, row: usize, col: usize) f32 {
+  if row >= m.rows || col >= m.cols {
+    #panic("linalg.at_f32: index out of bounds")
+  }
+  return m.data[row * m.stride + col]
+}
+
+pub fn set_f32(m: MatMutF32, row: usize, col: usize, val: f32) {
+  if row >= m.rows || col >= m.cols {
+    #panic("linalg.set_f32: index out of bounds")
+  }
+  m.data[row * m.stride + col] = val
+}
+
+pub fn at_f64(m: MatF64, row: usize, col: usize) f64 {
+  if row >= m.rows || col >= m.cols {
+    #panic("linalg.at_f64: index out of bounds")
+  }
+  return m.data[row * m.stride + col]
+}
+
+pub fn set_f64(m: MatMutF64, row: usize, col: usize, val: f64) {
+  if row >= m.rows || col >= m.cols {
+    #panic("linalg.set_f64: index out of bounds")
+  }
+  m.data[row * m.stride + col] = val
+}
+
+// ============================================================================
+// BLAS-1 / BLAS-2 / BLAS-3 (SIMD-accelerated)
+// ============================================================================
+
+pub fn dot_f32(a, b: []const f32) f32 {
+  if a.len != b.len {
+    #panic("linalg.dot_f32: slice lengths must match")
+  }
+  n := a.len
+  acc0: f32x4 = [0.0, 0.0, 0.0, 0.0]
+  acc1: f32x4 = [0.0, 0.0, 0.0, 0.0]
+  acc2: f32x4 = [0.0, 0.0, 0.0, 0.0]
+  acc3: f32x4 = [0.0, 0.0, 0.0, 0.0]
+  i: usize = 0
+  for i + 16 <= n {
+    va0 := simd.load_f32x4(a[i..i + 4])
+    vb0 := simd.load_f32x4(b[i..i + 4])
+    va1 := simd.load_f32x4(a[i + 4..i + 8])
+    vb1 := simd.load_f32x4(b[i + 4..i + 8])
+    va2 := simd.load_f32x4(a[i + 8..i + 12])
+    vb2 := simd.load_f32x4(b[i + 8..i + 12])
+    va3 := simd.load_f32x4(a[i + 12..i + 16])
+    vb3 := simd.load_f32x4(b[i + 12..i + 16])
+    acc0 += va0 * vb0
+    acc1 += va1 * vb1
+    acc2 += va2 * vb2
+    acc3 += va3 * vb3
+    i += 16
+  }
+  for i + 4 <= n {
+    va := simd.load_f32x4(a[i..i + 4])
+    vb := simd.load_f32x4(b[i..i + 4])
+    acc0 += va * vb
+    i += 4
+  }
+  total := simd.sum_f32x4((acc0 + acc1) + (acc2 + acc3))
+  for i < n {
+    total += a[i] * b[i]
+    i += 1
+  }
+  return total
+}
+
+pub fn dot_f64(a, b: []const f64) f64 {
+  if a.len != b.len {
+    #panic("linalg.dot_f64: slice lengths must match")
+  }
+  n := a.len
+  acc0: f64x2 = [0.0, 0.0]
+  acc1: f64x2 = [0.0, 0.0]
+  acc2: f64x2 = [0.0, 0.0]
+  acc3: f64x2 = [0.0, 0.0]
+  i: usize = 0
+  for i + 8 <= n {
+    va0 := simd.load_f64x2(a[i..i + 2])
+    vb0 := simd.load_f64x2(b[i..i + 2])
+    va1 := simd.load_f64x2(a[i + 2..i + 4])
+    vb1 := simd.load_f64x2(b[i + 2..i + 4])
+    va2 := simd.load_f64x2(a[i + 4..i + 6])
+    vb2 := simd.load_f64x2(b[i + 4..i + 6])
+    va3 := simd.load_f64x2(a[i + 6..i + 8])
+    vb3 := simd.load_f64x2(b[i + 6..i + 8])
+    acc0 += va0 * vb0
+    acc1 += va1 * vb1
+    acc2 += va2 * vb2
+    acc3 += va3 * vb3
+    i += 8
+  }
+  for i + 2 <= n {
+    va := simd.load_f64x2(a[i..i + 2])
+    vb := simd.load_f64x2(b[i..i + 2])
+    acc0 += va * vb
+    i += 2
+  }
+  total := simd.sum_f64x2((acc0 + acc1) + (acc2 + acc3))
+  for i < n {
+    total += a[i] * b[i]
+    i += 1
+  }
+  return total
+}
+
+// Computes y[i] += alpha * x[i] in-place.
+pub fn axpy_f32(alpha: f32, x: []const f32, y: []f32) {
+  if x.len != y.len {
+    #panic("linalg.axpy_f32: slice lengths must match")
+  }
+  for i in 0..x.len {
+    y[i] += alpha * x[i]
+  }
+}
+
+pub fn gemv_f32(a: MatF32, x: []const f32, y: []f32) !LinalgErr {
+  if !valid_bounds(a.data.len, a.rows, a.cols, a.stride) || a.cols != x.len || a.rows != y.len {
+    fail .ShapeMismatch
+  }
+  for r in 0..a.rows {
+    off := r * a.stride
+    y[r] = dot_f32(a.data[off..off + a.cols], x)
+  }
+}
+
+// Cache-blocked SIMD matrix multiply: C = A * B.
+pub fn gemm_f32(a: MatF32, b: MatF32, c: MatMutF32) !LinalgErr {
+  if !valid_bounds(a.data.len, a.rows, a.cols, a.stride) ||
+    !valid_bounds(b.data.len, b.rows, b.cols, b.stride) ||
+    !valid_bounds(c.data.len, c.rows, c.cols, c.stride) ||
+    a.cols != b.rows || c.rows != a.rows || c.cols != b.cols {
+    fail .ShapeMismatch
+  }
+  m := a.rows
+  k_dim := a.cols
+  n := b.cols
+  a_data := a.data
+  b_data := b.data
+  c_data := c.data
+  for i in 0..m {
+    c_off := i * c.stride
+    for j in 0..n {
+      c_data[c_off + j] = 0.0
+    }
+  }
+  block_k: usize = 64
+  block_n: usize = 128
+  kk: usize = 0
+  for kk < k_dim {
+    k_end := math.min(kk + block_k, k_dim)
+    jj: usize = 0
+    for jj < n {
+      j_end := math.min(jj + block_n, n)
+      i: usize = 0
+      for i + 4 <= m {
+        a_r0 := i * a.stride
+        a_r1 := (i + 1) * a.stride
+        a_r2 := (i + 2) * a.stride
+        a_r3 := (i + 3) * a.stride
+        c_r0 := i * c.stride
+        c_r1 := (i + 1) * c.stride
+        c_r2 := (i + 2) * c.stride
+        c_r3 := (i + 3) * c.stride
+        j := jj
+        for j + 8 <= j_end {
+          c00 := simd.load_f32x4(c_data[c_r0 + j..c_r0 + j + 4])
+          c01 := simd.load_f32x4(c_data[c_r0 + j + 4..c_r0 + j + 8])
+          c10 := simd.load_f32x4(c_data[c_r1 + j..c_r1 + j + 4])
+          c11 := simd.load_f32x4(c_data[c_r1 + j + 4..c_r1 + j + 8])
+          c20 := simd.load_f32x4(c_data[c_r2 + j..c_r2 + j + 4])
+          c21 := simd.load_f32x4(c_data[c_r2 + j + 4..c_r2 + j + 8])
+          c30 := simd.load_f32x4(c_data[c_r3 + j..c_r3 + j + 4])
+          c31 := simd.load_f32x4(c_data[c_r3 + j + 4..c_r3 + j + 8])
+          b_off := kk * b.stride + j
+          for k in kk..k_end {
+            b_row := b_data[b_off..b_off + 8]
+            b0 := simd.load_f32x4(b_row[0..4])
+            b1 := simd.load_f32x4(b_row[4..8])
+            a0 := a_data[a_r0 + k]
+            va0: f32x4 = [a0, a0, a0, a0]
+            c00 += va0 * b0
+            c01 += va0 * b1
+            a1 := a_data[a_r1 + k]
+            va1: f32x4 = [a1, a1, a1, a1]
+            c10 += va1 * b0
+            c11 += va1 * b1
+            a2 := a_data[a_r2 + k]
+            va2: f32x4 = [a2, a2, a2, a2]
+            c20 += va2 * b0
+            c21 += va2 * b1
+            a3 := a_data[a_r3 + k]
+            va3: f32x4 = [a3, a3, a3, a3]
+            c30 += va3 * b0
+            c31 += va3 * b1
+            b_off += b.stride
+          }
+          simd.store_f32x4(c_data[c_r0 + j..c_r0 + j + 4], c00)
+          simd.store_f32x4(c_data[c_r0 + j + 4..c_r0 + j + 8], c01)
+          simd.store_f32x4(c_data[c_r1 + j..c_r1 + j + 4], c10)
+          simd.store_f32x4(c_data[c_r1 + j + 4..c_r1 + j + 8], c11)
+          simd.store_f32x4(c_data[c_r2 + j..c_r2 + j + 4], c20)
+          simd.store_f32x4(c_data[c_r2 + j + 4..c_r2 + j + 8], c21)
+          simd.store_f32x4(c_data[c_r3 + j..c_r3 + j + 4], c30)
+          simd.store_f32x4(c_data[c_r3 + j + 4..c_r3 + j + 8], c31)
+          j += 8
+        }
+        if j < j_end {
+          rem_n := j_end - j
+          for r in i..i + 4 {
+            a_row := r * a.stride
+            c_off := r * c.stride + j
+            for k in kk..k_end {
+              aik := a_data[a_row + k]
+              b_off := k * b.stride + j
+              for t in 0..rem_n {
+                c_data[c_off + t] += aik * b_data[b_off + t]
+              }
+            }
+          }
+        }
+        i += 4
+      }
+      j_len := j_end - jj
+      for i < m {
+        a_row := i * a.stride
+        c_off := i * c.stride + jj
+        for k in kk..k_end {
+          aik := a_data[a_row + k]
+          b_off := k * b.stride + jj
+          for j in 0..j_len {
+            c_data[c_off + j] += aik * b_data[b_off + j]
+          }
+        }
+        i += 1
+      }
+      jj += block_n
+    }
+    kk += block_k
+  }
+}
+
+// Cache-blocked SIMD double-precision matrix multiply: C = A * B.
+pub fn gemm_f64(a: MatF64, b: MatF64, c: MatMutF64) !LinalgErr {
+  if !valid_bounds(a.data.len, a.rows, a.cols, a.stride) ||
+    !valid_bounds(b.data.len, b.rows, b.cols, b.stride) ||
+    !valid_bounds(c.data.len, c.rows, c.cols, c.stride) ||
+    a.cols != b.rows || c.rows != a.rows || c.cols != b.cols {
+    fail .ShapeMismatch
+  }
+  m := a.rows
+  k_dim := a.cols
+  n := b.cols
+  a_data := a.data
+  b_data := b.data
+  c_data := c.data
+  for i in 0..m {
+    c_off := i * c.stride
+    for j in 0..n {
+      c_data[c_off + j] = 0.0
+    }
+  }
+  block_k: usize = 64
+  block_n: usize = 128
+  kk: usize = 0
+  for kk < k_dim {
+    k_end := math.min(kk + block_k, k_dim)
+    jj: usize = 0
+    for jj < n {
+      j_end := math.min(jj + block_n, n)
+      i: usize = 0
+      for i + 4 <= m {
+        a_r0 := i * a.stride
+        a_r1 := (i + 1) * a.stride
+        a_r2 := (i + 2) * a.stride
+        a_r3 := (i + 3) * a.stride
+        c_r0 := i * c.stride
+        c_r1 := (i + 1) * c.stride
+        c_r2 := (i + 2) * c.stride
+        c_r3 := (i + 3) * c.stride
+        j := jj
+        for j + 4 <= j_end {
+          c00 := simd.load_f64x2(c_data[c_r0 + j..c_r0 + j + 2])
+          c01 := simd.load_f64x2(c_data[c_r0 + j + 2..c_r0 + j + 4])
+          c10 := simd.load_f64x2(c_data[c_r1 + j..c_r1 + j + 2])
+          c11 := simd.load_f64x2(c_data[c_r1 + j + 2..c_r1 + j + 4])
+          c20 := simd.load_f64x2(c_data[c_r2 + j..c_r2 + j + 2])
+          c21 := simd.load_f64x2(c_data[c_r2 + j + 2..c_r2 + j + 4])
+          c30 := simd.load_f64x2(c_data[c_r3 + j..c_r3 + j + 2])
+          c31 := simd.load_f64x2(c_data[c_r3 + j + 2..c_r3 + j + 4])
+          b_off := kk * b.stride + j
+          for k in kk..k_end {
+            b_row := b_data[b_off..b_off + 4]
+            b0 := simd.load_f64x2(b_row[0..2])
+            b1 := simd.load_f64x2(b_row[2..4])
+            a0 := a_data[a_r0 + k]
+            va0: f64x2 = [a0, a0]
+            c00 += va0 * b0
+            c01 += va0 * b1
+            a1 := a_data[a_r1 + k]
+            va1: f64x2 = [a1, a1]
+            c10 += va1 * b0
+            c11 += va1 * b1
+            a2 := a_data[a_r2 + k]
+            va2: f64x2 = [a2, a2]
+            c20 += va2 * b0
+            c21 += va2 * b1
+            a3 := a_data[a_r3 + k]
+            va3: f64x2 = [a3, a3]
+            c30 += va3 * b0
+            c31 += va3 * b1
+            b_off += b.stride
+          }
+          simd.store_f64x2(c_data[c_r0 + j..c_r0 + j + 2], c00)
+          simd.store_f64x2(c_data[c_r0 + j + 2..c_r0 + j + 4], c01)
+          simd.store_f64x2(c_data[c_r1 + j..c_r1 + j + 2], c10)
+          simd.store_f64x2(c_data[c_r1 + j + 2..c_r1 + j + 4], c11)
+          simd.store_f64x2(c_data[c_r2 + j..c_r2 + j + 2], c20)
+          simd.store_f64x2(c_data[c_r2 + j + 2..c_r2 + j + 4], c21)
+          simd.store_f64x2(c_data[c_r3 + j..c_r3 + j + 2], c30)
+          simd.store_f64x2(c_data[c_r3 + j + 2..c_r3 + j + 4], c31)
+          j += 4
+        }
+        if j < j_end {
+          rem_n := j_end - j
+          for r in i..i + 4 {
+            a_row := r * a.stride
+            c_off := r * c.stride + j
+            for k in kk..k_end {
+              aik := a_data[a_row + k]
+              b_off := k * b.stride + j
+              for t in 0..rem_n {
+                c_data[c_off + t] += aik * b_data[b_off + t]
+              }
+            }
+          }
+        }
+        i += 4
+      }
+      j_len := j_end - jj
+      for i < m {
+        a_row := i * a.stride
+        c_off := i * c.stride + jj
+        for k in kk..k_end {
+          aik := a_data[a_row + k]
+          b_off := k * b.stride + jj
+          for j in 0..j_len {
+            c_data[c_off + j] += aik * b_data[b_off + j]
+          }
+        }
+        i += 1
+      }
+      jj += block_n
+    }
+    kk += block_k
+  }
+}
+
+pub fn transpose_f32(src: MatF32, dst: MatMutF32) !LinalgErr {
+  if !valid_bounds(src.data.len, src.rows, src.cols, src.stride) ||
+    !valid_bounds(dst.data.len, dst.rows, dst.cols, dst.stride) ||
+    dst.rows != src.cols || dst.cols != src.rows {
+    fail .ShapeMismatch
+  }
+  tile: usize = 16
+  ii: usize = 0
+  for ii < src.rows {
+    i_end := math.min(ii + tile, src.rows)
+    jj: usize = 0
+    for jj < src.cols {
+      j_end := math.min(jj + tile, src.cols)
+      for i in ii..i_end {
+        s_off := i * src.stride
+        for j in jj..j_end {
+          dst.data[j * dst.stride + i] = src.data[s_off + j]
+        }
+      }
+      jj += tile
+    }
+    ii += tile
+  }
+}
+
+pub fn transpose_f64(src: MatF64, dst: MatMutF64) !LinalgErr {
+  if !valid_bounds(src.data.len, src.rows, src.cols, src.stride) ||
+    !valid_bounds(dst.data.len, dst.rows, dst.cols, dst.stride) ||
+    dst.rows != src.cols || dst.cols != src.rows {
+    fail .ShapeMismatch
+  }
+  tile: usize = 16
+  ii: usize = 0
+  for ii < src.rows {
+    i_end := math.min(ii + tile, src.rows)
+    jj: usize = 0
+    for jj < src.cols {
+      j_end := math.min(jj + tile, src.cols)
+      for i in ii..i_end {
+        s_off := i * src.stride
+        for j in jj..j_end {
+          dst.data[j * dst.stride + i] = src.data[s_off + j]
+        }
+      }
+      jj += tile
+    }
+    ii += tile
+  }
+}
+
+// ============================================================================
+// Dense Factorizations & Linear Solvers (f64, caller-owned slices)
+// ============================================================================
+
+// In-place LU factorization with partial pivoting: P * A = L * U.
+// Stores unit-diagonal L strictly below the diagonal and U on/above it.
+// piv records the row permutation (piv[i] is the original row moved to row i).
+pub fn lu_decompose(a: MatMutF64, piv: []usize) !LinalgErr {
+  if !valid_bounds(a.data.len, a.rows, a.cols, a.stride) ||
+    a.rows != a.cols || piv.len != a.rows {
+    fail .ShapeMismatch
+  }
+  n := a.rows
+  for i in 0..n {
+    piv[i] = i
+  }
+  if n == 0 { return }
+  // Scale estimate for relative singularity detection.
+  scale: f64 = 0.0
+  for i in 0..n {
+    off := i * a.stride
+    for j in 0..n {
+      v := math.abs(a.data[off + j])
+      if !math.is_finite(v) { fail .Singular }
+      if v > scale { scale = v }
+    }
+  }
+  if scale == 0.0 { fail .Singular }
+  tol := 1.0e-14 * scale
+
+  for k in 0..n {
+    pivot_row := k
+    max_val := math.abs(a.data[k * a.stride + k])
+    for i in k + 1..n {
+      v := math.abs(a.data[i * a.stride + k])
+      if v > max_val {
+        max_val = v
+        pivot_row = i
+      }
+    }
+    if max_val <= tol || !math.is_finite(max_val) { fail .Singular }
+    if pivot_row != k {
+      tmp_p := piv[k]
+      piv[k] = piv[pivot_row]
+      piv[pivot_row] = tmp_p
+      k_off := k * a.stride
+      p_off := pivot_row * a.stride
+      for j in 0..n {
+        tmp := a.data[k_off + j]
+        a.data[k_off + j] = a.data[p_off + j]
+        a.data[p_off + j] = tmp
+      }
+    }
+    k_off := k * a.stride
+    diag := a.data[k_off + k]
+    a_data := a.data
+    rem := n - (k + 1)
+    src_off := k_off + k + 1
+    for i in k + 1..n {
+      i_off := i * a.stride
+      factor := a_data[i_off + k] / diag
+      a_data[i_off + k] = factor
+      dst_off := i_off + k + 1
+      for j in 0..rem {
+        a_data[dst_off + j] -= factor * a_data[src_off + j]
+      }
+    }
+  }
+}
+
+// Solves A * x = rhs given LU factors and permutation piv from lu_decompose.
+pub fn lu_solve(lu: MatF64, piv: []const usize, rhs: []const f64, dst: []f64) !LinalgErr {
+  if !valid_bounds(lu.data.len, lu.rows, lu.cols, lu.stride) ||
+    lu.rows != lu.cols || piv.len != lu.rows || rhs.len != lu.rows || dst.len != lu.rows {
+    fail .ShapeMismatch
+  }
+  n := lu.rows
+  if n == 0 { return }
+  // Apply permutation: dst = P * rhs.
+  for i in 0..n {
+    if piv[i] >= n { fail .ShapeMismatch }
+    dst[i] = rhs[piv[i]]
+  }
+  // Forward substitution: L * y = P * rhs (unit lower triangular).
+  for i in 1..n {
+    i_off := i * lu.stride
+    sum := dst[i]
+    for j in 0..i {
+      sum -= lu.data[i_off + j] * dst[j]
+    }
+    dst[i] = sum
+  }
+  // Back substitution: U * x = y.
+  i := n
+  for i > 0 {
+    i -= 1
+    i_off := i * lu.stride
+    sum := dst[i]
+    for j in i + 1..n {
+      sum -= lu.data[i_off + j] * dst[j]
+    }
+    diag := lu.data[i_off + i]
+    if diag == 0.0 || !math.is_finite(diag) { fail .Singular }
+    dst[i] = sum / diag
+  }
+}
+
+// In-place Cholesky factorization of symmetric positive-definite A into lower
+// triangular L (A = L * L^T). Strictly upper entries are zeroed.
+pub fn cholesky(a: MatMutF64) !LinalgErr {
+  if !valid_bounds(a.data.len, a.rows, a.cols, a.stride) || a.rows != a.cols { fail .ShapeMismatch }
+  n := a.rows
+  for i in 0..n {
+    i_off := i * a.stride
+    for j in 0..i {
+      j_off := j * a.stride
+      sum := a.data[i_off + j]
+      for k in 0..j {
+        sum -= a.data[i_off + k] * a.data[j_off + k]
+      }
+      a.data[i_off + j] = sum / a.data[j_off + j]
+    }
+    diag := a.data[i_off + i]
+    for k in 0..i {
+      lik := a.data[i_off + k]
+      diag -= lik * lik
+    }
+    if diag <= 0.0 || !math.is_finite(diag) { fail .NotPositiveDefinite }
+    a.data[i_off + i] = math.sqrt(diag)
+    for j in i + 1..n {
+      a.data[i_off + j] = 0.0
+    }
+  }
+}
+
+// Solves (L * L^T) * x = rhs given lower-triangular L from cholesky.
+pub fn cholesky_solve(l: MatF64, rhs: []const f64, dst: []f64) !LinalgErr {
+  if !valid_bounds(l.data.len, l.rows, l.cols, l.stride) ||
+    l.rows != l.cols || rhs.len != l.rows || dst.len != l.rows {
+    fail .ShapeMismatch
+  }
+  n := l.rows
+  if n == 0 { return }
+  // Forward substitution: L * y = rhs.
+  for i in 0..n {
+    i_off := i * l.stride
+    sum := rhs[i]
+    for j in 0..i {
+      sum -= l.data[i_off + j] * dst[j]
+    }
+    diag := l.data[i_off + i]
+    if diag <= 0.0 || !math.is_finite(diag) { fail .NotPositiveDefinite }
+    dst[i] = sum / diag
+  }
+  // Backward substitution: L^T * x = y.
+  i := n
+  for i > 0 {
+    i -= 1
+    sum := dst[i]
+    for j in i + 1..n {
+      sum -= l.data[j * l.stride + i] * dst[j]
+    }
+    diag := l.data[i * l.stride + i]
+    if diag <= 0.0 || !math.is_finite(diag) { fail .NotPositiveDefinite }
+    dst[i] = sum / diag
+  }
+}
+
+// Reduced QR decomposition (Modified Gram-Schmidt): A (m x n, m >= n) = Q (m x n) * R (n x n).
+pub fn qr_decompose(a: MatF64, q: MatMutF64, r: MatMutF64) !LinalgErr {
+  if !valid_bounds(a.data.len, a.rows, a.cols, a.stride) ||
+    !valid_bounds(q.data.len, q.rows, q.cols, q.stride) ||
+    !valid_bounds(r.data.len, r.rows, r.cols, r.stride) ||
+    a.rows < a.cols || q.rows != a.rows || q.cols != a.cols ||
+    r.rows != a.cols || r.cols != a.cols {
+    fail .ShapeMismatch
+  }
+  m := a.rows
+  n := a.cols
+  for i in 0..m {
+    a_off := i * a.stride
+    q_off := i * q.stride
+    for j in 0..n {
+      q.data[q_off + j] = a.data[a_off + j]
+    }
+  }
+  for i in 0..n {
+    r_off := i * r.stride
+    for j in 0..n {
+      r.data[r_off + j] = 0.0
+    }
+  }
+  for j in 0..n {
+    norm_sq: f64 = 0.0
+    for i in 0..m {
+      v := q.data[i * q.stride + j]
+      norm_sq += v * v
+    }
+    norm := math.sqrt(norm_sq)
+    if norm == 0.0 || !math.is_finite(norm) { fail .Singular }
+    r.data[j * r.stride + j] = norm
+    inv_norm := 1.0 / norm
+    for i in 0..m {
+      q.data[i * q.stride + j] *= inv_norm
+    }
+    for k in j + 1..n {
+      proj: f64 = 0.0
+      for i in 0..m {
+        proj += q.data[i * q.stride + j] * q.data[i * q.stride + k]
+      }
+      r.data[j * r.stride + k] = proj
+      for i in 0..m {
+        q.data[i * q.stride + k] -= proj * q.data[i * q.stride + j]
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ML Inference Kernels (f32, in-place / caller-slice, zero allocation)
+// ============================================================================
+
+pub fn argmax_f32(xs: []const f32) usize {
+  if xs.len == 0 { return 0 }
+  best_idx: usize = 0
+  best_val := xs[0]
+  for i in 1..xs.len {
+    if xs[i] > best_val {
+      best_val = xs[i]
+      best_idx = i
+    }
+  }
+  return best_idx
+}
+
+// Numerically stable in-place softmax (max-subtracted).
+pub fn softmax_f32(xs: []f32) {
+  if xs.len == 0 { return }
+  max_val := xs[0]
+  for i in 1..xs.len {
+    if xs[i] > max_val {
+      max_val = xs[i]
+    }
+  }
+  sum: f64 = 0.0
+  for i in 0..xs.len {
+    e := math.exp(#cast(f64, xs[i]) - #cast(f64, max_val))
+    xs[i] = #cast(f32, e)
+    sum += e
+  }
+  if sum > 0.0 {
+    inv_sum := #cast(f32, 1.0 / sum)
+    for i in 0..xs.len {
+      xs[i] *= inv_sum
+    }
+  }
+}
+
+pub fn rmsnorm_f32(x: []const f32, weight: []const f32, eps: f32, dst: []f32) !LinalgErr {
+  if x.len != weight.len || x.len != dst.len { fail .ShapeMismatch }
+  if x.len == 0 { return }
+  sum_sq: f64 = 0.0
+  for i in 0..x.len {
+    v := #cast(f64, x[i])
+    sum_sq += v * v
+  }
+  mean_sq := sum_sq / #cast(f64, x.len)
+  inv_rms := 1.0 / math.sqrt(mean_sq + eps)
+  for i in 0..x.len {
+    dst[i] = #cast(f32, x[i] * inv_rms * weight[i])
+  }
+}
+
+pub fn layernorm_f32(x: []const f32, weight: []const f32, bias: []const f32, eps: f32, dst: []f32) !LinalgErr {
+  if x.len != weight.len || x.len != bias.len || x.len != dst.len { fail .ShapeMismatch }
+  if x.len == 0 { return }
+  n := #cast(f64, x.len)
+  sum: f64 = 0.0
+  for i in 0..x.len {
+    sum += x[i]
+  }
+  mean := sum / n
+  var_sum: f64 = 0.0
+  for i in 0..x.len {
+    d := x[i] - mean
+    var_sum += d * d
+  }
+  inv_std := 1.0 / math.sqrt(var_sum / n + eps)
+  for i in 0..x.len {
+    norm := (x[i] - mean) * inv_std
+    dst[i] = #cast(f32, norm * weight[i] + bias[i])
+  }
+}
+
+// In-place exact Gaussian Error Linear Unit: 0.5 * x * (1 + erf(x / sqrt(2))).
+pub fn gelu_f32(xs: []f32) {
+  inv_sqrt2: f64 = 0.70710678118654752440
+  for i in 0..xs.len {
+    x := #cast(f64, xs[i])
+    xs[i] = #cast(f32, 0.5 * x * (1.0 + math.erf(x * inv_sqrt2)))
+  }
+}
+
+// In-place Sigmoid Linear Unit (Swish): x / (1 + exp(-x)).
+pub fn silu_f32(xs: []f32) {
+  for i in 0..xs.len {
+    x := #cast(f64, xs[i])
+    if x < -88.0 {
+      xs[i] = 0.0
+    } else if x > 88.0 {
+      xs[i] = #cast(f32, x)
+    } else {
+      xs[i] = #cast(f32, x / (1.0 + math.exp(-x)))
+    }
+  }
+}

@@ -7,7 +7,8 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
-SOURCE = r'''use "std/sync"
+SOURCE = r'''#raw
+use "std/sync"
 use "std/thread"
 struct Shared {
   mutex: sync.Mutex, condition: sync.Condition, gate: sync.Semaphore,
@@ -42,7 +43,7 @@ fn main() {
     sync.unlock(&shared.mutex)
     threads: [4]*thread.Thread
     for i in 0..4 {
-      threads[i]=thread.spawn(worker, &shared, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("unexpected failure") }
+      threads[i]=thread.spawn_raw(#cast(fn(rawptr), worker), &shared, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("unexpected failure") }
     }
     sync.lock(&shared.mutex)
     for shared.arrived != 4 { sync.condition_wait(&shared.condition, &shared.mutex) }

@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Fresh aggregate call destinations avoid copies; observable locals retain snapshots."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import platform
@@ -83,16 +85,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-call-destination-') as directory:
     work = Path(directory)
     source = work/'source'
     source.mkdir()
-    (source/'main.dyn').write_text(SOURCE)
+    (source/'main.dyn').write_text(_with_raw(SOURCE))
     (work/'oracle.c').write_text(C_SOURCE)
     run([os.environ.get('CC', 'cc'), '-std=c11', '-O2', '-fno-stack-protector', '-ffreestanding', '-c', work/'oracle.c', '-o', work/'oracle.o'])
-    for mode in ('ssa', 'tree'):
-        env = dict(os.environ, DYN_NO_SSA='1' if mode == 'tree' else '0')
+    for mode, flags in (('release', ['--release']), ('debug', ['--debug'])):
         output = work/mode
-        run([DYN, 'build', source, '--release', '--no-cache', '--emit-object',
-             '--link', work/'oracle.o', '--output', output], env=env)
+        run([DYN, 'build', source, *flags, '--no-cache', '--emit-object',
+             '--link', work/'oracle.o', '--output', output])
         run([output])
-        if mode == 'ssa':
+        if mode == 'release':
             assembly = subprocess.check_output(['objdump', '-d', '-Mintel', str(output)+'.o'], text=True)
             body = re.search(r'<fresh>:\n(.*?)(?=\n\n|\Z)', assembly, re.S).group(1)
             instructions = [line.split('\t')[-1].strip() for line in body.splitlines() if '\t' in line]
@@ -101,9 +102,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-call-destination-') as directory:
             reads = [ins for ins in instructions if re.match(r'(mov\w*|vmov\w*)\s+[^,]+,.*\[', ins)]
             assert len(reads) <= 2, body
             assert not any(re.match(r'rep\s+movs', ins) for ins in instructions), body
-            # Address exposure and reassignment retain the snapshot path.
+            # Address exposure and reassignment retain the snapshot path
+            # (3 x 16-byte movdqu or 5 x 8-byte mov loads for the 40-byte copy).
             for name in ('exposed', 'assigned'):
                 control = re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)', assembly, re.S).group(1)
-                control_reads = re.findall(r'\tmov\w*\s+[^,\n]+,[^\n]*\[', control)
-                assert len(control_reads) >= 5, control
+                control_reads = re.findall(r'\t(?:mov\w*|vmov\w*)\s+[^,\n]+,[^\n]*\[', control)
+                assert len(control_reads) >= 3, control
 print('PASS aggregate call destinations: copy shape, failure, exposed locals, assignments, loops and defers')

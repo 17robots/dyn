@@ -50,7 +50,8 @@ def cases():
             yield b'a' * offset + b'\xf4\x90\x80\x80' + b'z' * n
 
 
-SOURCE = '''use utf8 "core/unicode/utf8"
+SOURCE = '''#raw
+use utf8 "core/unicode/utf8"
 use "std/console"
 extern fn exercise(check:fn(*const u8,usize) i32) i32
 fn check(data:*const u8,length:usize) i32 {

@@ -1,0 +1,162 @@
+#raw
+// Composable atomic cancellation and monotonic deadline propagation.
+// Zero heap allocation: a zero-initialized CancelToken is immediately valid
+// (active, no deadline, no parent). Child tokens inherit cancellation and
+// earlier deadlines from their parent chain without allocating.
+
+#target(pointer_bits: 64)
+#no_race_check
+use atomic "core/sync/atomic"
+use time "std/time"
+
+pub nocopy struct CancelToken {
+  cancelled: atomic.AtomicU32,
+  has_deadline: bool,
+  deadline: time.Deadline,
+  parent: *const CancelToken,
+  wake_lock: Mutex,
+  wake_cond: Condition,
+}
+
+pub fn cancel_token() CancelToken {
+  return CancelToken{}
+}
+
+pub fn cancel_token_with_timeout(timeout_ns: i64) CancelToken {
+  if timeout_ns <= 0 { return CancelToken{ cancelled: atomic.atomic_u32(1) } }
+  return CancelToken{
+    has_deadline: true,
+    deadline: time.deadline_after(timeout_ns),
+  }
+}
+
+pub fn cancel_token_with_deadline(deadline: time.Deadline) CancelToken {
+  return CancelToken{
+    has_deadline: true,
+    deadline: deadline,
+  }
+}
+
+pub fn cancel_token_child(parent: *const CancelToken) CancelToken {
+  return CancelToken{ parent: parent }
+}
+
+pub fn cancel_token_child_with_timeout(parent: *const CancelToken, timeout_ns: i64) CancelToken {
+  if timeout_ns <= 0 { return CancelToken{ cancelled: atomic.atomic_u32(1), parent: parent } }
+  return CancelToken{
+    has_deadline: true,
+    deadline: time.deadline_after(timeout_ns),
+    parent: parent,
+  }
+}
+
+// Atomically marks `tok` as cancelled and wakes all threads waiting on `tok`.
+// Any child tokens observing `tok` see the cancellation on their next check.
+pub fn cancel(tok: *const CancelToken) {
+  if tok == nil { return }
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  atomic.store_u32(&t.cancelled, 1, atomic.Release)
+  condition_broadcast(&t.wake_cond)
+  unlock(&t.wake_lock)
+}
+
+// Clears the explicit cancellation flag on `tok` (does not alter deadline or parent).
+pub fn reset_cancel(tok: *const CancelToken) {
+  if tok == nil { return }
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  atomic.store_u32(&t.cancelled, 0, atomic.Release)
+  unlock(&t.wake_lock)
+}
+
+// Blocks the calling thread until `tok` (or any ancestor / deadline in its chain)
+// is cancelled. Cancelling `tok` wakes blocked waiters immediately.
+pub fn wait_cancel(tok: *const CancelToken) {
+  if tok == nil { return }
+  if is_cancelled(tok) { return }
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  for !is_cancelled(tok) {
+    rem := cancel_remaining_ns(tok)
+    if rem == 0 { break }
+    wait_ns: i64 = -1
+    if rem > 0 { wait_ns = rem }
+    if t.parent != nil && (wait_ns < 0 || wait_ns > time.Millisecond) {
+      wait_ns = time.Millisecond
+    }
+    if wait_ns < 0 {
+      condition_wait(&t.wake_cond, &t.wake_lock)
+    } else {
+      _ = condition_wait_timeout(&t.wake_cond, &t.wake_lock, wait_ns) catch { break }
+    }
+  }
+  unlock(&t.wake_lock)
+}
+
+// Blocks until `tok` is cancelled or `timeout_ns` nanoseconds elapse.
+// Returns true if `tok` was cancelled (or its own deadline expired), false on timeout.
+pub fn wait_cancel_timeout(tok: *const CancelToken, timeout_ns: u64) bool {
+  if tok == nil { return false }
+  if is_cancelled(tok) { return true }
+  if timeout_ns == 0 { return false }
+  cap_ns: i64 = 9223372036854775807
+  if timeout_ns < 9223372036854775807 { cap_ns = #cast(i64, timeout_ns) }
+  deadline := time.deadline_after(cap_ns)
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  for !is_cancelled(tok) {
+    rem := time.deadline_remaining(&deadline)
+    if rem <= 0 {
+      unlock(&t.wake_lock)
+      return false
+    }
+    tok_rem := cancel_remaining_ns(tok)
+    if tok_rem == 0 {
+      unlock(&t.wake_lock)
+      return true
+    }
+    wait_ns := rem
+    if tok_rem > 0 && tok_rem < wait_ns { wait_ns = tok_rem }
+    if t.parent != nil && wait_ns > time.Millisecond {
+      wait_ns = time.Millisecond
+    }
+    _ = condition_wait_timeout(&t.wake_cond, &t.wake_lock, wait_ns) catch { break }
+  }
+  cancelled := is_cancelled(tok)
+  unlock(&t.wake_lock)
+  return cancelled
+}
+
+// True if `tok` or any ancestor in its parent chain has been cancelled or
+// passed its monotonic deadline.
+pub fn is_cancelled(tok: *const CancelToken) bool {
+  cur := tok
+  depth: u32 = 0
+  for cur != nil && depth < 32 {
+    if atomic.load_u32(&cur.cancelled, atomic.Acquire) != 0 { return true }
+    if cur.has_deadline && time.deadline_expired(&cur.deadline) { return true }
+    cur = cur.parent
+    depth += 1
+  }
+  return false
+}
+
+// Remaining nanoseconds until the earliest deadline in the token chain,
+// `0` if already cancelled or expired, or `-1` if no deadline is set.
+pub fn cancel_remaining_ns(tok: *const CancelToken) i64 {
+  best: i64 = -1
+  cur := tok
+  depth: u32 = 0
+  for cur != nil && depth < 32 {
+    if atomic.load_u32(&cur.cancelled, atomic.Acquire) != 0 { return 0 }
+    if cur.has_deadline {
+      rem := time.deadline_remaining(&cur.deadline)
+      if rem <= 0 { return 0 }
+      if best < 0 || rem < best { best = rem }
+    }
+    cur = cur.parent
+    depth += 1
+  }
+  return best
+}

@@ -1,6 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
-#include "builtins.inc"
+#include "builtins.h"
 
 static const unsigned lsp_completion_kinds[] = {3, 22, 13, 25, 21, 6};
 typedef struct {
@@ -891,10 +891,11 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
   char import_typed[1024] = {0};
   const char *end = NULL;
   const char *p = lsp_document_row(requested, line, &end);
+  const char *dot = NULL;
   if (p) {
     const char *cursor =
         p + ((size_t)(end - p) < character ? (size_t)(end - p) : character);
-    const char *dot = cursor;
+    dot = cursor;
     while (dot > p && (isalnum((unsigned char)dot[-1]) || dot[-1] == '_'))
       --dot;
     if (dot > p && dot[-1] == '.') {
@@ -938,6 +939,41 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
         imported = true;
         break;
       }
+    if (!imported && !qualifier[0] && requested) {
+      /* Detect `#typeof(...).` and offer TypeInfo reflection fields even in generic bodies. */
+      bool after_typeof = false;
+      if (dot && dot >= p + 2 && dot[-1] == '.' && dot[-2] == ')') {
+        int pd = 1;
+        const char *scan = dot - 2;
+        while (scan > p && pd > 0) {
+          --scan;
+          if (*scan == ')') ++pd;
+          else if (*scan == '(') --pd;
+        }
+        if (pd == 0 && (size_t)(scan - p) >= 7 && !memcmp(scan - 7, "#typeof", 7))
+          after_typeof = true;
+      }
+      if (after_typeof) {
+        static const struct { const char *label, *detail; } ti_fields[] = {
+          {"name", "[]const u8"}, {"size", "usize"}, {"align", "usize"},
+          {"kind", "TypeKind"}, {"fields", "[]const TypeMember"},
+          {"variants", "[]const TypeMember"}, {"elem_type", "usize"},
+          {"key_type", "usize"}, {"val_type", "usize"}, {"len", "usize"},
+          {"is_const", "bool"}, {"is_signed", "bool"}, {"bits", "u32"},
+        };
+        for (size_t i = 0; i < sizeof(ti_fields) / sizeof(ti_fields[0]); ++i) {
+          if (!lsp_completion_has_label(body, at, ti_fields[i].label, strlen(ti_fields[i].label))) {
+            lsp_label_set_insert(lsp_active_labels, ti_fields[i].label, strlen(ti_fields[i].label));
+            at += (size_t)lsp_bounded_printf(
+                body + at, capacity - at,
+                "%s{\"label\":\"%s\",\"kind\":5,\"detail\":\"%s\",\"sortText\":\"0_%s\"}",
+                comma ? "," : "", ti_fields[i].label, ti_fields[i].detail, ti_fields[i].label);
+            comma = true;
+          }
+        }
+        imported = true;
+      }
+    }
     if (!imported && !qualifier[0] && requested)
       imported = lsp_completion_shorthand_enum(documents, count, requested, line,
                                                character, body, capacity, &at,
@@ -955,16 +991,73 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                               &comma);
     }
   } else {
+    bool in_constraint = false;
     if (requested) {
-      lsp_completion_expression_fields(documents, count, requested, line,
-                                       character, NULL, NULL, body, capacity,
-                                       &at, &comma);
-      lsp_completion_struct_fields(documents, count, requested, line, character,
-                                   body, capacity, &at, &comma);
-      lsp_completion_expected_enum(documents, count, requested, line, character,
-                                   body, capacity, &at, &comma);
-      lsp_completion_locals(documents, count, requested, line, character, body,
-                            capacity, &at, &comma);
+      /* Offer constraint atoms (`Send`, `Sync`, `struct`, `enum`, `#meta(...)`)
+         when cursor is inside a generic type-parameter constraint `<T: ...>`. */
+      const char *row = requested->text;
+      for (size_t ln = 0; row && ln < line; ++ln) {
+        const char *nl = strchr(row, '\n');
+        row = nl ? nl + 1 : NULL;
+      }
+      if (row) {
+        const char *row_end = strchr(row, '\n');
+        size_t row_len = row_end ? (size_t)(row_end - row) : strlen(row);
+        size_t col = character < row_len ? character : row_len;
+        int angle = 0;
+        int paren = 0;
+        bool saw_colon = false;
+        for (size_t i = col; i > 0; --i) {
+          char ch = row[i - 1];
+          if (ch == ')') ++paren;
+          else if (ch == '(') {
+            if (paren == 0 && angle == 0) break;
+            if (paren > 0) --paren;
+          } else if (paren > 0) {
+            continue;
+          } else if (ch == '>') ++angle;
+          else if (ch == '<') {
+            if (angle == 0) { in_constraint = saw_colon; break; }
+            --angle;
+          } else if (angle == 0 && ch == ':' && (i < 2 || row[i - 2] != ':')) {
+            saw_colon = true;
+          } else if (angle == 0 && (ch == '{' || ch == ';')) {
+            break;
+          }
+        }
+        if (in_constraint) {
+          static const struct { const char *label, *detail, *ins; int kind, fmt; } catoms[] = {
+            {"Send", "compiler-proven: safe to move across threads", "Send", 25, 1},
+            {"Sync", "compiler-proven: safe to share via *const across threads", "Sync", 25, 1},
+            {"struct", "structural constraint: any struct type", "struct", 14, 1},
+            {"enum", "structural constraint: any enum type", "enum", 14, 1},
+            {"#meta", "metadata constraint: requires #meta(M)", "#meta(${1:Tag})", 3, 2},
+          };
+          for (size_t i = 0; i < sizeof(catoms) / sizeof(catoms[0]); ++i) {
+            if (!lsp_completion_has_label(body, at, catoms[i].label, strlen(catoms[i].label))) {
+              lsp_label_set_insert(lsp_active_labels, catoms[i].label, strlen(catoms[i].label));
+              at += (size_t)lsp_bounded_printf(
+                  body + at, capacity - at,
+                  "%s{\"label\":\"%s\",\"kind\":%d,\"detail\":\"%s\","
+                  "\"insertText\":\"%s\",\"insertTextFormat\":%d,\"sortText\":\"0_%s\"}",
+                  comma ? "," : "", catoms[i].label, catoms[i].kind, catoms[i].detail,
+                  catoms[i].ins, catoms[i].fmt, catoms[i].label);
+              comma = true;
+            }
+          }
+        }
+      }
+      if (!in_constraint) {
+        lsp_completion_expression_fields(documents, count, requested, line,
+                                         character, NULL, NULL, body, capacity,
+                                         &at, &comma);
+        lsp_completion_struct_fields(documents, count, requested, line, character,
+                                     body, capacity, &at, &comma);
+        lsp_completion_expected_enum(documents, count, requested, line, character,
+                                     body, capacity, &at, &comma);
+        lsp_completion_locals(documents, count, requested, line, character, body,
+                              capacity, &at, &comma);
+      }
     }
     char *directory =
         requested ? lsp_directory(lsp_file_path(requested->uri)) : NULL;
@@ -996,23 +1089,24 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
     const char *words[] = {"pub",          "type",     "const",  "else",
                            "return",       "true",     "false",  "nil",
                            "try",          "catch",    "fail",   "errdefer",
-                           "nocopy",       "packed",   "distinct", "align",
+                           "nocopy",       "packed",   "align",
                            "thread_local", "break",    "continue"};
-    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
-      lsp_label_set_insert(lsp_active_labels, words[i], strlen(words[i]));
-      at += (size_t)lsp_bounded_printf(
-          body + at, capacity - at,
-          "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
-          comma ? "," : "", words[i]);
-      comma = true;
+    if (!in_constraint) {
+      for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+        lsp_label_set_insert(lsp_active_labels, words[i], strlen(words[i]));
+        at += (size_t)lsp_bounded_printf(
+            body + at, capacity - at,
+            "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
+            comma ? "," : "", words[i]);
+        comma = true;
+      }
     }
     const char *primitives[] = {
         "i8",    "i16",   "i32",   "i64",   "i128",  "u8",    "u16",
-        "u32",   "u64",   "u128",  "f16",   "f32",   "f64",   "isize",
+        "u32",   "u64",   "u128",  "f32",   "f64",   "isize",
         "usize", "bool",  "str",   "cstr",  "rawptr","any",   "u8x16", "i8x16",
         "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2", "f32x4",
-        "f64x2", "u32x8", "i32x8", "f32x8", "f64x4", "u8x4",  "i32x2",
-        "i32x3", "u32x2", "u32x3", "f32x2", "f32x3", "f64x3"};
+        "f64x2"};
     for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i)
       if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i]))) {
         lsp_label_set_insert(lsp_active_labels, primitives[i], strlen(primitives[i]));
@@ -1095,6 +1189,15 @@ static void lsp_completion_type_fields(LspSemantic *semantic, DynType type,
   if (sid >= semantic->ast.struct_count)
     return;
   DynAstStruct *s = &semantic->ast.structs[sid];
+  if (s->is_dyn_array || s->is_map) {
+    *at += (size_t)lsp_bounded_printf(
+        body + *at, capacity - *at,
+        "%s{\"label\":\"len\",\"kind\":5,\"detail\":\"usize\"},"
+        "{\"label\":\"cap\",\"kind\":5,\"detail\":\"usize\"}",
+        *comma ? "," : "");
+    *comma = true;
+    return;
+  }
   for (uint32_t i = 0; i < s->field_count; ++i) {
     DynAstField *field = &semantic->ast.fields[s->field_start + i];
     char field_type[128];
@@ -1269,7 +1372,10 @@ static void lsp_completion_expression_fields(
   bool contextual =
       ((size_t)(cursor - first) >= 3 && !memcmp(first, "if ", 3)) ||
       ((size_t)(cursor - first) >= 4 && !memcmp(first, "for ", 4)) ||
-      ((size_t)(cursor - first) >= 5 && !memcmp(first, "case ", 5));
+      ((size_t)(cursor - first) >= 5 && !memcmp(first, "case ", 5)) ||
+      ((size_t)(cursor - first) >= 4 && !memcmp(first, "#if ", 4)) ||
+      ((size_t)(cursor - first) >= 5 && !memcmp(first, "#for ", 5)) ||
+      ((size_t)(cursor - first) >= 6 && !memcmp(first, "#case ", 6));
   const char *chain = start - 1;
   while (chain > row && (isalnum((unsigned char)chain[-1]) ||
                          chain[-1] == '_' || chain[-1] == '.'))
@@ -1394,7 +1500,10 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
   bool contextual =
       ((size_t)(cursor - first) >= 3 && !memcmp(first, "if ", 3)) ||
       ((size_t)(cursor - first) >= 4 && !memcmp(first, "for ", 4)) ||
-      ((size_t)(cursor - first) >= 5 && !memcmp(first, "case ", 5));
+      ((size_t)(cursor - first) >= 5 && !memcmp(first, "case ", 5)) ||
+      ((size_t)(cursor - first) >= 4 && !memcmp(first, "#if ", 4)) ||
+      ((size_t)(cursor - first) >= 5 && !memcmp(first, "#for ", 5)) ||
+      ((size_t)(cursor - first) >= 6 && !memcmp(first, "#case ", 6));
   if (contextual && !memchr(cursor, '{', (size_t)(row_end - cursor))) {
     size_t prefix = (size_t)(first - requested->text), suffix = strlen(row_end);
     char *repaired = malloc(prefix + 4 + sizeof(marker) - 1 + suffix + 1);
@@ -1427,12 +1536,48 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
      project with a synthetic local identifier just to discover that fact. */
   const char *scope_marker = strstr(patched, marker);
   if (scope_tree && scope_marker) {
-    uint32_t offset = (uint32_t)(scope_marker - patched);
-    DynNode scope = dyn_node_at(scope_tree, offset, offset);
+    uint32_t moff = (uint32_t)(scope_marker - patched);
+    DynNode scope = dyn_node_at(scope_tree, moff, moff);
     if (!dyn_node_is(scope, SRC_FN) && dyn_node_null(dyn_node_ancestor(scope, SRC_FN))) {
       exp_snapshot_release(scope_snapshot);
       free(patched);
       return;
+    }
+    /* Emit visible `#for` compile-time bindings from the syntax tree even in
+       uninstantiated generic bodies or mid-edit incomplete expressions. */
+    size_t patched_len = strlen(patched);
+    for (uint32_t id = 0; id < scope_tree->count; ++id) {
+      DynNode node = dyn_node(scope_tree, id);
+      if (!dyn_node_is(node, EXP_NAME) || dyn_node_start(node) >= moff)
+        continue;
+      DynNode parent = dyn_node_parent(node);
+      if (dyn_node_null(parent) || !dyn_node_is(parent, SRC_FOR_CONDITION))
+        continue;
+      bool first_child = dyn_node_first(parent).id == id;
+      bool second_child = !dyn_node_null(dyn_node_first(parent)) &&
+                          dyn_node_next(dyn_node_first(parent)).id == id;
+      if (!((first_child && dyn_node_child_count(parent) > 1) ||
+            (second_child && dyn_node_child_count(parent) >= 3)))
+        continue;
+      DynNode fnode = dyn_node_parent(parent);
+      if (dyn_node_null(fnode) || !dyn_node_is(fnode, SRC_FOR))
+        continue;
+      size_t fs = dyn_node_start(fnode), fe = dyn_node_end(fnode);
+      if (moff < fs || moff > fe || fs >= patched_len || patched[fs] != '#')
+        continue;
+      size_t ns = dyn_node_start(node), ne = dyn_node_end(node);
+      if (ne <= ns || ne > patched_len) continue;
+      const char *ntext = patched + ns;
+      size_t nlen = ne - ns;
+      if (nlen == 1 && ntext[0] == '_') continue;
+      if (!lsp_completion_has_label(body, *at, ntext, nlen)) {
+        lsp_label_set_insert(lsp_active_labels, ntext, nlen);
+        *at += (size_t)lsp_bounded_printf(
+            body + *at, capacity - *at,
+            "%s{\"label\":\"%.*s\",\"kind\":6,\"detail\":\"comptime\",\"sortText\":\"0_%.*s\"}",
+            *comma ? "," : "", (int)nlen, ntext, (int)nlen, ntext);
+        *comma = true;
+      }
     }
   }
   /* Fast path: reuse the already-cached unpatched modular snapshot when the
@@ -1515,24 +1660,41 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
           continue;
         unsigned parent_kind = dyn_node_kind(parent);
         bool first_child = dyn_node_first(parent).id == id;
+        bool second_child = !dyn_node_null(dyn_node_first(parent)) &&
+                            dyn_node_next(dyn_node_first(parent)).id == id;
+        bool is_for_binding =
+            parent_kind == SRC_FOR_CONDITION &&
+            ((first_child && dyn_node_child_count(parent) > 1) ||
+             (second_child && dyn_node_child_count(parent) >= 3));
         bool declaration =
             (parent_kind == SRC_VARIABLE && first_child) ||
             parent_kind == SRC_FN_PARAM || parent_kind == SRC_VARIADIC_PARAM ||
-            (parent_kind == SRC_FOR_CONDITION && first_child &&
-             dyn_node_child_count(parent) > 1) ||
+            is_for_binding ||
             parent_kind == SRC_CASE_ARM || parent_kind == SRC_TYPE_PATTERN;
         if (!declaration)
           continue;
         DynNode scope = parent;
         while (!dyn_node_null(scope) && !dyn_node_is(scope, SRC_BLOCK) &&
-               !dyn_node_is(scope, SRC_FN) && !dyn_node_is(scope, SRC_FOR) &&
-               !dyn_node_is(scope, SRC_CASE_ARM))
+               !dyn_node_is(scope, SRC_FN) && !dyn_node_is(scope, EXP_FN_LITERAL) &&
+               !dyn_node_is(scope, SRC_FOR) && !dyn_node_is(scope, SRC_CASE_ARM))
           scope = dyn_node_parent(scope);
         if (dyn_node_null(scope) || document_offset < dyn_node_start(scope) ||
             document_offset > dyn_node_end(scope))
           continue;
         const char *ntext = patched + start_off;
         size_t nlen = end_off - start_off;
+        if (is_for_binding && (nlen != 1 || ntext[0] != '_') &&
+            dyn_node_is(scope, SRC_FOR) && dyn_node_start(scope) < strlen(patched) &&
+            patched[dyn_node_start(scope)] == '#') {
+          if (!lsp_completion_has_label(body, *at, ntext, nlen)) {
+            lsp_label_set_insert(lsp_active_labels, ntext, nlen);
+            *at += (size_t)lsp_bounded_printf(
+                body + *at, capacity - *at,
+                "%s{\"label\":\"%.*s\",\"kind\":6,\"detail\":\"comptime\",\"sortText\":\"0_%.*s\"}",
+                *comma ? "," : "", (int)nlen, ntext, (int)nlen, ntext);
+            *comma = true;
+          }
+        }
         uint64_t nh = lsp_label_hash(ntext, nlen);
         if (vis_count * 2 >= vis_cap) {
           size_t next_cap = vis_cap * 2;

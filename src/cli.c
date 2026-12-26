@@ -29,8 +29,9 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "vet")) {
       puts("Usage: dyn vet [options] <directory|file.dyn>\n\n"
            "Check a module (including *_test.dyn) and report suspicious code.\n"
-           "Options: --raw  --strict  --target <t>  --diagnostics json  --quiet\n\n"
+           "Options: --raw  --caps  --strict  --target <t>  --diagnostics json  --quiet\n\n"
            "--raw also lists raw code: #slice, pointer casts, untagged union fields.\n"
+           "--caps prints the capability summary (fs, net, process, env, ffi, raw) of every dependency in deps/.\n"
            "--strict is --raw: every finding fails.");
       return;
     }
@@ -62,7 +63,7 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "test") || !strcmp(command, "bench") || !strcmp(command, "fuzz")) {
       printf("Usage: dyn %s [options] [directory]\n\n"
              "Discover and run %s_* functions (including *_test.dyn).\n"
-             "Options: --filter <substring>  --iterations <count>  --budget <file>  --watch  --update  --release  --check-memory  --race  --strict\n",
+             "Options: --filter <substring>  --iterations <count>  --seed <n>  --budget <file>  --watch  --update  --release  --check-memory  --race  --strict\n",
              command, command);
       return;
     }
@@ -87,6 +88,20 @@ void dyn_cli_help(const char *command) {
            "Print the built-in Dyn language guide, a one-page --brief overview, or a specific topic.");
       return;
     }
+    if (!strcmp(command, "bind")) {
+      puts("Usage: dyn bind [options] <header.h>\n\n"
+           "Generate Dyn FFI declarations from a C11 header.\n"
+           "Options: -o, --output <path>  -I, --include <dir>  -D, --define <NAME[=VAL]>\n"
+           "         --report <json>  --verify-layout <target>  --run-layout  --cc <cmd>  --dyn <path>");
+      return;
+    }
+    if (!strcmp(command, "sandbox")) {
+      puts("Usage: dyn sandbox [options] <file.dyn>\n\n"
+           "Compile and run a Dyn source file in a Linux Bubblewrap + libseccomp sandbox (fail-closed).\n"
+           "Options: --read <dir>  --write <dir>  --net  --env <NAME>  --run <bin>\n"
+           "         --max-mem <MB>  --max-time <sec>  --dyn <path>  --sdk <dir>  --runtimes <dir>");
+      return;
+    }
   }
   printf(
       "Dyn compiler\n\nUsage: dyn <command> [options] <directory>\n\n"
@@ -105,13 +120,15 @@ void dyn_cli_help(const char *command) {
       "  cache    inspect or clean shared compilation cache\n"
       "  init     create a starter Dyn project (--lib or --web) in a directory\n"
       "  get      fetch dyn.dcf's dependencies into deps/, pinned in dyn.lock (-u updates, --offline, --check)\n"
+      "  bind     generate Dyn FFI declarations from a C11 header (-I, -D, --report, --verify-layout)\n"
+      "  sandbox  compile and run a source file in a Linux Bubblewrap + seccomp sandbox\n"
       "  help     show help (dyn help <command>)\n  version  show version\n\n"
       "Build options:\n  -o, --output <path>  --debug  --release  --debug-info  --watch\n"
-      "  --emit-object  --emit-asm  --emit-ir  --no-link  --shared  --pie  --no-pie\n"
+      "  --emit-object  --emit-asm  --emit-ir  --emit-c  --emit-header  --no-link  --shared  --pie  --no-pie\n"
       "  --target <name>  (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
       "  --targets <a,b,...>  --all-targets  (check and fix: once per target, so every target's #target files are seen)\n"
       "  --jobs <1..256>  --max-work <positive frontend work units>\n"
-      "  --cpu <generic|native>  --opt-level <1|2|3>  --opt-remarks\n"
+      "  --cpu <generic|native>  --opt-level <1|2|3>  --fp-contract=<off|fast>  --opt-remarks\n"
       "  --no-check-overflow  (let + - * << and negation wrap; by default overflow panics in debug and release)\n"
       "  --check-memory  (rewound and released arena memory and the address-taken locals of a returned call fault and are never reused, poison, thread affinity, unreleased arenas reported)\n"
       "  --race  (instrument shared memory reads/writes for dynamic data-race detection)\n"
@@ -119,11 +136,11 @@ void dyn_cli_help(const char *command) {
       "  --no-float  (reject float code; generated code uses no FP or SIMD registers)\n"
       "  --filter <substring>  (filter tests/benchmarks/fuzz targets by name)\n"
       "  --iterations <count>  (iteration count for dyn bench / dyn fuzz)\n"
+      "  --seed <u64>  (deterministic seed for dyn test / dyn fuzz; sets DYN_SEED)\n"
       "  --budget <file>  (dyn bench: enforce per-op allocs/bytes regression budget; pair with --update to record)\n"
       "  --sample-profile <text profile>  (release builds only)\n"
       "  --profile-generate <file>  (release: the program writes its branch and call counts to file when main returns)\n"
       "  --profile-use <file>  (release: inline and lay out code by the counts --profile-generate wrote)\n"
-      "  --backend <auto|native>  independent code generator\n"
       "  --link <object-archive-so-or-.S>  (repeatable explicit FFI input; .S/.s files use the built-in assembler)\n"
       "  --board <file.dcf|name>  (bare metal: memory layout, runtime and section placement; a name picks a shipped board)\n"
       "  --runtime <dyn|none>  (bare metal: Dyn's start runtime, or none and the board's entry)\n"
@@ -137,7 +154,7 @@ void dyn_cli_help(const char *command) {
    starts with #!: the script form of run. */
 static bool dyn_cli_script(const char *word) {
   static const char *commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
-                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get", "init"};
+                                   "docs", "guide", "query", "lsp", "cache", "help", "version", "get", "init", "bind", "sandbox"};
   for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); ++i)
     if (!strcmp(word, commands[i])) return false;
   if (word[0] == '-') return false;
@@ -153,11 +170,12 @@ static bool dyn_cli_script(const char *word) {
 static bool is_run_compiler_option(const char *a) {
   static const char *const opts[] = {
     "--target", "--link", "--diagnostics", "--jobs", "--max-work",
-    "--cpu", "--opt-level", "--sample-profile", "--profile-generate", "--profile-use",
-    "--backend", "--board", "--runtime", "--linker-script", "--opt-remarks",
-    "--emit-ir", "--emit-object", "--emit-asm", "--no-link", "--shared", "--pie", "--no-pie",
-    "--check-overflow", "--no-check-overflow", "--no-float", "--check-memory",
-    "--race", "--strict", "--debug", "--no-lto", "--release", "--debug-info", "--quiet",
+    "--cpu", "--opt-level", "--fp-contract", "--fp-contract=fast", "--fp-contract=off",
+    "--sample-profile", "--profile-generate", "--profile-use",
+    "--board", "--runtime", "--linker-script", "--opt-remarks",
+    "--emit-ir", "--emit-c", "--emit-header", "--emit-object", "--emit-asm", "--no-link", "--shared", "--pie", "--no-pie",
+    "--no-check-overflow", "--no-float", "--check-memory",
+    "--race", "--strict", "--debug", "--release", "--debug-info", "--quiet",
     "--verbose", "--timings", "--no-cache", "--"
   };
   for (size_t i = 0; i < sizeof(opts) / sizeof(*opts); ++i)
@@ -199,7 +217,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->command = "help";
       return 0;
     }
-    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--backend") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
+    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--seed") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -230,6 +248,15 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
           fprintf(stderr, "error: --iterations requires a positive integer\n"); return 2;
         }
         o->iterations = value;
+      } else if (strcmp(a, "--seed") == 0) {
+        char *end = NULL;
+        errno = 0;
+        unsigned long long value = strtoull(argv[i], &end, 0);
+        if (errno || argv[i][0] < '0' || argv[i][0] > '9' || *end) {
+          fprintf(stderr, "error: --seed requires an unsigned integer\n"); return 2;
+        }
+        o->seed = value;
+        o->has_seed = true;
       }
       else if (strcmp(a, "--cpu") == 0) {
         if (strcmp(argv[i], "generic") && strcmp(argv[i], "native")) {
@@ -242,14 +269,6 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
           return 2;
         }
         o->optimization.level = (unsigned)(argv[i][0] - '0');
-      } else if (strcmp(a, "--backend") == 0) {
-        if (!strcmp(argv[i], "auto")) o->backend = DYN_BACKEND_AUTO;
-        else if (!strcmp(argv[i], "native")) o->backend = DYN_BACKEND_NATIVE;
-        else if (!strcmp(argv[i], "llvm")) o->backend = DYN_BACKEND_LLVM;
-        else {
-          fprintf(stderr, "error: --backend accepts auto or native\n");
-          return 2;
-        }
       } else if (strcmp(a, "--search") == 0) {
         o->docs_search = argv[i];
       } else if (strcmp(a, "--sample-profile") == 0) {
@@ -287,11 +306,17 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       } else o->link_inputs[o->link_input_count++] = argv[i];
     } else if (strcmp(a, "--opt-remarks") == 0) {
       o->optimization.remarks = true;
-    } else if (strcmp(a, "--check-overflow") == 0) {
-      o->overflow_set = true;
-      o->no_check_overflow = false;
+    } else if (strcmp(a, "--fp-contract=fast") == 0) {
+      o->optimization.fp_contract = true;
+    } else if (strcmp(a, "--fp-contract=off") == 0) {
+      o->optimization.fp_contract = false;
+    } else if (strcmp(a, "--fp-contract") == 0) {
+      if (++i >= argc || (strcmp(argv[i], "fast") && strcmp(argv[i], "off"))) {
+        fprintf(stderr, "error: --fp-contract accepts off or fast\n");
+        return 2;
+      }
+      o->optimization.fp_contract = !strcmp(argv[i], "fast");
     } else if (strcmp(a, "--no-check-overflow") == 0) {
-      o->overflow_set = true;
       o->no_check_overflow = true;
     } else if (strcmp(a, "--all-targets") == 0) {
       o->all_targets = true;
@@ -310,8 +335,6 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->release = false;
       if (!o->debug_info_set)
         o->debug_info = true;
-    } else if (strcmp(a, "--no-lto") == 0) {
-      /* Accepted for compatibility; there is no link-time optimizer. */
     } else if (strcmp(a, "--release") == 0) {
       o->release = true;
       if (!o->debug_info_set)
@@ -324,6 +347,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       return 2;
     } else if (strcmp(a, "--raw") == 0)
       o->vet_raw = true;
+    else if (strcmp(a, "--caps") == 0)
+      o->vet_caps = true;
     else if (strcmp(a, "--strict") == 0)
       o->strict = true;
     else if (strcmp(a, "--quiet") == 0)
@@ -357,6 +382,12 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     else if (strcmp(a, "--emit-ir") == 0) {
       o->emit_ir = true;
     }
+    else if (strcmp(a, "--emit-c") == 0) {
+      o->emit_c = true;
+    }
+    else if (strcmp(a, "--emit-header") == 0) {
+      o->emit_header = true;
+    }
     else if (strcmp(a, "--emit-object") == 0)
       o->emit_object = true;
     else if (strcmp(a, "--emit-asm") == 0)
@@ -387,12 +418,17 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       return 2;
     }
   }
-  if (o->emit_ir && (strcmp(o->command, "build") || o->emit_object || o->emit_asm ||
+  if (o->emit_ir && (strcmp(o->command, "build") || o->emit_object || o->emit_asm || o->emit_c || o->emit_header ||
       o->no_link || o->runtime_support || o->link_input_count || o->release ||
       o->debug_info_set || o->optimization.level || o->optimization.native_cpu ||
       o->optimization.sample_profile || o->optimization.profile_generate || o->optimization.profile_use ||
-      o->optimization.remarks || o->backend != DYN_BACKEND_AUTO)) {
+      o->optimization.remarks)) {
     fprintf(stderr, "error: --emit-ir requires build without code-generation, link or optimization options\n");
+    return 2;
+  }
+  if ((o->emit_c || o->emit_header) && (strcmp(o->command, "build") || (o->emit_c && o->emit_header) ||
+      o->emit_object || o->emit_asm || o->runtime_support)) {
+    fprintf(stderr, "error: --emit-c and --emit-header require build without object/assembly options\n");
     return 2;
   }
   /* --strict turns on every check the command has: the run-time checks for
@@ -401,7 +437,6 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     if (!strcmp(o->command, "check") || !strcmp(o->command, "vet")) {
       o->vet_raw = true;
     } else if (!strcmp(o->command, "build") || !strcmp(o->command, "run") || !strcmp(o->command, "test")) {
-      o->overflow_set = true;
       o->no_check_overflow = false;
       o->optimization.check_memory = true;
       o->optimization.race = true;
@@ -414,6 +449,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
      two still behave the same; --no-check-overflow opts out, and
      #wrapping(...) marks arithmetic that wraps on purpose. */
   o->optimization.check_overflow = !o->no_check_overflow;
+  if (o->optimization.fp_contract && !o->release) {
+    fprintf(stderr, "error: --fp-contract=fast requires --release (use #fma(...) for explicit fused multiply-add in debug and release alike)\n");
+    return 2;
+  }
   if (o->docs_json && strcmp(o->command, "docs")) {
     fprintf(stderr, "error: --json is only supported by docs\n");
     return 2;

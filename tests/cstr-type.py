@@ -9,7 +9,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-PROGRAM = '''use "core/bytes"
+PROGRAM = '''#raw
+use "core/bytes"
 use "core/c"
 
 const ConstGreeting: cstr = "const hello"

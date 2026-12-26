@@ -6,6 +6,8 @@ TMPDIR controls cleaned temporary fixtures; container wrappers must mount it at
 its identical host path and bound their own guest lifetime. No frontend bypass.
 The separate internal sanitized preflight harness is not part of this suite.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import importlib.util
 import os
 from pathlib import Path
@@ -70,11 +72,11 @@ fn('nestedcall','','u32','return ints(ints(1,2),ints(3,4))');checks.append('nest
 for n,ret in [(510,'u32'),(509,'Big')]:
  name=f'cap{n}fullcall';args=','.join(['1']*n+['7'])
  fn(name,'','u32',f'return '+(f'cap{n}({args})' if ret=='u32' else f'#cast(u32,cap{n}({args}).a)'));checks.append(name+'()!=3')
-src+='extern fn inspect(p:rawptr,n:usize) u32\n'
+src+='#raw\nextern fn inspect(p:rawptr,n:usize) u32\n'
 fn('anypack','x:...any','u32','return inspect(#cast(rawptr,&x[0]),x.len)')
 fn('anycall','x:any','u32','return anypack(#cast(i32,17),#cast(f64,3.5),"ok",x)');
 # Caller supplies an actual any; the packed fourth entry must box its descriptor.
-src+='extern fn anyoracle() u32\n'
+src+='#raw\nextern fn anyoracle() u32\n'
 checks.append('anyoracle()!=0')
 src+='pub fn anydebug() { console.println("any={}",anyoracle()) }\n'
 c='''typedef unsigned W; typedef unsigned long long U;
@@ -112,25 +114,17 @@ def run_guest(command):
     return process.returncode, stdout.replace(b'\r\n', b'\n'), stderr
 
 
-def environment(mode):
-    env = dict(os.environ)
-    env.pop('DYN_NO_SSA', None)
-    if mode == 'tree':
-        env['DYN_NO_SSA'] = '1'
-    return env
-
-
 def rejections(base):
     completed = 0
     for target in ('riscv32-none', 'riscv32-none-soft', 'thumbv7em-none', 'thumbv7em-none-soft'):
         for name, source in cases.items():
             project = base/(target+'-'+name)
             project.mkdir()
-            (project/'main.dyn').write_text(source)
-            for mode in ('ssa', 'tree'):
+            (project/'main.dyn').write_text(_with_raw(source))
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                 result = subprocess.run([DYN, 'build', str(project), '--target', target,
-                    '--release', '--no-cache', '--opt-remarks', '--output', str(project/(mode+'.elf'))],
-                    capture_output=True, text=True, env=environment(mode), timeout=120)
+                    flag, '--no-cache', '--opt-remarks', '--output', str(project/(mode+'.elf'))],
+                    capture_output=True, text=True, env=os.environ, timeout=120)
                 log = result.stdout + result.stderr
                 expected = {'anyreturn': 'a function cannot return any: an any holds the address of its value',
                     'pointer': 'native variadic function pointers are not supported',
@@ -182,21 +176,21 @@ def main():
                     if rv:
                         bd = board + ['-cpu', 'sifive-e31']
                     else:
-                        source = 'extern fn cpacr() u32\n' + source.replace('fn main() {',
+                        source = '#raw\nextern fn cpacr() u32\n' + source.replace('fn main() {',
                             'fn main() { if (cpacr() & 0x00f00000) != 0 { #panic("FPU") }').replace(
                             '_ = io.write_all', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU exit") }\n_ = io.write_all')
-                (project/'main.dyn').write_text(source)
+                (project/'main.dyn').write_text(_with_raw(source))
                 (work/'oracle.c').write_text(c)
                 obj = work/'oracle.o'
                 subprocess.run([*CLANG, *f, '-ffreestanding', '-fno-stack-protector', '-O2',
                     '-c', str(work/'oracle.c'), '-o', str(obj)], check=True, timeout=60)
                 if not rv:
                     b.arm_addends(obj)
-                for mode in ('ssa', 'tree'):
+                for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                     image = work/(mode+'.elf')
-                    result = subprocess.run([DYN, 'build', str(project), '--release', '--target', label,
+                    result = subprocess.run([DYN, 'build', str(project), flag, '--target', label,
                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                        env=environment(mode), capture_output=True, text=True, timeout=120)
+                        env=os.environ, capture_output=True, text=True, timeout=120)
                     log = result.stdout + result.stderr
                     assert result.returncode == 0, (label, mode, log)
                     soft.remarks(log, mode, names)

@@ -199,3 +199,68 @@ pub fn take_bytes(state: *Source, count: usize) []const u8 {
 pub fn take_rest(state: *Source) []const u8 {
   return take_bytes(state, remaining(state))
 }
+
+pub fn take_u16(state: *Source) u16 {
+  lo := #cast(u16, take_u8(state))
+  hi := #cast(u16, take_u8(state))
+  return lo | (hi << 8)
+}
+
+pub fn take_i8(state: *Source) i8 { return #bitcast(i8, take_u8(state)) }
+pub fn take_i16(state: *Source) i16 { return #bitcast(i16, take_u16(state)) }
+pub fn take_i32(state: *Source) i32 { return #bitcast(i32, take_u32(state)) }
+pub fn take_i64(state: *Source) i64 { return #bitcast(i64, take_u64(state)) }
+
+pub fn take_f32(state: *Source) f32 {
+  return #bitcast(f32, take_u32(state))
+}
+
+pub fn take_f64(state: *Source) f64 {
+  return #bitcast(f64, take_u64(state))
+}
+
+// Structure-aware comptime decoder: populates any plain struct, fixed array,
+// integer, float, or bool from a fuzz byte Source using #for and #typeof(T).
+pub fn decode<T>(state: *Source) T {
+  out: T
+  decode_to(state, &out)
+  return out
+}
+
+pub fn decode_bytes<T>(data: []const u8) T {
+  s := source(data)
+  return decode<T>(&s)
+}
+
+pub fn decode_to<T>(state: *Source, dst: *T) {
+  #if #typeof(T).kind == TypeKind.Bool {
+    dst.* = take_bool(state)
+  } else #if #typeof(T).kind == TypeKind.Integer {
+    #if #sizeof(T) == 1 {
+      #if #typeof(T).signed { dst.* = #cast(T, take_i8(state)) } else { dst.* = #cast(T, take_u8(state)) }
+    } else #if #sizeof(T) == 2 {
+      #if #typeof(T).signed { dst.* = #cast(T, take_i16(state)) } else { dst.* = #cast(T, take_u16(state)) }
+    } else #if #sizeof(T) == 4 {
+      #if #typeof(T).signed { dst.* = #cast(T, take_i32(state)) } else { dst.* = #cast(T, take_u32(state)) }
+    } else {
+      #if #typeof(T).signed { dst.* = #cast(T, take_i64(state)) } else { dst.* = #cast(T, take_u64(state)) }
+    }
+  } else #if #typeof(T).kind == TypeKind.Float {
+    #if #sizeof(T) == 4 {
+      dst.* = #cast(T, take_f32(state))
+    } else {
+      dst.* = #cast(T, take_f64(state))
+    }
+  } else #if #typeof(T).kind == TypeKind.Array {
+    for i in 0..#typeof(T).length {
+      decode_to(state, &dst.*[i])
+    }
+  } else #if #typeof(T).kind == TypeKind.Struct {
+    #for f in #typeof(T).fields {
+      decode_to(state, &dst.*.(f))
+    }
+  } else {
+    _ = state
+    #init(dst)
+  }
+}

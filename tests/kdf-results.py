@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """RFC5869, PBKDF2 and HMAC guard/alias regression proofs."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -77,7 +79,7 @@ SOURCE+=r''' for i in 0..100 { output[i] = 165 }
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-kdf-') as directory:
-    work=Path(directory);(work/'main.dyn').write_text(SOURCE)
+    work=Path(directory);(work/'main.dyn').write_text(_with_raw(SOURCE))
     for flags in (['--debug'],['--release'],['--release','--opt-level','3']):
         output=work/'program'
         subprocess.run([DYN,'build',str(work),*flags,'--quiet','--no-cache','--output',str(output)],check=True,timeout=300)

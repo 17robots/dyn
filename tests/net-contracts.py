@@ -172,7 +172,8 @@ int net_audit_stop(void) {
     return signals;
 }
 """
-WAIT_SOURCE = r'''use "std/net"
+WAIT_SOURCE = r'''#raw
+use "std/net"
 use "std/net/socket"
 use "std/event"
 use "std/time"

@@ -3,6 +3,8 @@
 Native Linux executes against two C compilers; other targets cross-link probes
 for native CI. Artifact manifests never label cross-links as executed.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import argparse, json, os, platform, shlex, subprocess
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,8 +48,8 @@ leaves = {
 }
 c = ['char c_char_value(void) { return (char)-1; }',
      'int c_char_negative(void) { return (char)-1 < 0; }']
-dyn = ['use "core/c"', 'extern fn c_char_value "c_char_value"() c.char',
-       'extern fn c_char_negative "c_char_negative"() i32']
+dyn = ['use "core/c"', '#raw\nextern fn c_char_value "c_char_value"() c.char',
+       '#raw\nextern fn c_char_negative "c_char_negative"() i32']
 # Widen before comparing: plain char is unsigned on some targets, where an
 # unsigned comparison against zero is correctly rejected as always false.
 body = ['plain_char := c_char_value()',
@@ -80,9 +82,9 @@ for name, cf, df, init, field, expected in cases:
 c += ['long long pressure(long long a,long long b,long long c,long long d,long long e,Two x,long long tail) { return a+b+c+d+e+x.other+x.value+tail; }',
       'double fp_pressure(double a,double b,double c,double d,double e,double f,double g,Doubles x,double tail) { return a+b+c+d+e+f+g+x.a+x.value+tail; }',
       'double independent(long long a,long long b,long long c,long long d,long long e,long long f,long long g,Doubles x) { return a+b+c+d+e+f+g+x.a+x.value; }']
-dyn += ['extern fn pressure "pressure"(a:i64,b:i64,c:i64,d:i64,e:i64,x:Two,tail:i64) i64',
-        'extern fn fp_pressure "fp_pressure"(a:f64,b:f64,c:f64,d:f64,e:f64,f:f64,g:f64,x:Doubles,tail:f64) f64',
-        'extern fn independent "independent"(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,x:Doubles) f64']
+dyn += ['#raw\nextern fn pressure "pressure"(a:i64,b:i64,c:i64,d:i64,e:i64,x:Two,tail:i64) i64',
+        '#raw\nextern fn fp_pressure "fp_pressure"(a:f64,b:f64,c:f64,d:f64,e:f64,f:f64,g:f64,x:Doubles,tail:f64) f64',
+        '#raw\nextern fn independent "independent"(a:i64,b:i64,c:i64,d:i64,e:i64,f:i64,g:i64,x:Doubles) f64']
 body += ['if pressure(1,2,3,4,5,Two{other:7,value:9},11) != 42 { #panic("GP pressure") }',
          'if fp_pressure(1.0,2.0,3.0,4.0,5.0,6.0,7.0,Doubles{a:1.5,value:2.5},10.0) != 42.0 { #panic("FP pressure") }',
          'if independent(1,2,3,4,5,6,7,Doubles{a:1.5,value:2.5}) != 32.0 { #panic("independent classes") }']
@@ -92,16 +94,16 @@ if a.riscv:
           'unsigned long long narrow_bits(unsigned int v) { unsigned long long r; __asm__("mv %0, %1" : "=r"(r) : "r"(v)); return r; }',
           'unsigned long long narrow_callback(unsigned int (*f)(void)) { return narrow_bits(f()); }',
           'double variadic_sum(int count, ...) { va_list ap; va_start(ap,count); double sum=0; for(int i=0;i<count;i++) sum += va_arg(ap,double); va_end(ap); return sum; }']
-    dyn += ['extern fn narrow_bits(v:u32) u64',
-            'extern fn narrow_callback(f: fn() u32) u64',
-            'extern fn variadic_sum(n:i32, ...) f64',
+    dyn += ['#raw\nextern fn narrow_bits(v:u32) u64',
+            '#raw\nextern fn narrow_callback(f: fn() u32) u64',
+            '#raw\nextern fn variadic_sum(n:i32, ...) f64',
             'fn narrow_return() u32 { return 0x80000000 }']
     body += ['if narrow_bits(0x80000000) != 0xffffffff80000000 { #panic("LP64D unsigned32 argument") }',
              'if narrow_callback(narrow_return) != 0xffffffff80000000 { #panic("LP64D unsigned32 return") }',
              'if variadic_sum(9,0.5,1.5,2.5,3.5,4.5,5.5,6.5,7.5,8.5) != 40.5 { #panic("LP64D variadic stack") }']
 source = work/'source'; source.mkdir(exist_ok=True)
-(source/'char_linux_arm.dyn').write_text('#target(kernel: linux, arch: aarch64)\nuse arm_c "core/c"\nfn check_unsigned_char() { value: arm_c.char = 255\n_ = value }\n')
-(source/'main.dyn').write_text('\n'.join(dyn)+'\nfn main() {\n'+'\n'.join(body)+'\n}\n')
+(source/'char_linux_arm.dyn').write_text(_with_raw('#target(kernel: linux, arch: aarch64)\nuse arm_c "core/c"\nfn check_unsigned_char() { value: arm_c.char = 255\n_ = value }\n'))
+(source/'main.dyn').write_text(_with_raw('\n'.join(dyn)+'\nfn main() {\n'+'\n'.join(body)+'\n}\n'))
 (work/'provider.c').write_text('\n'.join(c)+'\n')
 targets = [('linux','x86_64-linux',shlex.split(os.environ.get('CC','cc')),True),
            ('linux-clang','x86_64-linux',['clang','--sysroot=/'],True)]

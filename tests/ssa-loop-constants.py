@@ -36,59 +36,62 @@ CHECKS
 # This constructs intervals directly so the fallback test deterministically
 # exercises eviction, rather than depending on a source program's allocation.
 HARNESS = r'''
-#include "backend/compiler.c"
+#include "backend/ssa_internal.h"
 int main(void) {
  static BackendContext ctx; Ssa s={0}; SsaAlloc alloc={0};
- uint32_t order[]={0}; SsaBlock block={0}; uint32_t items[40]; SsaValue values[40];
+ uint32_t order[]={0}; SsaBlock block={0}; SsaValue values[40]; SsaValLink links[40]; SsaLive live[40];
  memset(values,0,sizeof(values));
- s.ctx=&ctx; s.values=values; s.value_count=40; s.blocks=&block; s.block_count=1;
- block.values.items=items; block.values.count=40; block.control=-1;
- alloc.s=&s; alloc.order=order; alloc.n=1;
+ s.ctx=&ctx; s.values=values; s.val_links=links; s.value_count=40; s.blocks=&block; s.block_count=1;
+ ssa_block_init_values(&block); block.control=-1;
+ alloc.s=&s; alloc.order=order; alloc.n=1; alloc.live=live;
  for(unsigned i=0;i<40;i++) {
-  items[i]=i; values[i].cls=SC_INT; values[i].hint=-1;
+  values[i].cls=SC_INT; live[i].hint=-1;
   values[i].a=values[i].b=values[i].c=-1;
-  values[i].start=2*i; values[i].end=1000-i;
+  live[i].start=2*i; live[i].end=1000-i;
   values[i].op=i?SO_ADD:SO_CONST;
+  ssa_block_append(&s,0,i);
  }
- values[0].retain_constant=true; values[0].aux=INT64_C(1844674407370955161);
+ values[0].retain_constant=true; ssa_set_aux(&s,&values[0],INT64_C(1844674407370955161));
  if(!ssa_allocate(&alloc)) return 1;
- if(values[0].reg>=0 || values[0].slot>=0 || values[0].retain_constant || ssa_located(&s, &values[0])) return 2;
+ if(ssa_reg(&s,0)>=0 || ssa_slot(&s,0)>=0 || values[0].retain_constant || ssa_located(&s, &values[0])) return 2;
  /* No free register and no useful eviction: reject the constant outright. */
  for(unsigned i=0;i<40;i++) {
-  values[i].start=2*i; values[i].end=1000+i;
+  live[i].start=2*i; live[i].end=1000+i;
   values[i].op=i==39?SO_CONST:SO_ADD; values[i].retain_constant=i==39;
  }
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 3;
- if(values[39].reg>=0 || values[39].slot>=0 || values[39].retain_constant || ssa_located(&s, &values[39])) return 4;
+ if(ssa_reg(&s,39)>=0 || ssa_slot(&s,39)>=0 || values[39].retain_constant || ssa_located(&s, &values[39])) return 4;
  /* A repeatedly used long-lived parameter must survive cold temporaries. */
  for(unsigned i=0;i<40;i++) {
-  values[i].start=2*i; values[i].end=1000-i;
+  live[i].start=2*i; live[i].end=1000-i;
   values[i].op=i?SO_ADD:SO_PARAM; values[i].retain_constant=false;
   values[i].a=i?0:-1; values[i].b=values[i].c=-1;
  }
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 5;
- if(values[0].reg<0 || values[0].slot>=0) return 6;
+ if(ssa_reg(&s,0)<0 || ssa_slot(&s,0)>=0) return 6;
  /* Among retained wide constants under pressure, a heavily used constant
     survives eviction ahead of a lightly used one. */
  memset(values,0,sizeof(values));
+ ssa_block_init_values(&block);
  for(unsigned i=0;i<13;i++) {
-  items[i]=i; values[i].cls=SC_INT; values[i].hint=-1;
+  values[i].cls=SC_INT; live[i].hint=-1;
   values[i].a=values[i].b=values[i].c=-1;
-  values[i].start=2*i; values[i].end=200;
+  live[i].start=2*i; live[i].end=200;
   if(i==0||i==1) {
    values[i].op=SO_CONST; values[i].retain_constant=true;
-   values[i].aux=INT64_C(0x101010101010101)*(i+1);
+   ssa_set_aux(&s,&values[i],INT64_C(0x101010101010101)*(i+1));
   } else {
    values[i].op=SO_ADD; values[i].a=i==2?0:1; values[i].b=1;
   }
+  ssa_block_append(&s,0,i);
  }
- values[1].end=210; /* longer span, but many more uses */
- block.values.count=13; s.value_count=13;
+ live[1].end=210; /* longer span, but many more uses */
+ s.value_count=13;
  alloc.spill_slots=0;
  if(!ssa_allocate(&alloc)) return 7;
- if(values[1].reg<0 || values[0].reg>=0) return 8;
+ if(ssa_reg(&s,1)<0 || ssa_reg(&s,0)>=0) return 8;
  return 0;
 }
 '''
@@ -105,13 +108,10 @@ def main():
             expected = min(int(text or '0'), (1 << 64)-1)
             checks.append(f'if callback("{text}")!={expected} {{ #panic("constant boundary") }}')
         (work/'main.dyn').write_text(SOURCE.replace('CHECKS', '\n'.join(checks)))
-        for mode in ('ssa', 'tree'):
+        for mode, flags in (('ssa', ['--release', '--opt-level', '3']), ('debug', ['--debug'])):
             env = dict(os.environ, DYN_SDK=str(ROOT))
-            env.pop('DYN_NO_SSA', None)
-            if mode == 'tree':
-                env['DYN_NO_SSA'] = '1'
             binary = work/mode
-            build = subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
+            build = subprocess.run([DYN, 'build', str(work), *flags,
                                     '--no-cache', '--quiet', '--opt-remarks', '--output', str(binary)],
                                    env=env, text=True, capture_output=True, timeout=120)
             assert build.returncode == 0, build.stderr
@@ -124,8 +124,6 @@ def main():
                 assert body, 'guarded symbol missing'
                 loads = re.findall(r'movabs\s+\w+,0x1999999999999999\b', body[1])
                 assert len(loads) == 1, body[1]
-            else:
-                assert 'SSA code generation' not in build.stderr, build.stderr
             print(f'PASS loop constants {mode}: {len(INPUTS)} overflow boundaries', flush=True)
 
         cc = shlex.split(os.environ.get('CC', 'cc'))
@@ -135,7 +133,13 @@ def main():
         (work/'allocator.c').write_text(HARNESS)
         subprocess.run([*cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'),
-                        str(work/'allocator.c'), '-Wl,--gc-sections', '-pthread', '-lm',
+                        str(work/'allocator.c'),
+                        str(ROOT/'src/backend/ssa_regalloc.c'),
+                        str(ROOT/'src/backend/ssa_opt.c'),
+                        str(ROOT/'src/backend/ssa_build.c'),
+                        str(ROOT/'src/backend/ssa_loop.c'),
+                        str(ROOT/'src/backend/ssa_driver.c'),
+                        '-Wl,--gc-sections', '-pthread', '-lm',
                         '-o', str(work/'allocator')], check=True, timeout=120)
         subprocess.run([str(work/'allocator')], check=True, timeout=10)
         print('PASS deterministic constant eviction and rejected-allocation rematerialization', flush=True)

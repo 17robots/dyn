@@ -72,24 +72,33 @@ fn opened_handle(path: str, handle: isize) File!io.IoErr {
 }
 // native_open modes: 0 read, 1 create or empty, 2 append, 3 create
 // exclusively, 4 write, creating but never emptying (copy_file).
+fn opened_op(op: str, path: str, mode: u8) File!io.IoErr {
+  handle := native_open(#cast([]const u8, path), mode)
+  if handle < 0 {
+    err := native_err(handle)
+    record_error(op, path, err, handle)
+    fail err
+  }
+  return try opened_handle(path, handle)
+}
 fn opened(path: str, mode: u8) File!io.IoErr {
-  return try opened_handle(path, native_open(#cast([]const u8, path), mode))
+  return try opened_op("fs.open", path, mode)
 }
 // Opens path for reading.
 pub fn open(path: str) File!io.IoErr {
-  return try opened(path, 0)
+  return try opened_op("fs.open", path, 0)
 }
 // Creates path for writing, or empties it when it exists.
 pub fn create(path: str) File!io.IoErr {
-  return try opened(path, 1)
+  return try opened_op("fs.create", path, 1)
 }
 // Opens path for writing at its end, creating it when missing.
 pub fn append(path: str) File!io.IoErr {
-  return try opened(path, 2)
+  return try opened_op("fs.append", path, 2)
 }
 // Creates path for writing; fails with AlreadyExists when it exists.
 pub fn create_exclusive(path: str) File!io.IoErr {
-  return try opened(path, 3)
+  return try opened_op("fs.create_exclusive", path, 3)
 }
 
 // A file that is not open fails with InvalidInput.
@@ -141,18 +150,15 @@ pub fn write(file: *File, source: []const u8) !io.IoErr {
 // Streams over a File, for code that takes io.Reader or io.Writer. The
 // adapter borrows the File itself: keep it alive and unmoved until I/O
 // completes.
-fn stream_read(data: rawptr, destination: []u8) usize!io.IoErr {
-  return try read(#cast(*File, data), destination)
-}
-fn stream_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  try write(#cast(*File, data), source)
+fn stream_write(file: *File, source: []const u8) usize!io.IoErr {
+  try write(file, source)
   return source.len
 }
 pub fn reader(file: *File) io.Reader {
-  return io.Reader{ data: file, read: stream_read }
+  return io.reader(file, read)
 }
 pub fn writer(file: *File) io.Writer {
-  return io.Writer{ data: file, write: stream_write }
+  return io.writer(file, stream_write)
 }
 
 // Origin constants for seek.
@@ -175,39 +181,18 @@ pub fn sync(file: *File) !io.IoErr {
   try check(native_sync(file.descriptor))
 }
 
-// A read-only view of the whole file, owned by the caller until unmap. The
-// bytes reflect the file when mapped; another writer may change them later.
-// Truncating the file while mapped can fault on access. The file position is
-// unchanged, and the file may be closed while the mapping stays valid. A
-// zero-length file maps to an empty view without a native mapping.
-pub fn map(file: *const File) []const u8!io.IoErr {
-  try usable(file)
-  empty: []const u8
-  info := try file_metadata(file)
-  if !is_file(info) { fail .InvalidInput }
-  if info.size == 0 { return empty }
-  if info.size > #max(usize) { fail .Capacity }
-  size := #cast(usize, info.size)
-  address := native_map(file.descriptor, size)
-  if address >= -4095 && address < 0 { fail native_err(address) }
-  start := #cast(*const u8, #cast(usize, address))
-  return #slice(start, size)
-}
-// Releases a mapping and empties it. Unmapping an empty view does nothing.
-pub fn unmap(mapping: *[]const u8) {
-  view := mapping.*
-  if view.len != 0 {
-    _ = native_unmap(#cast(usize, &view[0]), view.len)
-  }
-  empty: []const u8
-  mapping.* = empty
-}
-
 // Reads one complete file into the active region, bounded by maximum.
 pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region {
-  file := try open(path)
+  file := open(path) catch err {
+    code := last_error_code()
+    record_error("fs.read_all", path, err, code)
+    fail err
+  }
   defer close(&file)
-  return try read_contents(&file, maximum)
+  return read_contents(&file, maximum) catch err {
+    record_error("fs.read_all", path, err, 0)
+    fail err
+  }
 }
 // Reads one complete file into the active region as `str`, bounded by maximum.
 pub fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region {
@@ -222,19 +207,75 @@ pub fn read_text(path: str) str!io.IoErr in region {
 // Capacity if the file is larger than maximum.
 pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
   try usable(file)
+  unknown: Metadata
+  info := file_metadata(file) catch unknown
+  if is_file(info) && info.size != 0 && info.size <= maximum {
+    // Fast path for regular files with known size: read directly into `out` to
+    // avoid allocating/unmapping a scratch region and cloning the entire buffer.
+    hint := #cast(usize, info.size)
+    direct := #alloc([]u8, hint)
+    total: usize = 0
+    for total < hint {
+      capacity := hint - total
+      if capacity > 1048576 {
+        capacity = 1048576
+      }
+      part := try read(file, direct[total..total + capacity])
+      if part == 0 {
+        if total == 0 {
+          empty: []u8
+          return empty
+        }
+        return direct[..total]
+      }
+      total += part
+    }
+    probe: [1]u8
+    extra := try read(file, probe[..])
+    if extra == 0 { return direct[..total] }
+    if total == maximum { fail .Capacity }
+    region scratch {
+      wanted := maximum
+      if total <= maximum / 2 {
+        wanted = total * 2
+      }
+      output := #alloc([]u8, wanted)
+      _ = slice.copy(output, direct[..total])
+      output[total] = probe[0]
+      total += 1
+      for {
+        capacity := output.len - total
+        if capacity > 1048576 {
+          capacity = 1048576
+        }
+        if capacity == 0 {
+          p2: [1]u8
+          e2 := try read(file, p2[..])
+          if e2 == 0 { break }
+          if total == maximum { fail .Capacity }
+          w2 := maximum
+          if total <= maximum / 2 {
+            w2 = total * 2
+          }
+          next := #alloc([]u8, w2)
+          _ = slice.copy(next, output[..total])
+          output = next
+          output[total] = p2[0]
+          total += 1
+          continue
+        }
+        part := try read(file, output[total..total + capacity])
+        total += part
+        if part == 0 { break }
+      }
+      in out {
+        return #clone(output[..total])
+      }
+    }
+  }
   region scratch {
     output: []u8
     total: usize = 0
-    // Size the first allocation from the descriptor when it reports a length.
-    // The size is only a hint: growth and EOF probing still handle files that
-    // change length while being read, and pseudo files that report zero.
-    hint: usize = 0
-    unknown: Metadata
-    info := file_metadata(file) catch unknown
-    if is_file(info) && info.size != 0 && info.size <= maximum {
-      hint = #cast(usize, info.size)
-      output = #alloc([]u8, hint)
-    }
     for {
       capacity := output.len - total
       if capacity > 1048576 {
@@ -248,9 +289,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
         if extra == 0 { break }
         if total == maximum { fail .Capacity }
         wanted := maximum
-        if total == 0 && hint != 0 {
-          wanted = hint
-        } else if total == 0 {
+        if total == 0 {
           if wanted > 65536 {
             wanted = 65536
           }
@@ -283,9 +322,16 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
 // Creates or replaces path with source. A failed close is not reported: use
 // write_atomic, or create, write and sync, when the write must be durable.
 pub fn write_all(path: str, source: []const u8) !io.IoErr {
-  file := try create(path)
+  file := create(path) catch err {
+    code := last_error_code()
+    record_error("fs.write_all", path, err, code)
+    fail err
+  }
   defer close(&file)
-  try write(&file, source)
+  write(&file, source) catch err {
+    record_error("fs.write_all", path, err, 0)
+    fail err
+  }
 }
 
 // Creates or replaces path with text.
@@ -296,7 +342,12 @@ pub fn write_text(path: str, text: str) !io.IoErr {
 // Metadata for path, following symbolic links.
 pub fn metadata(path: str) Metadata!io.IoErr {
   info: Metadata
-  try check(native_metadata(#cast([]const u8, path), &info))
+  code := native_metadata(#cast([]const u8, path), &info)
+  if code < 0 {
+    err := native_err(code)
+    record_error("fs.metadata", path, err, code)
+    fail err
+  }
   return info
 }
 // Whether path exists (following symbolic links). Returns false when missing
@@ -342,11 +393,21 @@ pub fn unchanged(before: Metadata, after: Metadata) bool {
 
 // Removes the file at path.
 pub fn remove(path: str) !io.IoErr {
-  try check(native_remove(#cast([]const u8, path)))
+  code := native_remove(#cast([]const u8, path))
+  if code < 0 {
+    err := native_err(code)
+    record_error("fs.remove", path, err, code)
+    fail err
+  }
 }
 // Renames old_path to new_path, replacing new_path when it exists.
 pub fn rename(old_path: str, new_path: str) !io.IoErr {
-  try check(native_rename(#cast([]const u8, old_path), #cast([]const u8, new_path)))
+  code := native_rename(#cast([]const u8, old_path), #cast([]const u8, new_path))
+  if code < 0 {
+    err := native_err(code)
+    record_error("fs.rename", old_path, err, code)
+    fail err
+  }
 }
 // Creates the directory path, readable by everyone and writable by its
 // owner (0o755). An existing directory is not a failure; an existing file
@@ -357,7 +418,10 @@ pub fn make_directory(path: str) !io.IoErr {
 // Creates the directory path and any missing parent directories (mode 0o755).
 // An existing directory is not a failure; an existing file fails with AlreadyExists.
 pub fn make_directory_all(path: str) !io.IoErr {
-  if path.len == 0 { fail .InvalidInput }
+  if path.len == 0 {
+    record_error("fs.make_directory_all", path, .InvalidInput, 0)
+    fail .InvalidInput
+  }
   i: usize = 0
   // Skip leading slashes or Windows drive prefix like "C:/".
   if path.len >= 2 && path[1] == ':' {
@@ -370,7 +434,11 @@ pub fn make_directory_all(path: str) !io.IoErr {
     for i < path.len && path[i] != '/' && path[i] != '\\' {
       i += 1
     }
-    try make_directory(path[..i])
+    make_directory(path[..i]) catch err {
+      code := last_error_code()
+      record_error("fs.make_directory_all", path[..i], err, code)
+      fail err
+    }
     for i < path.len && (path[i] == '/' || path[i] == '\\') {
       i += 1
     }
@@ -384,9 +452,14 @@ pub fn make_directory_mode(path: str, mode: usize) !io.IoErr {
   if code < 0 && already_exists(code) {
     info: Metadata
     if native_metadata(raw, &info) == 0 && is_directory(info) { return }
+    record_error("fs.make_directory", path, .AlreadyExists, code)
     fail .AlreadyExists
   }
-  try check(code)
+  if code < 0 {
+    err := native_err(code)
+    record_error("fs.make_directory", path, err, code)
+    fail err
+  }
 }
 // Creates the directory path with mode; fails with AlreadyExists when
 // anything exists there, so the caller knows it made a new directory.
@@ -719,7 +792,7 @@ pub fn truncate(path: str, length: usize) !io.IoErr {
 
 // A file written under a temporary name and renamed onto its destination
 // when committed, so the destination is never partly written.
-pub struct AtomicFile {
+pub nocopy struct AtomicFile {
   file: File,
   destination: str,
   temporary: str,

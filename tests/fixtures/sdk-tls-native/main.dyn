@@ -1,4 +1,4 @@
-use "std/net/tls"
+use tls "vendor/openssl/tls"
 use "core/io"
 use "std/testing"
 fn invalid_descriptor(context: tls.Context) bool {

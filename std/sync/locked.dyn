@@ -1,3 +1,4 @@
+#raw
 #target(pointer_bits: 64)
 
 // A value and the mutex that guards it, so the value is only reached under
@@ -26,19 +27,29 @@ pub fn locked<T>(value: T) Locked<T> {
 
 // Waits for the lock and returns the value's address. Pair it with
 // release, usually as defer sync.release(&guarded).
-pub fn acquire<T>(guarded: *Locked<T>) *T {
-  lock(&guarded.lock)
-  return &guarded.value
+pub fn acquire<T>(guarded: *const Locked<T>) *T {
+  cell := #cast(*Locked<T>, guarded)
+  lock(&cell.lock)
+  return &cell.value
 }
 
 // As acquire, without waiting: the value's address, or nil when another
 // thread holds the lock.
-pub fn try_acquire<T>(guarded: *Locked<T>) *T {
-  if !try_lock(&guarded.lock) { return nil }
-  return &guarded.value
+pub fn try_acquire<T>(guarded: *const Locked<T>) *T {
+  cell := #cast(*Locked<T>, guarded)
+  if !try_lock(&cell.lock) { return nil }
+  return &cell.value
 }
 
 // Gives the lock back. The address from acquire stops being safe to use.
-pub fn release<T>(guarded: *Locked<T>) {
-  unlock(&guarded.lock)
+pub fn release<T>(guarded: *const Locked<T>) {
+  cell := #cast(*Locked<T>, guarded)
+  unlock(&cell.lock)
+}
+
+// Runs body(&value) while holding guarded's lock and releases before returning.
+pub fn with_lock<T, R>(guarded: *const Locked<T>, body: fn(*T) R) R {
+  ptr := acquire(guarded)
+  defer release(guarded)
+  return body(ptr)
 }

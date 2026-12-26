@@ -19,10 +19,6 @@ fn add_vecs(a, b: f32x4) f32x4 {
   return a + b
 }
 
-fn scale_256(a: f32x8, s: f32) f32x8 {
-  return a * #cast(f32x8, s)
-}
-
 fn test_layout_and_reflection() {
   expect(#sizeof(u8x16) == 16, "sizeof u8x16")
   expect(#alignof(u8x16) == 16, "alignof u8x16")
@@ -35,18 +31,11 @@ fn test_layout_and_reflection() {
   expect(#sizeof(i64x2) == 16, "sizeof i64x2")
   expect(#sizeof(f32x4) == 16, "sizeof f32x4")
   expect(#sizeof(f64x2) == 16, "sizeof f64x2")
-  expect(#sizeof(u32x8) == 32, "sizeof u32x8")
-  expect(#alignof(u32x8) == 32, "alignof u32x8")
-  expect(#sizeof(i32x8) == 32, "sizeof i32x8")
-  expect(#sizeof(f32x8) == 32, "sizeof f32x8")
-  expect(#sizeof(f64x4) == 32, "sizeof f64x4")
 
   expect(#typeof(f32x4).length == 4, "typeof f32x4.length")
   expect(#typeof(u8x16).length == 16, "typeof u8x16.length")
-  expect(#typeof(f32x8).length == 8, "typeof f32x8.length")
-  expect(#typeof(f64x4).length == 4, "typeof f64x4.length")
   expect(#typeof(f32x4).size == 16, "typeof f32x4.size")
-  expect(#typeof(f32x8).alignment == 32, "typeof f32x8.alignment")
+  expect(#typeof(f32x4).alignment == 16, "typeof f32x4.alignment")
 
   v: u16x8
   expect(v.len == 8, "v.len")
@@ -144,25 +133,6 @@ fn test_float_simd_and_256() {
   expect((da * db) == [3.0, -10.0], "f64x2 mul")
   expect((db / da)[0] > 1.33 && (db / da)[0] < 1.34, "f64x2 div")
   expect((-da) == [-1.5, 2.5], "f64x2 neg")
-
-  // 256-bit vectors: f32x8, f64x4, u32x8, i32x8
-  v8: f32x8 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
-  s8 := scale_256(v8, 2.0)
-  expect(s8 == [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0], "f32x8 scale")
-  expect((s8 / #cast(f32x8, 2.0)) == v8, "f32x8 div")
-  expect((-v8)[7] == -8.0, "f32x8 neg")
-
-  d4a: f64x4 = [1.0, 2.0, 3.0, 4.0]
-  d4b: f64x4 = [10.0, 20.0, 30.0, 40.0]
-  expect((d4a + d4b) == [11.0, 22.0, 33.0, 44.0], "f64x4 add")
-  expect((d4b / d4a) == [10.0, 10.0, 10.0, 10.0], "f64x4 div")
-
-  u8a: u32x8 = [1, 2, 3, 4, 5, 6, 7, 8]
-  u8b: u32x8 = [10, 20, 30, 40, 50, 60, 70, 80]
-  expect((u8a * u8b)[7] == 640 && (u8a + u8b)[0] == 11, "u32x8 mul/add")
-  expect((u8a ^ u8b)[0] == 11, "u32x8 xor")
-  i8a: i32x8 = [-1, 2, -3, 4, -5, 6, -7, 8]
-  expect((-i8a)[6] == 7 && (i8a * #cast(i32x8, -2))[0] == 2, "i32x8 neg/mul")
 }
 
 fn test_bitcast_compound_and_core_simd() {
@@ -200,12 +170,12 @@ fn test_bitcast_compound_and_core_simd() {
   x4 := simd.load_f32x4(src[0..4])
   y4 := simd.load_f32x4(src[4..8])
   expect(simd.dot_f32x4(x4, y4) == 70.0, "dot_f32x4")
-  expect(simd.dot_f32x8(simd.load_f32x8(src[0..]), simd.load_f32x8(src[0..])) == 204.0, "dot_f32x8")
   expect(simd.fma_f32x4(x4, #cast(f32x4, 2.0), y4) == [7.0, 10.0, 13.0, 16.0], "fma_f32x4")
   expect(simd.min_f32x4(x4, [2.0, 1.0, 5.0, 3.0]) == [1.0, 1.0, 3.0, 3.0], "min_f32x4")
   expect(simd.max_f32x4(x4, [2.0, 1.0, 5.0, 3.0]) == [2.0, 2.0, 5.0, 4.0], "max_f32x4")
-  simd.store_f32x8(dst[0..], simd.load_f32x8(src[0..]))
-  expect(dst[0] == 1.0 && dst[7] == 8.0, "store_f32x8")
+  simd.store_f32x4(dst[0..], x4)
+  simd.store_f32x4(dst[4..], y4)
+  expect(dst[0] == 1.0 && dst[7] == 8.0, "store_f32x4")
 
   // Extended core/simd: sqrt, abs, clamp, cmp, movemask, any/all, select, shuffle/swizzle, hmin/hmax
   sq := simd.sqrt_f32x4([4.0, 9.0, 16.0, 25.0])
@@ -229,9 +199,8 @@ fn test_bitcast_compound_and_core_simd() {
   expect(simd.hmin_f32x4(x4) == 1.0 && simd.hmax_f32x4(x4) == 4.0, "hmin/hmax f32x4")
   expect(simd.hmin_i32x4([-5, 10, -20, 3]) == -20 && simd.hmax_i32x4([-5, 10, -20, 3]) == 10, "hmin/hmax i32x4")
   expect(simd.hmin_f64x2([3.5, -1.25]) == -1.25 && simd.hmax_f64x2([3.5, -1.25]) == 3.5, "hmin/hmax f64x2")
-  expect(simd.hmin_f64x4([2.0, -9.5, 4.0, 1.0]) == -9.5 && simd.hmax_f64x4([2.0, -9.5, 4.0, 1.0]) == 4.0, "hmin/hmax f64x4")
-  expect(simd.sum_i32x8([1, -2, 3, -4, 5, -6, 7, -8]) == -4, "sum_i32x8")
-  expect(simd.sum_u32x8([1, 2, 3, 4, 5, 6, 7, 8]) == 36, "sum_u32x8")
+  expect(simd.sum_i32x4([1, -2, 3, -4]) == -2, "sum_i32x4")
+  expect(simd.sum_u32x4([1, 2, 3, 4]) == 10, "sum_u32x4")
 
   // Saturating arithmetic
   au8: u8x16 = [200, 10, 0, 255, 128, 127, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
@@ -285,8 +254,6 @@ fn test_bitcast_compound_and_core_simd() {
 
   expect(simd.i32x4_to_f32x4([-2, 0, 3, 10]) == [-2.0, 0.0, 3.0, 10.0], "i32x4_to_f32x4")
   expect(simd.f32x4_to_i32x4([-2.9, 0.0, 3.7, 10.2]) == [-2, 0, 3, 10], "f32x4_to_i32x4")
-  expect(simd.i32x8_to_f32x8([-4, -3, -2, -1, 0, 1, 2, 3]) == [-4.0, -3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0], "i32x8_to_f32x8")
-  expect(simd.f32x8_to_i32x8([-4.5, -3.1, -2.9, -1.0, 0.0, 1.8, 2.2, 3.9]) == [-4, -3, -2, -1, 0, 1, 2, 3], "f32x8_to_i32x8")
 }
 
 fn main() {

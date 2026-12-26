@@ -18,7 +18,7 @@ fn mac(ciphertext: []const u8, aad: []const u8, key: []const u8, nonce: []const 
   defer core.zeroize(first[..])
   try chacha.block(first[..], key, nonce, 0)
   state := try poly.make(first[..32])
-  defer core.zeroize(#slice(#cast(*u8, &state), #sizeof(poly.State)))
+  defer core.zeroize_value(&state)
   zero: [16]u8
   poly.update(&state, aad)
   if aad.len % 16 != 0 {

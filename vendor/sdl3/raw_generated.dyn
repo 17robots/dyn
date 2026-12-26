@@ -1,3 +1,4 @@
+#raw
 extern fn native_init "SDL_Init"(flags: u32) bool
 extern fn native_quit "SDL_Quit"()
 extern fn native_create_window "SDL_CreateWindow"(title: c.string, width: i32, height: i32, flags: u64) Window

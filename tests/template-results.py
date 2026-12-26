@@ -7,7 +7,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build' / ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve()
-SOURCE = r'''use text "core/text/template"
+SOURCE = r'''#raw
+use text "core/text/template"
 use io "core/io"
 use fmt "core/fmt"
 use testing "std/testing"

@@ -116,7 +116,7 @@ jobs:
           python3 tests/runtime-support.py
           for unit in parser-recovery parser-unit parser-snapshot; do
             cc -std=c11 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -D_POSIX_C_SOURCE=200809L \
-              -Isrc tests/$unit.c $([ $unit = parser-recovery ] && echo src/parser.c src/snapshot.c) -pthread -o build/$unit-sanitize
+              -Isrc tests/$unit.c $([ $unit = parser-recovery ] && echo src/parser.c src/parser_source.c src/snapshot.c) -pthread -o build/$unit-sanitize
             ./build/$unit-sanitize
           done
           BUILD=build/backend-sanitize CFLAGS='-O1 -fsanitize=address,undefined -fno-omit-frame-pointer' python3 tools/backend/build.py

@@ -1,0 +1,71 @@
+#raw
+#target(arch: riscv32, kernel: none)
+// RISC-V 32-bit machine-mode CSRs, barriers, sleep, and 64-bit cycle counter helpers.
+
+pub fn wfi() {
+  #asm("wfi")
+}
+
+pub fn fence() {
+  #asm("fence iorw, iorw")
+}
+
+pub fn fence_i() {
+  #asm("fence.i")
+}
+
+pub fn read_mstatus() u32 {
+  value: u32 = 0
+  #asm("csrr {}, mstatus", value)
+  return value
+}
+
+pub fn write_mstatus(value: u32) {
+  #asm("csrw mstatus, {}", value)
+}
+
+pub fn read_mie() u32 {
+  value: u32 = 0
+  #asm("csrr {}, mie", value)
+  return value
+}
+
+pub fn write_mie(value: u32) {
+  #asm("csrw mie, {}", value)
+}
+
+pub fn read_mcause() u32 {
+  value: u32 = 0
+  #asm("csrr {}, mcause", value)
+  return value
+}
+
+pub fn read_mepc() u32 {
+  value: u32 = 0
+  #asm("csrr {}, mepc", value)
+  return value
+}
+
+pub fn read_mcycle() u32 {
+  value: u32 = 0
+  #asm("csrr {}, mcycle", value)
+  return value
+}
+
+pub fn read_mcycleh() u32 {
+  value: u32 = 0
+  // CSR 0xb80 is mcycleh (upper 32 bits of the 64-bit RV32 machine cycle counter).
+  #asm("csrr {}, 0xb80", value)
+  return value
+}
+
+// Coherent RV32 64-bit cycle counter read (loops if mcycleh rolls over mid-read).
+pub fn read_mcycle64() u64 {
+  for true {
+    hi := read_mcycleh()
+    lo := read_mcycle()
+    hi2 := read_mcycleh()
+    if hi == hi2 { return (#cast(u64, hi) << 32) | #cast(u64, lo) }
+  }
+  return 0
+}

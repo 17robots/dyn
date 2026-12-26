@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
-#include "backend/compiler.c"
+#include "backend/ssa_emit_x86.c"
 #include <sys/mman.h>
 #define abort() do { fprintf(stderr,"spill comparison failed at line %d\n",__LINE__); __builtin_abort(); } while(0)
 
@@ -25,19 +25,19 @@ static int truth(Cond c, uint64_t a, uint64_t b) {
 }
 static void check(unsigned mode, unsigned reg, int64_t immediate, Cond condition) {
  static BackendContext storage;
- BackendContext *ctx=&storage; SsaValue values[2]={0}; Ssa s={0}; SsaEmit e={0};
- s.ctx=ctx;s.values=values;s.value_count=2;e.s=&s;e.ctx=ctx;e.spill_base=-8;
- for(unsigned i=0;i<2;i++) { values[i].op=SO_PARAM;values[i].cls=SC_INT;values[i].reg=-1;values[i].slot=(int32_t)i; }
+ BackendContext *ctx=&storage; SsaValue values[2]={0}; int8_t vreg[2]={-1,-1}; int32_t vslot[2]={0,1}; Ssa s={0}; SsaEmit e={0};
+ s.ctx=ctx;s.values=values;s.value_count=2;s.val_reg=vreg;s.val_slot=vslot;s.val_alloc_cap=2;e.s=&s;e.ctx=ctx;e.spill_base=-8;
+ for(unsigned i=0;i<2;i++) { values[i].op=SO_PARAM;values[i].cls=SC_INT;vreg[i]=-1;vslot[i]=(int32_t)i; }
  /* SysV inputs a,b arrive in RDI,RSI. The test fixes locations directly, so
     allocator heuristics cannot accidentally stop exercising the spill path. */
  CODE(0x55,0x48,0x89,0xe5,0x48,0x83,0xec,0x20);
  x86_mem_op(ctx,-1,true,OP1(0x89),X_RDI,(SsaMemory){X_RBP,-1,1,-8},false);
  x86_mem_op(ctx,-1,true,OP1(0x89),X_RSI,(SsaMemory){X_RBP,-1,1,-16},false);
- if(mode==0) { values[1].reg=(int16_t)reg;values[1].slot=-1;x86_mov(ctx,reg,X_RSI); }
- if(mode==1 || mode==4) { values[1].op=SO_CONST;values[1].slot=-1;values[1].aux=immediate; }
- if(mode==3) { values[0].op=SO_CONST;values[0].slot=-1;values[0].aux=immediate; }
+ if(mode==0) { vreg[1]=(int8_t)reg;vslot[1]=-1;x86_mov(ctx,reg,X_RSI); }
+ if(mode==1 || mode==4) { values[1].op=SO_CONST;vslot[1]=-1;ssa_set_aux(&s,&values[1],immediate); }
+ if(mode==3) { values[0].op=SO_CONST;vslot[0]=-1;ssa_set_aux(&s,&values[0],immediate); }
  size_t start=ctx->text.n;
- Cond actual=ssa_compare_values(&e,0,1,condition);
+ Cond actual=ssa_compare_values(&e,0,1,condition,false);
  /* Folded forms begin directly with CMP, not a scratch reload. */
  if(mode==0) {
    unsigned opcode=ctx->text.data[start+1];
@@ -92,7 +92,16 @@ def main():
         (work/'compare.c').write_text(HARNESS)
         subprocess.run([*cc, '-std=c11', '-D_GNU_SOURCE', '-D_POSIX_C_SOURCE=200809L', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'),
-                        str(work/'compare.c'), '-Wl,--gc-sections', '-pthread', '-lm',
+                        str(work/'compare.c'),
+                        str(ROOT/'src/backend/isa.c'),
+                        str(ROOT/'src/backend/driver.c'),
+                        str(ROOT/'src/backend/ssa_regalloc.c'),
+                        str(ROOT/'src/backend/ssa_opt.c'),
+                        str(ROOT/'src/backend/ssa_mem.c'),
+                        str(ROOT/'src/backend/ssa_build.c'),
+                        str(ROOT/'src/backend/ssa_loop.c'),
+                        str(ROOT/'src/backend/ssa_driver.c'),
+                        '-Wl,--gc-sections', '-pthread', '-lm',
                         '-o', str(work/'compare')], check=True, timeout=120)
         subprocess.run([str(work/'compare')], check=True, timeout=20)
     print('PASS SSA spill compare: 240 forms, 34560 executable flag checks')

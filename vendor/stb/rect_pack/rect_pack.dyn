@@ -1,3 +1,4 @@
+#raw
 use io "core/io"
 #link("dyn_stb")
 // Integer skyline packing, no rotation. Caller owns rectangles; temporary work

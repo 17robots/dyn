@@ -1,6 +1,10 @@
+#raw
 use native_windows "std/os/windows"
 use io "core/io"
 #target(kernel: windows)
+
+// Shared-library filename suffix on Windows.
+pub const Extension: str = ".dll"
 
 extern fn native_open "dyn_win_load_library"(path: *const u8) rawptr
 extern fn native_symbol "dyn_win_get_symbol"(handle: rawptr, name: *const u8) rawptr

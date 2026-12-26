@@ -115,7 +115,7 @@ fn main() i32 {
         console.eprintln("ledger: {}:{}: month total overflow", path, line)
         return 1
       }
-      if !largest.has_value || amount > largest.amount {
+      if !largest.has_value || amount.raw > largest.amount.raw {
         largest.has_value = true
         largest.amount = amount
         // fields[2] is overwritten by the next row, so keep a copy, cut to fit.

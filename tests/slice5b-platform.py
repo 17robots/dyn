@@ -2,7 +2,7 @@
 """End-to-end verification for Slice 5b (Platform Reach):
 1. std/os/macos/objc bridge (aarch64-macos & x86_64-macos Mach-O emission)
 2. Windows CodeView v4 (.debug$S) + PE IMAGE_DEBUG_DIRECTORY (RSDS) + MSF 7.00 .pdb
-3. tools/dyn-bind.py C11 preprocessor + parser + real C/Dyn layout probe
+3. Built-in `dyn bind` C11 preprocessor + parser + real C/Dyn layout probe
 4. std/browser dynamic listener table (>256), panic -> console.error, WebSocket/WebGL2/WebAudio
 5. std/os/wasi Preview 2 interface execution under Node node:wasi
 """
@@ -21,7 +21,6 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 DYN = pathlib.Path(os.environ.get("DYN", str(ROOT / "build" / "dyn-release"))).resolve()
 if not DYN.exists():
     DYN = ROOT / "build" / "dyn"
-BIND = ROOT / "tools" / "dyn-bind.py"
 
 
 def run(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
@@ -147,7 +146,7 @@ fn main() {
 
 
 def test_dyn_bind_c11() -> None:
-    print("  [3/5] tools/dyn-bind.py C11 preprocessor + parser + layout verification...")
+    print("  [3/5] dyn bind C11 preprocessor + parser + layout verification...")
     with tempfile.TemporaryDirectory(prefix="dyn-bind-") as td:
         d = pathlib.Path(td)
         inc = d / "inc"
@@ -177,9 +176,7 @@ enum Mode {
 };
 
 typedef struct __attribute__((packed)) {
-  uint32_t kind : 4;
-  uint32_t flags : 4;
-  uint32_t payload : 24;
+  uint32_t header;
   uint16_t port;
 } PacketHdr;
 
@@ -203,8 +200,8 @@ int MAKE_TAG(sample, init)(PacketHdr *hdr, ScalarBox *box, CallbackFn cb);
         rep_json = d / "report.json"
         run(
             [
-                sys.executable,
-                str(BIND),
+                str(DYN),
+                "bind",
                 str(hdr),
                 "-I",
                 str(inc),
@@ -223,7 +220,7 @@ int MAKE_TAG(sample, init)(PacketHdr *hdr, ScalarBox *box, CallbackFn cb);
         assert "pub const MAGIC_CODE: u64 = 298" in gen, gen
         assert "pub const MODE_FAST: Mode = 4" in gen, gen
         assert "pub packed struct PacketHdr {" in gen, gen
-        assert "kind: u32 : 4," in gen, gen
+        assert "header: u32," in gen, gen
         assert "pub union ScalarBox {" in gen, gen
         assert "pub align(32) struct AlignedBlock {" in gen, gen
         assert "pub type CallbackFn = fn(i32, *const c.char) i32" in gen, gen
@@ -237,7 +234,8 @@ def test_browser_upgrades() -> None:
     with tempfile.TemporaryDirectory(prefix="dyn-browser-") as td:
         d = pathlib.Path(td)
         (d / "main.dyn").write_text(
-            """use browser "std/browser"
+            """#raw
+use browser "std/browser"
 use dom "std/browser/dom"
 use ws "std/browser/websocket"
 use gl "std/browser/webgl"

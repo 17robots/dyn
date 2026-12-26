@@ -12,6 +12,7 @@ static inline bool dyn_op_wraps(DynOperator op) {
 typedef struct {
   bool *functions;
   unsigned char *expressions, *statements;
+  bool prune_executable;
 } DynIrLiveness;
 
 /* Fields ordered by size, so the record packs into 48 bytes. */
@@ -41,8 +42,6 @@ typedef struct {
   char *name;
   DynType type;
   uint32_t offset;
-  uint32_t bit_offset;
-  uint8_t bit_width;
 } DynIrField;
 typedef struct {
   char *name;
@@ -53,6 +52,7 @@ typedef struct {
   uint64_t module_owner;
   uint32_t field_start, field_count;
   uint64_t size, alignment;
+  uint64_t nonnull_fields; /* bit f: pointer field f (*T) proven non-null & aligned in all instances */
 } DynIrStruct;
 typedef struct {
   char *name;
@@ -150,7 +150,31 @@ typedef enum {
   /* #volatile_load / #volatile_store: one access of the integer width, never
      removed, merged, duplicated or moved across other volatile accesses and calls. */
   DYN_MATH_INTRINSIC_VOLATILE_LOAD,
-  DYN_MATH_INTRINSIC_VOLATILE_STORE
+  DYN_MATH_INTRINSIC_VOLATILE_STORE,
+  /* Hardware 128-bit SIMD builtins (#simd_min, #simd_max, #simd_abs, #sqrt on f32x4/f64x2,
+     and lane comparisons #simd_eq/lt/le/gt/ge). */
+  DYN_MATH_INTRINSIC_SIMD_MIN,
+  DYN_MATH_INTRINSIC_SIMD_MAX,
+  DYN_MATH_INTRINSIC_SIMD_ABS,
+  DYN_MATH_INTRINSIC_SIMD_SQRT,
+  DYN_MATH_INTRINSIC_SIMD_EQ,
+  DYN_MATH_INTRINSIC_SIMD_LT,
+  DYN_MATH_INTRINSIC_SIMD_LE,
+  DYN_MATH_INTRINSIC_SIMD_GT,
+  DYN_MATH_INTRINSIC_SIMD_GE,
+  DYN_MATH_INTRINSIC_SIMD_FMA,
+  DYN_MATH_INTRINSIC_SIMD_SELECT,
+  DYN_MATH_INTRINSIC_SIMD_MOVEMASK,
+  DYN_MATH_INTRINSIC_SIMD_SHUFFLE_BYTES,
+  DYN_MATH_INTRINSIC_SIMD_SHUFFLE,
+  DYN_MATH_INTRINSIC_SIMD_HADD,
+  DYN_MATH_INTRINSIC_SIMD_HMIN,
+  DYN_MATH_INTRINSIC_SIMD_HMAX,
+  DYN_MATH_INTRINSIC_SIMD_DOT,
+  /* Hardware integer bit-scan / bit-count builtins (#clz, #ctz, #popcnt). */
+  DYN_MATH_INTRINSIC_CLZ,
+  DYN_MATH_INTRINSIC_CTZ,
+  DYN_MATH_INTRINSIC_POPCNT
 } DynMathIntrinsic;
 /* Private derived identity; never serialized in the public IR dump. */
 typedef struct {
@@ -172,6 +196,9 @@ typedef struct {
   DynType variadic_type;
   DynMathIntrinsic math_intrinsic;
   uint32_t alignment;
+  uint64_t profile_weight; /* --profile-use: peak/entry count for hot-function layout */
+  bool readonly_fn;        /* proven not to write memory outside own non-escaping locals */
+  uint64_t nonnull_params; /* bit p: internal fn param p (*T) proven non-null & aligned at all calls */
 } DynIrFunction;
 typedef struct {
   DynStmtKind kind;
@@ -182,7 +209,7 @@ typedef struct {
   /* A DynOperator in one byte, and one bit per flag, keep a statement at 64 bytes. No switch reads assignment_op. */
   uint8_t assignment_op;
   /* for_index: the loop also sets local_id + 1 to the element index. */
-  bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_reverse : 1, for_index : 1, assignment_wrap : 1;
+  bool defer_block : 1, for_pointer : 1, for_range : 1, for_inclusive : 1, for_index : 1, assignment_wrap : 1, from_unroll : 1;
   /* --profile-use (src/native_opt.c profile_hints): DYN_PROFILE_BODY_COLD
      when an if's body or a for's body never ran in training while the
      statement did, DYN_PROFILE_ELSE_COLD when an if's else never did. */

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 
 PROGRAM = 'fn main() {}\n'
-ENTRY = 'export fn entry "board_entry"() {\n  for {\n  }\n}\n'
+ENTRY = '#raw\nexport fn entry "board_entry"() {\n  for {\n  }\n}\n'
 # (label, board, program, the release objects the link takes)
 CASES = [
     ('uefi x86_64', 'uefi-x86_64', PROGRAM,

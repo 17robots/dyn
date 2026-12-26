@@ -1,3 +1,4 @@
+#raw
 #target(kernel: wasi)
 // WASI Preview 2 interface layer (wasi:clocks, wasi:random, wasi:io/streams,
 // wasi:io/poll, wasi:cli/environment, wasi:filesystem/preopens) built on top

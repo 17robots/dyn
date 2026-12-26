@@ -1,5 +1,24 @@
 # Performance qualification
 
+## SIMD register promotion, sub-offset bounds proving, and linalg kernels — 2026-12-25
+
+Measured on x86-64 Linux (AMD Ryzen 9 9950X) comparing pre-session Stage 10 (`ppwnozkr`) against
+the updated compiler with SIMD register promotion (`REGION_SIMD` for `SO_VLOAD_VEC`/`SO_VSTORE_VEC`),
+direct register splats for uniform 128-bit vector literals, 3-operand FMA coalescing hints,
+`<=u` (`CC_BE`/`CC_AE`) sub-offset overflow/bounds proving, constant-index folding in `ssa_addressing`,
+`has_fn_literal` prescan gating, and register-blocked SIMD `core/math/linalg` microkernels:
+
+- **Compile-time & binary footprint (vs `ppwnozkr`, Ryzen 9 9950X, cold `--no-cache`):**
+  - Compiler binary: `+148 KiB` (`+1.2%`); `0` bytes added to output binaries that don't use new modules.
+  - 36k-LOC `check`: `12.44 ms` → **`10.80 ms`** (**`-13.2%`**, `load` `-23.6%`), and 100k-LOC `check`: `23.55 ms` → **`22.53 ms`** (**`-4.3%`**, `load` `-21.3%`) after adding fast-path `NAME`/first-char dispatch in `parse()`, same-line peek gating in `struct_start()`, inline `charge()` / chunked `safe_end` scanning and `CC_PUNCT` lookup in `parser_lex()`, `has_compound_types` gating on parallel `instance_scan`, `has_fn_literal` prescan gating, `has_custom_maps` gating in `can_convert()`, and union-packing `DynAstFn.enclosing_fn_plus1`.
+  - 36k-LOC `--release` (`--emit-object`): `24.06 ms` → **`23.46 ms`** (**`-2.5%`**, `-0.4 MiB` peak RSS); 100k-LOC `--release` (`--emit-object`): `51.69 ms` → **`48.66 ms`** (**`-5.9%`**).
+- **General SIMD & standard O3 suite:**
+  - User 128-bit `core/simd` loops: **14×–25× faster** automatically (eliminating stack store-forwarding stalls, 4× stack splat writes, inner-loop `lea`s, and redundant sub-offset bounds/overflow checks).
+  - 10-kernel `o3-baseline` suite: **~4–5% faster** overall (`utf8` **+25%**, beating both Clang `-O3` and GCC `-O3`); geomean **`0.555×`** vs Clang `-O3` and **`0.661×`** vs GCC `-O3`.
+- **`core/math/linalg` (default portable `--release` vs Clang `-O3` generic, and `--cpu native --fp-contract=fast` vs Clang `-O3 -march=native`):**
+  - Portable `--release`: **146×–376× faster** than before (replacing unconditional software 128-bit `#fma` fallback with auto-contractible `a * b + c` and 4×8 / 4×4 register-blocked SIMD microkernels); beats Clang `-O3` generic on `axpy_f32` (**1.10×**), `gemm_f32` (**1.47×**), and `gemm_f64` (**1.55×**).
+  - `--release --cpu native --fp-contract=fast`: beats Clang `-O3 -march=native` on `axpy_f32` (**1.18×**) and `gemm_f32` (**1.03×**), within ~12% on `gemm_f64`.
+
 ## Loop-invariant loads and probe-loop index checks — 2026-12-03
 
 A newcomer's generic open-addressing hash map (`for { slot := &m.slots[i]

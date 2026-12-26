@@ -10,40 +10,42 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
-#include "backend/compiler.c"
+#include "backend/ssa_internal.h"
 static int check(unsigned hot_uses, bool incoming_hot, bool block_registers) {
  static BackendContext ctx;
  Ssa s={0}; SsaAlloc alloc={0}; SsaBlock block={0};
- uint32_t order[]={0}, items[100]; SsaValue values[100];
- memset(values,0,sizeof(values));
- s.ctx=&ctx;s.values=values;s.blocks=&block;s.block_count=1;
- alloc.s=&s;alloc.order=order;alloc.n=1;block.control=-1;
+ uint32_t order[]={0}; SsaValue values[100]; SsaValLink links[100]; SsaLive live[100];
+ memset(values,0,sizeof(values)); memset(live,0,sizeof(live));
+ s.ctx=&ctx;s.values=values;s.val_links=links;s.blocks=&block;s.block_count=1;
+ ssa_block_init_values(&block);
+ alloc.s=&s;alloc.order=order;alloc.n=1;alloc.live=live;block.control=-1;
  for(unsigned i=0;i<13;i++) {
-  items[i]=i;values[i].op=SO_PARAM;values[i].cls=SC_INT;values[i].hint=-1;
+  values[i].op=SO_PARAM;values[i].cls=SC_INT;live[i].hint=-1;
   values[i].a=values[i].b=values[i].c=-1;
-  values[i].start=2*i;values[i].end=100+i;
+  live[i].start=2*i;live[i].end=100+i;
+  ssa_block_append(&s,0,i);
  }
  unsigned hot=incoming_hot?12:0;
- values[hot].end=500;
+ live[hot].end=500;
  unsigned n=13;
  /* Located definitions fill all twelve SysV registers. Pure unlocated
     consumers supply weights without changing register pressure. */
  for(unsigned i=0;i<13;i++) {
-  items[n]=n;values[n].op=SO_EXT;values[n].a=i;
-  values[n].b=values[n].c=-1;n++;
+  values[n].op=SO_EXT;values[n].a=i;
+  values[n].b=values[n].c=-1;ssa_block_append(&s,0,n);n++;
  }
  for(unsigned i=1;i<hot_uses;i++) {
-  items[n]=n;values[n].op=SO_EXT;values[n].a=hot;
-  values[n].b=values[n].c=-1;n++;
+  values[n].op=SO_EXT;values[n].a=hot;
+  values[n].b=values[n].c=-1;ssa_block_append(&s,0,n);n++;
  }
- block.values.items=items;block.values.count=n;s.value_count=n;
+ s.value_count=n;
  SsaClobber clobber={.position=50,.mask=UINT64_MAX};
  if(block_registers) { alloc.clobbers=&clobber;alloc.clobber_count=1; }
  if(!ssa_allocate(&alloc))return 1;
  int result=0;
- if(block_registers) { if(values[hot].reg>=0) result=2; }
- else if(hot_uses>4) { if(values[hot].reg<0 || values[hot].slot>=0)result=3; }
- else if(incoming_hot) { if(values[12].reg>=0)result=4; }
+ if(block_registers) { if(ssa_reg(&s,hot)>=0) result=2; }
+ else if(hot_uses>4) { if(ssa_reg(&s,hot)<0 || ssa_slot(&s,hot)>=0)result=3; }
+ else if(incoming_hot) { if(ssa_reg(&s,12)>=0)result=4; }
  free(alloc.block_start);free(alloc.block_end);
  return result;
 }
@@ -68,7 +70,13 @@ def main():
         (work/'allocator.c').write_text(HARNESS)
         subprocess.run([*cc, '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-O1',
                         '-ffunction-sections', '-fdata-sections', '-I'+str(ROOT/'src'),
-                        str(work/'allocator.c'), '-Wl,--gc-sections', '-pthread', '-lm',
+                        str(work/'allocator.c'),
+                        str(ROOT/'src/backend/ssa_regalloc.c'),
+                        str(ROOT/'src/backend/ssa_opt.c'),
+                        str(ROOT/'src/backend/ssa_build.c'),
+                        str(ROOT/'src/backend/ssa_loop.c'),
+                        str(ROOT/'src/backend/ssa_driver.c'),
+                        '-Wl,--gc-sections', '-pthread', '-lm',
                         '-o', str(work/'allocator')], check=True, timeout=120)
         subprocess.run([str(work/'allocator')], check=True, timeout=10)
     print('PASS SSA hot intervals: incoming/existing weights, strict threshold, clobbers')

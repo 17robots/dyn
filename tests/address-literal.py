@@ -54,17 +54,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-address-literal-') as temporary:
     project = work / 'ok'
     project.mkdir()
     (project / 'main.dyn').write_text(SOURCE)
-    for name, flags, env, emulator in (
-            ('debug', ['--debug'], {}, []), ('release', ['--release'], {}, []),
-            ('o3', ['--release', '--opt-level', '3'], {}, []),
-            ('tree', ['--release'], {'DYN_NO_SSA': '1'}, []), ('tree-debug', ['--debug'], {'DYN_NO_SSA': '1'}, []),
-            ('arm', ['--target', 'aarch64-linux', '--release'], {}, ['qemu-aarch64']),
-            ('riscv', ['--target', 'riscv64-linux', '--release'], {}, ['qemu-riscv64']),
-            ('wasi.wasm', ['--target', 'wasm32-wasi'], {}, ['node', '--no-warnings', '-e', WASI]),
-            ('wasi-release.wasm', ['--target', 'wasm32-wasi', '--release'], {}, ['node', '--no-warnings', '-e', WASI])):
+    for name, flags, emulator in (
+            ('debug', ['--debug'], []), ('release', ['--release'], []),
+            ('o3', ['--release', '--opt-level', '3'], []),
+            ('arm', ['--target', 'aarch64-linux', '--release'], ['qemu-aarch64']),
+            ('riscv', ['--target', 'riscv64-linux', '--release'], ['qemu-riscv64']),
+            ('wasi.wasm', ['--target', 'wasm32-wasi'], ['node', '--no-warnings', '-e', WASI]),
+            ('wasi-release.wasm', ['--target', 'wasm32-wasi', '--release'], ['node', '--no-warnings', '-e', WASI])):
         program = work / name
         built = subprocess.run([DYN, 'build', str(project), *flags, '--no-cache', '--quiet', '--output', str(program)],
-                               capture_output=True, text=True, timeout=180, env={**os.environ, **env})
+                               capture_output=True, text=True, timeout=180)
         assert built.returncode == 0, (name, built.stderr)
         if emulator and not shutil.which(emulator[0]):
             continue

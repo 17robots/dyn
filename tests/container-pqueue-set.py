@@ -21,14 +21,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-container-pqueue-set-') as temporar
             subprocess.run([*emulator, str(program)], check=True, timeout=60)
     for label, body, message in (
             ('queue-copy', '  q := pqueue.make<u64>(smaller)\n  r := q\n  _ = r\n', 'nocopy'),
-            ('set-padded', '  region {\n    s: map[Gap]Empty\n    s[Gap{}] = Empty{}\n  }\n', 'not default-hashable'),
+            ('set-float-key', '  region {\n    s: map[FloatKey]Empty\n    s[FloatKey{}] = Empty{}\n  }\n', 'not default-hashable'),
             ('set-copy', '  region {\n    s: map[u64]Empty\n    t := s\n    _ = t\n  }\n', 'nocopy')):
         case = Path(temporary) / label
         case.mkdir()
         (case / 'main.dyn').write_text(
             'use "core/container/pqueue"\n'
             'struct Empty {}\n'
-            'struct Gap { a: u8, b: u32 }\n'
+            'struct FloatKey { a: f32, b: u32 }\n'
             'fn smaller(a: u64, b: u64) bool {\n  return a < b\n}\n'
             'fn main() {\n' + body + '}\n')
         result = subprocess.run([DYN, 'check', str(case)], capture_output=True, text=True, timeout=120)

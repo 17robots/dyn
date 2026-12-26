@@ -12,7 +12,7 @@ static char *canonical(const char *p, size_t n, size_t *out_n);
 #include "interface_compact.h"
 
 #define DYNMI_VERSION 1u
-#define DYNMI_SCHEMA 3u
+#define DYNMI_SCHEMA 4u
 #define DYNMI_MAX_SIZE (64u * 1024u * 1024u)
 static const unsigned char magic[8] = {'D', 'Y',  'N',  'M', 'I', '\r', '\n', 0x1a};
 static uint64_t interface_hash_bytes(uint64_t h, const void *p, size_t n) {
@@ -105,7 +105,7 @@ int dyn_interface_build(const DynSources *sources, DynInterface *result) {
       else if (!dyn_source_prepare(&items[i])) status = 1;
     }
     if (!status) {
-      DynSources prepared = {items, sources->count};
+      DynSources prepared = {.items = items, .count = sources->count};
       status = dyn_interface_build(&prepared, result);
     }
     for (size_t i = 0; i < sources->count; ++i) exp_snapshot_release(items[i].compact);
@@ -256,7 +256,7 @@ int dyn_interface_compose(const DynSources *sources, size_t owner_first, size_t 
     first = end;
   }
   if (module != interface_count) return 1;
-  DynSources selected = {0};
+  DynSources selected = {.modules = sources->modules};
   bool reflection = false;
   for (size_t i = 0; i < sources->count && !reflection; ++i) {
     if (!dyn_source_reflection(&sources->items[i], &reflection)) return 2;
@@ -280,7 +280,7 @@ int dyn_interface_compose(const DynSources *sources, size_t owner_first, size_t 
     if (first == owner_first && end - first == owner_count) {
       for (size_t i = first; i < end; ++i) selected.items[selected.count++] = sources->items[i];
     } else {
-    selected.items[selected.count++] = (DynSource){.context = sources->items[first].context, .path = sources->items[first].path, .text = interfaces[module].data, .length = interfaces[module].length}; }
+    selected.items[selected.count++] = (DynSource){.context = sources->items[first].context, .path = sources->items[first].path, .text = interfaces[module].data, .length = interfaces[module].length, .module_id = sources->items[first].module_id}; }
     ++module;
     first = end;
   }

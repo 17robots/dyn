@@ -10,7 +10,7 @@ fn greet(name: str) str {
 }
 
 fn size<T>(value: T) usize {
-  case T {
+  #case T {
     str, []u8 => { return value.len }
     _ => { return 0 }
   }

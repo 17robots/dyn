@@ -1,3 +1,4 @@
+#raw
 #target(kernel: darwin)
 extern fn pthread_self "pthread_self"() rawptr
 extern fn syscall_raw "dyn_syscall6"(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) i64
@@ -25,10 +26,6 @@ fn runtime_discard_pages(address: u64, bytes: u64) {
   if address == 0 || bytes == 0 { return }
   // MADV_DONTNEED = 4 (macOS: MADV_FREE = 5; MADV_FREE_REUSABLE = 7; use MADV_FREE)
   _ = syscall_raw(75, #cast(i64, address), #cast(i64, bytes), 5, 0, 0, 0)
-}
-fn runtime_small_pages(_address: u64, _bytes: u64) {
-}
-fn runtime_huge_pages(_address: u64, _bytes: u64) {
 }
 fn runtime_reserve_va(bytes: u64) u64 {
   // PROT_NONE; MAP_PRIVATE | MAP_ANON (0x1002 = 4098).

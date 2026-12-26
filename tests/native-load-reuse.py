@@ -16,7 +16,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 struct Pair { a: u64, b: u64 }
 fn repeat(p: *const u64) u64 { a := p.*
 b := p.*
@@ -109,8 +110,7 @@ fn main() {
 
 # Loads with no write between them share one epoch across blocks. A text case
 # with twenty-five arms, or one || over sixty-six fields, once filled the
-# 64-slot table and hung release builds. The tree emitter (DYN_NO_SSA=1) has
-# no text case, so only SSA builds run these.
+# 64-slot table and hung release builds.
 ARMS = 40
 FIELDS = 80
 TEXT_CASE = ('use "std/console"\nfn pick(key: str) u64 {\n  case key {\n' +
@@ -133,28 +133,26 @@ with tempfile.TemporaryDirectory(prefix='dyn-load-reuse-') as temporary:
     (source/'main.dyn').write_text(SOURCE)
     for mode in ('debug', 'release'):
         for level in ((2, 3) if mode == 'release' else (2,)):
-            for tree in ('0', '1'):
-                output = work/f'{mode}-{level}-{tree}'
-                env = dict(os.environ, DYN_NO_SSA=tree)
-                command = [DYN, 'build', str(source), '--'+mode, '--no-cache',
-                           '--output', str(output)]
-                if mode == 'release':
-                    command += ['--opt-level', str(level)]
-                built = subprocess.run(command, env=env, capture_output=True, text=True, timeout=90)
-                assert built.returncode == 0, built.stderr
-                ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
-                assert ran.returncode == 0 and ran.stdout == 'load reuse passed\n', ran
-                if (mode == 'release' and level == 2 and tree == '0' and
-                        platform.system() == 'Linux' and platform.machine() == 'x86_64' and
-                        shutil.which('objdump')):
-                    assembly = subprocess.check_output(
-                        ['objdump', '-d', '--no-show-raw-insn', str(output)], text=True)
-                    body = assembly.split('<repeat>:\n')[1].split('\n\n')[0]
-                    reads = re.findall(r'\b(?:mov\w*|add\w*)\s+[^,\n]*\([^\)\n]*\),%', body)
-                    assert len(reads) == 1, ('repeated pointer load was not reused', body)
-                    body = assembly.split('<pair_run>:\n')[1].split('\n\n')[0]
-                    reads = re.findall(r'\b(?:mov\w*|add\w*|imul\w*|lea\w*)\s+[^,\n]*\([^\)\n]*\),%', body)
-                    assert not [r for r in reads if not r.startswith('lea')], ('store run was not forwarded', body)
+            output = work/f'{mode}-{level}'
+            command = [DYN, 'build', str(source), '--'+mode, '--no-cache',
+                       '--output', str(output)]
+            if mode == 'release':
+                command += ['--opt-level', str(level)]
+            built = subprocess.run(command, capture_output=True, text=True, timeout=90)
+            assert built.returncode == 0, built.stderr
+            ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
+            assert ran.returncode == 0 and ran.stdout == 'load reuse passed\n', ran
+            if (mode == 'release' and level == 2 and
+                    platform.system() == 'Linux' and platform.machine() == 'x86_64' and
+                    shutil.which('objdump')):
+                assembly = subprocess.check_output(
+                    ['objdump', '-d', '--no-show-raw-insn', str(output)], text=True)
+                body = assembly.split('<repeat>:\n')[1].split('\n\n')[0]
+                reads = re.findall(r'\b(?:mov\w*|add\w*)\s+[^,\n]*\([^\)\n]*\),%', body)
+                assert len(reads) == 1, ('repeated pointer load was not reused', body)
+                body = assembly.split('<pair_run>:\n')[1].split('\n\n')[0]
+                reads = re.findall(r'\b(?:mov\w*|add\w*|imul\w*|lea\w*)\s+[^,\n]*\([^\)\n]*\),%', body)
+                assert not [r for r in reads if not r.startswith('lea')], ('store run was not forwarded', body)
     cases = work/'case'
     cases.mkdir()
     (cases/'main.dyn').write_text(TEXT_CASE)
@@ -163,8 +161,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-load-reuse-') as temporary:
         command = [DYN, 'build', str(cases), '--'+mode, '--no-cache', '--output', str(output)]
         if level:
             command += ['--opt-level', str(level)]
-        built = subprocess.run(command, env=dict(os.environ, DYN_NO_SSA='0'),
-                               capture_output=True, text=True, timeout=90)
+        built = subprocess.run(command, capture_output=True, text=True, timeout=90)
         assert built.returncode == 0, built.stderr
         ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
         assert ran.returncode == 0 and ran.stdout == 'text case passed\n', ran

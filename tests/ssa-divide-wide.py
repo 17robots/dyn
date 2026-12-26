@@ -7,7 +7,7 @@ leave the dividend (x / 100 == (x >> 2) / 25, ssa_magic_unsigned); other
 divisors (7) keep the add-and-halve sequence. Checked: 70 divisors (even and
 odd, powers of ten, near 2^32, 2^63 and 2^64) on u64 dividends at both ends
 of the range and next to multiples of each divisor, plus 48-bit masked
-dividends, for / and %, against Python and the tree emitter; `x / 100` is a
+dividends, for / and %, against Python and a debug build; `x / 100` is a
 shift, one MUL and a shift with no add-and-halve."""
 import os
 from pathlib import Path
@@ -65,13 +65,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-divide-wide-') as temporary:
     path = Path(temporary) / 'main.dyn'
     path.write_text(source())
     outputs = {}
-    for label, extra in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+    for label, flags in (('release', ['--release']), ('debug', ['--debug'])):
         program = Path(temporary) / label
-        subprocess.run([DYN, 'build', str(path), '--release', '--no-cache', '--quiet', '--output', str(program)],
-                       check=True, env=dict(os.environ, DYN_NO_INLINE='1', **extra))
+        subprocess.run([DYN, 'build', str(path), *flags, '--no-cache', '--quiet', '--output', str(program)],
+                       check=True, env=dict(os.environ, DYN_NO_INLINE='1'))
         outputs[label] = subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=60).stdout
-    assert outputs['ssa'] == outputs['tree'] == expected(), (outputs, expected())
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'ssa')],
+    assert outputs['release'] == outputs['debug'] == expected(), (outputs, expected())
+    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'release')],
                              capture_output=True, text=True, check=True).stdout
     found = re.search(r'<hundred>:\n(.*?)(?:\n\n|\Z)', listing, re.S)
     assert found, 'hundred'

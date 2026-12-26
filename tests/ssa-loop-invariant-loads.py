@@ -29,7 +29,8 @@ import tempfile
 # changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 use "std/process"
 
 struct Slot {
@@ -206,24 +207,24 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-loop-invariant-loads-') as temp
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     results = {}
-    for label, extra in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+    for label, flags in (('o2', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
         program = Path(temporary) / label
-        subprocess.run([DYN, 'build', '--no-check-overflow', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
-                       check=True, env=dict(os.environ, DYN_NO_INLINE='1', **extra), timeout=180)
+        subprocess.run([DYN, 'build', '--no-check-overflow', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],
+                       check=True, env=dict(os.environ, DYN_NO_INLINE='1'), timeout=180)
         runs = []
         for argument in ([], ['a'], ['b']):
             run = subprocess.run([str(program), *argument], capture_output=True, text=True, timeout=30)
             runs.append((run.returncode, run.stdout, run.stderr.strip()))
         results[label] = runs
-    assert results['ssa'] == results['tree'], results
-    plain, wide, bad = results['ssa']
+    assert results['o2'] == results['o1'], results
+    plain, wide, bad = results['o2']
     assert plain == (0, EXPECTED, ''), plain
     assert wide == (101, EXPECTED, 'index out of bounds (index.ok) in find_mask'), wide
     assert bad == (101, EXPECTED, 'index out of bounds (index.ok) in walk'), bad
     if not shutil.which('objdump'):
         print('SKIP loop-invariant load shapes: objdump missing')
         raise SystemExit(0)
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'ssa')],
+    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'o2')],
                              capture_output=True, text=True, check=True).stdout
     # Two reads per probe (used, key); the mask's index check stays in the loop.
     assert loop_shape(listing, 'find_mask') == (2, 1), loop_shape(listing, 'find_mask')

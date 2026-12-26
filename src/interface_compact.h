@@ -1,5 +1,13 @@
 #ifndef DYN_INTERFACE_COMPACT_H
 #define DYN_INTERFACE_COMPACT_H
+/* Return true if subtree contains a function call (needs full source for CTFE). */
+static bool interface_has_call(const ExpNode *nodes, uint32_t id, unsigned depth) {
+  if (id == UINT32_MAX || depth > 256) return false;
+  if (nodes[id].kind == EXP_CALL) return true;
+  for (uint32_t c = nodes[id].first; c != UINT32_MAX; c = nodes[c].next)
+    if (interface_has_call(nodes, c, depth + 1)) return true;
+  return false;
+}
 /* Serialize the same canonical declaration fragments without retaining syntax
    handles. Constant reachability has already been computed across all files. */
 static int interface_compact_declarations(const DynSource *source,const ExpSnapshotTree *tree, InterfaceConstant *constants,size_t constant_count, char ***decls,size_t *count) {
@@ -17,6 +25,8 @@ static int interface_compact_declarations(const DynSource *source,const ExpSnaps
         if(!dyn_work_step(&source->context,1)) return 1;
         if(constants[i].needed && interface_compact_named(&constants[i],tree,name,source)) representation = true;
       }
+      if(((nodes[wrapper].flags&EXP_PUBLIC) || representation) && interface_has_call(nodes, node, 0))
+        return 3;
     }
     if(!(nodes[wrapper].flags&EXP_PUBLIC) && !representation) continue;
     uint32_t start=nodes[wrapper].start,end=nodes[wrapper].end;

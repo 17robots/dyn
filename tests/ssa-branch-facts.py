@@ -22,7 +22,8 @@ import tempfile
 # changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 export fn decide "decide"(a: u64, b: u64) u64 {
   if a > b { return 1 }

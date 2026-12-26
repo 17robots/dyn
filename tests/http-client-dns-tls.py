@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests DNS host lookup, HTTP client DNS/convenience/retry/error preservation, and SSL_CERT_FILE."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import http.server
 import os
 import pathlib
@@ -131,7 +133,7 @@ def main():
                 '-----END CERTIFICATE-----\n'
             )
 
-            (proj / 'main.dyn').write_text(f'''
+            (proj / 'main.dyn').write_text(_with_raw(f'''
 use "core/bytes"
 use "core/io"
 use "core/panic"
@@ -140,7 +142,7 @@ use "std/net"
 use "std/net/dns"
 use "std/net/http"
 use "std/net/socket"
-use "std/net/tls13"
+use tls13 "std/net/tls"
 use "std/time"
 
 fn passthrough_tls_dial(user: rawptr, conn: *net.Connection, host: str) http.TlsTransport!io.IoErr in region {{
@@ -243,7 +245,7 @@ fn main() {{
     console.println("http client dns+tls ok")
   }}
 }}
-''')
+'''))
             for tag, flags in (('debug', ['--debug']), ('memory', ['--debug', '--check-memory']), ('release', ['--release'])):
                 out = pathlib.Path(d) / f'prog-{tag}'
                 subprocess.run([DYN, 'build', str(proj), *flags, '--no-cache', '--quiet', '--output', str(out)],

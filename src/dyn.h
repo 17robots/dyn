@@ -36,7 +36,6 @@ const DynTarget *dyn_target_find(const char *name);
 const DynTarget *dyn_target_at(size_t index);
 const char *dyn_target_property(const DynTarget *target, const char *key);
 typedef struct DynSyntaxCacheEntry DynSyntaxCacheEntry;
-typedef struct DynRewriteTable DynRewriteTable;
 /* Zero limits select the defaults, sized so a whole project's sources stay
    cached between edits: least-recently-used eviction of a project larger
    than the cache would miss on every file. */
@@ -48,10 +47,6 @@ typedef struct {
   size_t count, bytes; /* bytes includes an estimated syntax-tree charge. */
   uint64_t hits, misses;
   size_t entry_limit, byte_limit;
-  /* Editor sessions also keep each file's import-rewritten revision; the
-     rewriter owns them and releases them through release_rewrites. */
-  DynRewriteTable *rewrites;
-  void (*release_rewrites)(DynRewriteTable *);
 } DynSyntaxCache;
 void dyn_syntax_cache_clear(DynSyntaxCache *);
 
@@ -69,7 +64,7 @@ typedef struct {
   bool reported;
 } DynWork;
 typedef struct {
-  bool native_cpu, remarks;
+  bool native_cpu, remarks, fp_contract;
   /* Debug builds with --check-overflow: + - * << and negation in the
      program's own modules panic on overflow instead of wrapping. */
   bool check_overflow;
@@ -78,6 +73,8 @@ typedef struct {
   bool region_stats;
   /* --race: instruments shared memory reads/writes for dynamic data-race detection. */
   bool race;
+  /* dyn fuzz: instrument user branches with AFL-style edge coverage hits. */
+  bool fuzz_cov;
   /* --no-float: the program and the library code it reaches use no float
      type, and generated code uses no FP or SIMD registers. */
   bool no_float;
@@ -163,15 +160,12 @@ static inline bool dyn_work_step(const DynContext *context, uint64_t units) {
 static inline const DynTarget *dyn_context_target(const DynContext *context) {
   return context && context->target ? context->target : dyn_target_find(DYN_HOST_TARGET);
 }
-/* Debug code generator. AUTO selects native emission where it is available
-   and supports the program, otherwise LLVM. Release always uses LLVM. */
-typedef enum { DYN_BACKEND_AUTO, DYN_BACKEND_NATIVE, DYN_BACKEND_LLVM } DynBackend;
 typedef struct {
   const char *command, *input, *output, *target, *filter, *budget_path;
-  uint64_t iterations;
+  uint64_t iterations, seed;
+  bool has_seed;
   DynOptimization optimization;
-  bool vet_raw, strict, release, debug_info, debug_info_set, overflow_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, no_link, shared, no_pie, timings, no_cache;
-  DynBackend backend;
+  bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
   bool watch, update_snapshots;
@@ -198,22 +192,34 @@ typedef struct {
   size_t explicit_link_input_count; /* --link inputs; #link discoveries follow them. */
 } DynOptions;
 typedef struct {
-  size_t generated_start, generated_end, original_start, original_end;
-} DynSourceSpan;
+  char *name;
+  size_t name_len;
+  uint32_t module_id;
+} DynModuleAlias;
+typedef struct {
+  char *dir;
+  char *symbol_path;
+  uint64_t owner_hash;
+  bool is_root;
+  DynModuleAlias *aliases;
+  size_t alias_count;
+} DynModuleInfo;
+typedef struct {
+  DynModuleInfo *modules;
+  size_t count;
+} DynModuleTable;
+#define DYN_MODULE_PRELUDE (UINT32_MAX - 1u)
 typedef struct {
   char *path;
   size_t start, end;
-  char *original_text;
-  size_t original_length;
-  DynSourceSpan *spans;
-  size_t span_count;
+  uint32_t module_id;
   bool no_race_check;
+  bool raw;
 } DynSourceMap;
 typedef struct {
-  char *path, *text, *original_text;
-  size_t length, original_length;
-  DynSourceSpan *spans;
-  size_t span_count;
+  char *path, *text;
+  size_t length;
+  uint32_t module_id;
   DynContext context;
   /* Owned immutable source revision and its tree. Editor revisions may hold recovered syntax errors; batch commands never keep one with errors. */
   struct ExpSnapshot *compact;
@@ -231,9 +237,11 @@ typedef struct {
   uint32_t syntax_error_offset;
   bool needs_reflection; /* Synthetic interface dependency on the compiler ABI.*/
   bool no_race_check; /* File-level #no_race_check directive. */
+  bool raw; /* File-level #raw directive (enables raw pointers/casts/FFI/#asm). */
   DynSourceMap *maps;
   size_t map_count;
-  /* First source of each rewritten module owns its transitive dependencies, captured from resolved imports. Indices refer to the containing project. */
+  DynModuleTable modules;
+  /* First source of each module owns its transitive dependencies, captured from resolved imports. Indices refer to the containing project. */
   size_t *dependency_sources;
   size_t dependency_count;
   uint64_t dependency_hash;
@@ -248,7 +256,43 @@ typedef struct {
 typedef struct {
   DynSource *items;
   size_t count;
+  DynModuleTable modules;
 } DynSources;
+void dyn_module_table_free(DynModuleTable *);
+bool dyn_module_table_copy(const DynModuleTable *src, DynModuleTable *dst);
+size_t dyn_source_map_index(const DynSource *s, size_t byte);
+static inline void dyn_source_scan_file_directives(const char *text, bool *no_race_check, bool *raw) {
+  if (!text) return;
+  const char *p = text;
+  while (*p) {
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') ++p; continue; }
+    if (p[0] == '#' && p[1] == 'n' && !strncmp(p, "#no_race_check", 14) &&
+        (p[14] == 0 || p[14] == '\n' || p[14] == '\r' || p[14] == ' ' || p[14] == '\t' || p[14] == '/')) {
+      if (no_race_check) *no_race_check = true;
+      p += 14;
+      continue;
+    }
+    if (p[0] == '#' && p[1] == 'r' && !strncmp(p, "#raw", 4) &&
+        (p[4] == 0 || p[4] == '\n' || p[4] == '\r' || p[4] == ' ' || p[4] == '\t' || p[4] == '/')) {
+      if (raw) *raw = true;
+      p += 4;
+      continue;
+    }
+    if (p[0] == '#' &&
+        (!strncmp(p, "#target", 7) || !strncmp(p, "#link", 5) || p[1] == '!')) {
+      while (*p && *p != '\n') ++p;
+      continue;
+    }
+    break;
+  }
+}
+bool dyn_source_span_is_raw(const DynSource *s, size_t start_byte, size_t end_byte);
+uint32_t dyn_source_module_at(const DynSource *s, size_t byte);
+uint32_t dyn_source_module_alias(const DynSource *s, uint32_t mod_id, const char *name, size_t len);
+bool dyn_source_resolve_name(const DynSource *s, size_t start, size_t end,
+                             uint32_t *out_mod, const char **out_name, size_t *out_len);
+const char *dyn_source_module_symbol_path(const DynSource *s, uint32_t mod_id);
 
 /* Versioned, canonical public module interface. The payload is owned by the value and contains newline-separated declarations; no function bodies. */
 typedef struct {
@@ -342,8 +386,8 @@ static inline unsigned dyn_chunk_of_path(const char *path, unsigned chunks) {
 }
 /* Native and Wasm emission of the whole program. Returns 0 on success.
    With report false, unsupported programs fail without a diagnostic. */
-int dyn_wasm_object(const DynSource *, const struct DynIrProgram *, const char *, bool);
-int dyn_wasm_assembly(const DynSource *, const struct DynIrProgram *, const char *, bool);
+int dyn_wasm_object(const DynSource *, const struct DynIrProgram *, const char *, bool, bool);
+int dyn_wasm_assembly(const DynSource *, const struct DynIrProgram *, const char *, bool, bool);
 int dyn_native_object(const DynSource *, const struct DynIrProgram *, const char *path, bool runtime_trace, bool debug_info, bool shared, bool report);
 int dyn_codegen_prepare(const DynSource *source, bool shared, const char *owner_key, struct DynIrProgram *ir);
 /* Consumes syntax ownership after complete strict compact analysis. */
@@ -384,6 +428,10 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
                                       size_t scope_first, size_t scope_count,
                                       const DynCachedModuleInfo *cached, size_t cached_count);
 char *dyn_module_resolve_import(const DynContext *, const char *project_root, const char *current, const char *path);
+typedef struct DynImportResolver DynImportResolver;
+DynImportResolver *dyn_module_resolver_open(const DynContext *, const char *project_root);
+char *dyn_module_resolver_resolve(DynImportResolver *, const char *current, const char *path);
+void dyn_module_resolver_close(DynImportResolver *);
 /* Owned canonical SDK path, or NULL. Does not read a project manifest. */
 char *dyn_module_resolve_sdk(const char *path);
 /* When the SDK path (heap/unicode/text) is a module that moved or was
@@ -438,6 +486,10 @@ int dyn_get_command(int argc, char **argv);
 /* dyn init: scaffolds a starter Dyn project (or --lib) with dyn.dcf, source,
    and test files (package.c). argv[1] is "init". */
 int dyn_init_command(int argc, char **argv);
+/* dyn bind: generate Dyn FFI bindings from a C11 header (bind.c). argv[1] is "bind". */
+int dyn_bind_command(int argc, char **argv);
+/* dyn sandbox: isolated Linux Bubblewrap + libseccomp preview runner (sandbox.c). */
+int dyn_sandbox_command(int argc, char **argv);
 bool dyn_module_cache_restore(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_module_cache_store(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_diagnostic(const DynContext *, const char *, const char *, unsigned, unsigned, unsigned, unsigned, const char *);
@@ -516,7 +568,7 @@ typedef struct DynDiagnosticCapture {
   DynDiagnosticRecord *items;
   size_t count, capacity;
 } DynDiagnosticCapture;
-extern _Thread_local DynDiagnosticCapture *dyn_diagnostic_capture;
+extern DYN_THREAD_LOCAL DynDiagnosticCapture *dyn_diagnostic_capture;
 void dyn_diagnostic_replay(DynDiagnosticCapture *capture, size_t first, size_t count);
 void dyn_diagnostic_capture_free(DynDiagnosticCapture *capture);
 bool dyn_format_source(const DynSource *, char **, size_t *);
@@ -524,6 +576,22 @@ bool dyn_format_syntax_ok(const DynSource *, bool);
 int dyn_format_directory(const char *, bool);
 int dyn_format_directory_ex(const char *, bool check, bool diff);
 int dyn_format_stdin(bool check, bool diff);
+enum {
+  DYN_CAP_FS      = 1u << 0,
+  DYN_CAP_NET     = 1u << 1,
+  DYN_CAP_PROCESS = 1u << 2,
+  DYN_CAP_ENV     = 1u << 3,
+  DYN_CAP_FFI     = 1u << 4,
+  DYN_CAP_RAW     = 1u << 5,
+};
+typedef struct {
+  char *name;
+  uint32_t allow_mask;
+  bool has_allow;
+} DynDepAllow;
+bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t *out_count);
+void dyn_package_free_allows(DynDepAllow *items, size_t count);
+bool dyn_package_find_binary_blob(const char *dir, char *found_rel, size_t cap);
 int dyn_docs_directory(const char *, bool);
 int dyn_docs_list(const char *search);
 /* `dyn guide [--brief | TOPIC]`. */

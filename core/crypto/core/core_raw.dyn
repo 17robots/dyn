@@ -1,0 +1,40 @@
+#raw
+// Low-level constant-time memory primitives shared by the core/crypto modules.
+use bytes "core/bytes"
+
+// Overwrites data with zeros using volatile stores so dead-store elimination
+// cannot remove the wipe before a secret buffer leaves scope.
+pub fn zeroize(data: []u8) {
+  if data.len == 0 { return }
+  base := #cast(usize, &data[0])
+  for i in 0..data.len {
+    #volatile_store(u8, base + i, 0)
+  }
+}
+
+// Overwrites a plain-data value with zeros using volatile stores so callers
+// can wipe secret stack state without #raw pointer casts.
+pub fn zeroize_value<T>(target: *T) {
+  #assert(!#typeof(T).has_pointers, "core.zeroize_value: T holds pointers")
+  if #sizeof(T) == 0 { return }
+  zeroize(#slice(#cast(*u8, target), #sizeof(T)))
+}
+
+// Whether left and right hold the same bytes, in time that depends only on
+// their lengths. Lengths are public: different lengths are unequal at once.
+pub fn equal_constant_time(left: []const u8, right: []const u8) bool {
+  if left.len != right.len { return false }
+  difference: u8 = 0
+  for i in 0..left.len {
+    difference = difference | (left[i] ^ right[i])
+  }
+  #volatile_store(u8, #cast(usize, &difference), difference)
+  return #volatile_load(u8, #cast(usize, &difference)) == 0
+}
+
+// True when output and input either do not overlap at all or start at the
+// exact same byte address (in-place operation).
+pub fn valid_overlap(output: []const u8, input: []const u8) bool {
+  if !bytes.overlaps(output, input) { return true }
+  return #cast(rawptr, &output[0]) == #cast(rawptr, &input[0])
+}

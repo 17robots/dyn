@@ -177,6 +177,33 @@ fn main() {
       in r2.mem { r2.name = #clone("two") }
       pool.clear(&rooms)
     }
+
+    // pool.reserve grows capacity explicitly while preserving live/stale handles
+    // and moving nocopy elements (including owned regions).
+    grow_rooms := pool.make<Room>(2)
+    g0 := pool.add(&grow_rooms, Room{}) catch { #panic("add g0") }
+    g1 := pool.add(&grow_rooms, Room{}) catch { #panic("add g1") }
+    rg0 := pool.get_ref(&grow_rooms, g0) catch { #panic("get g0") }
+    in rg0.mem { rg0.name = #clone("alpha") }
+    rg1 := pool.get_ref(&grow_rooms, g1) catch { #panic("get g1") }
+    in rg1.mem { rg1.name = #clone("beta") }
+    pool.remove(&grow_rooms, g0)
+    pool.reserve(&grow_rooms, 5)
+    check(pool.capacity(&grow_rooms) == 5 && pool.len(&grow_rooms) == 1, "reserve grew to 5")
+    check(missing_room(&grow_rooms, g0), "removed handle stays stale after reserve")
+    rg1_after := pool.get_ref(&grow_rooms, g1) catch { #panic("g1 after reserve") }
+    check(rg1_after.name == "beta", "live nocopy room survived reserve")
+    // Fill all 4 remaining slots (reused slot 0 + 3 new slots).
+    for _ in 0..4 {
+      _ = pool.add(&grow_rooms, Room{}) catch { #panic("fill after reserve") }
+    }
+    check(pool.len(&grow_rooms) == 5, "all 5 slots filled")
+    // Reserve from empty (capacity 0) also works.
+    z := pool.make<i32>(0)
+    pool.reserve(&z, 3)
+    check(pool.capacity(&z) == 3, "reserve from zero")
+    z0 := pool.add(&z, 42) catch { #panic("z0") }
+    check((pool.get(&z, z0) catch { #panic("get z0") }) == 42, "get after zero reserve")
   }
 }
 '''

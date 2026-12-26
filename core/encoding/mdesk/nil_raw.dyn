@@ -1,0 +1,6 @@
+#raw
+// Sentinel nil-node pointer bridge for mdesk lookups.
+
+fn nil_node() *Node {
+  return #cast(*Node, &Nil)
+}

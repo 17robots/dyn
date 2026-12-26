@@ -1,0 +1,253 @@
+use "core/fmt"
+use io "core/io"
+use "std/dynlib"
+use "std/fs"
+
+// Hot-reloadable shared-library loader for live gameplay / plugin iteration.
+// Copies the built shared library (.so / .dylib / .dll) to a generation-tagged
+// shadow file before opening so the compiler can freely overwrite the original
+// file (avoiding Windows DLL locks and POSIX dlopen handle caching).
+//
+//   mod := try reload.open("build/libgame.so", "build/hot")
+//   defer reload.close(&mod)
+//   if try reload.reload(&mod) {
+//     step = try reload.bind<StepFn>(&mod, "game_step")
+//   }
+
+pub nocopy struct Module {
+  source_path: []u8,
+  shadow_dir: []u8,
+  shadow_path_buf: []u8,
+  shadow_path_len: usize,
+  handle: dynlib.Handle,
+  last_meta: fs.Metadata,
+  generation: u64,
+  tag: u64,
+  flags: i32,
+  mem: region,
+}
+
+fn fnv1a_bytes(seed: u64, data: []const u8) u64 {
+  h := seed
+  for b in data {
+    h = h ^ b
+    h = #wrapping(h * 1099511628211)
+  }
+  return h
+}
+
+fn fnv1a_u64(seed: u64, v: u64) u64 {
+  h := seed
+  for i in 0..8 {
+    b := (v >> #cast(u64, i * 8)) & 0xff
+    h = h ^ b
+    h = #wrapping(h * 1099511628211)
+  }
+  return h
+}
+
+fn abi_hash_shallow<T>(seed: u64) u64 {
+  info := #typeof(T)
+  h := fnv1a_u64(seed, #cast(u64, info.kind))
+  h = fnv1a_u64(h, #cast(u64, info.size))
+  h = fnv1a_u64(h, #cast(u64, info.alignment))
+  h = fnv1a_u64(h, #cast(u64, info.length))
+  h = fnv1a_u64(h, #cast(u64, info.fields.len))
+  h = fnv1a_u64(h, #cast(u64, info.variants.len))
+  if info.signed {
+    h = fnv1a_u64(h, 1)
+  } else {
+    h = fnv1a_u64(h, 0)
+  }
+  return h
+}
+
+fn abi_hash_ptr_elem<E>(seed: u64, _sample: *const E) u64 {
+  return abi_hash_shallow<E>(seed)
+}
+
+fn abi_hash_slice_elem<E>(seed: u64, _sample: []const E) u64 {
+  return abi_hash_shallow<E>(seed)
+}
+
+fn abi_hash_val_ptr<U>(seed: u64, _sample: *const U) u64 {
+  return abi_hash_into<U>(seed)
+}
+
+fn abi_hash_into<T>(seed: u64) u64 {
+  h := abi_hash_shallow<T>(seed)
+  #if #typeof(T).kind == TypeKind.Struct {
+    sample: T
+    #for f in #typeof(T).fields {
+      h = fnv1a_bytes(h, f.name)
+      h = fnv1a_u64(h, f.value)
+      h = abi_hash_val_ptr(h, &sample.(f))
+    }
+  } else #if #typeof(T).kind == TypeKind.Array {
+    #if #typeof(T).length > 0 {
+      sample: T
+      h = abi_hash_val_ptr(h, &sample[0])
+    }
+  } else #if #typeof(T).kind == TypeKind.Slice {
+    sample: T
+    h = abi_hash_slice_elem(h, sample)
+  } else #if #typeof(T).kind == TypeKind.Pointer {
+    sample: T
+    h = abi_hash_ptr_elem(h, sample)
+  } else #if #typeof(T).kind == TypeKind.Enum {
+    #for v in #typeof(T).variants {
+      h = fnv1a_bytes(h, v.name)
+      h = fnv1a_u64(h, v.value)
+      #if v.type_id != 0 {
+        h = fnv1a_u64(h, 1)
+        sample := T.(v)()
+        #case sample {
+          _(p, cv) => {
+            #if cv.type_id != 0 {
+              h = abi_hash_val_ptr(h, &p)
+            }
+          }
+        }
+      } else {
+        h = fnv1a_u64(h, 0)
+      }
+    }
+  }
+  return h
+}
+
+// Deterministic compile-time-derived recursive ABI layout fingerprint for a
+// shared state type T. Hashes sizes, alignments, signedness, field names and
+// offsets, nested value structs/arrays, enum variants, and shallow pointee/
+// slice element layouts. Compare host abi_hash<State>() against guest
+// abi_hash<State>() on reload to reject incompatible ABI changes.
+pub fn abi_hash<T>() u64 {
+  return abi_hash_into<T>(14695981039346656037)
+}
+
+fn dupe_bytes(text: str) []u8 in region {
+  bytes := #cast([]const u8, text)
+  buf := #alloc([]u8, bytes.len)
+  for i in 0..bytes.len {
+    buf[i] = bytes[i]
+  }
+  return buf
+}
+
+fn swap_in(module: *Module, meta: fs.Metadata) !io.IoErr {
+  next_gen := module.generation + 1
+  next_buf: [4096]u8
+  fb := fmt.buffer(next_buf[..])
+  in module.mem {
+    dir_str := #cast(str, module.shadow_dir)
+    fmt.print(&fb, "{}/dyn_hot_{}_{}{}", dir_str, module.tag, next_gen, dynlib.Extension)
+  }
+  if fmt.overflowed(&fb) { fail .InvalidInput }
+  next_path := fmt.text(&fb)
+  next_bytes := #cast([]const u8, next_path)
+  if next_bytes.len > module.shadow_path_buf.len { fail .InvalidInput }
+  in module.mem {
+    src_path := #cast(str, module.source_path)
+    _ = try fs.copy_file_in(src_path, next_path)
+  }
+  next_handle := dynlib.open(next_path, module.flags) catch err {
+    _ = fs.remove(next_path) catch {}
+    fail err
+  }
+  if module.handle != nil {
+    dynlib.close(&module.handle)
+  }
+  in module.mem {
+    if module.shadow_path_len > 0 {
+      old_path := #cast(str, module.shadow_path_buf[..module.shadow_path_len])
+      _ = fs.remove(old_path) catch {}
+    }
+    for i in 0..next_bytes.len {
+      module.shadow_path_buf[i] = next_bytes[i]
+    }
+  }
+  module.handle = next_handle
+  module.shadow_path_len = next_bytes.len
+  module.last_meta = meta
+  module.generation = next_gen
+}
+
+// Opens a shared library at source_path by staging a shadow copy in shadow_dir.
+pub fn open(source_path: str, shadow_dir: str) Module!io.IoErr {
+  if source_path.len == 0 || shadow_dir.len == 0 { fail .InvalidInput }
+  try fs.make_directory_all(shadow_dir)
+  meta := try fs.metadata(source_path)
+  if meta.size == 0 { fail .NotFound }
+  mod := Module{
+    flags: dynlib.Now | dynlib.Local,
+    tag: fnv1a_bytes(14695981039346656037, #cast([]const u8, source_path)),
+  }
+  in mod.mem {
+    mod.source_path = dupe_bytes(source_path)
+    mod.shadow_dir = dupe_bytes(shadow_dir)
+    mod.shadow_path_buf = #alloc([]u8, shadow_dir.len + 96)
+  }
+  try swap_in(&mod, meta)
+  return #take(&mod)
+}
+
+// Non-blocking check whether source_path was replaced or modified on disk.
+pub fn changed(module: *const Module) bool {
+  if module == nil || module.source_path.len == 0 { return false }
+  in module.mem {
+    src_path := #cast(str, module.source_path)
+    meta := fs.metadata(src_path) catch { return false }
+    if meta.size == 0 { return false }
+    return !fs.unchanged(module.last_meta, meta)
+  }
+}
+
+// Reloads the module if source_path changed on disk, returning true on reload.
+// If loading the new library fails, the previously loaded module stays active.
+pub fn reload(module: *Module) bool!io.IoErr {
+  if module == nil || module.source_path.len == 0 { fail .InvalidInput }
+  meta: fs.Metadata
+  in module.mem {
+    src_path := #cast(str, module.source_path)
+    meta = try fs.metadata(src_path)
+  }
+  if meta.size == 0 || fs.unchanged(module.last_meta, meta) { return false }
+  try swap_in(module, meta)
+  return true
+}
+
+// Unconditionally stages a new shadow copy and reloads the shared library.
+pub fn force_reload(module: *Module) !io.IoErr {
+  if module == nil || module.source_path.len == 0 { fail .InvalidInput }
+  meta: fs.Metadata
+  in module.mem {
+    src_path := #cast(str, module.source_path)
+    meta = try fs.metadata(src_path)
+  }
+  if meta.size == 0 { fail .NotFound }
+  try swap_in(module, meta)
+}
+
+pub fn symbol(module: *const Module, name: str) rawptr!io.IoErr {
+  if module == nil { fail .InvalidInput }
+  return try dynlib.symbol(module.handle, name)
+}
+
+pub fn bind<F>(module: *const Module, name: str) F!io.IoErr {
+  if module == nil { fail .InvalidInput }
+  return try dynlib.bind<F>(module.handle, name)
+}
+
+pub fn close(module: *Module) {
+  if module == nil { return }
+  if module.handle != nil {
+    dynlib.close(&module.handle)
+  }
+  in module.mem {
+    if module.shadow_path_len > 0 {
+      old_path := #cast(str, module.shadow_path_buf[..module.shadow_path_len])
+      _ = fs.remove(old_path) catch {}
+      module.shadow_path_len = 0
+    }
+  }
+}

@@ -1062,6 +1062,39 @@ static bool load_tbd(MLinker *linker, const char *path, const char *text, size_t
   return dylib ? true : fail(linker, "'%s' has no install-name%s", path, "");
 }
 static bool load_input(MLinker *linker, const char *path) {
+  if (!strncmp(path, "-framework ", 11) && path[11]) {
+    const char *fw = path + 11;
+    char install[4096];
+    snprintf(install, sizeof(install), "/System/Library/Frameworks/%s.framework/%s", fw, fw);
+    char *copy = keep_string(linker, install, strlen(install));
+    return copy && add_dylib(linker, copy, true) ? true : fail(linker, "out of memory%s%s", "", "");
+  }
+  /* macOS `.framework` bundle directory: resolve `<dir>/<Name>.tbd` or `<dir>/<Name>`. */
+  size_t plen = strlen(path);
+  if (plen > 10 && !strcmp(path + plen - 10, ".framework")) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t fwlen = (size_t)((path + plen - 10) - base);
+    if (fwlen > 0 && fwlen < 256) {
+      char inner[4096];
+      const char *exts[2] = {".tbd", ""};
+      for (int i = 0; i < 2; ++i) {
+        if (snprintf(inner, sizeof(inner), "%s/%.*s%s", path, (int)fwlen, base, exts[i]) < (int)sizeof(inner)) {
+          FILE *probe = fopen(inner, "rb");
+          if (probe) {
+            fclose(probe);
+            return load_input(linker, inner);
+          }
+        }
+      }
+      /* Fallback: emit lazy framework dylib load command using the bundle's canonical install name. */
+      char install[4096];
+      snprintf(install, sizeof(install), "/System/Library/Frameworks/%.*s.framework/%.*s",
+               (int)fwlen, base, (int)fwlen, base);
+      char *copy = keep_string(linker, install, strlen(install));
+      return copy && add_dylib(linker, copy, true) ? true : fail(linker, "out of memory%s%s", "", "");
+    }
+  }
   if (path[0] == '-' && path[1] == 'l') {
     /* No symbol list: unresolved names bind to this library. */
     char install[4096];
@@ -2076,6 +2109,9 @@ static void linker_free(MLinker *linker) {
 
 bool dyn_link_macho_supported(const char *path) {
   if (path[0] == '-' && path[1] == 'l') return true;
+  if (!strncmp(path, "framework:", 10) || !strncmp(path, "-framework ", 11)) return true;
+  size_t plen = strlen(path);
+  if (plen > 10 && !strcmp(path + plen - 10, ".framework")) return true;
   FILE *file = fopen(path, "rb");
   if (!file) return true;
   uint8_t magic[16] = {0};

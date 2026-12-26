@@ -15,7 +15,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
                           ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
-IMPORTS = '''use thread "std/thread"
+IMPORTS = '''#raw
+use thread "std/thread"
 use testing "std/testing"
 use io "core/io"
 use atomic "core/sync/atomic"
@@ -34,15 +35,15 @@ fn rejected(err: io.IoErr) bool {
     _ => { return false }
   }
 }
-fn sized_invalid(size: usize, entry: fn(*Shared)) in region {
-  _ = thread.spawn(entry, nil, thread.SpawnOptions{ stack_size: size }) catch err {
+fn sized_invalid(size: usize, entry: fn(rawptr)) in region {
+  _ = thread.spawn_raw(entry, nil, thread.SpawnOptions{ stack_size: size }) catch err {
     if !rejected(err) { #panic("invalid input result") }
     return
   }
   #panic("invalid input result")
 }
-fn stack_invalid(stack: []u8, entry: fn(*Shared)) in region {
-  _ = thread.spawn(entry, nil, thread.SpawnOptions{ stack: stack }) catch err {
+fn stack_invalid(stack: []u8, entry: fn(rawptr)) in region {
+  _ = thread.spawn_raw(entry, nil, thread.SpawnOptions{ stack: stack }) catch err {
     if !rejected(err) { #panic("invalid input result") }
     return
   }
@@ -61,23 +62,24 @@ fn main() {
   region storage[..] {
     _ = #alloc([]u8, 7)
     stack: [131072]u8
-    no_entry: fn(*Shared) = nil
+    no_entry: fn(rawptr) = nil
     nil_mark := testing.alloc_begin()
     sized_invalid(131072, no_entry)
     stack_invalid(stack[..], no_entry)
     if testing.alloc_used(nil_mark) != 0 { #panic("nil entry allocated") }
     // Zero stack fields pick the default stack, so only 1 and 255 are too small.
+    raw_worker := #cast(fn(rawptr), worker)
     for size in [1, 255] {
-      sized_invalid(#cast(usize, size), worker)
-      stack_invalid(stack[..size], worker)
+      sized_invalid(#cast(usize, size), raw_worker)
+      stack_invalid(stack[..size], raw_worker)
     }
     mark := testing.alloc_begin()
     first := Shared{}
     second := Shared{}
-    stable := thread.spawn(worker, &first, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("owned spawn") }
+    stable := thread.spawn_raw(raw_worker, &first, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("owned spawn") }
     if stable == nil { #panic("owned spawn") }
     owned_used := testing.alloc_used(mark)
-    borrowed := thread.spawn(worker, &second, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("borrowed spawn") }
+    borrowed := thread.spawn_raw(raw_worker, &second, thread.SpawnOptions{ stack: stack[..] }) catch { #panic("borrowed spawn") }
     if borrowed == nil { #panic("borrowed spawn") }
     if borrowed == stable || owned_used == 0 { #panic("stable distinct nodes") }
     for atomic.load_u32(&first.arrived, atomic.SeqCst) == 0 || atomic.load_u32(&second.arrived, atomic.SeqCst) == 0 { thread.yield_now() }
@@ -109,7 +111,7 @@ fn main() {
 }
 '''
 EXHAUSTION = IMPORTS + r'''
-fn forbidden(context: *u8) {
+fn forbidden(context: rawptr) {
   if context == nil { #panic("WORKER_STARTED") }
 }
 fn main() {
@@ -145,8 +147,8 @@ def main():
             output = build(work, SOURCE, mode)
             result = subprocess.run([str(output)], capture_output=True, timeout=20)
             assert result.returncode == 0, (mode, result.returncode, result.stdout, result.stderr)
-            for call in ('thread.spawn(forbidden, nil, thread.SpawnOptions{ stack_size: 131072 })',
-                         'thread.spawn(forbidden, nil, thread.SpawnOptions{ stack: stack[..] })'):
+            for call in ('thread.spawn_raw(forbidden, nil, thread.SpawnOptions{ stack_size: 131072 })',
+                         'thread.spawn_raw(forbidden, nil, thread.SpawnOptions{ stack: stack[..] })'):
                 output = build(work, EXHAUSTION.replace('SPAWN\n', '_ = ' + call + ' catch { #panic("spawn failed") }\n'), mode)
                 result = subprocess.run([str(output)], capture_output=True, timeout=10)
                 diagnostic = result.stdout + result.stderr
@@ -155,7 +157,7 @@ def main():
             print('PASS native thread results and region exhaustion ' + mode, flush=True)
             if args.cross:
                 for target in ('x86_64-windows', 'aarch64-macos'):
-                    for source in (SOURCE, EXHAUSTION.replace('SPAWN\n', '_ = thread.spawn(forbidden, nil, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("spawn failed") }\n')):
+                    for source in (SOURCE, EXHAUSTION.replace('SPAWN\n', '_ = thread.spawn_raw(forbidden, nil, thread.SpawnOptions{ stack_size: 131072 }) catch { #panic("spawn failed") }\n')):
                         build(work, source, mode, target)
                     print('PASS target link ' + target + ' ' + mode + ' (execution requires native host)', flush=True)
 

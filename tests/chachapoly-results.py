@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """RFC 8439 AEAD and independent ChaCha/Poly1305 oracle."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -122,7 +124,7 @@ SOURCE+=r''' key: [32]u8
 }
 '''
 with tempfile.TemporaryDirectory(prefix='dyn-chachapoly-') as directory:
-    work=Path(directory);(work/'main.dyn').write_text(SOURCE)
+    work=Path(directory);(work/'main.dyn').write_text(_with_raw(SOURCE))
     for flags in (['--debug'],['--release'],['--release','--opt-level','3']):
         output=work/'program'
         subprocess.run([DYN,'build',str(work),*flags,'--quiet','--no-cache','--output',str(output)],check=True,timeout=300)

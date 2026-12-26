@@ -1,4 +1,9 @@
+#raw
 #target(kernel: darwin)
+#link("System")
+// Shared-library filename suffix on macOS.
+pub const Extension: str = ".dylib"
+
 // macOS libSystem dlopen flag encoding: RTLD_LAZY=1, RTLD_NOW=2, RTLD_LOCAL=4, RTLD_GLOBAL=8.
 fn platform_dlopen_flags(flags: i32) i32 {
   native: i32 = 0

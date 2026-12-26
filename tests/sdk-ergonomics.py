@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
-SOURCE = r'''
+SOURCE = r'''#raw
 use bytes "core/bytes"
 use fmt "core/fmt"
 use io "core/io"
@@ -155,7 +155,7 @@ fn main() !io.IoErr {
     // 7. thread.parallel_for
     vals := #alloc([]u64, 4096)
     pctx := ParallelCtx{ data: vals }
-    try thread.parallel_for(vals.len, &pctx, fill_squares)
+    try thread.parallel_for_raw(vals.len, &pctx, #cast(fn(rawptr, usize, usize), fill_squares))
     for i in 0..vals.len {
       v := #cast(u64, i)
       check(vals[i] == v * v, "parallel_for result")
@@ -173,7 +173,7 @@ fn main() !io.IoErr {
     ws_addr := fmt.text(&ab)
     sctx := WsServerCtx{ listener: &listener }
     sc := thread.scope()
-    try thread.scope_spawn(&sc, run_ws_server, &sctx, thread.SpawnOptions{})
+    try thread.scope_spawn_raw(&sc, #cast(fn(rawptr), run_ws_server), &sctx, thread.SpawnOptions{})
     client_conn := try net.connect_tcp(ws_addr)
     defer net.connection_close(&client_conn)
     cws := try ws.connect_connection(&client_conn, ws_addr, "/chat")

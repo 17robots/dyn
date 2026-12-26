@@ -1,0 +1,41 @@
+#raw
+// Region-handle stashing bridges for growable JSON writers and region sinks.
+use "core/slice"
+
+fn stash_active_region() rawptr in region out {
+  return #cast(*const rawptr, &out).*
+}
+
+fn grow_writer_in(raw: rawptr, cap: usize) in region {
+  target := #cast(*Writer, raw)
+  next := #alloc([]u8, cap)
+  if target.buffer.length > 0 {
+    _ = slice.copy(next[..target.buffer.length], target.buffer.data[..target.buffer.length])
+  }
+  target.buffer.data = next
+}
+
+fn grow_writer_in_stashed_region(target: *Writer, cap: usize) {
+  raw := #cast(rawptr, target)
+  reg := #cast(*region, &target.out)
+  in reg {
+    grow_writer_in(raw, cap)
+  }
+}
+
+fn grow_sink_in(raw: rawptr, cap: usize) in region {
+  s := #cast(*RegionSink, raw)
+  next := #alloc([]u8, cap)
+  if s.len > 0 {
+    _ = slice.copy(next[..s.len], s.buf[..s.len])
+  }
+  s.buf = next
+}
+
+fn grow_sink_in_stashed_region(s: *RegionSink, cap: usize) {
+  raw := #cast(rawptr, s)
+  reg := #cast(*region, &s.reg)
+  in reg {
+    grow_sink_in(raw, cap)
+  }
+}

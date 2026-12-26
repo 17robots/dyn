@@ -36,9 +36,9 @@ typedef struct PendingFix {
   char also[256];
   bool also_set;
 } PendingFix;
-static _Thread_local PendingFix pending_fix;
-static _Thread_local DynFixSink fix_sink;
-static _Thread_local void *fix_sink_data;
+static DYN_THREAD_LOCAL PendingFix pending_fix;
+static DYN_THREAD_LOCAL DynFixSink fix_sink;
+static DYN_THREAD_LOCAL void *fix_sink_data;
 void dyn_diagnostic_fix_sink(DynFixSink sink, void *data) {
   fix_sink = sink;
   fix_sink_data = data;
@@ -238,7 +238,7 @@ static void fix_edit_text(const char *text, size_t start, size_t end, const char
   else
     fprintf(stderr, "replace '%.*s' with '%s'", (int)(end - start), text + start, replacement);
 }
-_Thread_local DynDiagnosticCapture *dyn_diagnostic_capture;
+DYN_THREAD_LOCAL DynDiagnosticCapture *dyn_diagnostic_capture;
 static bool diagnostic_keep(DynDiagnosticCapture *capture, const char *severity, const DynSource *source,
                             size_t start, size_t end, const char *message, const PendingFix *fix) {
   if (capture->count == capture->capacity) {
@@ -296,7 +296,9 @@ static size_t file_use_insert_offset(const char *text, size_t length, unsigned *
       at = next;
       continue;
     }
-    if (trim + 7 <= nl && !memcmp(text + trim, "#target", 7)) {
+    if ((trim + 7 <= nl && !memcmp(text + trim, "#target", 7)) ||
+        (trim + 4 <= nl && !memcmp(text + trim, "#raw", 4)) ||
+        (trim + 14 <= nl && !memcmp(text + trim, "#no_race_check", 14))) {
       after_header = next;
       at = next;
       continue;
@@ -702,7 +704,7 @@ static bool c_for_hint(const char *text, size_t length, size_t start, char *mess
            text + low, range, high_length, text + high);
   return true;
 }
-/* `fn(x: i32) i32 { ... }` as a value, or `|x| x + 1`. */
+/* `|x| x + 1` closure syntax or malformed inline `fn(...)`. */
 static bool closure_hint(const char *text, size_t length, size_t start, const char *error, char *message,
                          size_t capacity) {
   bool closure = false;
@@ -719,8 +721,8 @@ static bool closure_hint(const char *text, size_t length, size_t start, const ch
     }
   }
   if (closure)
-    snprintf(message, capacity, "Dyn has no closures or anonymous functions: declare a named fn at module level "
-                                "and pass what it needs as arguments");
+    snprintf(message, capacity,
+             "Dyn has no closures: use a non-capturing fn(params) R { ... } literal or pass state as arguments");
   return closure;
 }
 /* `func main()`, `def main()`, `function main()`: a declaration keyword
@@ -886,7 +888,7 @@ static bool foreign_syntax_hint(const char *text, size_t length, size_t start, c
 /* Whether at starts a module-level declaration at column zero. */
 static bool declaration_start(const char *text, size_t length, size_t at) {
   static const char *const words[] = {"fn", "pub", "struct", "enum", "union", "use", "extern", "export", "type",
-                                      "const", "distinct", "packed", "nocopy", "align", "thread_local"};
+                                      "const", "packed", "nocopy", "align", "thread_local"};
   if (at >= length || (at && text[at - 1] != '\n')) return false;
   for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
     if (word_is(text, length, at, words[i])) return true;
@@ -1096,7 +1098,7 @@ void dyn_syntax_hint(const char *text, size_t length, size_t start, const char *
 }
 /* The brace last reported as unclosed, so the end of file that follows
    does not report it again. */
-static _Thread_local struct {
+static DYN_THREAD_LOCAL struct {
   const DynSource *source;
   const char *text;
   size_t length;

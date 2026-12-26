@@ -154,7 +154,7 @@ def body(output,name):
 
 with tempfile.TemporaryDirectory(prefix='dyn-uniform-params-') as temporary:
     root=Path(temporary);project=root/'module';project.mkdir();source=project/'main.dyn';source.write_text(SOURCE)
-    for mode,flags,environment in [('debug',['--debug'],ENV),('o1',['--release','--opt-level','1'],ENV),('o2',['--release'],ENV),('o3',['--release','--opt-level','3'],ENV),('debug-info',['--release','--debug-info'],ENV),('tree',['--release'],{**ENV,'DYN_NO_SSA':'1'})]:
+    for mode,flags,environment in [('debug',['--debug'],ENV),('o1',['--release','--opt-level','1'],ENV),('o2',['--release'],ENV),('o3',['--release','--opt-level','3'],ENV),('debug-info',['--release','--debug-info'],ENV)]:
         output=root/mode;build(project,output,*flags,env=environment);run(output,env=environment)
         if mode=='o2' and platform.machine().lower() in ['x86_64','amd64'] and shutil.which('objdump'):
             assert not re.search(r'\b(?:i?div)\s',body(output,'digit_sum'))
@@ -175,7 +175,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-uniform-params-') as temporary:
                 mask=body(output,'mask64')
                 assert not re.search(r'\bmovabs\b',mask),mask
                 assert re.search(r'\band\s+%[a-z0-9]+,%[a-z0-9]+',mask),mask
-        if mode in ['tree','debug-info'] and platform.machine().lower() in ['x86_64','amd64'] and shutil.which('objdump'):
+        if mode in ['debug','debug-info'] and platform.machine().lower() in ['x86_64','amd64'] and shutil.which('objdump'):
             assert re.search(r'\b(?:i?div)\s',body(output,'digit_sum'))
     for target,runner in [('aarch64-linux','qemu-aarch64'),('riscv64-linux','qemu-riscv64')]:
         if shutil.which(runner):

@@ -8,6 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve()
 SOURCE = r'''
+#raw
 use io "core/io"
 use http "std/net/http"
 // A writer that fails its fail-th call with System(code), counting calls.

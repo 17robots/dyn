@@ -201,7 +201,7 @@ In an editor, `dyn lsp` publishes each fix in the diagnostic's `data.fix`
 is the preferred action.
 
 The compiler generates machine code directly for every target, in debug and
-release builds. There is no LLVM backend; `--backend llvm` reports an error.
+release builds. There is no LLVM backend.
 See the [independent toolchain guide](independent-toolchain.md).
 
 `dyn check` and `dyn vet` check the body of every function in your own code,
@@ -231,7 +231,7 @@ It also checks region usage and performance patterns:
 - An unconditional `#push` in a bounded loop on a fresh local `[..]T` without `#reserve(&xs, count)` before the loop.
 - A redundant map lookup: `if k in m { ... m[k] ... }` hashes twice; use `m[k] catch ...` or `#upsert(&m, k, init)`.
 - Whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions (prefer explicit struct literals with `#clone(...)`).
-- Unsynchronized reads or writes of mutable non-`thread_local` globals reachable from spawned threads (`thread.spawn`, `thread.scope_spawn`, `thread.parallel_for`, `posix.spawn`).
+- Unsynchronized reads or writes of mutable non-`thread_local` globals in multi-threaded programs (hard error in safe files; vet note in `#raw` files reachable from `thread.spawn*`, `thread.scope_spawn*`, `thread.parallel_for*`, `pool.submit*`, `posix.spawn*`).
 And it checks failure handling and handle ownership by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state
@@ -306,28 +306,20 @@ Dyn makes the common memory mistakes compile-time errors and catches the rest ch
 
 Follow the [memory rules](memory.md) for the rest.
 
-## Semantic program database
+## Semantic program index
 
 ```sh
 dyn query app --target x86_64-linux > build/program.json
-dyn-query build app --output build/program.sqlite
-dyn-query symbol build/program.sqlite save_name
-dyn-query callers build/program.sqlite save_name
-dyn-query sql build/program.sqlite 'select name,type,path,line from symbols where kind=?' function
+dyn query app --symbol save_name
+dyn query app --callers save_name
+dyn query app --file main.dyn
 ```
 
-The SDK installs `dyn-query`; in a source checkout run `python3 tools/dyn-query.py`. Extraction resolves imports and types and
-checks all loaded function bodies for the selected target. SQLite tables contain
-symbols, parameters, fields, expression references, calls, types and source
-dependencies. Function symbol types are return types; parameters are separate.
-The database records compiler/source hashes and rejects queries after source,
-module membership or compiler changes. Build with a quiescent workspace. It is a
-local snapshot, not a transactional filesystem or a durable symbol-ID service.
-
-Scope: expression references only; type-use syntax is not indexed. Dependencies
-include transitive source dependencies. Foreign/indirect call effects remain
-unknown. Source comments remain author contracts, not inferred ownership/effect
-proofs. IDs are snapshot-local. Invalid programs produce no semantic index.
+`dyn query` is built into the `dyn` CLI. Extraction resolves imports and types and
+checks all loaded function bodies for the selected target, emitting structured JSON
+covering symbols, parameters, fields, expression references, type references, calls,
+types, and source dependencies. Function symbol types are return types; parameters
+are separate. Invalid programs produce no semantic index.
 `dyn docs` remains useful for cheap syntax-only SDK declaration lookup.
 
 ## Bounded runtime observation
@@ -348,22 +340,22 @@ exposing stale storage.
 
 ## Capabilities and execution isolation
 
-`std/fs/capability` is Linux-only. `Directory` is a `nocopy struct` borrowing a live directory descriptor;
-its default descriptor is invalid. The owner closes it after consumers finish.
-`read` permits one bounded read of a relative path beneath that directory, rejecting
-absolute paths, parent escapes and symlinks with Linux `openat2`. Unsupported kernels
-fail closed. It returns `usize!io.IoErr` and can record resource events.
+`fs.Root` (`std/fs`) confines file opens (`fs.open_in`, `fs.read_in`, `fs.metadata_in`) to a
+single root directory, rejecting absolute paths, `..` traversal, Windows device names, and
+symlinks. On Linux (5.6+, non-Android), `fs.open_in` enforces confinement in the kernel via
+`openat2` (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`), falling back to
+portable directory checks on other targets or `ENOSYS`.
 
 This interface does not restrict arbitrary native code: raw syscalls remain possible.
-For untrusted preview programs, use the separate runner:
+For untrusted preview programs, use the built-in sandbox runner:
 
 ```sh
-dyn-sandbox app/main.dyn
+dyn sandbox app/main.dyn
 # Explicitly expose an approved directory, read-only:
-dyn-sandbox example.dyn --read ./fixtures
+dyn sandbox example.dyn --read ./fixtures
 ```
 
-In a source checkout run `python3 tools/dyn-sandbox.py`. Linux, Bubblewrap, enabled user namespaces
+Linux, Bubblewrap, enabled user namespaces
 and libseccomp are required. Missing isolation never falls back to native execution.
 Compilation and execution use separate namespaces; networking and process creation
 in user programs are denied. No home directory is mounted. Approved read/write paths

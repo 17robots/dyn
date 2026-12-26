@@ -12,6 +12,7 @@ ENV = {**os.environ, "DYN_SDK": str(ROOT)}
 ITERATIONS = os.environ.get("DYN_CRYPTO_FUZZ_ITERS", "2000")
 
 FUZZ_SOURCE = r'''
+#raw
 use "core/io"
 use "core/crypto/der"
 use "core/crypto/x509"
@@ -21,7 +22,7 @@ use "core/crypto/ed25519"
 use "core/crypto/aesgcm"
 use "core/crypto/chacha20poly1305"
 use "core/crypto/pem"
-use "std/net/tls13"
+use tls13 "std/net/tls"
 
 struct SliceReader {
   data: []const u8,

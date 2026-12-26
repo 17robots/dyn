@@ -1,0 +1,266 @@
+// 3D geometric primitives and intersection queries: Transform (TRS), Aabb,
+// Ray, Plane, and Frustum. Zero values are valid.
+
+pub struct Transform {
+  position: Vec3,
+  rotation: Quat,
+  scale: Vec3,
+}
+
+pub fn transform_identity() Transform {
+  return Transform{
+    position: Vec3{},
+    rotation: quat_identity(),
+    scale: Vec3{ x: 1.0, y: 1.0, z: 1.0 },
+  }
+}
+
+pub fn transform_to_mat4(tr: Transform) Mat4 {
+  r := quat_to_mat3(tr.rotation)
+  return Mat4{
+    c0: Vec4{ x: r.c0.x * tr.scale.x, y: r.c0.y * tr.scale.x, z: r.c0.z * tr.scale.x },
+    c1: Vec4{ x: r.c1.x * tr.scale.y, y: r.c1.y * tr.scale.y, z: r.c1.z * tr.scale.y },
+    c2: Vec4{ x: r.c2.x * tr.scale.z, y: r.c2.y * tr.scale.z, z: r.c2.z * tr.scale.z },
+    c3: Vec4{ x: tr.position.x, y: tr.position.y, z: tr.position.z, w: 1.0 },
+  }
+}
+
+pub fn transform_point(tr: Transform, p: Vec3) Vec3 {
+  scaled := vec3_mul(p, tr.scale)
+  rotated := quat_rotate_vec3(tr.rotation, scaled)
+  return vec3_add(rotated, tr.position)
+}
+
+pub fn transform_direction(tr: Transform, dir: Vec3) Vec3 {
+  return quat_rotate_vec3(tr.rotation, vec3_mul(dir, tr.scale))
+}
+
+// Composes parent and child transforms: apply child first, then parent.
+pub fn transform_mul(parent, child: Transform) Transform {
+  return Transform{
+    position: transform_point(parent, child.position),
+    rotation: quat_normalize(quat_mul(parent.rotation, child.rotation)),
+    scale: vec3_mul(parent.scale, child.scale),
+  }
+}
+
+// Computes the inverse of a Transform (assuming non-zero scale).
+pub fn transform_inverse(tr: Transform) Transform {
+  inv_rot := quat_conjugate(quat_normalize(tr.rotation))
+  inv_scale := Vec3{
+    x: 1.0 / tr.scale.x,
+    y: 1.0 / tr.scale.y,
+    z: 1.0 / tr.scale.z,
+  }
+  neg_pos := Vec3{ x: -tr.position.x, y: -tr.position.y, z: -tr.position.z }
+  inv_pos := vec3_mul(quat_rotate_vec3(inv_rot, neg_pos), inv_scale)
+  return Transform{
+    position: inv_pos,
+    rotation: inv_rot,
+    scale: inv_scale,
+  }
+}
+
+pub fn transform_lerp(a, b: Transform, t: f32) Transform {
+  return Transform{
+    position: vec3_lerp(a.position, b.position, t),
+    rotation: quat_slerp(a.rotation, b.rotation, t),
+    scale: vec3_lerp(a.scale, b.scale, t),
+  }
+}
+
+pub struct Aabb {
+  min: Vec3,
+  max: Vec3,
+}
+
+pub fn aabb_center(box: Aabb) Vec3 {
+  return vec3_scale(vec3_add(box.min, box.max), 0.5)
+}
+
+pub fn aabb_extents(box: Aabb) Vec3 {
+  return vec3_scale(vec3_sub(box.max, box.min), 0.5)
+}
+
+pub fn aabb_contains(box: Aabb, point: Vec3) bool {
+  return point.x >= box.min.x && point.x <= box.max.x &&
+    point.y >= box.min.y && point.y <= box.max.y &&
+    point.z >= box.min.z && point.z <= box.max.z
+}
+
+pub fn aabb_intersects(a, b: Aabb) bool {
+  return a.min.x <= b.max.x && a.max.x >= b.min.x &&
+    a.min.y <= b.max.y && a.max.y >= b.min.y &&
+    a.min.z <= b.max.z && a.max.z >= b.min.z
+}
+
+pub fn aabb_merge(a, b: Aabb) Aabb {
+  return Aabb{ min: vec3_min(a.min, b.min), max: vec3_max(a.max, b.max) }
+}
+
+pub fn aabb_expand(box: Aabb, point: Vec3) Aabb {
+  return Aabb{ min: vec3_min(box.min, point), max: vec3_max(box.max, point) }
+}
+
+pub struct Ray {
+  origin: Vec3,
+  direction: Vec3,
+}
+
+pub fn ray_at(ray: Ray, t: f32) Vec3 {
+  return vec3_add(ray.origin, vec3_scale(ray.direction, t))
+}
+
+// Plane equation: dot(normal, p) + distance = 0 (positive side along normal).
+pub struct Plane {
+  normal: Vec3,
+  distance: f32,
+}
+
+pub fn plane_normalize(p: Plane) Plane {
+  len := vec3_length(p.normal)
+  if len == 0.0 || !is_finite(len) { return Plane{} }
+  inv := 1.0 / len
+  return Plane{ normal: vec3_scale(p.normal, inv), distance: p.distance * inv }
+}
+
+pub fn plane_distance(p: Plane, point: Vec3) f32 {
+  return vec3_dot(p.normal, point) + p.distance
+}
+
+// Ray-plane intersection. Returns hit distance t >= 0.0, or -1.0 on miss.
+pub fn ray_intersects_plane(ray: Ray, plane: Plane) f32 {
+  denom := vec3_dot(plane.normal, ray.direction)
+  if abs(denom) < 1.0e-7 { return -1.0 }
+  t := -(vec3_dot(plane.normal, ray.origin) + plane.distance) / denom
+  if t < 0.0 || !is_finite(t) { return -1.0 }
+  return t
+}
+
+// Ray-sphere intersection. Returns nearest hit distance t >= 0.0, or -1.0 on miss.
+pub fn ray_intersects_sphere(ray: Ray, center: Vec3, radius: f32) f32 {
+  if radius < 0.0 { return -1.0 }
+  oc := vec3_sub(ray.origin, center)
+  a := vec3_dot(ray.direction, ray.direction)
+  if a <= 0.0 { return -1.0 }
+  b := vec3_dot(oc, ray.direction)
+  c := vec3_dot(oc, oc) - radius * radius
+  disc := b * b - a * c
+  if disc < 0.0 { return -1.0 }
+  sq := sqrt(disc)
+  t := (-b - sq) / a
+  if t >= 0.0 { return t }
+  t2 := (-b + sq) / a
+  if t2 >= 0.0 { return t2 }
+  return -1.0
+}
+
+fn slab_axis(origin, dir, bmin, bmax: f32, tmin, tmax: *f32) bool {
+  if abs(dir) < 1.0e-8 { return origin >= bmin && origin <= bmax }
+  inv := 1.0 / dir
+  t1 := (bmin - origin) * inv
+  t2 := (bmax - origin) * inv
+  if t1 > t2 {
+    tmp := t1
+    t1 = t2
+    t2 = tmp
+  }
+  if t1 > tmin.* { tmin.* = t1 }
+  if t2 < tmax.* { tmax.* = t2 }
+  return tmin.* <= tmax.*
+}
+
+// Ray-AABB slab intersection. Returns nearest hit t >= 0.0, or -1.0 on miss.
+pub fn ray_intersects_aabb(ray: Ray, box: Aabb) f32 {
+  tmin: f32 = 0.0
+  tmax: f32 = 3.4028234e38
+  if !slab_axis(ray.origin.x, ray.direction.x, box.min.x, box.max.x, &tmin, &tmax) { return -1.0 }
+  if !slab_axis(ray.origin.y, ray.direction.y, box.min.y, box.max.y, &tmin, &tmax) { return -1.0 }
+  if !slab_axis(ray.origin.z, ray.direction.z, box.min.z, box.max.z, &tmin, &tmax) { return -1.0 }
+  if tmax < 0.0 { return -1.0 }
+  return tmin
+}
+
+// Six inward-facing clip planes: left, right, bottom, top, near, far.
+pub struct Frustum {
+  planes: [6]Plane,
+}
+
+// Extracts frustum planes from a column-major view-projection matrix using
+// Gribb-Hartmann extraction (OpenGL [-1, 1] depth convention).
+pub fn frustum_from_view_proj(m: Mat4) Frustum {
+  r0 := Vec4{ x: m.c0.x, y: m.c1.x, z: m.c2.x, w: m.c3.x }
+  r1 := Vec4{ x: m.c0.y, y: m.c1.y, z: m.c2.y, w: m.c3.y }
+  r2 := Vec4{ x: m.c0.z, y: m.c1.z, z: m.c2.z, w: m.c3.z }
+  r3 := Vec4{ x: m.c0.w, y: m.c1.w, z: m.c2.w, w: m.c3.w }
+  return Frustum{
+    planes: [
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r0.x, y: r3.y + r0.y, z: r3.z + r0.z }, distance: r3.w + r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r0.x, y: r3.y - r0.y, z: r3.z - r0.z }, distance: r3.w - r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r1.x, y: r3.y + r1.y, z: r3.z + r1.z }, distance: r3.w + r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r1.x, y: r3.y - r1.y, z: r3.z - r1.z }, distance: r3.w - r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r2.x, y: r3.y + r2.y, z: r3.z + r2.z }, distance: r3.w + r2.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r2.x, y: r3.y - r2.y, z: r3.z - r2.z }, distance: r3.w - r2.w }),
+    ],
+  }
+}
+
+// Extracts frustum planes for [0, 1] NDC depth (Vulkan, WebGPU, Direct3D, Metal).
+pub fn frustum_from_view_proj_zo(m: Mat4) Frustum {
+  r0 := Vec4{ x: m.c0.x, y: m.c1.x, z: m.c2.x, w: m.c3.x }
+  r1 := Vec4{ x: m.c0.y, y: m.c1.y, z: m.c2.y, w: m.c3.y }
+  r2 := Vec4{ x: m.c0.z, y: m.c1.z, z: m.c2.z, w: m.c3.z }
+  r3 := Vec4{ x: m.c0.w, y: m.c1.w, z: m.c2.w, w: m.c3.w }
+  return Frustum{
+    planes: [
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r0.x, y: r3.y + r0.y, z: r3.z + r0.z }, distance: r3.w + r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r0.x, y: r3.y - r0.y, z: r3.z - r0.z }, distance: r3.w - r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r1.x, y: r3.y + r1.y, z: r3.z + r1.z }, distance: r3.w + r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r1.x, y: r3.y - r1.y, z: r3.z - r1.z }, distance: r3.w - r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r2.x, y: r2.y, z: r2.z }, distance: r2.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r2.x, y: r3.y - r2.y, z: r3.z - r2.z }, distance: r3.w - r2.w }),
+    ],
+  }
+}
+
+// Extracts frustum planes for reverse-Z [0, 1] projections (both finite reverse-Z
+// and infinite reverse-Z where near maps to z=1 and far maps to z=0).
+// Plane slots follow [left, right, bottom, top, near, far]; for infinite
+// reverse-Z the far plane degenerates cleanly to a zero no-op plane.
+pub fn frustum_from_view_proj_reverse_z(m: Mat4) Frustum {
+  r0 := Vec4{ x: m.c0.x, y: m.c1.x, z: m.c2.x, w: m.c3.x }
+  r1 := Vec4{ x: m.c0.y, y: m.c1.y, z: m.c2.y, w: m.c3.y }
+  r2 := Vec4{ x: m.c0.z, y: m.c1.z, z: m.c2.z, w: m.c3.z }
+  r3 := Vec4{ x: m.c0.w, y: m.c1.w, z: m.c2.w, w: m.c3.w }
+  return Frustum{
+    planes: [
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r0.x, y: r3.y + r0.y, z: r3.z + r0.z }, distance: r3.w + r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r0.x, y: r3.y - r0.y, z: r3.z - r0.z }, distance: r3.w - r0.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x + r1.x, y: r3.y + r1.y, z: r3.z + r1.z }, distance: r3.w + r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r1.x, y: r3.y - r1.y, z: r3.z - r1.z }, distance: r3.w - r1.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r3.x - r2.x, y: r3.y - r2.y, z: r3.z - r2.z }, distance: r3.w - r2.w }),
+      plane_normalize(Plane{ normal: Vec3{ x: r2.x, y: r2.y, z: r2.z }, distance: r2.w }),
+    ],
+  }
+}
+
+pub fn frustum_intersects_sphere(frustum: Frustum, center: Vec3, radius: f32) bool {
+  for i in 0..6 {
+    if plane_distance(frustum.planes[i], center) < -radius { return false }
+  }
+  return true
+}
+
+pub fn frustum_intersects_aabb(frustum: Frustum, box: Aabb) bool {
+  for i in 0..6 {
+    p := frustum.planes[i]
+    px := box.min.x
+    if p.normal.x >= 0.0 { px = box.max.x }
+    py := box.min.y
+    if p.normal.y >= 0.0 { py = box.max.y }
+    pz := box.min.z
+    if p.normal.z >= 0.0 { pz = box.max.z }
+    if plane_distance(p, Vec3{ x: px, y: py, z: pz }) < 0.0 { return false }
+  }
+  return true
+}

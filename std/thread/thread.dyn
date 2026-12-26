@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 #no_race_check
 
@@ -23,7 +24,7 @@ pub struct Thread {
 
 extern fn tls_prepare_thread "dyn_tls_prepare_thread"(stack_base: usize, stack_size: *usize) usize
 
-extern fn spawn_raw "dyn_thread_spawn"(
+extern fn native_spawn "dyn_thread_spawn"(
   stack: *u8,
   size: usize,
   entry: fn(rawptr) isize,
@@ -124,7 +125,7 @@ fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!
   tls := tls_prepare_thread(#cast(usize, &stack[0]), &usable)
   #race_sync()
   signals := os.block_quit_signals()
-  value := spawn_raw(&stack[0], usable, entry, context, &thread.tid, tls)
+  value := native_spawn(&stack[0], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
   if value < 0 { fail io.linux_err(value) }
   return thread
@@ -146,7 +147,7 @@ fn spawn_with_size_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr
   tls := tls_prepare_thread(#cast(usize, &thread.stack[os.StackGuard]), &usable)
   #race_sync()
   signals := os.block_quit_signals()
-  value := spawn_raw(&thread.stack[os.StackGuard], usable, entry, context, &thread.tid, tls)
+  value := native_spawn(&thread.stack[os.StackGuard], usable, entry, context, &thread.tid, tls)
   os.restore_signals(signals)
   if value < 0 {
     os.stack_unmap(thread.stack)

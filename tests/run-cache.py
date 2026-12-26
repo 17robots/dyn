@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-run-cache-') as directory:
     # the compiler fingerprint failure that disabled every cache hit.
     command=Path(DYN).name
     def run(*options):
-        p=subprocess.run([command,'run',str(source),'--jobs','1','--timings','--backend','native',*options],env=env,capture_output=True,text=True,timeout=30)
+        p=subprocess.run([command,'run',str(source),'--jobs','1','--timings',*options],env=env,capture_output=True,text=True,timeout=30)
         assert p.returncode==0,p.stderr
         assert not list(temporary.iterdir()),list(temporary.iterdir())
         return p

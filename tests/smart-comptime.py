@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""End-to-end tests for smart non-interpreted comptime (#if, #for, #case,
+x.(f), E.(v), .(v), #meta query, #target expr, guardrails, formatter, LSP,
+and removed redundant SIMD builtin diagnostics)."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
+ENV = dict(os.environ, DYN_SDK=str(ROOT))
+
+GOOD_PROGRAM = r'''
+use "std/console"
+
+struct Skip {}
+struct Range { min, max: i32 }
+struct Scale { factor: i32 }
+
+type Health = i32 #meta(Range{ min: 0, max: 100 })
+
+struct Mesh { id: u32 }
+
+struct Player #meta(Scale{ factor: 2 }) {
+  id: u32,
+  hp: Health #meta(Range{ min: 0, max: 50 }),
+  mana: Health,
+  score: i32,
+  cached_mesh: *Mesh #meta(Skip),
+}
+
+enum Color { Red, Green, Blue }
+
+enum Stuff {
+  What,
+  Thing(i32),
+  Here(f32),
+}
+
+enum DrawCmd {
+  Noop,
+  Rect(i32),
+  Circle(f32),
+}
+
+const WEIGHTS: [4]i32 = [10, 20, 30, 40]
+
+fn format_field_val<T>(v: T) i32 {
+  #case T {
+    u32 => return #cast(i32, v)
+    i32 => return v
+    _ => {
+      #assert(false, "unsupported field type in serializer")
+      return 0
+    }
+  }
+}
+
+// Generic serializer using #for over #typeof(T).fields, #if, short-circuit &&,
+// #meta / #metaof on fields (including transparent alias inheritance), and x.(f).
+fn sum_serialized<T: struct>(val: T) i32 {
+  total: i32 = 0
+  #for f, idx in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      // Untaken for `cached_mesh: *Mesh`, so format_field_val(*Mesh) is never checked!
+      v := format_field_val(val.(f))
+      #if #meta(f, Range) && #metaof(f, Range).max <= 50 {
+        // hp has overridden max=50; clamp bonus
+        total += v * 10
+      } else #if #meta(f, Range) {
+        // mana inherits Health's Range{0, 100}
+        total += v * 2
+      } else {
+        total += v
+      }
+      _ = idx
+    }
+  }
+  return total
+}
+
+// Generic field copy using lvalue dst.(f) = src.(f) and &dst.(f).
+fn copy_fields<T: struct>(dst: *T, src: T) {
+  #for f in #typeof(T).fields {
+    dst.(f) = src.(f)
+  }
+}
+
+// Generic enum parser using #for v in #typeof(E).variants and E.(v).
+fn parse_enum<E: enum>(name: str) E! {
+  #for v in #typeof(E).variants {
+    if #cast(str, v.name) == name {
+      return E.(v)
+    }
+  }
+  fail
+}
+
+// Generic enum inspector using #case with _(p, v) and #if v.type_id != 0.
+fn inspect_enum<E: enum>(ev: E) i32 {
+  #case ev {
+    _(p, v) => {
+      tag := #cast(i32, v.value)
+      #if v.type_id != 0 {
+        case #typeof(p).kind {
+          TypeKind.Integer => return tag * 100 + #cast(i32, p)
+          TypeKind.Float => return tag * 100 + #cast(i32, p)
+          _ => return tag * 100
+        }
+      } else {
+        return tag * 100 + 99
+      }
+    }
+  }
+}
+
+fn plain_enum_name<E: enum>(ev: E) str {
+  #case ev {
+    _(_, v) => return #cast(str, v.name)
+  }
+}
+
+fn scale_stuff(s: *Stuff) {
+  #case s.* {
+    .What => {}
+    _(*p) => {
+      p.* = p.* * 2
+    }
+  }
+}
+
+fn multi_variant_sum(s: Stuff) i32 {
+  #case s {
+    .What => return 0
+    .Thing(p), .Here(p) => return #cast(i32, p) + 1
+  }
+}
+
+fn test_ranges_and_arrays() i32 {
+  acc: i32 = 0
+  #for i in 0..4 {
+    acc += #cast(i32, i)
+  }
+  #for j in 1..=3 {
+    acc += #cast(i32, j) * 10
+  }
+  #for k: i32 in -2..2 {
+    acc += k
+  }
+  #for w, idx in WEIGHTS {
+    acc += w + #cast(i32, idx)
+  }
+  #for c in #variants(Color) {
+    acc += #cast(i32, #cast(u32, c))
+  }
+  return acc
+}
+
+fn test_target_if() i32 {
+  #if #target(pointer_bits: 64) {
+    return 64
+  } else #if #target(pointer_bits: 32) {
+    return 32
+  } else {
+    return 0
+  }
+}
+
+fn main() {
+  m := Mesh{ id: 9 }
+  p := Player{ id: 3, hp: 5, mana: 7, score: 11, cached_mesh: &m }
+  // 3 (id) + 5*10 (hp) + 7*2 (mana) + 11 (score) = 78
+  console.println("ser: {}", sum_serialized(p))
+  p2: Player
+  copy_fields(&p2, p)
+  console.println("copy: {} {} {}", p2.id, p2.hp, p2.score)
+
+  c := parse_enum<Color>("Green") catch Color.Red
+  console.println("enum: {} {}", #cast(u32, c), plain_enum_name(c))
+
+  s0: Stuff = .What
+  s1: Stuff = .Thing(12)
+  s2: Stuff = .Here(7.5)
+  console.println("inspect: {} {} {}", inspect_enum(s0), inspect_enum(s1), inspect_enum(s2))
+  console.println("multi: {} {} {}", multi_variant_sum(s0), multi_variant_sum(s1), multi_variant_sum(s2))
+
+  scale_stuff(&s1)
+  scale_stuff(&s2)
+  console.println("scaled: {} {}", inspect_enum(s1), inspect_enum(s2))
+
+  d0: DrawCmd = .Noop
+  d1: DrawCmd = .Rect(4)
+  d2: DrawCmd = .Circle(3.0)
+  console.println("draw: {} {} {}", inspect_enum(d0), inspect_enum(d1), inspect_enum(d2))
+
+  console.println("ranges: {}", test_ranges_and_arrays())
+  console.println("target: {}", test_target_if())
+
+  #if #meta(Player, Scale) {
+    console.println("scale: {}", #metaof(Player, Scale).factor)
+  }
+}
+'''
+
+EXPECTED = (
+    'ser: 78\n'
+    'copy: 3 5 11\n'
+    'enum: 1 Green\n'
+    'inspect: 99 112 207\n'
+    'multi: 0 13 8\n'
+    'scaled: 124 215\n'
+    'draw: 99 104 203\n'
+    'ranges: 173\n'
+    'target: 64\n'
+    'scale: 2\n'
+)
+
+def run_cmd(args, expect_ok=True):
+    r = subprocess.run(args, capture_output=True, text=True, timeout=60, env=ENV)
+    if expect_ok and r.returncode != 0:
+        raise AssertionError(f'command failed: {args}\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}')
+    return r
+
+with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
+    tmp = Path(tmp)
+
+    # 1. Build and run GOOD_PROGRAM in debug and release + --emit-c check
+    good_dir = tmp / 'good'
+    good_dir.mkdir()
+    (good_dir / 'main.dyn').write_text(GOOD_PROGRAM)
+    for mode, flags in (('debug', []), ('release', ['--release'])):
+        exe = tmp / f'good-{mode}'
+        run_cmd([DYN, 'build', str(good_dir), *flags, '--no-cache', '--quiet', '--output', str(exe)])
+        out = run_cmd([str(exe)]).stdout
+        assert out == EXPECTED, (mode, out, EXPECTED)
+
+    c_out = tmp / 'good.c'
+    run_cmd([DYN, 'build', str(good_dir), '--emit-c', '--no-cache', '--quiet', '--output', str(c_out)])
+    assert c_out.exists() and c_out.stat().st_size > 0
+
+    # 2. Formatter check: dyn fmt succeeds cleanly on GOOD_PROGRAM
+    fmt_dir = tmp / 'fmt'
+    fmt_dir.mkdir()
+    (fmt_dir / 'main.dyn').write_text(GOOD_PROGRAM)
+    run_cmd([DYN, 'fmt', str(fmt_dir)])
+    run_cmd([DYN, 'check', str(fmt_dir)])
+
+    # 3. Negative tests
+    negatives = [
+        (
+            'unit_variant_payload_unguarded',
+            'enum Stuff { What, Thing(i32) }\nfn main() {\n  ev: Stuff = .What\n  #case ev {\n    _(p) => { _ = p }\n  }\n}\n',
+            'has no payload',
+        ),
+        (
+            'wildcard_binding_without_hash_case',
+            'enum Stuff { A(i32), B(f32) }\nfn main() {\n  ev: Stuff = .A(1)\n  case ev {\n    _(p) => { _ = p }\n  }\n}\n',
+            '#case',
+        ),
+        (
+            'if_as_expression',
+            'fn main() {\n  x := #if true { 1 } else { 2 }\n  _ = x\n}\n',
+            'statement, not an expression',
+        ),
+        (
+            'expansion_cap_nested_for',
+            'fn main() {\n  s: i32 = 0\n  #for i in 0..200 {\n    #for j in 0..200 {\n      s += 1\n    }\n  }\n  _ = s\n}\n',
+            'exceeded 16384 statements',
+        ),
+        (
+            'expansion_cap_empty_for',
+            'fn main() {\n  #for _ in 0..100000 {}\n}\n',
+            'exceeded 16384 statements',
+        ),
+        (
+            'removed_simd_dot',
+            'fn f(a, b: f32x4) f32 { return #simd_dot(a, b) }\nfn main() {}\n',
+            '#simd_dot was removed',
+        ),
+        (
+            'removed_simd_gt',
+            'fn f(a, b: f32x4) u32x4 { return #simd_gt(a, b) }\nfn main() {}\n',
+            '#simd_gt was removed',
+        ),
+        (
+            'removed_simd_ge',
+            'fn f(a, b: f32x4) u32x4 { return #simd_ge(a, b) }\nfn main() {}\n',
+            '#simd_ge was removed',
+        ),
+        (
+            'removed_simd_shuffle_bytes',
+            'fn f(a, b: u8x16) u8x16 { return #simd_shuffle_bytes(a, b) }\nfn main() {}\n',
+            '#simd_shuffle_bytes was removed',
+        ),
+    ]
+    for name, src, needle in negatives:
+        d = tmp / name
+        d.mkdir()
+        (d / 'main.dyn').write_text(src)
+        r = run_cmd([DYN, 'check', str(d)], expect_ok=False)
+        combined = r.stdout + r.stderr
+        assert r.returncode != 0, (name, combined)
+        assert needle in combined, (name, needle, combined)
+
+    # 4. dyn vet guardrails: >256 expanded statements warning & fixed-constant #if rot warning
+    vet_dir = tmp / 'vet'
+    vet_dir.mkdir()
+    (vet_dir / 'main.dyn').write_text(
+        'fn big() i32 {\n'
+        '  s: i32 = 0\n'
+        '  #for i in 0..20 {\n'
+        '    #for j in 0..20 {\n'
+        '      s += #cast(i32, i + j)\n'
+        '    }\n'
+        '  }\n'
+        '  return s\n'
+        '}\n'
+        'fn fixed() i32 {\n'
+        '  #if true {\n'
+        '    return 1\n'
+        '  } else {\n'
+        '    return 2\n'
+        '  }\n'
+        '}\n'
+        'fn main() {\n'
+        '  _ = big()\n'
+        '  _ = fixed()\n'
+        '}\n'
+    )
+    vr = run_cmd([DYN, 'vet', str(vet_dir)], expect_ok=False)
+    vout = vr.stdout + vr.stderr
+    assert 'threshold 256' in vout, vout
+    assert '#if condition does not depend' in vout, vout
+
+    # 5. LSP completion & hover for #if / #for / #case
+    def frame(msg):
+        b = json.dumps(msg).encode()
+        return b'Content-Length: %d\r\n\r\n' % len(b) + b
+
+    lsp_path = good_dir / 'main.dyn'
+    lsp_uri = lsp_path.as_uri()
+    lsp_text = 'fn main() {\n  #if true {}\n  \n}\n'
+    lsp_path2 = tmp / 'lsp.dyn'
+    lsp_path2.write_text(lsp_text)
+    uri2 = lsp_path2.as_uri()
+    wire = b''.join(frame(m) for m in (
+        {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}},
+        {'jsonrpc': '2.0', 'method': 'textDocument/didOpen', 'params': {'textDocument': {
+            'uri': uri2, 'languageId': 'dyn', 'version': 1, 'text': lsp_text}}},
+        {'jsonrpc': '2.0', 'id': 2, 'method': 'textDocument/completion', 'params': {
+            'textDocument': {'uri': uri2}, 'position': {'line': 2, 'character': 2}}},
+        {'jsonrpc': '2.0', 'id': 3, 'method': 'textDocument/hover', 'params': {
+            'textDocument': {'uri': uri2}, 'position': {'line': 1, 'character': 3}}},
+        {'jsonrpc': '2.0', 'id': 99, 'method': 'shutdown'},
+        {'jsonrpc': '2.0', 'method': 'exit'},
+    ))
+    out = subprocess.run([DYN, 'lsp'], input=wire, capture_output=True, timeout=30, check=True, env=ENV).stdout
+    resps = {}
+    while out:
+        hdr, out = out.split(b'\r\n\r\n', 1)
+        n = int(hdr.split(b':', 1)[1])
+        body = json.loads(out[:n])
+        out = out[n:]
+        if 'id' in body:
+            resps[body['id']] = body
+    items = resps[2]['result']
+    items = items['items'] if isinstance(items, dict) else items
+    labels = {it['label'] for it in items}
+    for want in ('#if', '#for', '#case'):
+        assert want in labels, (want, sorted(labels))
+    for removed in ('#simd_dot', '#simd_gt', '#simd_ge', '#simd_shuffle_bytes'):
+        assert removed not in labels, (removed, sorted(labels))
+    hover = json.dumps(resps[3]['result'])
+    assert '#if condition' in hover, hover
+
+print('PASS smart comptime (#if, #for, #case, .(f), .(v), #meta, #target, guardrails, fmt, LSP, SIMD trim)')

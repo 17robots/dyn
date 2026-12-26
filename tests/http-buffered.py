@@ -7,6 +7,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve()
 SOURCE=r'''
+#raw
 use "core/io"
 use "std/net/http"
 struct Sink { body: [32]u8, reserves: usize, commits: usize, writes: usize, fail: bool, code: isize }

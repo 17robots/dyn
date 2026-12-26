@@ -1,0 +1,18 @@
+#target(os: android)
+
+// Android's app seccomp filter forbids io_uring_setup/io_uring_enter; Android
+// uses epoll directly via linux.dyn.
+fn uring_try_init(_queue: *Queue) bool in region {
+  return false
+}
+
+fn uring_close(_queue: *Queue) {
+}
+
+fn uring_control(_queue: *Queue, _index: usize, _entry: Entry) !io.IoErr {
+}
+
+fn uring_wait(_queue: *Queue, _timeout: i32) []Event!io.IoErr in region {
+  empty: []Event
+  return empty
+}

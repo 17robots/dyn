@@ -273,7 +273,7 @@ fn h2_valid(config: Config) bool {
 }
 
 fn h2_start(worker: *Worker) in region {
-  atomic.store_u64(&h2_writer, #cast(usize, #cast(rawptr, h2_write_stream)), atomic.Release)
+  raw_publish_h2_writer(h2_write_stream)
   config := worker.config
   pool := &worker.h2
   pool.states = #alloc([]H2, config.http2_connections)
@@ -1389,8 +1389,7 @@ fn finish_stream(worker: *Worker, index: usize, stream_index: usize) {
 // The response writer: HTTP/1.1 bytes in, frames out.
 // A failed connection fails with InvalidInput; a stream that cannot take
 // more output with WouldBlock.
-fn h2_write_stream(data: rawptr, source: []const u8) usize!io.IoErr {
-  connection := #cast(*Connection, data)
+fn h2_write_connection(connection: *Connection, source: []const u8) usize!io.IoErr {
   worker := connection.worker
   h2 := connection.h2
   if connection.failed || h2 == nil { fail .InvalidInput }
@@ -1400,20 +1399,18 @@ fn h2_write_stream(data: rawptr, source: []const u8) usize!io.IoErr {
   return source.len
 }
 
-fn h2_reserve(data: rawptr, capacity: usize) []u8 {
-  connection := #cast(*Connection, data)
+fn h2_reserve_connection(connection: *Connection, capacity: usize) []u8 {
   body := connection.worker.h2.body
   if capacity > body.len { return body[..0] }
   return body[..capacity]
 }
 
 // A body past the reserved storage fails with InvalidInput.
-fn h2_commit(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
-  connection := #cast(*Connection, data)
+fn h2_commit_connection(connection: *Connection, head: []const u8, length: usize) usize!io.IoErr {
   body := connection.worker.h2.body
   if length > body.len { fail .InvalidInput }
-  first := try h2_write_stream(data, head)
-  return first + try h2_write_stream(data, body[..length])
+  first := try h2_write_connection(connection, head)
+  return first + try h2_write_connection(connection, body[..length])
 }
 
 // Turns response bytes into frames for a stream. blocking may wait for flow
@@ -1742,7 +1739,7 @@ fn h2_run(connection: *Connection, data: rawptr, work: fn(rawptr), finish_job: f
   slot.job_finish = finish_job
   slot.job_request = stream_request(worker, stream)
   slot.job_running = true
-  if !tasks.submit(worker.config.pool, h2_job_main, slot) {
+  if !raw_h2_submit_job(worker.config.pool, slot) {
     slot.job_running = false
     fail .Capacity
   }

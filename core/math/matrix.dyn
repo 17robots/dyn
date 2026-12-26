@@ -108,7 +108,16 @@ pub fn mat4_identity() Mat4 {
   return Mat4{ c0: Vec4{ x: 1.0 }, c1: Vec4{ y: 1.0 }, c2: Vec4{ z: 1.0 }, c3: Vec4{ w: 1.0 } }
 }
 pub fn mat4_mul_vec4(a: Mat4, v: Vec4) Vec4 {
-  return vec4_add(vec4_add(vec4_add(vec4_scale(a.c0, v.x), vec4_scale(a.c1, v.y)), vec4_scale(a.c2, v.z)), vec4_scale(a.c3, v.w))
+  c0: f32x4 = [a.c0.x, a.c0.y, a.c0.z, a.c0.w]
+  c1: f32x4 = [a.c1.x, a.c1.y, a.c1.z, a.c1.w]
+  c2: f32x4 = [a.c2.x, a.c2.y, a.c2.z, a.c2.w]
+  c3: f32x4 = [a.c3.x, a.c3.y, a.c3.z, a.c3.w]
+  vx: f32x4 = [v.x, v.x, v.x, v.x]
+  vy: f32x4 = [v.y, v.y, v.y, v.y]
+  vz: f32x4 = [v.z, v.z, v.z, v.z]
+  vw: f32x4 = [v.w, v.w, v.w, v.w]
+  r := ((c0 * vx + c1 * vy) + c2 * vz) + c3 * vw
+  return Vec4{ x: r[0], y: r[1], z: r[2], w: r[3] }
 }
 pub fn mat4_mul(a, b: Mat4) Mat4 {
   return Mat4{ c0: mat4_mul_vec4(a, b.c0), c1: mat4_mul_vec4(a, b.c1), c2: mat4_mul_vec4(a, b.c2), c3: mat4_mul_vec4(a, b.c3) }
@@ -343,4 +352,133 @@ pub fn mat4_orthographic(left, right, bottom, top, near, far: f32) Mat4 {
   value := Mat4{ c0: Vec4{ x: #cast(f32, 2.0 / (r - l)) }, c1: Vec4{ y: #cast(f32, 2.0 / (t - b)) }, c2: Vec4{ z: #cast(f32, -2.0 / (f - n)) }, c3: Vec4{ x: #cast(f32, -(r + l) / (r - l)), y: #cast(f32, -(t + b) / (t - b)), z: #cast(f32, -(f + n) / (f - n)), w: 1.0 } }
   if !mat4_finite(value) { return Mat4{} }
   return value
+}
+
+// Right-handed perspective projection mapping near/far to NDC [0, 1] depth
+// (Vulkan, WebGPU, Direct3D, Metal). Camera looks along -Z with +Y up.
+pub fn mat4_perspective_zo(fov_y, aspect, near, far: f32) Mat4 {
+  if !is_finite(fov_y) || !is_finite(aspect) || !is_finite(near) || !is_finite(far) || fov_y <= 0.0 || fov_y >= Pi || aspect <= 0.0 || near <= 0.0 || far <= near {
+    return Mat4{}
+  }
+  n := #cast(f64, near)
+  f := #cast(f64, far)
+  y := 1.0 / tan(#cast(f64, fov_y) * 0.5)
+  value := Mat4{
+    c0: Vec4{ x: #cast(f32, y / aspect) },
+    c1: Vec4{ y: #cast(f32, y) },
+    c2: Vec4{ z: #cast(f32, -f / (f - n)), w: -1.0 },
+    c3: Vec4{ z: #cast(f32, -(f * n) / (f - n)) },
+  }
+  if !mat4_finite(value) { return Mat4{} }
+  return value
+}
+
+// Right-handed infinite reverse-Z perspective projection mapping near -> 1.0
+// and infinity -> 0.0 in [0, 1] depth for maximum floating-point depth precision.
+pub fn mat4_perspective_infinite_reverse_z(fov_y, aspect, near: f32) Mat4 {
+  if !is_finite(fov_y) || !is_finite(aspect) || !is_finite(near) || fov_y <= 0.0 || fov_y >= Pi || aspect <= 0.0 || near <= 0.0 {
+    return Mat4{}
+  }
+  y := 1.0 / tan(#cast(f64, fov_y) * 0.5)
+  value := Mat4{
+    c0: Vec4{ x: #cast(f32, y / aspect) },
+    c1: Vec4{ y: #cast(f32, y) },
+    c2: Vec4{ w: -1.0 },
+    c3: Vec4{ z: near },
+  }
+  if !mat4_finite(value) { return Mat4{} }
+  return value
+}
+
+// Right-handed orthographic projection mapping near/far to NDC [0, 1] depth
+// (Vulkan, WebGPU, Direct3D, Metal).
+pub fn mat4_orthographic_zo(left, right, bottom, top, near, far: f32) Mat4 {
+  if !is_finite(left) || !is_finite(right) || !is_finite(bottom) || !is_finite(top) || !is_finite(near) || !is_finite(far) || left >= right || bottom >= top || near < 0.0 || far <= near {
+    return Mat4{}
+  }
+  l := #cast(f64, left)
+  r := #cast(f64, right)
+  b := #cast(f64, bottom)
+  t := #cast(f64, top)
+  n := #cast(f64, near)
+  f := #cast(f64, far)
+  value := Mat4{
+    c0: Vec4{ x: #cast(f32, 2.0 / (r - l)) },
+    c1: Vec4{ y: #cast(f32, 2.0 / (t - b)) },
+    c2: Vec4{ z: #cast(f32, -1.0 / (f - n)) },
+    c3: Vec4{ x: #cast(f32, -(r + l) / (r - l)), y: #cast(f32, -(t + b) / (t - b)), z: #cast(f32, -n / (f - n)), w: 1.0 },
+  }
+  if !mat4_finite(value) { return Mat4{} }
+  return value
+}
+
+pub fn quat_conjugate(q: Quat) Quat {
+  return Quat{ x: -q.x, y: -q.y, z: -q.z, w: q.w }
+}
+
+pub fn quat_dot(a, b: Quat) f32 {
+  return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+// Rotates v by unit quaternion q (normalizes q first; zero q gives zero Vec3).
+pub fn quat_rotate_vec3(q: Quat, v: Vec3) Vec3 {
+  n := quat_normalize(q)
+  if quat_zero(n) { return Vec3{} }
+  qv := Vec3{ x: n.x, y: n.y, z: n.z }
+  t := vec3_scale(vec3_cross(qv, v), 2.0)
+  return vec3_add(vec3_add(v, vec3_scale(t, n.w)), vec3_cross(qv, t))
+}
+
+pub fn quat_to_mat4(q: Quat) Mat4 {
+  m := quat_to_mat3(q)
+  if !mat3_finite(m) || (vec3_zero(m.c0) && vec3_zero(m.c1) && vec3_zero(m.c2)) { return Mat4{} }
+  return Mat4{
+    c0: Vec4{ x: m.c0.x, y: m.c0.y, z: m.c0.z },
+    c1: Vec4{ x: m.c1.x, y: m.c1.y, z: m.c1.z },
+    c2: Vec4{ x: m.c2.x, y: m.c2.y, z: m.c2.z },
+    c3: Vec4{ w: 1.0 },
+  }
+}
+
+// Shortest-arc normalized linear interpolation between unit quaternions a and b.
+pub fn quat_nlerp(a, b: Quat, t: f32) Quat {
+  na := quat_normalize(a)
+  nb := quat_normalize(b)
+  if quat_zero(na) || quat_zero(nb) || !is_finite(t) { return Quat{} }
+  if quat_dot(na, nb) < 0.0 {
+    nb = Quat{ x: -nb.x, y: -nb.y, z: -nb.z, w: -nb.w }
+  }
+  s := 1.0 - t
+  return quat_normalize(Quat{
+    x: na.x * s + nb.x * t,
+    y: na.y * s + nb.y * t,
+    z: na.z * s + nb.z * t,
+    w: na.w * s + nb.w * t,
+  })
+}
+
+// Shortest-arc spherical linear interpolation between unit quaternions a and b.
+pub fn quat_slerp(a, b: Quat, t: f32) Quat {
+  na := quat_normalize(a)
+  nb := quat_normalize(b)
+  if quat_zero(na) || quat_zero(nb) || !is_finite(t) { return Quat{} }
+  dot := #cast(f64, quat_dot(na, nb))
+  if dot < 0.0 {
+    dot = -dot
+    nb = Quat{ x: -nb.x, y: -nb.y, z: -nb.z, w: -nb.w }
+  }
+  if dot > 0.9995 { return quat_nlerp(na, nb, t) }
+  if dot > 1.0 { dot = 1.0 }
+  theta := acos(dot)
+  sin_theta := sin(theta)
+  if sin_theta == 0.0 { return na }
+  tf := #cast(f64, t)
+  w0 := sin((1.0 - tf) * theta) / sin_theta
+  w1 := sin(tf * theta) / sin_theta
+  return quat_normalize(Quat{
+    x: #cast(f32, na.x * w0 + nb.x * w1),
+    y: #cast(f32, na.y * w0 + nb.y * w1),
+    z: #cast(f32, na.z * w0 + nb.z * w1),
+    w: #cast(f32, na.w * w0 + nb.w * w1),
+  })
 }

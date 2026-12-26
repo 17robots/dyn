@@ -96,9 +96,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-local-splits-') as temporary:
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     outputs, loads = {}, {}
-    for name, env in (('tree', {'DYN_NO_SSA': '1'}), ('split', {}), ('nosplit', {'DYN_NO_SPLIT': '1'})):
+    for name, flags, env in (('debug', ['--debug'], {}), ('split', ['--release'], {}), ('nosplit', ['--release'], {'DYN_NO_SPLIT': '1'})):
         program = Path(temporary) / name
-        subprocess.run([DYN, 'build', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
+        subprocess.run([DYN, 'build', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],
                        check=True, timeout=120, env={**os.environ, 'DYN_NO_INLINE': '1', **env})
         result = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, (name, result)
@@ -108,9 +108,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-local-splits-') as temporary:
         count = 0
         for function in ('wide', 'looped', 'guarded'):
             body = re.search(rf'<{function}>:\n(.*?)\n\n', listing, re.S).group(1)
-            count += len(re.findall(r'\tmov\s+-0x[0-9a-f]+\(%rbp\),%\w+', body))
+            count += len(re.findall(r'\tmov\s+(?:-?0x[0-9a-f]+)?\(%r[bs]p\),%\w+', body))
         loads[name] = count
-    assert outputs['split'] == outputs['tree'] == outputs['nosplit'], outputs
+    assert outputs['split'] == outputs['debug'] == outputs['nosplit'], outputs
     assert loads['split'] < loads['nosplit'], loads
     # AArch64 and RISC-V keep more callee-saved registers, so this program
     # spills less there; their builds must still agree.
@@ -123,5 +123,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-local-splits-') as temporary:
                             '--output', str(program)], check=True, timeout=120,
                            env={**os.environ, 'DYN_NO_INLINE': '1', **env})
             result = subprocess.run([emulator, str(program)], capture_output=True, text=True, timeout=60)
-            assert result.returncode == 0 and result.stdout == outputs['tree'], (target, name, result)
+            assert result.returncode == 0 and result.stdout == outputs['debug'], (target, name, result)
 print(f"PASS local splits: same output on x86-64, AArch64 and RISC-V; x86-64 frame loads {loads['nosplit']} to {loads['split']}")

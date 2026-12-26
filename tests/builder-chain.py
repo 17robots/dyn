@@ -89,19 +89,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-builder-chain-') as temporary:
     project = root / 'program'
     project.mkdir()
     for mode in ('debug', 'release'):
-        for tree in (False, True):
-            env = dict(ENV)
-            if tree:
-                env['DYN_NO_SSA'] = '1'
-            else:
-                env.pop('DYN_NO_SSA', None)
-            (project / 'main.dyn').write_text(SOURCE)
-            output = root / 'builder'
-            build(project, output, mode, env)
-            subprocess.run([str(output)], env=env, check=True, timeout=15)
-            for name, (body, expected_err) in PANICS.items():
-                (project / 'main.dyn').write_text('use builder "core/strings"\nfn main() {\n  ' + body + '\n}\n')
-                build(project, output, mode, env)
-                result = subprocess.run([str(output)], env=env, capture_output=True, timeout=15)
-                assert result.returncode != 0 and expected_err in result.stderr, (name, mode, tree, result)
-            print(f'PASS builder chains {mode} {"tree" if tree else "SSA"}: moves, aliases, canaries, clear, exhaustion', flush=True)
+        (project / 'main.dyn').write_text(SOURCE)
+        output = root / 'builder'
+        build(project, output, mode, ENV)
+        subprocess.run([str(output)], env=ENV, check=True, timeout=15)
+        for name, (body, expected_err) in PANICS.items():
+            (project / 'main.dyn').write_text('use builder "core/strings"\nfn main() {\n  ' + body + '\n}\n')
+            build(project, output, mode, ENV)
+            result = subprocess.run([str(output)], env=ENV, capture_output=True, timeout=15)
+            assert result.returncode != 0 and expected_err in result.stderr, (name, mode, result)
+        print(f'PASS builder chains {mode}: moves, aliases, canaries, clear, exhaustion', flush=True)

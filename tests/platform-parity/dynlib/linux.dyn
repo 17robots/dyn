@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 #link("c")
 const library_path: str = "libc.so.6"

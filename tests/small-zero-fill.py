@@ -17,8 +17,8 @@ if platform.system() != 'Linux' or platform.machine() != 'x86_64':
 # Compile the actual emitter function with a minimal byte sink. Execute its
 # bytes against an independent bytewise oracle, including inaccessible zero
 # destinations. No source-language pointer checks hide boundary overwrites.
-isa = (ROOT/'src/backend/isa.inc').read_text()
-start = isa.index('static void isa_zero_fill(')
+isa = (ROOT/'src/backend/isa.c').read_text()
+start = isa.index('void isa_zero_fill(')
 emitter = isa[start:isa.index('\n}\n', start)+3]
 HARNESS = r'''
 #define _GNU_SOURCE
@@ -85,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-small-zero-') as directory:
     run([work/'emitter'])
     # C observes the complete physical byte array, including unaligned calls.
     lengths=(1,2,3,7,8,9,15,40,63,64,65,72,127,128,129)
-    source=['extern fn oracle() i32',
+    source=['#raw\nextern fn oracle() i32',
             'struct Padded { tag:u8, code:i64, memory:rawptr, size:u64, ok:bool }',
             'pub fn zero_padded(p:*Padded) { p.*=Padded{} }']
     c=['#include <stdint.h>', '#include <stddef.h>', 'extern void zero_padded(void*);']
@@ -93,6 +93,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-small-zero-') as directory:
         source += [f'struct B{size} {{ bytes:[{size}]u8 }}',
                    f'pub fn zero_{size}(p:*B{size}) {{ p.*=B{size}{{}} }}']
         c += [f'extern void zero_{size}(void*);']
+    source += ['struct B4097 { bytes:[4097]u8 }',
+               'pub fn zero_4097(p:*B4097) { p.*=B4097{} }']
     source += ['fn main() { if oracle()!=0 { #panic("zero aggregate bytes") } }']
     c += ['int32_t oracle(void) { _Alignas(8) unsigned char b[512];',
           'for(unsigned i=0;i<sizeof b;i++) b[i]=0xa5; zero_padded(b+128);',
@@ -107,16 +109,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-small-zero-') as directory:
     (work/'oracle.c').write_text('\n'.join(c))
     run([*shlex.split(os.environ.get('CC','cc')), '-std=c11','-O2','-fno-stack-protector','-ffreestanding',
          '-c',work/'oracle.c','-o',work/'oracle.o'])
-    for mode in ('tree','ssa'):
+    for mode,flags in (('debug',[]),('ssa',['--release'])):
         output=work/mode
-        run([DYN,'build',project,'--release','--no-cache','--emit-object','--link',work/'oracle.o','--output',output],
-            env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0'))
+        run([DYN,'build',project,*flags,'--no-cache','--emit-object','--link',work/'oracle.o','--output',output])
         run([output])
-        if mode=='tree':
+        if mode=='ssa':
             asm=subprocess.check_output(['objdump','-d','-Mintel',str(output)+'.o'],text=True)
-            for size in lengths:
+            for size in (*lengths, 4097):
                 body=re.search(r'<zero_'+str(size)+r'>:\n(.*?)(?=\n\n|\Z)',asm,re.S).group(1)
-                if size<=128:
+                if size<=4096:
                     assert not re.search(r'\brep\s+stos',body),body
                 else:
                     assert re.search(r'\brep\s+stos',body),body

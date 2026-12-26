@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64, kernel: none)
 // x86-64 privileged and special instructions for ring-0 code (x86_64-none).
 // Each function is one #asm block, so a release build's call costs the

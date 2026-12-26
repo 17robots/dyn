@@ -57,6 +57,9 @@ constant built only from literals and other such constants, `const LIMIT := 64` 
 `const MASK := 1 << 12`, adapts to each use like a literal: it fits a `u8`, a `u64` or an `f64`
 where one is expected, a value that does not fit is an error at that use, and with no expected
 type it is `i32`. A constant with an explicit type, `const LIMIT: u8 = 64`, has that type.
+`const` initializers and `#assert` also evaluate bounded calls to pure Dyn functions at compile time
+(covering scalars, fixed arrays, structs, enums, loops, and branches, with no pointers, regions,
+mutable globals, or I/O) for lookup tables and derived constants.
 Fixed-array lengths accept integer literals, integer constants, parentheses, and
 nonnegative integer arithmetic. Runtime values and calls are not allowed in array
 lengths. See [memory patterns](memory-patterns.md) for supported
@@ -70,7 +73,9 @@ functions that allocate in the caller's active `region`); omitted result means `
 value is a code pointer, so there is no `*`; `*fn(...)` is a pointer to a function value.
 Parameters may be named for documentation, as in `fn(target: *Entity, damage: i32) bool`; the
 names do not affect the type. A function's name is its value: write `step: fn(u64) u64 = keeper`;
-`&keeper` is an error. Function pointers may be copied, stored in aggregates, and called with
+`&keeper` is an error. Non-capturing inline function literals (`fn(a: i32, b: i32) bool { return a < b }`,
+optionally with `in region`) produce plain function values with zero allocation and cannot capture
+enclosing locals. Function pointers may be copied, stored in aggregates, and called with
 ordinary call syntax. Signature mismatches are errors, and calling `nil` traps at runtime.
 
 Foreign declarations use `extern fn local_name "link_symbol"(parameters) Result` and have no
@@ -134,16 +139,16 @@ meeting are an error naming both, as `max(a, b)` with `a: i64` and `b: u64` repo
 ``T is i64 from `a`, but this argument makes it u64``; cast one argument. A type parameter an earlier
 parameter fixes exactly, as `items: *pool.Pool<T>` does, or one written explicitly, does not widen. A
 number literal or `nil` takes the type the other arguments give, so
-`thread.spawn(worker, nil, thread.SpawnOptions{ stack: stack })` infers `C` from `worker`. When a type parameter appears
+`thread.spawn_shared(worker, nil, thread.SpawnOptions{ stack: stack })` infers `S` from `worker`. When a type parameter appears
 only in the result or the body, the call writes the arguments: `pool.make<Enemy>(64)`,
 `size<u8>()`. Explicit arguments are always allowed, as in `max<i64>(1, 2)`.
 
 Each distinct set of type arguments makes one instance, and the compiler checks each instance's
 body as ordinary code: a body that is invalid for a type is an error at the call that created the
-instance. There are no constraints, traits, interfaces, operator overloading or compile-time
-execution, and types are inferred only from arguments, never from the expected result, with one
-exception below. The [generics design](../internals/generics-design.md) records the rules and what
-is deliberately left out.
+instance. There are no traits, interfaces, operator overloading, or macros,
+and types are inferred only from arguments, never from the expected result, with one exception
+below. The [generics design](../internals/generics-design.md) records the rules and what is
+deliberately left out.
 
 A generic function used as a value names its instance: `hash := key_hash<u32>`. Where a function
 type is expected, the instance comes from that type instead: with
@@ -151,19 +156,38 @@ type is expected, the instance comes from that type instead: with
 instance, and so is passing `key_hash` to a parameter of that type. A call `f(...)` always runs
 the function.
 
-`case T` chooses code by type, at compile time, inside a generic body. Its arms are types and `_`;
+`#case T` chooses code by type, at compile time, inside a generic body. Its arms are types and `_`;
 only the matching arm is compiled for an instance, so the other arms may use operations that type
 does not have:
 
 ```dyn
 fn width<T>() usize {
-  case T {
+  #case T {
     u8 => { return 1 }
     u16 => { return 2 }
     _ => { return #sizeof(T) }
   }
 }
 ```
+
+Type parameters may declare optional **signature constraints** checked at the call site before
+instantiation: `struct`, `enum`, `Send` (safe to move across threads), `Sync` (safe to share as
+`*const T` across threads), `#meta(M)` (requires a `#meta(M)` attachment on `T`), or concrete type
+unions (`f32 | f64`), composable with `&` and `|`:
+
+```dyn
+pub fn lerp<T: f32 | f64>(a: T, b: T, t: T) T {
+  return a + (b - a) * t
+}
+pub struct Box<T: Send> {
+  value: T,
+}
+```
+
+Use signature constraints for public API contracts—especially `Send`, `Sync`, `#meta(M)`, and
+bounds on generic `struct`/`enum` types (which have no function body). Use `#assert(#typeof(T)...)`
+in a function body for implementation-level layout or numeric invariants (`#sizeof`, `unique_bytes`,
+`has_pointers`, `signed`, etc.):
 
 `#assert` also works in a function body, where it is checked when the body is: in a generic
 function, once per instance. With `#typeof`, whose scalar fields (`kind`, `size`, `id`,
@@ -179,7 +203,7 @@ fn bits<K>(key: K) u64 {
 When an `#assert` in a body fails, that function's other errors are not reported: they would only
 restate that its type arguments are wrong. An `if` whose condition is a compile-time constant
 compiles to the branch it takes; both branches must still type-check for the instance, so this
-removes dead code but never chooses code by type. `case T` is the way to choose by type.
+removes dead code but never chooses code by type. `#case T` and `#if` are the ways to choose by type.
 
 A struct or enum may take type parameters, and each set of arguments makes one concrete type:
 
@@ -224,29 +248,21 @@ they take any expected integer type the value fits, and default to `u32`.
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
 
-`distinct`, `packed`, `union`, `nocopy`, `align`, `thread_local`, `type`, `region`, and `map` are reserved keywords and cannot be names.
+`packed`, `union`, `nocopy`, `align`, `thread_local`, `type`, `region`, and `map` are reserved keywords and cannot be names.
 
 Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size and alignment equal to the maximum across members; reading or writing union fields is flagged by `dyn vet --raw` (for tagged sum types, prefer a payload `enum`; for single-scalar bit reinterpretation, `#bitcast`; the error-enum union `A | B` is written with `|`, see [errors](#errors)).
 
 `align(N)` (where `N` is a compile-time power of two) may precede a `struct`, `union`, `fn`, `export fn`, `const`, `thread_local`, or mutable global declaration to raise its minimum alignment.
 
-Inside a `packed struct`, integer fields may specify an explicit bit width with `field: T : W` (`1 <= W <= bits(T)`), packed LSB-first with zero padding between adjacent bitfields.
+Primitive scalar types include signed integers (`i8`, `i16`, `i32`, `i64`, `i128`, `isize`), unsigned integers (`u8`, `u16`, `u32`, `u64`, `u128`, `usize`), IEEE-754 floats (`f32`, `f64`), `bool`, `str`, `cstr`, `rawptr`, and `any`.
 
-Primitive scalar types include signed integers (`i8`, `i16`, `i32`, `i64`, `i128`, `isize`), unsigned integers (`u8`, `u16`, `u32`, `u64`, `u128`, `usize`), IEEE-754 floats (`f16`, `f32`, `f64`), `bool`, `str`, `cstr`, `rawptr`, and `any`.
-
-Fixed-width SIMD vector types are first-class primitives: 128-bit `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4`, `f64x2` and 256-bit `u32x8`, `i32x8`, `f32x8`, `f64x4`. They support elementwise arithmetic, bitwise ops, lane indexing, and hardware lowering (SSE2/AVX2 on x86-64, NEON on AArch64, with scalar fallback elsewhere); `core/simd` provides additional vector helpers.
+Fixed-width 128-bit SIMD vector types are first-class primitives: `u8x16`, `i8x16`, `u16x8`, `i16x8`, `u32x4`, `i32x4`, `u64x2`, `i64x2`, `f32x4`, `f64x2`. They support elementwise arithmetic, bitwise ops, lane indexing, and hardware lowering (SSE2 on x86-64, NEON on AArch64, SIMD128 on WASM, with scalar fallback elsewhere); `core/simd` provides additional 128-bit vector helpers.
 
 Module-level mutable globals may be declared `thread_local name: T = init` for per-thread storage across Linux, macOS, and Windows.
 
 `type` creates module-level transparent aliases; aliases may be forward-referenced and
-alias cycles fail. There are no local aliases; declare them at module scope.
-`distinct type Name = T` creates a nominal numeric type with `T`'s representation. A literal
-takes a distinct type as it takes any number type, when `T` can hold it: `price: Cents = 0`,
-`price == 0`, `price + 1`, `charge(250)`, `return 0` and `case price { 0 => ... }` need no cast.
-Constant expressions of literals (`100 * 2`) and constants declared without a type
-(`const Fee := 25`) adapt the same way. Every other value crosses the distinct boundary only
-through explicit `#cast`, so a plain `i64` never becomes `Cents` by accident; same-type arithmetic
-preserves the distinct type. Structs/enums remain nominal.
+alias cycles fail. There are no local aliases; declare them at module scope. For a nominal wrapper
+type that must not mix with a raw number, use a single-field `struct` (such as `struct Cents { raw: i64 }`). Structs and enums are nominal.
 
 Neighbouring fields of one type may share it: `struct Vec3 { x, y, z: f32 }` declares three `f32`
 fields, in that order, and a default written after the shared type, `lo, hi: i32 = 5`, applies to
@@ -263,8 +279,8 @@ a loop when its elements need defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
 value exactly. That includes integers into floats whose significand holds every value: integers
-of up to 32 bits (`u8` through `u32`, `i8` through `i32`) convert to `f64`, up to 16 bits to
-`f32`, and up to 8 bits to `f16`; `i64`, `u64`, `isize` and `usize` need `#cast` to become a
+of up to 32 bits (`u8` through `u32`, `i8` through `i32`) convert to `f64` and up to 16 bits to
+`f32`; `i64`, `u64`, `isize` and `usize` need `#cast` to become a
 float. Constants adapt when their specific value fits, and a literal that does not fit
 its context is a compile error, checked again for each type a generic function is called with.
 An integer literal in a float context is that float when it is exact (up to 2^24 for `f32`,
@@ -287,9 +303,9 @@ written order, not declaration order.
 `continue` act only on an enclosing loop (or a labeled loop); there is no `break value`. Block locals are inaccessible after block exit. `for value in collection` accepts fixed arrays, slices, `[..]T` dynamic arrays, and `str`, evaluates the collection once, and copies each element into
 the loop-local binding. `for *value` binds a pointer to each source element. The pointer is `*const` when the collection is
 a const slice or `*const [..]T`, so writing through it is an error there; arrays must be assignable.
-`for value, i in values` (and `for *value, i`) also binds the element's index as a `usize`; with
-`#reverse` the index still names the element's position. Over a `map[K]V`, `for k in m`, `for k, v in m`,
-and `for k, *v in m` visit every entry in unspecified order (`#reverse` is rejected on maps). A range loop's variable is already its
+`for value, i in values` (and `for *value, i`) also binds the element's index as a `usize`.
+Over a `map[K]V`, `for k in m`, `for k, v in m`,
+and `for k, *v in m` visit every entry in unspecified order. A range loop's variable is already its
 index, so a range takes no second name.
 `for i in first..last` counts integers from `first` up to but excluding `last`; `..=` includes
 `last`. Both bounds share one integer type, and a literal bound adapts to the other bound, so
@@ -299,12 +315,8 @@ of both bounds: `for i: i32 in -3..3` or `for i: i32 in 0..5 { total += i }` wit
 A negative literal range needs a typed binding. Bounds evaluate once, first
 bound first. An empty range such as `5..2` runs no iterations. `i` is a copy: assigning it does not change iteration, and pointer
 bindings are rejected. Inclusive ranges may end at the type's maximum without overflow.
-`for i in #reverse(first..last)` visits the same values from last to first: `#reverse(0..3)` gives
-2, 1, 0 and `#reverse(1..=3)` gives 3, 2, 1. A descending range stays empty with or without
-`#reverse`. `for value in #reverse(values)` and `for *value in #reverse(values)` visit array or
-slice elements from last to first. `#reverse` is valid only as a `for` iterable and never wraps an
-unsigned bound. A loop that steps by more than one is a condition loop: `i := first`, then
-`for i < last { ...; i += step }`.
+A loop that walks backwards or steps by more than one is a condition loop: `i := items.len`, then
+`for i > 0 { i -= 1; ... }`, or `i := first`, then `for i < last { ...; i += step }`.
 `break` and `continue` act on the innermost loop. A label before a loop lets them name an outer
 one: `outer: for row in rows { for cell in row { if cell == 0 { continue outer } } }`. Transfers run
 defers for every exited scope.
@@ -382,9 +394,8 @@ everywhere the enum is named: `Slot<i32>.Full(7)` builds one, and a `case` arm r
 a shorter name, and `IntSlot.Full(7)` works. A generic function infers `T` from a parameter such
 as `slot: Slot<T>`.
 
-Bit masks use distinct unsigned integer types, not special flag-enum syntax. A literal takes the
-mask type (`flags: Mask = 0x10 | 0x01`); other values cast into it explicitly. Ordinary integer
-`|`, `&`, `^`, and `~` then preserve its nominal type.
+Bit masks use unsigned integer types (or a single-field wrapper `struct`), not special flag-enum syntax. Ordinary integer
+`|`, `&`, `^`, and `~` operate directly on the bit values.
 Enums remain single-choice values.
 
 Pointers are thin and zero-initialize to `nil`. `&value` requires assignable storage; `pointer.*`
@@ -614,7 +625,7 @@ module, std and vendor included, so the two builds still behave the same. Write
 `#wrapping(expr)` where code means to wrap, such as a hash or a rotation: its integer arithmetic
 wraps, and it compiles to the same instructions as unchecked code. Calls inside it keep their
 own rules. `--no-check-overflow` turns the checks off for a whole build, and then all of this
-arithmetic wraps; `--check-overflow` is still accepted and changes nothing. The checks find
+arithmetic wraps. The checks find
 overflow bugs; they do not change the meaning of a correct program.
 
 Untyped integer constants are evaluated exactly for the implemented constant-expression operators,
@@ -751,19 +762,19 @@ algorithms belong in libraries.
 
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
-- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, and `#variants`.
+- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, and `#variants`.
+- Compile-time expansion: `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, unroll constant ranges / `#typeof(T).fields` / `#typeof(E).variants` / `#variants(E)` / constant arrays with `x.(f)` and `E.(v)` / `.(v)`, and specialize enum `case` payload arms per variant into an O(1) jump table).
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
-- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#adopt` splices one region's blocks into another; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
+- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
 - Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Iteration: `#reverse`, valid only in a `for` iterable.
-- Floating-point operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round` and `#fma`.
+- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_movemask`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
-- Module directives: `#target`, `#link`, and `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation).
+- Module directives: `#target`, `#link`, `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation), and `#raw` (opts a file into raw memory/FFI operations: pointer `#cast`, `#slice`, untagged `union` fields, `extern`, `#link`, and `#asm`).
 
 `#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
 
@@ -774,6 +785,10 @@ the target has it (`sqrt` everywhere with an FPU, for `f32` on the 64-bit target
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere, with the same results. The software comes with the
 compiler, so these need no import; `core/math` wraps them for generic code.
+`#clz(x)`, `#ctz(x)`, and `#popcnt(x)` count leading zeros, trailing zeros, and set 1-bits within
+the bit width of any integer up to 64 bits, returning `u32` (zero returns the type's bit width for
+`#clz`/`#ctz` and 0 for `#popcnt`). Each lowers to native bit-scan/bit-count instructions on
+x86-64, AArch64, and WebAssembly, with a branchless O(1) software fallback elsewhere.
 
 `#volatile_load(T, address)` reads a `T` at `address: usize` and
 `#volatile_store(T, address, value)` writes `value` as a `T` (a literal value is typed by `T`, as
@@ -903,9 +918,8 @@ For a value of type `any` it is the boxed value's `TypeInfo`, found at run time:
 keeps a table of the types the program boxes into `any` and the types inside them.
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
 `any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
-alignment, `signed` (an integer type that is signed, including a `distinct` one), `element_id` (a
-pointer's pointee, an array's or slice's element, a function's result, an enum's tag type), `underlying_id` (the type
-a `distinct` type is made from) and an array's `length`; an absent id is 0. `TypeKind` has
+alignment, `signed` (an integer type that is signed), `element_id` (a
+pointer's pointee, an array's or slice's element, a function's result, an enum's tag type), and an array's `length`; an absent id is 0. `TypeKind` has
 `Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
 function names are accepted.
 `has_pointers` (a value holds a pointer, slice, `any` or function at any depth), `nocopy`, and

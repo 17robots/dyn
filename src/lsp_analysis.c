@@ -43,7 +43,7 @@ static bool lsp_overlay_sources(DynSources *sources, LspDocument *documents,
 static LspSemantic lsp_snapshot_view(DynAnalysisSnapshot *snapshot);
 
 /* The fix the core reported for the diagnostic that comes next. */
-static _Thread_local struct {
+static DYN_THREAD_LOCAL struct {
   bool set, certain, has_also;
   char path[4096], replacement[256], also[256];
   unsigned line, column, end_line, end_column;
@@ -462,7 +462,7 @@ static int lsp_load_semantic_project(LspDocument *documents, size_t count,
         .compact = (&documents[i] != requested || replacement == requested->text) &&
                    documents[i].parsed_revision == documents[i].revision
                        ? documents[i].syntax : NULL};
-  DynSources overrides = {override_items, count};
+  DynSources overrides = {.items = override_items, .count = count};
   for (size_t i = 0; i < count; ++i)
     override_items[i].context = context;
   int loaded = dyn_sources_load(&context, root, &roots);
@@ -540,16 +540,7 @@ static bool lsp_module_owner_key(const char *path, const char *root,
   bool at_root = root_dir && !strcmp(dir, root_dir);
   free(root_dir);
   if (at_root || !named) strcpy(owner, "root");
-  else {
-    static const char digits[] = "0123456789abcdef";
-    size_t used = 5;
-    memcpy(owner, "dyn_m", 5);
-    for (const char *c = module_path; *c && used + 2 < 8200; ++c) {
-      owner[used++] = digits[(unsigned char)*c >> 4];
-      owner[used++] = digits[(unsigned char)*c & 15];
-    }
-    owner[used] = 0;
-  }
+  else snprintf(owner, 8200, "%s", module_path);
   free(dir);
   return true;
 }
@@ -588,7 +579,7 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
                                             all->project.items[end].path)) ++end;
     size_t index = all->count++;
     all->firsts[index] = first; all->counts[index] = end - first;
-    DynSources slice = {all->project.items + first, end - first};
+    DynSources slice = {.items = all->project.items + first, .count = end - first};
     if (!dyn_analysis_interface_get(cache, &slice, &all->interfaces[index])) {
       if (dyn_interface_build(&slice, &all->interfaces[index])) return false;
       dyn_analysis_interface_put(cache, &slice, &all->interfaces[index]);
@@ -670,7 +661,9 @@ static void lsp_emit_diagnostics(const LspDiagnostics *diagnostics,
         "\"line\":%u,\"character\":%u}},\"severity\":%u,\"source\":\"dyn\","
         "\"message\":\"%s\"%s}",
         *comma ? "," : "", line, column, end_line, end_column,
-        !strcmp(item->severity, "error") ? 1u : 2u, message, data);
+        !strcmp(item->severity, "error") ? 1u
+        : !strcmp(item->severity, "note") ? 3u
+        : 2u, message, data);
     *comma = true;
     free(message);
   }
@@ -849,7 +842,7 @@ LspSemantic lsp_semantic_build(LspDocument *documents, size_t count) {
                            .length = strlen(documents[i].text),
                            .compact = documents[i].parsed_revision == documents[i].revision
                                           ? documents[i].syntax : NULL};
-  DynSources sources = {items, count};
+  DynSources sources = {.items = items, .count = count};
   int merged = dyn_sources_merge(&sources, "<lsp>", &semantic.source);
   free(items);
   if (merged) return semantic;
@@ -935,7 +928,7 @@ static bool lsp_semantic_module_probe(DynSources *project,
     if (i == target_mod ||
         !lsp_module_needs(project, firsts[target_mod], firsts[i]))
       continue;
-    DynSources slice = {project->items + firsts[i], counts[i]};
+    DynSources slice = {.items = project->items + firsts[i], .count = counts[i]};
     if (!dyn_analysis_interface_get(cache, &slice, &interfaces[i])) {
       if (dyn_interface_build(&slice, &interfaces[i]))
         ok = false;
@@ -1062,7 +1055,7 @@ LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
         if (i == target_mod ||
             !lsp_module_needs(&project, firsts[target_mod], firsts[i]))
           continue;
-        DynSources slice = {project.items + firsts[i], counts[i]};
+        DynSources slice = {.items = project.items + firsts[i], .count = counts[i]};
         if (!dyn_analysis_interface_get(cache, &slice, &interfaces[i])) {
           if (dyn_interface_build(&slice, &interfaces[i]))
             ok = false;
@@ -1276,18 +1269,7 @@ bool lsp_semantic_offset(LspSemantic *semantic, LspDocument *document,
     if (strcmp(map->path, document->uri) &&
         strcmp(map->path, lsp_file_path(document->uri)))
       continue;
-    for (size_t j = 0; j < map->span_count; ++j) {
-      DynSourceSpan span = map->spans[j];
-      if (original < span.original_start || original > span.original_end)
-        continue;
-      size_t on = span.original_end - span.original_start,
-             gn = span.generated_end - span.generated_start;
-      *offset =
-          (uint32_t)(map->start + span.generated_start +
-                     (on ? (original - span.original_start) * gn / on : 0));
-      return true;
-    }
-    if (original <= map->original_length) {
+    if (original <= map->end - map->start) {
       *offset = (uint32_t)(map->start + original);
       return true;
     }

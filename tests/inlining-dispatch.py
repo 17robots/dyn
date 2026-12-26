@@ -13,7 +13,7 @@ Checked:
   binds, a struct payload, an arm two returns select (shared after the
   expansion), a callee with a defer and a recursive callee (both stay
   calls), and pool.get; all builds agree: O2, O3, uninlined
-  (DYN_NO_INLINE=1), the tree emitter (DYN_NO_SSA=1) and debug;
+  (DYN_NO_INLINE=1) and debug;
 - shape on x86-64: no function of the program falls back to the tree
   emitter, `sum_checks`, `fallback` and `through` call neither `check`
   nor `step`, nothing calls `split`, `find` or `pool.get`, and a helper
@@ -236,7 +236,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-inlining-dispatch-') as temporary:
     for label, compiler, extra, flags in (('o2', DYN, {}, ['--release', '--opt-remarks']),
                                           ('o3', DYN, {}, ['--release', '--opt-level', '3']),
                                           ('called', DYN, {'DYN_NO_INLINE': '1'}, ['--release']),
-                                          ('tree', DYN, {'DYN_NO_SSA': '1'}, ['--release']),
                                           ('debug', DEBUG, {}, [])):
         program = Path(temporary) / label
         built = subprocess.run([compiler, 'build', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],

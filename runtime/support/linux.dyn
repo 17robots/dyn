@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 extern fn syscall_raw "dyn_syscall6"(n: i64, a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) i64
 // Runtime slot chunks: 64 threads per chunk, more chunks on demand.
@@ -9,8 +10,13 @@ const runtime_page_size: usize = 4096
 fn runtime_pages(bytes: u64) u64 {
   address := syscall_raw(mmap_number(), 0, #cast(i64, bytes), 3, 34, -1, 0)
   if address < 0 { return 0 }
-  // MADV_NOHUGEPAGE = 15: default to 4 KiB pages so sparse regions never suffer 2 MiB THP RSS bloat.
-  _ = syscall_raw(madvise_number(), address, #cast(i64, bytes), 15, 0, 0, 0)
+  // MADV_NOHUGEPAGE = 15: keep 4 KiB pages for normal/sparse blocks (< 8 MiB) so
+  // small regions and fiber stacks never suffer 2 MiB THP RSS bloat, while explicit
+  // jumbo allocations (>= 8 MiB) use the OS default THP policy to avoid tens of
+  // thousands of 4 KiB minor faults.
+  if bytes < 8 * 1024 * 1024 {
+    _ = syscall_raw(madvise_number(), address, #cast(i64, bytes), 15, 0, 0, 0)
+  }
   return #cast(u64, address)
 }
 // Gives the pages back and keeps the addresses: a fresh inaccessible
@@ -27,16 +33,6 @@ fn runtime_discard_pages(address: u64, bytes: u64) {
   if address == 0 || bytes == 0 { return }
   // MADV_DONTNEED = 4
   _ = syscall_raw(madvise_number(), #cast(i64, address), #cast(i64, bytes), 4, 0, 0, 0)
-}
-fn runtime_small_pages(address: u64, bytes: u64) {
-  if address == 0 || bytes == 0 { return }
-  // MADV_NOHUGEPAGE = 15
-  _ = syscall_raw(madvise_number(), #cast(i64, address), #cast(i64, bytes), 15, 0, 0, 0)
-}
-fn runtime_huge_pages(address: u64, bytes: u64) {
-  if address == 0 || bytes == 0 { return }
-  // MADV_HUGEPAGE = 14
-  _ = syscall_raw(madvise_number(), #cast(i64, address), #cast(i64, bytes), 14, 0, 0, 0)
 }
 fn runtime_reserve_va(bytes: u64) u64 {
   // PROT_NONE; MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE (0x4022 = 16418).

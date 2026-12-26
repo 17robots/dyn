@@ -4,8 +4,8 @@
 //
 // The numbers are cut into blocks. Each worker takes the next block from a
 // shared atomic counter until none are left, so a fast worker simply takes
-// more blocks. Each worker counts into its own struct; the only value the
-// threads share is that counter.
+// more blocks. Workers send their totals back over a channel; the only shared
+// state is the Sync counter and channel.
 //
 // Run: dyn run examples/09-primes --release -- 10000000 8
 
@@ -14,6 +14,7 @@ use "core/parse"
 use "core/sync/atomic"
 use "std/console"
 use "std/process"
+use "std/sync"
 use "std/thread"
 
 const MaxWorkers: usize = 64
@@ -21,24 +22,27 @@ const BlockSize: u64 = 65536
 const HalfBlock: usize = 32768
 const MaxSieveLimit: u64 = 1000000000000
 
-// What every worker shares. Atomic operations make each fetch_add one
-// indivisible step, so no two workers ever get the same block.
-struct Shared {
-  next_block: atomic.AtomicU64,
-  limit: u64,
-  total_blocks: u64,
-  base_primes: []const u32,
-  use_sieve: bool,
-}
-
-// One worker's own state, padded to a 64-byte cache line to avoid false
-// sharing between worker threads.
-struct Worker {
-  shared: *Shared,
+struct WorkerResult {
+  id: usize,
   primes: u64,
   largest: u64,
   blocks: u64,
-  pad: [32]u8,
+}
+
+// What every worker shares (Sync: only atomics and channels). Atomic
+// fetch_add takes the next block in one indivisible step.
+struct Shared {
+  next_block: atomic.AtomicU64,
+  results: *const sync.Channel<WorkerResult>,
+}
+
+// Moved by value into each worker thread (Send).
+struct WorkerJob {
+  id: usize,
+  limit: u64,
+  total_blocks: u64,
+  use_sieve: bool,
+  shared: *const Shared,
 }
 
 fn is_prime(n: u64) bool {
@@ -106,101 +110,109 @@ fn build_base_primes(limit: u64) []u32 in region {
   return primes
 }
 
-// A thread's entry point takes a pointer to its context, typed: thread.scope_spawn
-// infers C from the function and checks that the context is a *C.
-fn work(w: *Worker) {
-  shared := w.shared
-  limit := shared.limit
-  total_blocks := shared.total_blocks
-  use_sieve := shared.use_sieve
-  base_primes := shared.base_primes
-
-  local_primes: u64 = 0
-  local_largest: u64 = 0
-  local_blocks: u64 = 0
-  composite: [HalfBlock]u8
-
-  for {
-    block := atomic.fetch_add_u64(&shared.next_block, 1, atomic.Relaxed)
-    if block >= total_blocks { break }
-    start := block * BlockSize
-    remaining := limit - start
-    end := start + math.min(BlockSize, remaining)
-
+// A thread's entry point receives its Send job by value: thread.scope_spawn
+// checks that WorkerJob is Send and Shared is Sync at compile time.
+fn work(job: WorkerJob) {
+  region {
+    shared := job.shared
+    limit := job.limit
+    total_blocks := job.total_blocks
+    use_sieve := job.use_sieve
+    base_primes: []const u32
     if use_sieve {
-      if start <= 2 && end > 2 {
-        local_primes += 1
-        if 2 > local_largest { local_largest = 2 }
-      }
-      first_odd := start
-      if first_odd < 3 {
-        first_odd = 3
-      } else if first_odd % 2 == 0 {
-        first_odd += 1
-      }
-      if first_odd < end {
-        odd_count := #cast(usize, (end - 1 - first_odd) / 2 + 1)
-        for i in 0..odd_count {
-          composite[i] = 0
-        }
-        for prime in base_primes {
-          p := #cast(u64, prime)
-          p2 := p * p
-          if p2 >= end { break }
-          m := p2
-          if m < first_odd {
-            rem := first_odd % p
-            if rem == 0 {
-              m = first_odd
-            } else {
-              m = first_odd + (p - rem)
-            }
-            if m % 2 == 0 {
-              m += p
-            }
-          }
-          if m >= end { continue }
-          idx := #cast(usize, (m - first_odd) / 2)
-          step := #cast(usize, p)
-          for idx < odd_count {
-            composite[idx] = 1
-            idx += step
-          }
-        }
-        for i in 0..odd_count {
-          if composite[i] == 0 {
-            local_primes += 1
-            value := first_odd + #cast(u64, i) * 2
-            if value > local_largest { local_largest = value }
-          }
-        }
-      }
-    } else {
-      if start <= 2 && end > 2 {
-        local_primes += 1
-        if 2 > local_largest { local_largest = 2 }
-      }
-      n := start
-      if n < 3 {
-        n = 3
-      } else if n % 2 == 0 {
-        n += 1
-      }
-      for n < end {
-        if is_prime(n) {
-          local_primes += 1
-          if n > local_largest { local_largest = n }
-        }
-        if end - n <= 2 { break }
-        n += 2
-      }
+      base_primes = build_base_primes(limit)
     }
-    local_blocks += 1
-  }
 
-  w.primes = local_primes
-  w.largest = local_largest
-  w.blocks = local_blocks
+    local_primes: u64 = 0
+    local_largest: u64 = 0
+    local_blocks: u64 = 0
+    composite: [HalfBlock]u8
+
+    for {
+      block := atomic.fetch_add_u64(&shared.next_block, 1, atomic.Relaxed)
+      if block >= total_blocks { break }
+      start := block * BlockSize
+      remaining := limit - start
+      end := start + math.min(BlockSize, remaining)
+
+      if use_sieve {
+        if start <= 2 && end > 2 {
+          local_primes += 1
+          if 2 > local_largest { local_largest = 2 }
+        }
+        first_odd := start
+        if first_odd < 3 {
+          first_odd = 3
+        } else if first_odd % 2 == 0 {
+          first_odd += 1
+        }
+        if first_odd < end {
+          odd_count := #cast(usize, (end - 1 - first_odd) / 2 + 1)
+          for i in 0..odd_count {
+            composite[i] = 0
+          }
+          for prime in base_primes {
+            p := #cast(u64, prime)
+            p2 := p * p
+            if p2 >= end { break }
+            m := p2
+            if m < first_odd {
+              rem := first_odd % p
+              if rem == 0 {
+                m = first_odd
+              } else {
+                m = first_odd + (p - rem)
+              }
+              if m % 2 == 0 {
+                m += p
+              }
+            }
+            if m >= end { continue }
+            idx := #cast(usize, (m - first_odd) / 2)
+            step := #cast(usize, p)
+            for idx < odd_count {
+              composite[idx] = 1
+              idx += step
+            }
+          }
+          for i in 0..odd_count {
+            if composite[i] == 0 {
+              local_primes += 1
+              value := first_odd + #cast(u64, i) * 2
+              if value > local_largest { local_largest = value }
+            }
+          }
+        }
+      } else {
+        if start <= 2 && end > 2 {
+          local_primes += 1
+          if 2 > local_largest { local_largest = 2 }
+        }
+        n := start
+        if n < 3 {
+          n = 3
+        } else if n % 2 == 0 {
+          n += 1
+        }
+        for n < end {
+          if is_prime(n) {
+            local_primes += 1
+            if n > local_largest { local_largest = n }
+          }
+          if end - n <= 2 { break }
+          n += 2
+        }
+      }
+      local_blocks += 1
+    }
+
+    sync.send(shared.results, WorkerResult{
+      id: job.id,
+      primes: local_primes,
+      largest: local_largest,
+      blocks: local_blocks,
+    }) catch {}
+  }
 }
 
 fn argument(args: []const str, index: usize, fallback: u64) u64!parse.ParseErr {
@@ -237,35 +249,34 @@ fn main() i32 {
       total_blocks = (limit - 1) / BlockSize + 1
     }
     use_sieve := limit <= MaxSieveLimit
-    base_primes: []const u32
-    if use_sieve {
-      base_primes = build_base_primes(limit)
-    }
-    shared := Shared{
-      limit: limit,
-      total_blocks: total_blocks,
-      base_primes: base_primes,
-      use_sieve: use_sieve,
-    }
-    // The workers live in main's frame, which outlives every thread: scope_join
-    // joins them all before main reads their results.
-    workers: [MaxWorkers]Worker
+    results_ch := sync.channel<WorkerResult>(count)
+    shared := Shared{ results: results_ch }
     scope := thread.scope()
     for i in 0..count {
-      workers[i].shared = &shared
-      thread.scope_spawn(&scope, work, &workers[i], thread.SpawnOptions{}) catch {
+      job := WorkerJob{
+        id: i,
+        limit: limit,
+        total_blocks: total_blocks,
+        use_sieve: use_sieve,
+        shared: &shared,
+      }
+      thread.scope_spawn(&scope, work, job, thread.SpawnOptions{}) catch {
         #panic("cannot start a worker thread")
       }
     }
     thread.scope_join(&scope)
 
+    results: [MaxWorkers]WorkerResult
+    for _ in 0..count {
+      r := sync.receive(results_ch) catch { #panic("missing worker result") }
+      results[r.id] = r
+    }
     total: u64 = 0
     largest: u64 = 0
     for i in 0..count {
-      // After scope_join, every worker thread is done: reading its struct is safe.
-      total += workers[i].primes
-      largest = math.max(largest, workers[i].largest)
-      console.eprintln("worker {}: {} blocks, {} primes", i + 1, workers[i].blocks, workers[i].primes)
+      total += results[i].primes
+      largest = math.max(largest, results[i].largest)
+      console.eprintln("worker {}: {} blocks, {} primes", i + 1, results[i].blocks, results[i].primes)
     }
     console.println("{} primes below {}; the largest is {}", total, limit, largest)
     return 0

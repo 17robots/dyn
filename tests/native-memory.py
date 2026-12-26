@@ -64,9 +64,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-arm-memory-') as temporary:
         run([*clang, '--target=aarch64-linux-gnu', '-O2', '-ffreestanding', '-fno-builtin',
              '-fno-stack-protector', '-c', source, '-o', oracle])
         project = root / 'project'; project.mkdir()
-        (project / 'main.dyn').write_text('extern fn audit_memory() i32\nfn main() { if audit_memory() != 0 { #panic("memory oracle") } }\n')
-        run([DYN, 'build', project, '--target', 'aarch64-linux', '--backend', 'native',
-             '--release', '--no-cache', '--link', memory, '--link', oracle, '--output', output],
+        (project / 'main.dyn').write_text('#raw\nextern fn audit_memory() i32\nfn main() { if audit_memory() != 0 { #panic("memory oracle") } }\n')
+        run([DYN, 'build', project, '--target', 'aarch64-linux', '--release', '--no-cache', '--link', memory, '--link', oracle, '--output', output],
             env=dict(os.environ, DYN_SDK=str(ROOT), DYN_LINKER='builtin'))
         run([qemu, output])
 print('PASS generated ARM64 memory: 0..1024-byte copies/fills, both overlap directions, every offset 0..17, return values')

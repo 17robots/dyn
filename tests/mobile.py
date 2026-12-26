@@ -217,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     stubs.mkdir()
     (stubs / 'libdemo.so').write_text('dyn-elf-stub 1\n# demo\nsoname libdemo.so.2\ndemo_call\n')
     (work / 'stubbed').mkdir()
-    (work / 'stubbed' / 'main.dyn').write_text('#link("demo")\nextern fn demo "demo_call"() i32\n\nfn main() {\n  _ = demo()\n}\n')
+    (work / 'stubbed' / 'main.dyn').write_text('#raw\n#link("demo")\nextern fn demo "demo_call"() i32\n\nfn main() {\n  _ = demo()\n}\n')
     ENV['DYN_LIBRARY_PATH'] = str(stubs)
     run(DYN, 'build', work / 'stubbed', '--target', 'x86_64-linux', '--output', work / 'stubbed.out')
     stubbed = elf(work / 'stubbed.out')
@@ -250,7 +250,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
                 continue
             library = work / f'libdyn{len(mode)}.dylib'
             (work / 'lib').mkdir(exist_ok=True)
-            (work / 'lib' / 'main.dyn').write_text('export fn add "mobile_add"(a: i32, b: i32) i32 {\n  return a + b\n}\n')
+            (work / 'lib' / 'main.dyn').write_text('#raw\nexport fn add "mobile_add"(a: i32, b: i32) i32 {\n  return a + b\n}\n')
             run(DYN, 'build', work / 'lib', '--target', target, '--shared', '--output', library, *mode)
             lib = macho(library)
             expect(lib['filetype'] == 6 and command(lib, 0xd) and dylib_name(command(lib, 0xd)[0]) ==

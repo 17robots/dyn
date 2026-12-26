@@ -84,7 +84,7 @@ pub fn too_far() { for i in 0..65 { small[i]=1 } }
 '''
 CASES = [
     ('success', *success_source(), '', 'OK\n'),
-    ('rejected', REJECT+'fn main() {\nsmall[0]=77\noffset()\nif small[0]!=77 { #panic("offset") }\nside_effect()\nif calls!=64 { #panic("effects") }\nextra()\nif calls!=128 { #panic("extra") }\ndynamic(64)\nother_type()\nshort()\nif local()!=255 || wide[63]!=255 { #panic("fallback") }\nindirect(&small)\nif small[0]!=128 || small[63]!=128 { #panic("pointer fallback") }\npointer_length(&small)\nsliced(small[..])\neffect_length()\nif calls!=129 || small[63]!=1 { #panic("length expression fallback") }\nconsole.print("OK\\n")\n}', [], '', 'OK\n'),
+    ('rejected', REJECT+'fn main() {\nsmall[0]=77\noffset()\nif small[0]!=77 { #panic("offset") }\nside_effect()\nif calls!=64 { #panic("effects") }\nextra()\nif calls!=128 { #panic("extra") }\ndynamic(#cast(usize, calls - 64))\nother_type()\nshort()\nif local()!=255 || wide[63]!=255 { #panic("fallback") }\nindirect(&small)\nif small[0]!=128 || small[63]!=128 { #panic("pointer fallback") }\npointer_length(&small)\nsliced(small[..])\neffect_length()\nif calls!=129 || small[63]!=1 { #panic("length expression fallback") }\nconsole.print("OK\\n")\n}', [], '', 'OK\n'),
     ('overbound', REJECT+'fn main() { too_far() }', [], 'index.ok', ''),
     ('dynamic-overbound', REJECT+'fn main() { dynamic(65) }', [], 'index.ok', ''),
 ]
@@ -100,41 +100,48 @@ def main():
     def one(job):
         (target, runner), mode, work = job
         env = dict(os.environ, DYN_SDK=str(ROOT), WINEDEBUG='-all')
-        env.pop('DYN_NO_SSA', None)
-        if mode == 'tree':
-            env['DYN_NO_SSA'] = '1'
+        flags = ['--release', '--opt-level', '3'] if mode == 'ssa' else ['--debug']
         for name, source, names, panic, stdout in CASES:
             (work/'main.dyn').write_text(source)
             binary = work/('test.exe' if target.endswith('windows') else 'test')
-            build = subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
+            build = subprocess.run([DYN, 'build', str(work), *flags,
                 '--opt-remarks', '--no-cache', '--quiet', '--target', target, '--output', str(binary)],
                 env=env, capture_output=True, text=True, timeout=120)
             assert build.returncode == 0, (target, mode, name, build.stderr)
             bulk = 'bulk byte fill' in build.stderr
-            expected = mode == 'ssa' and target.startswith('x86_64') and name == 'success'
+            expected = mode == 'ssa' and name == 'success'
             assert bulk == expected, (target, mode, name, build.stderr)
             if expected:
                 assert 'bulk byte fill 129 elements with 128' in build.stderr, build.stderr
                 for function in names:
                     assert re.search(r'remark: '+function+r': bulk byte fill ', build.stderr), build.stderr
                     assert re.search(r'remark: '+function+r': SSA code generation,', build.stderr), build.stderr
-                inspect = binary
-                if target.endswith('windows'):
-                    # Linked PE images omit the COFF symbol table.
-                    inspect = work/'inspect.o'
-                    subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
-                        '--no-cache', '--quiet', '--target', target, '--emit-object', '--no-link',
-                        '--output', str(work/'inspect')], env=env, check=True,
-                        capture_output=True, text=True, timeout=120)
-                dis = subprocess.run(['objdump', '-d', '-Mintel', str(inspect)], check=True,
-                                     capture_output=True, text=True, timeout=15).stdout
-                functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
-                for function in names:
-                    bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
-                    assert len(bodies) == 1 and 'rep stos' in bodies[0], (function, bodies)
+                if target.startswith('x86_64'):
+                    inspect = binary
                     if target.endswith('windows'):
-                        assert re.search(r'\bpush\s+rdi\b', bodies[0]), bodies[0]
-                        assert re.search(r'\bpop\s+rdi\b', bodies[0]), bodies[0]
+                        # Linked PE images omit the COFF symbol table.
+                        inspect = work/'inspect.o'
+                        subprocess.run([DYN, 'build', str(work), '--release', '--opt-level', '3',
+                            '--no-cache', '--quiet', '--target', target, '--emit-object', '--no-link',
+                            '--output', str(work/'inspect')], env=env, check=True,
+                            capture_output=True, text=True, timeout=120)
+                    dis = subprocess.run(['objdump', '-d', '-Mintel', str(inspect)], check=True,
+                                         capture_output=True, text=True, timeout=15).stdout
+                    functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
+                    for function in names:
+                        bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
+                        assert len(bodies) == 1 and ('movdqu' in bodies[0] or 'rep stos' in bodies[0]), (function, bodies)
+                        if target.endswith('windows'):
+                            assert re.search(r'\bpush\s+rdi\b', bodies[0]), bodies[0]
+                            assert re.search(r'\bpop\s+rdi\b', bodies[0]), bodies[0]
+                elif shutil.which('llvm-objdump'):
+                    dis = subprocess.run(['llvm-objdump', '-d', str(binary)], check=True,
+                                         capture_output=True, text=True, timeout=15).stdout
+                    functions = re.split(r'\n(?=[0-9a-f]+ <)', dis)
+                    needle = 'stp\tq30, q30' if target.startswith('aarch64') else '\tsd\t'
+                    for function in names:
+                        bodies = [f for f in functions if re.match(r'[0-9a-f]+ <'+function+r'>:', f)]
+                        assert len(bodies) == 1 and needle in bodies[0], (target, function, bodies)
             result = subprocess.run([*runner, str(binary)], env=env, capture_output=True,
                                     text=True, timeout=45)
             assert result.stdout.replace('\r\n','\n') == stdout, (target, mode, name, result)
@@ -146,12 +153,57 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dyn-byte-fill-') as temporary:
         jobs = []
         for target, runner in targets:
-            for mode in ('ssa', 'tree'):
+            for mode in ('ssa', 'debug'):
                 work = Path(temporary)/f'{target}-{mode}'
                 work.mkdir()
                 jobs.append(((target, runner), mode, work))
         with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
             list(pool.map(one, jobs))
+        # Verify cross-block dead SO_FILLMEM elimination + disjoint SO_COPYN on fixed-buffer regions,
+        # and AVX2 128B/iter SO_FILLMEM when --cpu native supports AVX2.
+        extra_dir = Path(temporary)/'extra'
+        extra_dir.mkdir()
+        (extra_dir/'main.dyn').write_text('''use "std/console"
+use "core/slice"
+g: [300]u8
+pub fn fill_g() { for i in 0..260 { g[i] = 0x5a } }
+pub fn dup_slice(src: []const u8) []u8 in region {
+  out := #alloc([]u8, src.len)
+  _ = slice.copy(out, src)
+  return out
+}
+fn main() {
+  for i in 0..300 { g[i] = 0xff }
+  fill_g()
+  for i in 0..260 { if g[i] != 0x5a { #panic("fill_g") } }
+  for i in 260..300 { if g[i] != 0xff { #panic("fill_g tail") } }
+  buf: [4096]u8
+  f := dup_slice
+  for k in 1..65 {
+    region r(buf[..]) {
+      copied := f(g[..k])
+      if copied.len != k { #panic("len") }
+      for i in 0..k { if copied[i] != 0x5a { #panic("copy") } }
+    }
+  }
+  console.print("EXTRA-OK\\n")
+}
+''')
+        env = dict(os.environ, DYN_SDK=str(ROOT))
+        for cpu in ('generic', 'native'):
+            out_bin = extra_dir/f'extra-{cpu}'
+            build = subprocess.run([DYN, 'build', str(extra_dir), '--release', '--opt-level', '3',
+                '--cpu', cpu, '--no-cache', '--quiet', '--output', str(out_bin)],
+                env=env, capture_output=True, text=True, timeout=120)
+            assert build.returncode == 0, (cpu, build.stderr)
+            run = subprocess.run([str(out_bin)], env=env, capture_output=True, text=True, timeout=30)
+            assert run.returncode == 0 and run.stdout == 'EXTRA-OK\n', (cpu, run)
+            dis = subprocess.run(['objdump', '-d', '-Mintel', str(out_bin)], check=True,
+                                 capture_output=True, text=True, timeout=15).stdout
+            funcs = re.split(r'\n(?=[0-9a-f]+ <)', dis)
+            dup = [f for f in funcs if re.match(r'[0-9a-f]+ <dup_slice>:', f)]
+            assert len(dup) == 1 and 'pxor' not in dup[0] and 'vxorps' not in dup[0], (cpu, dup)
+        print('PASS dead SO_FILLMEM elimination and --cpu generic/native byte fill', flush=True)
 
 
 if __name__ == '__main__':

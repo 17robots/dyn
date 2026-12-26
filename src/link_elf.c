@@ -5,259 +5,9 @@
    removed, matching what the compiler previously asked ld.lld for. The host
    may be any OS, so ELF structures are read field by field instead of
    through <elf.h>. */
-#include "link_elf.h"
-#include "elf_class.h"
-#include <ctype.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
+#include "link_elf_internal.h"
 
-enum {
-  ELF_REL = 1, ELF_EXEC = 2, ELF_DYN = 3,
-  MACHINE_ARM = 40, MACHINE_X86_64 = 62, MACHINE_AARCH64 = 183, MACHINE_RISCV = 243,
-  SHT_PROGBITS = 1, SHT_SYMTAB = 2, SHT_STRTAB = 3, SHT_RELA = 4, SHT_NOTE = 7, SHT_NOBITS = 8,
-  SHT_REL = 9, SHT_INIT_ARRAY = 14, SHT_FINI_ARRAY = 15, SHT_PREINIT_ARRAY = 16,
-  SHT_GROUP = 17, SHT_SYMTAB_SHNDX = 18, SHT_X86_64_UNWIND = 0x70000001,
-  SHT_CALL_GRAPH_PROFILE = 0x6fff4c09, SHT_HASH = 5, SHT_DYNAMIC = 6, SHT_DYNSYM = 11,
-  SHT_VERDEF = 0x6ffffffd, SHT_VERNEED = 0x6ffffffe, SHT_VERSYM = 0x6fffffff,
-  SHF_WRITE = 1, SHF_ALLOC = 2, SHF_EXEC = 4, SHF_GROUP = 0x200, SHF_TLS = 0x400,
-  SHF_RETAIN = 0x200000,
-  SHN_UNDEF = 0, SHN_ABS = 0xfff1, SHN_COMMON = 0xfff2, SHN_XINDEX = 0xffff,
-  STB_LOCAL = 0, STB_GLOBAL = 1, STB_WEAK = 2,
-  STT_NOTYPE = 0, STT_OBJECT = 1, STT_FUNC = 2, STT_SECTION = 3, STT_FILE = 4, STT_TLS = 6,
-  STT_GNU_IFUNC = 10,
-  STV_DEFAULT = 0, STV_HIDDEN = 2, STV_PROTECTED = 3,
-  PT_TLS = 7, PT_LOAD = 1, PT_DYNAMIC = 2, PT_INTERP = 3, PT_NOTE = 4, PT_PHDR = 6, PT_GNU_STACK = 0x6474e551, PT_GNU_RELRO = 0x6474e552,
-  DT_PLTGOT = 3, DT_PLTRELSZ = 2, DT_PLTREL = 20, DT_JMPREL = 23,
-  DT_NULL = 0, DT_NEEDED = 1, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
-  DT_RELAENT = 9, DT_STRSZ = 10, DT_SYMENT = 11, DT_SONAME = 14, DT_RUNPATH = 29, DT_DEBUG = 21, DT_INIT_ARRAY = 25,
-  DT_FINI_ARRAY = 26, DT_INIT_ARRAYSZ = 27, DT_FINI_ARRAYSZ = 28, DT_FLAGS = 30, DF_BIND_NOW = 8,
-  DT_VERSYM = 0x6ffffff0, DT_RELACOUNT = 0x6ffffff9, DT_FLAGS_1 = 0x6ffffffb, DF_1_NOW = 1, DF_1_PIE = 0x08000000,
-  DT_VERNEED = 0x6ffffffe, DT_VERNEEDNUM = 0x6fffffff,
-  GRP_COMDAT = 1,
-};
-enum {
-  R_X86_64_NONE = 0, R_X86_64_64 = 1, R_X86_64_PC32 = 2, R_X86_64_PLT32 = 4,
-  R_X86_64_GOTPCREL = 9, R_X86_64_32 = 10, R_X86_64_32S = 11, R_X86_64_PC64 = 24,
-  R_X86_64_SIZE32 = 32, R_X86_64_SIZE64 = 33, R_X86_64_GOTPCRELX = 41,
-  R_X86_64_REX_GOTPCRELX = 42, R_X86_64_COPY = 5, R_X86_64_GLOB_DAT = 6, R_X86_64_JUMP_SLOT = 7,
-  R_X86_64_RELATIVE = 8, R_X86_64_DTPOFF64 = 17, R_X86_64_TPOFF64 = 18,
-  R_X86_64_TLSLD = 20, R_X86_64_DTPOFF32 = 21, R_X86_64_TPOFF32 = 23,
-};
-enum {
-  R_AARCH64_NONE = 256, R_AARCH64_ABS64 = 257, R_AARCH64_ABS32 = 258, R_AARCH64_ABS16 = 259,
-  R_AARCH64_PREL64 = 260, R_AARCH64_PREL32 = 261, R_AARCH64_PREL16 = 262,
-  R_AARCH64_MOVW_UABS_G0 = 263, R_AARCH64_MOVW_UABS_G3 = 269,
-  R_AARCH64_LD_PREL_LO19 = 273, R_AARCH64_ADR_PREL_LO21 = 274, R_AARCH64_ADR_PREL_PG_HI21 = 275,
-  R_AARCH64_ADR_PREL_PG_HI21_NC = 276, R_AARCH64_ADD_ABS_LO12_NC = 277, R_AARCH64_LDST8_ABS_LO12_NC = 278,
-  R_AARCH64_TSTBR14 = 279, R_AARCH64_CONDBR19 = 280, R_AARCH64_JUMP26 = 282, R_AARCH64_CALL26 = 283,
-  R_AARCH64_LDST16_ABS_LO12_NC = 284, R_AARCH64_LDST32_ABS_LO12_NC = 285, R_AARCH64_LDST64_ABS_LO12_NC = 286,
-  R_AARCH64_LDST128_ABS_LO12_NC = 299, R_AARCH64_ADR_GOT_PAGE = 311, R_AARCH64_LD64_GOT_LO12_NC = 312,
-  R_AARCH64_TLSLE_ADD_TPREL_HI12 = 549, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC = 551,
-  R_AARCH64_COPY = 1024, R_AARCH64_GLOB_DAT = 1025, R_AARCH64_JUMP_SLOT = 1026, R_AARCH64_RELATIVE = 1027,
-};
-enum {
-  R_ARM_NONE = 0, R_ARM_ABS32 = 2, R_ARM_REL32 = 3, R_ARM_THM_CALL = 10, R_ARM_THM_JUMP24 = 30,
-  R_ARM_TARGET1 = 38, R_ARM_V4BX = 40, R_ARM_THM_MOVW_ABS_NC = 47, R_ARM_THM_MOVT_ABS = 48,
-  R_RISCV_NONE = 0, R_RISCV_32 = 1, R_RISCV_64 = 2, R_RISCV_RELATIVE = 3,
-  R_RISCV_COPY = 4, R_RISCV_JUMP_SLOT = 5, R_RISCV_BRANCH = 16, R_RISCV_JAL = 17,
-  R_RISCV_CALL = 18, R_RISCV_CALL_PLT = 19, R_RISCV_GOT_HI20 = 20,
-  R_RISCV_PCREL_HI20 = 23, R_RISCV_PCREL_LO12_I = 24, R_RISCV_PCREL_LO12_S = 25,
-  R_RISCV_HI20 = 26, R_RISCV_LO12_I = 27, R_RISCV_LO12_S = 28,
-  R_RISCV_TPREL_HI20 = 29, R_RISCV_TPREL_LO12_I = 30, R_RISCV_TPREL_LO12_S = 31, R_RISCV_TPREL_ADD = 32,
-  R_RISCV_ADD8 = 33, R_RISCV_ADD16 = 34, R_RISCV_ADD32 = 35, R_RISCV_ADD64 = 36,
-  R_RISCV_SUB8 = 37, R_RISCV_SUB16 = 38, R_RISCV_SUB32 = 39, R_RISCV_SUB64 = 40,
-  R_RISCV_RELAX = 51, R_RISCV_SUB6 = 52, R_RISCV_SET6 = 53, R_RISCV_SET8 = 54,
-  R_RISCV_SET16 = 55, R_RISCV_SET32 = 56, R_RISCV_32_PCREL = 57,
-};
-/* How a relocation uses its symbol, for dynamic linking decisions. */
-typedef enum { USE_OTHER, USE_GOT, USE_CALL, USE_WORD, USE_ADDRESS, USE_ABSOLUTE } SymbolUse;
-#define IMAGE_BASE 0x200000u
-#define SHF_EXCLUDE 0x80000000u
-
-typedef struct LinkObject LinkObject;
-typedef struct LinkScript LinkScript;
-typedef struct {
-  uint32_t from, to; /* Symbol indexes. */
-  uint64_t weight;
-} LinkProfileEdge;
-typedef struct LinkSymbol LinkSymbol;
-typedef struct {
-  uint64_t offset, addend;
-  uint32_t type, symbol;
-} LinkRela;
-/* Allocated outputs in address order: read-only, code, then writable. */
-typedef enum {
-  OUT_INTERP, OUT_NOTE, OUT_HASH, OUT_DYNSYM, OUT_DYNSTR, OUT_VERSYM, OUT_VERNEED, OUT_RELA_DYN, OUT_RELA_PLT,
-  OUT_RODATA, OUT_EH_FRAME, OUT_TEXT, OUT_PLT, OUT_DYNAMIC, OUT_INIT_ARRAY, OUT_FINI_ARRAY,
-  OUT_DATA_REL_RO, OUT_GOT, OUT_DATA, OUT_TDATA, OUT_TBSS, OUT_BSS, OUT_ALLOC_COUNT
-} OutputKind;
-typedef struct {
-  const char *path; /* As given; also the DT_NEEDED name without a soname. */
-  const char *soname;
-  const char **versions; /* Version names by verdef index. */
-  size_t version_count;
-  uint32_t name_string; /* Offset in .dynstr. */
-  bool as_needed, used;
-} LinkShared;
-typedef struct {
-  LinkObject *object; /* NULL for synthetic sections. */
-  const char *name;
-  const uint8_t *data;
-  uint8_t *owned;
-  uint64_t size, align, flags, address, offset; /* offset within its output. */
-  uint32_t type, index;
-  LinkRela *relas;
-  size_t rela_count;
-  int output;
-  bool live, discarded, eh_frame;
-} LinkSection;
-struct LinkSymbol {
-  const char *name;
-  LinkSection *section;
-  uint64_t value, size, common_align;
-  uint8_t binding, type, visibility;
-  bool defined, absolute, common, referenced, strong_reference;
-  bool library_reference; /* A loaded shared library uses it. */
-  bool canonical; /* Imported function whose address is its PLT entry. */
-  bool copied; /* Imported data copied into the executable's .bss. */
-  uint32_t got, plt, dynsym; /* One-based slots; 0 when absent. */
-  uint32_t dynstr;
-  uint16_t version; /* .gnu.version index. */
-  /* First shared-library definition, used when no object defines it. */
-  LinkShared *shared;
-  const char *shared_version;
-  uint64_t shared_value, shared_size;
-  uint8_t shared_type;
-  bool shared_hidden;
-  int64_t archive_member; /* Lazy archive member, or -1. */
-  size_t archive;
-};
-typedef struct {
-  LinkSection *section;
-  uint64_t offset, addend;
-  uint32_t type;
-  LinkSymbol *symbol;
-} DynamicRelocation;
-struct LinkObject {
-  const char *path;
-  const uint8_t *data;
-  size_t size;
-  LinkSection *sections;
-  size_t section_count;
-  LinkSymbol **symbols;
-  LinkSymbol *locals;
-  size_t symbol_count;
-  const char *strings;
-  LinkProfileEdge *profile; /* .llvm.call-graph-profile entries. */
-  size_t profile_count;
-};
-typedef struct {
-  const char *path;
-  const uint8_t *data;
-  size_t size;
-  uint64_t *loaded;
-  size_t loaded_count, loaded_capacity;
-} LinkArchive;
-typedef struct {
-  char *name;
-  LinkSection **sections;
-  size_t count, capacity;
-  uint64_t align, size, address, file_offset, flags, entry_size;
-  uint32_t type, header_index, info;
-  int link; /* Output whose section index goes in sh_link, or -1. */
-  /* A board's output section (DynLinkPlacement): allocated, in its own
-     segment, at region_start's next free address (zero: after the image). */
-  bool placed, before;
-  uint64_t region_start, region_end;
-} LinkOutput;
-typedef struct LinkSymbolChunk {
-  struct LinkSymbolChunk *next;
-  size_t used;
-  LinkSymbol items[512];
-} LinkSymbolChunk;
-typedef struct {
-  const char *output_path;
-  char error[512];
-  LinkObject **objects;
-  size_t object_count, object_capacity;
-  LinkArchive *archives;
-  size_t archive_count;
-  LinkSymbol **archive_queue;
-  size_t archive_queue_count, archive_queue_capacity;
-  uint8_t **buffers;
-  size_t buffer_count, buffer_capacity;
-  LinkSymbol **table;
-  size_t table_capacity, table_count;
-  LinkSymbolChunk *symbol_chunks;
-  LinkSection **commons;
-  size_t common_count, common_capacity;
-  LinkSection got, tls_index, tls_info;
-  uint8_t tls_index_data[16], tls_info_data[16];
-  bool has_tls;
-  LinkSymbol **got_symbols;
-  size_t got_count, got_capacity;
-  LinkOutput outputs[OUT_ALLOC_COUNT];
-  LinkOutput *extra; /* Non-allocated sections such as DWARF. */
-  size_t extra_count, extra_capacity;
-  char **signatures;
-  size_t signature_count, signature_capacity;
-  bool shared_output, pie, has_interp, dynamic, lazy_plt, bare;
-  bool class32; /* Inputs are ELF32: they were widened on load, the output is narrowed. */
-  uint64_t relro_offset, relro_address, relro_size;
-  uint16_t machine; /* Of the first input; all must match. */
-  uint32_t riscv_flags;
-  bool riscv_flags_seen;
-  uint32_t arm_float_flags;
-  uint64_t page; /* Maximum page size: segments never share one. */
-  uint32_t copy_type, glob_dat_type, jump_slot_type, relative_type, word_type;
-  const char *interpreter;
-  const char *runpath;
-  uint32_t runpath_string;
-  const char *soname; /* DynLinkOptions.soname: a shared library's DT_SONAME. */
-  uint32_t soname_string;
-  uint64_t base, data_base, image_end, data_end;
-  LinkShared **shareds;
-  size_t shared_count, shared_capacity;
-  LinkSymbol **plt_symbols, **dynsyms;
-  size_t plt_count, plt_capacity, dynsym_count, dynsym_capacity;
-  DynamicRelocation *relocations;
-  size_t relocation_count, relocation_capacity, relative_count;
-  LinkSection synthetic[OUT_ALLOC_COUNT];
-  LinkSection **copies;
-  size_t copy_count, copy_capacity;
-  struct { LinkShared *library; const char *version; uint32_t string; } *needs;
-  size_t need_count, need_capacity;
-  uint8_t *dynstr;
-  size_t dynstr_size, dynstr_capacity;
-  size_t dynamic_entries;
-  char **local_scripts;
-  size_t local_script_count, local_script_capacity;
-  const DynLinkOptions *options;
-  /* Memory the board reserves in the image after .bss: the stack, then the
-     heap. reserve_start is the first one's address (where _end points). */
-  LinkSection reserve[2];
-  uint64_t reserve_start, image_top;
-  LinkScript *script; /* --linker-script: the layout is the script's (link_script.inc). */
-  LinkSection image_header; /* DynLinkOptions.image_path: the Linux Image header. */
-  uint8_t image_header_bytes[64];
-  /* DynLinkOptions.efi: the firmware's entry stub and the addresses of the
-     image's absolute 64-bit addresses, for the PE base relocations. */
-  LinkSection efi_stub;
-  uint8_t efi_stub_bytes[32];
-  /* The places of 64-bit addresses of the image: an EFI application's base
-     relocations, or an arm64 or riscv64 Linux Image's table for the start
-     runtime to relocate itself by (relocatable_image). */
-  uint64_t *efi_fixups;
-  size_t efi_fixup_count, efi_fixup_capacity;
-  bool relocatable_image;
-  uint64_t relocation_table; /* A relocatable Image: the table's address. */
-} Linker;
-static bool script_kept(const Linker *linker, const LinkSection *section);
-
-static bool fail(Linker *linker, const char *format, const char *a, const char *b) {
+bool link_elf_fail(Linker *linker, const char *format, const char *a, const char *b) {
   if (!linker->error[0])
     snprintf(linker->error, sizeof(linker->error), format, a, b);
   return false;
@@ -268,10 +18,10 @@ static uint64_t read64(const uint8_t *p) { return (uint64_t)read32(p) | (uint64_
 static void write16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 static void write32(uint8_t *p, uint32_t v) { write16(p, (uint16_t)v); write16(p + 2, (uint16_t)(v >> 16)); }
 static void write64(uint8_t *p, uint64_t v) { write32(p, (uint32_t)v); write32(p + 4, (uint32_t)(v >> 32)); }
-static uint64_t align_up(uint64_t value, uint64_t align) {
+uint64_t link_elf_align_up(uint64_t value, uint64_t align) {
   return align > 1 ? (value + align - 1) & ~(align - 1) : value;
 }
-static bool grow(void **items, size_t *capacity, size_t count, size_t size) {
+bool link_elf_grow(void **items, size_t *capacity, size_t count, size_t size) {
   if (count < *capacity) return true;
   size_t next = *capacity ? *capacity * 2 : 16;
   void *grown = realloc(*items, next * size);
@@ -286,7 +36,7 @@ static uint64_t hash_name(const char *name) {
   for (; *name; ++name) hash = (hash ^ (uint8_t)*name) * 1099511628211ull;
   return hash;
 }
-static LinkSymbol *symbol_find(Linker *linker, const char *name) {
+LinkSymbol *link_elf_symbol_find(Linker *linker, const char *name) {
   if (!linker->table_capacity) return NULL;
   for (size_t i = hash_name(name) & (linker->table_capacity - 1);; i = (i + 1) & (linker->table_capacity - 1)) {
     LinkSymbol *symbol = linker->table[i];
@@ -294,8 +44,8 @@ static LinkSymbol *symbol_find(Linker *linker, const char *name) {
     if (!strcmp(symbol->name, name)) return symbol;
   }
 }
-static LinkSymbol *symbol_intern(Linker *linker, const char *name) {
-  LinkSymbol *found = symbol_find(linker, name);
+LinkSymbol *link_elf_symbol_intern(Linker *linker, const char *name) {
+  LinkSymbol *found = link_elf_symbol_find(linker, name);
   if (found) return found;
   if ((linker->table_count + 1) * 2 > linker->table_capacity) {
     size_t capacity = linker->table_capacity ? linker->table_capacity * 2 : 1024;
@@ -329,9 +79,9 @@ static LinkSymbol *symbol_intern(Linker *linker, const char *name) {
   return symbol;
 }
 
-static uint8_t *read_file(Linker *linker, const char *path, size_t *size) {
+uint8_t *link_elf_read_file(Linker *linker, const char *path, size_t *size) {
   FILE *file = fopen(path, "rb");
-  if (!file) { fail(linker, "cannot open '%s'%s", path, ""); return NULL; }
+  if (!file) { link_elf_fail(linker, "cannot open '%s'%s", path, ""); return NULL; }
   struct stat info;
   uint8_t *data = NULL;
   if (!stat(path, &info) && info.st_size >= 0 &&
@@ -342,10 +92,10 @@ static uint8_t *read_file(Linker *linker, const char *path, size_t *size) {
   } else {
     free(data);
     data = NULL;
-    fail(linker, "cannot read '%s'%s", path, "");
+    link_elf_fail(linker, "cannot read '%s'%s", path, "");
   }
   fclose(file);
-  if (data && !grow((void **)&linker->buffers, &linker->buffer_capacity, linker->buffer_count, sizeof(*linker->buffers))) {
+  if (data && !link_elf_grow((void **)&linker->buffers, &linker->buffer_capacity, linker->buffer_count, sizeof(*linker->buffers))) {
     free(data);
     return NULL;
   }
@@ -396,9 +146,9 @@ static int signature_seen(Linker *linker, const char *signature) {
 static bool enqueue_archive_symbol(Linker *linker, LinkSymbol *symbol) {
   if (!symbol || symbol->defined || symbol->shared || !symbol->strong_reference || symbol->archive_member < 0)
     return true;
-  if (!grow((void **)&linker->archive_queue, &linker->archive_queue_capacity, linker->archive_queue_count,
+  if (!link_elf_grow((void **)&linker->archive_queue, &linker->archive_queue_capacity, linker->archive_queue_count,
             sizeof(*linker->archive_queue)))
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   linker->archive_queue[linker->archive_queue_count++] = symbol;
   return true;
 }
@@ -425,7 +175,7 @@ static bool define_symbol(Linker *linker, LinkObject *object, LinkSymbol *symbol
     if (binding == STB_WEAK || symbol->binding == STB_WEAK) {
       if (binding == STB_WEAK) return true;
     } else {
-      return fail(linker, "duplicate symbol '%s' (also in %s)", symbol->name, object->path);
+      return link_elf_fail(linker, "duplicate symbol '%s' (also in %s)", symbol->name, object->path);
     }
   }
   symbol->defined = true;
@@ -443,11 +193,11 @@ static bool define_symbol(Linker *linker, LinkObject *object, LinkSymbol *symbol
 /* Architectures differ in relocation numbering, page size and PLT. */
 static bool set_machine(Linker *linker, const char *path, uint16_t machine) {
   if (machine != MACHINE_X86_64 && machine != MACHINE_AARCH64 && machine != MACHINE_RISCV && machine != MACHINE_ARM)
-    return fail(linker, "'%s' is not x86-64, AArch64, RISC-V or Arm%s", path, "");
+    return link_elf_fail(linker, "'%s' is not x86-64, AArch64, RISC-V or Arm%s", path, "");
   if (machine == MACHINE_ARM && !linker->class32)
-    return fail(linker, "'%s' is a 64-bit Arm object%s", path, "");
+    return link_elf_fail(linker, "'%s' is a 64-bit Arm object%s", path, "");
   if (linker->machine && linker->machine != machine)
-    return fail(linker, "'%s' is for a different architecture than the other inputs%s", path, "");
+    return link_elf_fail(linker, "'%s' is for a different architecture than the other inputs%s", path, "");
   linker->machine = machine;
   bool arm = machine == MACHINE_AARCH64, riscv = machine == MACHINE_RISCV;
   /* AArch64 Linux allows 64 KiB pages; bare metal images use 4 KiB. */
@@ -579,43 +329,43 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
 static bool load_object(Linker *linker, const char *path, const uint8_t *data, size_t size) {
   if (size >= 52 && !memcmp(data, "\x7f" "ELF", 4) && data[4] == 1) {
     if (linker->object_count && !linker->class32)
-      return fail(linker, "'%s' is a 32-bit object but other inputs are 64-bit%s", path, "");
+      return link_elf_fail(linker, "'%s' is a 32-bit object but other inputs are 64-bit%s", path, "");
     uint8_t *wide = NULL; size_t wide_size = 0;
     if (!dyn_elf_widen(data, size, &wide, &wide_size))
-      return fail(linker, "'%s' is not a supported 32-bit relocatable object%s", path, "");
-    if (!grow((void **)&linker->buffers, &linker->buffer_capacity, linker->buffer_count, sizeof(*linker->buffers))) {
+      return link_elf_fail(linker, "'%s' is not a supported 32-bit relocatable object%s", path, "");
+    if (!link_elf_grow((void **)&linker->buffers, &linker->buffer_capacity, linker->buffer_count, sizeof(*linker->buffers))) {
       free(wide);
-      return fail(linker, "out of memory%s%s", "", "");
+      return link_elf_fail(linker, "out of memory%s%s", "", "");
     }
     linker->buffers[linker->buffer_count++] = wide;
     linker->class32 = true;
     return load_object64(linker, path, wide, wide_size);
   }
   if (linker->class32 && size >= 5 && data[4] == 2)
-    return fail(linker, "'%s' is a 64-bit object but other inputs are 32-bit%s", path, "");
+    return link_elf_fail(linker, "'%s' is a 64-bit object but other inputs are 32-bit%s", path, "");
   return load_object64(linker, path, data, size);
 }
 static bool load_object64(Linker *linker, const char *path, const uint8_t *data, size_t size) {
   if (size < 64 || memcmp(data, "\x7f" "ELF", 4))
-    return fail(linker, "'%s' is not an ELF object%s", path, "");
+    return link_elf_fail(linker, "'%s' is not an ELF object%s", path, "");
   if (data[4] != 2 || data[5] != 1 || read16(data + 16) != ELF_REL)
-    return fail(linker, "'%s' is not a 64-bit little-endian relocatable object%s", path, "");
+    return link_elf_fail(linker, "'%s' is not a 64-bit little-endian relocatable object%s", path, "");
   if (!set_machine(linker, path, read16(data + 18))) return false;
   if (linker->machine == MACHINE_RISCV) {
     uint32_t flags = read32(data + 48);
     if (((flags & 6) != 4 && !((flags & 6) == 0 && linker->class32 && linker->bare)) || (flags & ~7u))
-      return fail(linker, "'%s' uses an unsupported RISC-V ABI%s", path, "");
+      return link_elf_fail(linker, "'%s' uses an unsupported RISC-V ABI%s", path, "");
     if (linker->riscv_flags_seen && (flags & 6) != (linker->riscv_flags & 6))
-      return fail(linker, "'%s' has a conflicting RISC-V floating-point ABI%s", path, "");
+      return link_elf_fail(linker, "'%s' has a conflicting RISC-V floating-point ABI%s", path, "");
     linker->riscv_flags_seen = true;
     linker->riscv_flags |= flags;
   }
   if (linker->machine == MACHINE_ARM && (read32(data + 48) & 0xff000000u) != 0x05000000u)
-    return fail(linker, "'%s' does not use the Arm EABI version 5%s", path, "");
+    return link_elf_fail(linker, "'%s' does not use the Arm EABI version 5%s", path, "");
   LinkObject *object = calloc(1, sizeof(*object));
-  if (!object || !grow((void **)&linker->objects, &linker->object_capacity, linker->object_count, sizeof(*linker->objects))) {
+  if (!object || !link_elf_grow((void **)&linker->objects, &linker->object_capacity, linker->object_count, sizeof(*linker->objects))) {
     free(object);
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   linker->objects[linker->object_count++] = object;
   object->path = path;
@@ -627,11 +377,11 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
   if (header_offset && !count64 && in_bounds(size, header_offset, 64)) count64 = read64(data + header_offset + 32);
   if (strings == SHN_XINDEX && in_bounds(size, header_offset, 64)) strings = read32(data + header_offset + 40);
   if (header_offset > size || count64 > (size - header_offset) / 64 || strings >= count64)
-    return fail(linker, "'%s' has malformed section headers%s", path, "");
+    return link_elf_fail(linker, "'%s' has malformed section headers%s", path, "");
   size_t count = (size_t)count64;
   const uint8_t *headers = data + header_offset;
   object->sections = calloc(count, sizeof(LinkSection));
-  if (!object->sections) return fail(linker, "out of memory%s%s", "", "");
+  if (!object->sections) return link_elf_fail(linker, "out of memory%s%s", "", "");
   object->section_count = count;
   uint32_t symtab = 0;
   for (uint32_t i = 1; i < count; ++i) {
@@ -648,7 +398,7 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
     if (section->type != SHT_NOBITS) {
       uint64_t offset = read64(h + 24);
       if (!in_bounds(size, offset, section->size))
-        return fail(linker, "'%s' has a section outside the file%s", path, "");
+        return link_elf_fail(linker, "'%s' has a section outside the file%s", path, "");
       section->data = data + offset;
     }
     if (section->type == SHT_SYMTAB) symtab = i;
@@ -661,17 +411,17 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       LinkSection *section = &object->sections[i];
       if (section->type == 0x70000003 &&
           !arm_attributes(section->data, section->size, &file_seen, &vfp_seen, &vfp))
-        return fail(linker, "'%s' has malformed Arm ABI attributes%s", path, "");
+        return link_elf_fail(linker, "'%s' has malformed Arm ABI attributes%s", path, "");
     }
     /* Only 3 is compatible with both standard variants; toolchain-specific
      * value 2 is rejected above, even with explicit flags. No attributes means
      * unspecified: generated startup objects use only explicit ELF flags. */
     uint32_t attribute_abi = file_seen && vfp < 2 ? (vfp == 1 ? 0x400 : 0x200) : 0;
     if (abi == 0x600 || (abi && attribute_abi && abi != attribute_abi))
-      return fail(linker, "'%s' has a conflicting Arm floating-point ABI%s", path, "");
+      return link_elf_fail(linker, "'%s' has a conflicting Arm floating-point ABI%s", path, "");
     if (!abi) abi = attribute_abi;
     if (abi && linker->arm_float_flags && abi != linker->arm_float_flags)
-      return fail(linker, "'%s' has a conflicting Arm floating-point ABI%s", path, "");
+      return link_elf_fail(linker, "'%s' has a conflicting Arm floating-point ABI%s", path, "");
     if (abi) linker->arm_float_flags = abi;
   }
   /* Later copies of a COMDAT group are dropped whole. */
@@ -690,7 +440,7 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
     if (!names->data || name >= names->size || !memchr(names->data + name, 0, names->size - name)) continue;
     if (!(read32(group->data) & GRP_COMDAT)) continue;
     int seen = signature_seen(linker, (const char *)names->data + name);
-    if (seen < 0) return fail(linker, "out of memory%s%s", "", "");
+    if (seen < 0) return link_elf_fail(linker, "out of memory%s%s", "", "");
     if (seen) {
       for (uint64_t at = 4; at + 4 <= group->size; at += 4) {
         uint32_t member = read32(group->data + at);
@@ -703,23 +453,23 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
   LinkSection *table = &object->sections[symtab];
   uint32_t link = read32(sh + 40);
   if (link >= count || object->sections[link].type != SHT_STRTAB)
-    return fail(linker, "'%s' has a malformed symbol table%s", path, "");
+    return link_elf_fail(linker, "'%s' has a malformed symbol table%s", path, "");
   const LinkSection *names = &object->sections[link];
   object->strings = (const char *)names->data;
   object->symbol_count = (size_t)(table->size / 24);
   object->symbols = calloc(object->symbol_count ? object->symbol_count : 1, sizeof(LinkSymbol *));
   object->locals = calloc(object->symbol_count ? object->symbol_count : 1, sizeof(LinkSymbol));
-  if (!object->symbols || !object->locals) return fail(linker, "out of memory%s%s", "", "");
+  if (!object->symbols || !object->locals) return link_elf_fail(linker, "out of memory%s%s", "", "");
   for (size_t i = 1; i < object->symbol_count; ++i) {
     const uint8_t *entry = table->data + i * 24;
     uint32_t name = read32(entry);
     if (name >= names->size || !memchr(names->data + name, 0, names->size - name))
-      return fail(linker, "'%s' has a malformed symbol name%s", path, "");
+      return link_elf_fail(linker, "'%s' has a malformed symbol name%s", path, "");
     uint8_t binding = entry[4] >> 4, type = entry[4] & 15;
     uint16_t index = read16(entry + 6);
     if (type == STT_TLS && (linker->shared_output || (linker->machine != MACHINE_X86_64 && linker->machine != MACHINE_AARCH64 && linker->machine != MACHINE_RISCV)))
-      return fail(linker, "'%s' needs TLS outside the supported executable model%s", path, "");
-    if (index == SHN_XINDEX) return fail(linker, "'%s' needs extended section indexes%s", path, "");
+      return link_elf_fail(linker, "'%s' needs TLS outside the supported executable model%s", path, "");
+    if (index == SHN_XINDEX) return link_elf_fail(linker, "'%s' needs extended section indexes%s", path, "");
     LinkSection *section = index && index < count ? &object->sections[index] : NULL;
     bool discarded = section && section->discarded;
     if (binding == STB_LOCAL) {
@@ -736,8 +486,8 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       object->symbols[i] = local;
       continue;
     }
-    LinkSymbol *symbol = symbol_intern(linker, (const char *)names->data + name);
-    if (!symbol) return fail(linker, "out of memory%s%s", "", "");
+    LinkSymbol *symbol = link_elf_symbol_intern(linker, (const char *)names->data + name);
+    if (!symbol) return link_elf_fail(linker, "out of memory%s%s", "", "");
     object->symbols[i] = symbol;
     merge_visibility(symbol, entry[5] & 3);
     if (index == SHN_UNDEF || discarded) {
@@ -749,14 +499,14 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       continue;
     }
     if (index >= count && index != SHN_ABS && index != SHN_COMMON)
-      return fail(linker, "'%s' has a symbol in a missing section%s", path, "");
+      return link_elf_fail(linker, "'%s' has a symbol in a missing section%s", path, "");
     if (!define_symbol(linker, object, symbol, entry, section)) return false;
   }
   for (uint32_t i = 1; i < count; ++i) {
     LinkSection *relocation = &object->sections[i];
     if (relocation->type != SHT_RELA && relocation->type != SHT_REL) continue;
     uint32_t target = read32(headers + (size_t)i * 64 + 44);
-    if (target >= count) return fail(linker, "'%s' has a malformed relocation section%s", path, "");
+    if (target >= count) return link_elf_fail(linker, "'%s' has a malformed relocation section%s", path, "");
     LinkSection *profile = &object->sections[target];
     if (profile->type == SHT_CALL_GRAPH_PROFILE && !object->profile) {
       /* Each 8-byte weight pairs with two relocations naming caller and callee. */
@@ -764,7 +514,7 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       size_t n = (size_t)(profile->size / 8);
       if (relocation->size / entry < (uint64_t)n * 2) continue;
       object->profile = calloc(n ? n : 1, sizeof(*object->profile));
-      if (!object->profile) return fail(linker, "out of memory%s%s", "", "");
+      if (!object->profile) return link_elf_fail(linker, "out of memory%s%s", "", "");
       for (size_t k = 0; k < n; ++k) {
         uint32_t from = (uint32_t)(read64(relocation->data + 2 * k * entry + 8) >> 32);
         uint32_t to = (uint32_t)(read64(relocation->data + (2 * k + 1) * entry + 8) >> 32);
@@ -776,15 +526,15 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
     /* Other metadata is not output. */
     if (!kept_section(profile)) continue;
     if (relocation->type == SHT_REL)
-      return fail(linker, "'%s' uses REL relocations%s", path, "");
+      return link_elf_fail(linker, "'%s' uses REL relocations%s", path, "");
     LinkSection *section = &object->sections[target];
     size_t n = (size_t)(relocation->size / 24);
     if (n > SIZE_MAX - section->rela_count || (section->rela_count + n) > SIZE_MAX / sizeof(LinkRela))
-      return fail(linker, "out of memory%s%s", "", "");
+      return link_elf_fail(linker, "out of memory%s%s", "", "");
     size_t old_count = section->rela_count;
     size_t total = old_count + n;
     LinkRela *grown = realloc(section->relas, (total ? total : 1) * sizeof(LinkRela));
-    if (!grown) return fail(linker, "out of memory%s%s", "", "");
+    if (!grown) return link_elf_fail(linker, "out of memory%s%s", "", "");
     section->relas = grown;
     section->rela_count = total;
     for (size_t k = 0; k < n; ++k) {
@@ -792,7 +542,7 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
       uint64_t info = read64(r + 8);
       section->relas[old_count + k] = (LinkRela){read64(r), read64(r + 16), (uint32_t)info, (uint32_t)(info >> 32)};
       if (section->relas[old_count + k].symbol >= object->symbol_count || section->relas[old_count + k].offset > section->size)
-        return fail(linker, "'%s' has a malformed relocation%s", path, "");
+        return link_elf_fail(linker, "'%s' has a malformed relocation%s", path, "");
     }
   }
   return true;
@@ -803,26 +553,26 @@ static bool load_object64(Linker *linker, const char *path, const uint8_t *data,
    export if it defines them. */
 static bool load_shared(Linker *linker, const char *path, const uint8_t *data, size_t size, bool as_needed) {
   if (size < 64 || data[4] != 2 || data[5] != 1)
-    return fail(linker, "'%s' is not a 64-bit little-endian shared library%s", path, "");
+    return link_elf_fail(linker, "'%s' is not a 64-bit little-endian shared library%s", path, "");
   if (!set_machine(linker, path, read16(data + 18))) return false;
   if (linker->machine == MACHINE_RISCV) {
     uint32_t flags = read32(data + 48);
     if (((flags & 6) != 4 && !((flags & 6) == 0 && linker->class32 && linker->bare)) || (flags & ~7u))
-      return fail(linker, "'%s' uses an unsupported RISC-V ABI%s", path, "");
+      return link_elf_fail(linker, "'%s' uses an unsupported RISC-V ABI%s", path, "");
     if (linker->riscv_flags_seen && (flags & 6) != (linker->riscv_flags & 6))
-      return fail(linker, "'%s' has a conflicting RISC-V floating-point ABI%s", path, "");
+      return link_elf_fail(linker, "'%s' has a conflicting RISC-V floating-point ABI%s", path, "");
     linker->riscv_flags_seen = true;
     linker->riscv_flags |= flags;
   }
   uint64_t header_offset = read64(data + 40);
   size_t count = read16(data + 60);
   if (!in_bounds(size, header_offset, (uint64_t)count * 64))
-    return fail(linker, "'%s' has malformed section headers%s", path, "");
+    return link_elf_fail(linker, "'%s' has malformed section headers%s", path, "");
   const uint8_t *headers = data + header_offset;
   LinkShared *library = calloc(1, sizeof(*library));
-  if (!library || !grow((void **)&linker->shareds, &linker->shared_capacity, linker->shared_count, sizeof(*linker->shareds))) {
+  if (!library || !link_elf_grow((void **)&linker->shareds, &linker->shared_capacity, linker->shared_count, sizeof(*linker->shareds))) {
     free(library);
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   linker->shareds[linker->shared_count++] = library;
   library->path = path;
@@ -859,8 +609,8 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
       dynamic_size = length;
     }
   }
-  if (!dynsym || !strings) return fail(linker, "'%s' has no dynamic symbol table%s", path, "");
-  if (strings_size && strings[strings_size - 1]) return fail(linker, "'%s' has a malformed string table%s", path, "");
+  if (!dynsym || !strings) return link_elf_fail(linker, "'%s' has no dynamic symbol table%s", path, "");
+  if (strings_size && strings[strings_size - 1]) return link_elf_fail(linker, "'%s' has a malformed string table%s", path, "");
   for (uint64_t at = 0; dynamic && at + 16 <= dynamic_size; at += 16)
     if (read64(dynamic + at) == DT_SONAME && read64(dynamic + at + 8) < strings_size)
       library->soname = strings + read64(dynamic + at + 8);
@@ -871,7 +621,7 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
     if (at + aux + 8 <= verdef_size && read32(verdef + at + aux) < strings_size) {
       if (index >= library->version_count) {
         const char **versions = realloc(library->versions, (index + 1u) * sizeof(*versions));
-        if (!versions) return fail(linker, "out of memory%s%s", "", "");
+        if (!versions) return link_elf_fail(linker, "out of memory%s%s", "", "");
         for (size_t v = library->version_count; v <= index; ++v) versions[v] = NULL;
         library->versions = versions;
         library->version_count = index + 1u;
@@ -892,8 +642,8 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
     /* Undefined imports may carry VER_NDX_LOCAL (GNU ld); they still
        require matching executable definitions in .dynsym. */
     if (index == 0 && read16(entry + 6) != SHN_UNDEF) continue;
-    LinkSymbol *symbol = symbol_intern(linker, strings + name);
-    if (!symbol) return fail(linker, "out of memory%s%s", "", "");
+    LinkSymbol *symbol = link_elf_symbol_intern(linker, strings + name);
+    if (!symbol) return link_elf_fail(linker, "out of memory%s%s", "", "");
     if (read16(entry + 6) == SHN_UNDEF) {
       symbol->library_reference = true;
       continue;
@@ -909,9 +659,9 @@ static bool load_shared(Linker *linker, const char *path, const uint8_t *data, s
   return true;
 }
 
-static char *keep_string(Linker *linker, const char *text, size_t length) {
+char *link_elf_keep_string(Linker *linker, const char *text, size_t length) {
   char *copy = malloc(length + 1);
-  if (!copy || !grow((void **)&linker->buffers, &linker->buffer_capacity, linker->buffer_count, sizeof(*linker->buffers))) {
+  if (!copy || !link_elf_grow((void **)&linker->buffers, &linker->buffer_capacity, linker->buffer_count, sizeof(*linker->buffers))) {
     free(copy);
     return NULL;
   }
@@ -994,8 +744,8 @@ typedef struct {
 static bool script_version(void *context, const char *text, size_t length, bool unused) {
   ScriptLoad *load = context;
   (void)unused;
-  char *copy = keep_string(load->linker, text, length);
-  if (!copy || !grow((void **)&load->linker->local_scripts, &load->linker->local_script_capacity,
+  char *copy = link_elf_keep_string(load->linker, text, length);
+  if (!copy || !link_elf_grow((void **)&load->linker->local_scripts, &load->linker->local_script_capacity,
                     load->linker->local_script_count, sizeof(char *))) return false;
   load->linker->local_scripts[load->linker->local_script_count++] = copy;
   return true;
@@ -1003,9 +753,9 @@ static bool script_version(void *context, const char *text, size_t length, bool 
 static bool script_file(void *context, const char *word, size_t length, bool as_needed) {
   ScriptLoad *load = context;
   if (length >= 2 && word[0] == '-' && word[1] == 'l')
-    return fail(load->linker, "linker script '%s' uses -l, which the linker does not support%s", load->script, "");
-  char *path = keep_string(load->linker, word, length);
-  if (!path) return fail(load->linker, "out of memory%s%s", "", "");
+    return link_elf_fail(load->linker, "linker script '%s' uses -l, which the linker does not support%s", load->script, "");
+  char *path = link_elf_keep_string(load->linker, word, length);
+  if (!path) return link_elf_fail(load->linker, "out of memory%s%s", "", "");
   return load_input(load->linker, path, as_needed, load->depth + 1);
 }
 static bool load_archive(Linker *linker, const char *path, const uint8_t *data, size_t size);
@@ -1017,9 +767,9 @@ static bool load_archive(Linker *linker, const char *path, const uint8_t *data, 
 static const char elf_stub_magic[] = "dyn-elf-stub 1\n";
 static bool load_stub(Linker *linker, const char *path, const uint8_t *data, size_t size, bool as_needed) {
   LinkShared *library = calloc(1, sizeof(*library));
-  if (!library || !grow((void **)&linker->shareds, &linker->shared_capacity, linker->shared_count, sizeof(*linker->shareds))) {
+  if (!library || !link_elf_grow((void **)&linker->shareds, &linker->shared_capacity, linker->shared_count, sizeof(*linker->shareds))) {
     free(library);
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   linker->shareds[linker->shared_count++] = library;
   library->path = path;
@@ -1036,26 +786,26 @@ static bool load_stub(Linker *linker, const char *path, const uint8_t *data, siz
     const char *line = (const char *)data + start;
     size_t length = stop - start;
     if (length > 7 && !memcmp(line, "soname ", 7)) {
-      library->soname = keep_string(linker, line + 7, length - 7);
-      if (!library->soname) return fail(linker, "out of memory%s%s", "", "");
+      library->soname = link_elf_keep_string(linker, line + 7, length - 7);
+      if (!library->soname) return link_elf_fail(linker, "out of memory%s%s", "", "");
       continue;
     }
     for (size_t k = 0; k < length; ++k)
       if (!(isalnum((unsigned char)line[k]) || line[k] == '_' || line[k] == '.' || line[k] == '$'))
-        return fail(linker, "'%s': a stub line is 'soname NAME' or one symbol name%s", path, "");
-    char *name = keep_string(linker, line, length);
-    LinkSymbol *symbol = name ? symbol_intern(linker, name) : NULL;
-    if (!symbol) return fail(linker, "out of memory%s%s", "", "");
+        return link_elf_fail(linker, "'%s': a stub line is 'soname NAME' or one symbol name%s", path, "");
+    char *name = link_elf_keep_string(linker, line, length);
+    LinkSymbol *symbol = name ? link_elf_symbol_intern(linker, name) : NULL;
+    if (!symbol) return link_elf_fail(linker, "out of memory%s%s", "", "");
     if (symbol->shared) continue;
     symbol->shared = library;
     symbol->shared_type = STT_FUNC;
   }
-  if (!library->soname) return fail(linker, "'%s': a stub needs a soname line%s", path, "");
+  if (!library->soname) return link_elf_fail(linker, "'%s': a stub needs a soname line%s", path, "");
   return true;
 }
 static bool load_input(Linker *linker, const char *path, bool as_needed, int depth) {
   size_t size = 0;
-  uint8_t *data = read_file(linker, path, &size);
+  uint8_t *data = link_elf_read_file(linker, path, &size);
   if (!data) return false;
   if (size >= sizeof(elf_stub_magic) - 1 && !memcmp(data, elf_stub_magic, sizeof(elf_stub_magic) - 1))
     return load_stub(linker, path, data, size, as_needed);
@@ -1067,9 +817,9 @@ static bool load_input(Linker *linker, const char *path, bool as_needed, int dep
   if (depth < 4 && is_script(data, size)) {
     ScriptLoad load = {linker, path, depth};
     if (parse_script((const char *)data, size, script_file, script_version, &load)) return true;
-    return fail(linker, "cannot read linker script '%s'%s", path, "");
+    return link_elf_fail(linker, "cannot read linker script '%s'%s", path, "");
   }
-  return fail(linker, "'%s' is not an object, archive, shared library or linker script%s", path, "");
+  return link_elf_fail(linker, "'%s' is not an object, archive, shared library or linker script%s", path, "");
 }
 
 /* GNU and BSD ar archives. Members load on demand from the symbol index. */
@@ -1101,7 +851,7 @@ static bool archive_member_mark(Linker *linker, LinkArchive *archive, uint64_t a
   if ((archive->loaded_count + 1) * 2 > archive->loaded_capacity) {
     size_t cap = archive->loaded_capacity ? archive->loaded_capacity * 2 : 32;
     uint64_t *tab = calloc(cap, sizeof(*tab));
-    if (!tab) return fail(linker, "out of memory%s%s", "", "");
+    if (!tab) return link_elf_fail(linker, "out of memory%s%s", "", "");
     size_t mask = cap - 1;
     for (size_t i = 0; i < archive->loaded_capacity; ++i) {
       uint64_t k = archive->loaded[i];
@@ -1126,7 +876,7 @@ static bool archive_member_mark(Linker *linker, LinkArchive *archive, uint64_t a
 }
 static bool load_archive(Linker *linker, const char *path, const uint8_t *data, size_t size) {
   LinkArchive *archive = realloc(linker->archives, (linker->archive_count + 1) * sizeof(*archive));
-  if (!archive) return fail(linker, "out of memory%s%s", "", "");
+  if (!archive) return link_elf_fail(linker, "out of memory%s%s", "", "");
   linker->archives = archive;
   size_t archive_index = linker->archive_count++;
   archive = &linker->archives[archive_index];
@@ -1137,19 +887,19 @@ static bool load_archive(Linker *linker, const char *path, const uint8_t *data, 
     size_t member_size = 0;
     size_t body = at + 60;
     if (!parse_ar_decimal(header + 48, 10, &member_size) || member_size > size - body)
-      return fail(linker, "'%s' is a malformed archive%s", path, "");
+      return link_elf_fail(linker, "'%s' is a malformed archive%s", path, "");
     if (!memcmp(header, "/               ", 16) && member_size >= 4) {
       const uint8_t *index = data + body;
       uint32_t n = (uint32_t)index[0] << 24 | (uint32_t)index[1] << 16 | (uint32_t)index[2] << 8 | index[3];
-      if ((uint64_t)n * 4 + 4 > member_size) return fail(linker, "'%s' has a malformed symbol index%s", path, "");
+      if ((uint64_t)n * 4 + 4 > member_size) return link_elf_fail(linker, "'%s' has a malformed symbol index%s", path, "");
       const char *names = (const char *)index + 4 + (size_t)n * 4, *end = (const char *)index + member_size;
       for (uint32_t k = 0; k < n && names < end; ++k) {
         const uint8_t *p = index + 4 + (size_t)k * 4;
         uint32_t offset = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
         const char *name_end = memchr(names, 0, (size_t)(end - names));
         if (!name_end) break;
-        LinkSymbol *symbol = symbol_intern(linker, names);
-        if (!symbol) return fail(linker, "out of memory%s%s", "", "");
+        LinkSymbol *symbol = link_elf_symbol_intern(linker, names);
+        if (!symbol) return link_elf_fail(linker, "out of memory%s%s", "", "");
         if (!symbol->defined && symbol->archive_member < 0) {
           symbol->archive_member = (int64_t)offset;
           symbol->archive = archive_index;
@@ -1161,24 +911,24 @@ static bool load_archive(Linker *linker, const char *path, const uint8_t *data, 
     }
     at = body + member_size + (member_size & 1);
   }
-  return fail(linker, "'%s' has no symbol index (run ranlib)%s", path, "");
+  return link_elf_fail(linker, "'%s' has no symbol index (run ranlib)%s", path, "");
 }
 static bool load_member(Linker *linker, LinkSymbol *symbol) {
   LinkArchive *archive = &linker->archives[symbol->archive];
   size_t at = (size_t)symbol->archive_member;
   symbol->archive_member = -1;
   if (at > archive->size || archive->size - at < 60)
-    return fail(linker, "'%s' has a malformed member offset%s", archive->path, "");
+    return link_elf_fail(linker, "'%s' has a malformed member offset%s", archive->path, "");
   size_t member_size = 0;
   size_t body = at + 60;
   if (!parse_ar_decimal(archive->data + at + 48, 10, &member_size) || member_size > archive->size - body)
-    return fail(linker, "'%s' is a malformed archive%s", archive->path, "");
+    return link_elf_fail(linker, "'%s' is a malformed archive%s", archive->path, "");
   const uint8_t *member = archive->data + body;
   /* BSD long names prefix the member body with the name. */
   if (!memcmp(archive->data + at, "#1/", 3)) {
     size_t skip = 0;
     if (!parse_ar_decimal(archive->data + at + 3, 13, &skip) || skip > member_size)
-      return fail(linker, "'%s' is a malformed archive%s", archive->path, "");
+      return link_elf_fail(linker, "'%s' is a malformed archive%s", archive->path, "");
     member += skip;
     member_size -= skip;
   }
@@ -1228,7 +978,7 @@ static LinkSection *symbol_section(LinkSymbol *symbol) {
 static bool mark(Linker *linker, LinkSection ***stack, size_t *count, size_t *capacity, LinkSection *section) {
   if (!section || section->live || section->discarded || !kept_section(section) || section->eh_frame) return true;
   section->live = true;
-  if (!grow((void **)stack, capacity, *count, sizeof(**stack))) return fail(linker, "out of memory%s%s", "", "");
+  if (!link_elf_grow((void **)stack, capacity, *count, sizeof(**stack))) return link_elf_fail(linker, "out of memory%s%s", "", "");
   (*stack)[(*count)++] = section;
   return true;
 }
@@ -1257,9 +1007,9 @@ static bool frame_records(Linker *linker, LinkSection *section, FrameRecord **ou
     if (!length) break;
     if (length == 0xffffffffu || length + 4 > section->size - at) {
       free(records);
-      return fail(linker, "'%s' has a malformed .eh_frame%s", section->object->path, "");
+      return link_elf_fail(linker, "'%s' has a malformed .eh_frame%s", section->object->path, "");
     }
-    if (!grow((void **)&records, &capacity, count, sizeof(*records))) { free(records); return false; }
+    if (!link_elf_grow((void **)&records, &capacity, count, sizeof(*records))) { free(records); return false; }
     uint32_t id = length >= 4 ? read32(section->data + at + 4) : 0;
     records[count++] = (FrameRecord){at, length + 4, 0, id ? at + 4 - id : 0, id != 0, false};
     at += length + 4;
@@ -1335,7 +1085,7 @@ static bool rewrite_frames(Linker *linker, LinkSection *section) {
   }
   uint8_t *data = malloc(size ? size : 1);
   LinkRela *relas = malloc((section->rela_count ? section->rela_count : 1) * sizeof(*relas));
-  if (!data || !relas) { free(data); free(relas); free(records); return fail(linker, "out of memory%s%s", "", ""); }
+  if (!data || !relas) { free(data); free(relas); free(records); return link_elf_fail(linker, "out of memory%s%s", "", ""); }
   size_t rela_count = 0, ri = 0;
   for (size_t i = 0; i < count; ++i) {
     FrameRecord *record = &records[i];
@@ -1343,7 +1093,7 @@ static bool rewrite_frames(Linker *linker, LinkSection *section) {
     memcpy(data + record->new_start, section->data + record->start, record->size);
     if (record->fde) {
       size_t cie_idx = find_cie(records, count, record->cie);
-      if (cie_idx == SIZE_MAX) { free(data); free(relas); free(records); return fail(linker, "'%s' has an FDE without a CIE%s", section->object->path, ""); }
+      if (cie_idx == SIZE_MAX) { free(data); free(relas); free(records); return link_elf_fail(linker, "'%s' has an FDE without a CIE%s", section->object->path, ""); }
       write32(data + record->new_start + 4, (uint32_t)(record->new_start + 4 - records[cie_idx].new_start));
     }
     while (ri < section->rela_count && section->relas[ri].offset < record->start) ++ri;
@@ -1382,8 +1132,8 @@ static bool collect_garbage(Linker *linker, const char *entry) {
   size_t count = 0, capacity = 0;
   bool ok = true;
   if (entry) {
-    LinkSymbol *start = symbol_find(linker, entry);
-    if (!start || !start->defined) return fail(linker, "entry symbol '%s' is undefined%s", entry, "");
+    LinkSymbol *start = link_elf_symbol_find(linker, entry);
+    if (!start || !start->defined) return link_elf_fail(linker, "entry symbol '%s' is undefined%s", entry, "");
     ok = mark(linker, &stack, &count, &capacity, symbol_section(start));
   }
   for (size_t i = 0; ok && i < linker->table_capacity; ++i) {
@@ -1396,7 +1146,7 @@ static bool collect_garbage(Linker *linker, const char *entry) {
       LinkSection *section = &object->sections[i];
       int kind = classify(section);
       if (kind == OUT_INIT_ARRAY || kind == OUT_FINI_ARRAY || section->flags & SHF_RETAIN ||
-          (kind >= 0 && placement_of(linker, section->name) >= 0) || (linker->script && script_kept(linker, section)))
+          (kind >= 0 && placement_of(linker, section->name) >= 0) || (linker->script && link_script_kept(linker, section)))
         ok = mark(linker, &stack, &count, &capacity, section);
     }
   }
@@ -1452,9 +1202,9 @@ static bool collect_garbage(Linker *linker, const char *entry) {
   return ok;
 }
 
-static bool add_to_output(Linker *linker, LinkOutput *output, LinkSection *section) {
-  if (!grow((void **)&output->sections, &output->capacity, output->count, sizeof(*output->sections)))
-    return fail(linker, "out of memory%s%s", "", "");
+bool link_elf_add_to_output(Linker *linker, LinkOutput *output, LinkSection *section) {
+  if (!link_elf_grow((void **)&output->sections, &output->capacity, output->count, sizeof(*output->sections)))
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   output->sections[output->count++] = section;
   if (section->align > output->align) output->align = section->align;
   return true;
@@ -1464,9 +1214,9 @@ static bool allocate_commons(Linker *linker) {
     LinkSymbol *symbol = linker->table[i];
     if (!symbol || !symbol->common) continue;
     LinkSection *section = calloc(1, sizeof(*section));
-    if (!section || !grow((void **)&linker->commons, &linker->common_capacity, linker->common_count, sizeof(*linker->commons))) {
+    if (!section || !link_elf_grow((void **)&linker->commons, &linker->common_capacity, linker->common_count, sizeof(*linker->commons))) {
       free(section);
-      return fail(linker, "out of memory%s%s", "", "");
+      return link_elf_fail(linker, "out of memory%s%s", "", "");
     }
     linker->commons[linker->common_count++] = section;
     *section = (LinkSection){.name = ".bss", .size = symbol->size, .type = SHT_NOBITS,
@@ -1478,7 +1228,7 @@ static bool allocate_commons(Linker *linker) {
   }
   return true;
 }
-static bool assign_outputs(Linker *linker) {
+bool link_elf_assign_outputs(Linker *linker) {
   static const struct {
     const char *name;
     uint32_t type;
@@ -1523,8 +1273,8 @@ static bool assign_outputs(Linker *linker) {
   const DynLinkOptions *options = linker->options;
   for (size_t i = 0; options && i < options->placement_count; ++i) {
     const DynLinkPlacement *placement = &options->placements[i];
-    if (!grow((void **)&linker->extra, &linker->extra_capacity, linker->extra_count, sizeof(*linker->extra)))
-      return fail(linker, "out of memory%s%s", "", "");
+    if (!link_elf_grow((void **)&linker->extra, &linker->extra_capacity, linker->extra_count, sizeof(*linker->extra)))
+      return link_elf_fail(linker, "out of memory%s%s", "", "");
     linker->extra[linker->extra_count++] = (LinkOutput){.name = (char *)placement->name, .type = SHT_NOBITS,
       .flags = SHF_ALLOC, .align = placement->align > 1 ? placement->align : 1, .placed = true,
       .before = placement->before, .region_start = placement->region_start, .region_end = placement->region_end};
@@ -1536,7 +1286,7 @@ static bool assign_outputs(Linker *linker) {
       if (!section->live) continue;
       if (section->flags & SHF_TLS) {
         if (linker->shared_output || (linker->machine != MACHINE_X86_64 && linker->machine != MACHINE_AARCH64 && linker->machine != MACHINE_RISCV))
-          return fail(linker, "'%s' needs TLS outside the supported executable model%s", object->path, "");
+          return link_elf_fail(linker, "'%s' needs TLS outside the supported executable model%s", object->path, "");
         linker->has_tls = true;
       }
       int kind = classify(section);
@@ -1546,38 +1296,38 @@ static bool assign_outputs(Linker *linker) {
         if (section->type != SHT_NOBITS) output->type = SHT_PROGBITS;
         output->flags |= section->flags & (SHF_WRITE | SHF_EXEC);
         section->output = OUT_ALLOC_COUNT + placed;
-        if (!add_to_output(linker, output, section)) return false;
+        if (!link_elf_add_to_output(linker, output, section)) return false;
         continue;
       }
       if (kind >= 0) {
         section->output = kind;
-        if (!add_to_output(linker, &linker->outputs[kind], section)) return false;
+        if (!link_elf_add_to_output(linker, &linker->outputs[kind], section)) return false;
         continue;
       }
       size_t e = 0;
       while (e < linker->extra_count && strcmp(linker->extra[e].name, section->name)) ++e;
       if (e == linker->extra_count) {
-        if (!grow((void **)&linker->extra, &linker->extra_capacity, linker->extra_count, sizeof(*linker->extra)))
-          return fail(linker, "out of memory%s%s", "", "");
+        if (!link_elf_grow((void **)&linker->extra, &linker->extra_capacity, linker->extra_count, sizeof(*linker->extra)))
+          return link_elf_fail(linker, "out of memory%s%s", "", "");
         linker->extra[linker->extra_count++] = (LinkOutput){.name = (char *)section->name, .align = 1, .type = SHT_PROGBITS};
       }
       section->output = OUT_ALLOC_COUNT + (int)e;
-      if (!add_to_output(linker, &linker->extra[e], section)) return false;
+      if (!link_elf_add_to_output(linker, &linker->extra[e], section)) return false;
     }
   }
   for (size_t i = 0; i < linker->common_count; ++i)
-    if (!add_to_output(linker, &linker->outputs[OUT_BSS], linker->commons[i])) return false;
+    if (!link_elf_add_to_output(linker, &linker->outputs[OUT_BSS], linker->commons[i])) return false;
   if (linker->has_tls) {
     linker->tls_info = (LinkSection){.name = ".rodata", .data = linker->tls_info_data,
         .size = 16, .align = 8, .type = SHT_PROGBITS, .flags = SHF_ALLOC,
         .live = true, .output = OUT_RODATA};
-    if (!add_to_output(linker, &linker->outputs[OUT_RODATA], &linker->tls_info)) return false;
+    if (!link_elf_add_to_output(linker, &linker->outputs[OUT_RODATA], &linker->tls_info)) return false;
   }
   /* A bare-metal RISC-V image starts executing at its first byte (QEMU
      -bios none, a board's reset vector): the input section holding the
      entry symbol goes first. On Arm the vector table is first instead. */
   const char *entry = options ? options->entry : NULL;
-  LinkSymbol *start = entry && linker->bare && linker->machine == MACHINE_RISCV ? symbol_find(linker, entry) : NULL;
+  LinkSymbol *start = entry && linker->bare && linker->machine == MACHINE_RISCV ? link_elf_symbol_find(linker, entry) : NULL;
   LinkOutput *text = &linker->outputs[OUT_TEXT];
   for (size_t i = 1; start && start->defined && i < text->count; ++i)
     if (text->sections[i] == start->section) {
@@ -1593,14 +1343,14 @@ static bool assign_outputs(Linker *linker) {
                                       .type = SHT_PROGBITS,
                                       .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
                                       .data = linker->efi_stub_bytes};
-    if (!add_to_output(linker, text, &linker->efi_stub)) return false;
+    if (!link_elf_add_to_output(linker, text, &linker->efi_stub)) return false;
   }
   /* A Linux Image header goes ahead of everything, entry included. */
   if (options && options->image_path && !options->efi) {
     linker->image_header = (LinkSection){.name = ".text", .size = 64, .align = 8, .type = SHT_PROGBITS,
                                           .flags = SHF_ALLOC | SHF_EXEC, .live = true, .output = OUT_TEXT,
                                           .data = linker->image_header_bytes};
-    if (!add_to_output(linker, text, &linker->image_header)) return false;
+    if (!link_elf_add_to_output(linker, text, &linker->image_header)) return false;
     memmove(text->sections + 1, text->sections, (text->count - 1) * sizeof(*text->sections));
     text->sections[0] = &linker->image_header;
     linker->relocatable_image = options->image_relocatable &&
@@ -1613,7 +1363,7 @@ static bool assign_outputs(Linker *linker) {
     linker->reserve[r] = (LinkSection){.name = r ? ".dyn_heap" : ".dyn_stack", .size = sizes[r], .type = SHT_NOBITS,
                                        .align = r ? 4096 : 16, .flags = SHF_ALLOC | SHF_WRITE, .live = true,
                                        .output = OUT_BSS};
-    if (!add_to_output(linker, &linker->outputs[OUT_BSS], &linker->reserve[r])) return false;
+    if (!link_elf_add_to_output(linker, &linker->outputs[OUT_BSS], &linker->reserve[r])) return false;
   }
   return true;
 }
@@ -1645,16 +1395,16 @@ static bool function_like(const LinkSymbol *symbol) {
 static bool add_symbol(Linker *linker, LinkSymbol ***list, size_t *count, size_t *capacity, LinkSymbol *symbol,
                        uint32_t *slot) {
   if (*slot) return true;
-  if (!grow((void **)list, capacity, *count, sizeof(**list))) return fail(linker, "out of memory%s%s", "", "");
+  if (!link_elf_grow((void **)list, capacity, *count, sizeof(**list))) return link_elf_fail(linker, "out of memory%s%s", "", "");
   (*list)[(*count)++] = symbol;
   *slot = (uint32_t)*count;
   return true;
 }
 static bool add_relocation(Linker *linker, LinkSection *section, uint64_t offset, uint32_t type,
                            LinkSymbol *symbol, uint64_t addend) {
-  if (!grow((void **)&linker->relocations, &linker->relocation_capacity, linker->relocation_count,
+  if (!link_elf_grow((void **)&linker->relocations, &linker->relocation_capacity, linker->relocation_count,
             sizeof(*linker->relocations)))
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   linker->relocations[linker->relocation_count++] = (DynamicRelocation){section, offset, addend, type, symbol};
   return true;
 }
@@ -1692,10 +1442,10 @@ static bool synthetic(Linker *linker, int kind, uint64_t size, uint64_t align) {
                            .live = true, .output = kind};
   if (size) {
     section->owned = calloc(1, size);
-    if (!section->owned) return fail(linker, "out of memory%s%s", "", "");
+    if (!section->owned) return link_elf_fail(linker, "out of memory%s%s", "", "");
     section->data = section->owned;
   }
-  return add_to_output(linker, &linker->outputs[kind], section);
+  return link_elf_add_to_output(linker, &linker->outputs[kind], section);
 }
 static bool plan_dynamic(Linker *linker) {
   for (size_t o = 0; o < linker->object_count; ++o) {
@@ -1710,14 +1460,14 @@ static bool plan_dynamic(Linker *linker) {
         SymbolUse use = symbol_use(linker, rela->type);
         if (linker->machine == MACHINE_X86_64 && rela->type == R_X86_64_TLSLD && !linker->tls_index.size) {
           if (!linker->has_tls || linker->shared_output)
-            return fail(linker, "unsupported TLS local-dynamic use in '%s'%s", object->path, "");
+            return link_elf_fail(linker, "unsupported TLS local-dynamic use in '%s'%s", object->path, "");
           /* The main executable owns TLS module 1. __tls_get_addr accepts
              this (module, offset) pair for every local-dynamic access. */
           write64(linker->tls_index_data, 1);
           linker->tls_index = (LinkSection){.name = ".got", .data = linker->tls_index_data,
               .size = 16, .align = 8, .type = SHT_PROGBITS, .flags = SHF_ALLOC | SHF_WRITE,
               .live = true, .output = OUT_GOT};
-          if (!add_to_output(linker, &linker->outputs[OUT_GOT], &linker->tls_index)) return false;
+          if (!link_elf_add_to_output(linker, &linker->outputs[OUT_GOT], &linker->tls_index)) return false;
         }
         if (use == USE_GOT) {
           if (!add_symbol(linker, &linker->got_symbols, &linker->got_count, &linker->got_capacity, symbol, &symbol->got))
@@ -1732,18 +1482,18 @@ static bool plan_dynamic(Linker *linker) {
               return false;
           } else if (linker->shared_output) {
             if (use != USE_WORD)
-              return fail(linker, "'%s' cannot refer to '%s' this way in a shared library; recompile with -fPIC",
+              return link_elf_fail(linker, "'%s' cannot refer to '%s' this way in a shared library; recompile with -fPIC",
                           object->path, symbol->name);
             if (!(section->flags & SHF_WRITE))
-              return fail(linker, "'%s' has a text relocation for '%s' in a shared library; recompile with -fPIC",
+              return link_elf_fail(linker, "'%s' has a text relocation for '%s' in a shared library; recompile with -fPIC",
                           object->path, symbol->name);
             if (!add_relocation(linker, section, rela->offset, linker->word_type, symbol, rela->addend)) return false;
           } else if (linker->pie && use == USE_ABSOLUTE) {
-            return fail(linker, "'%s' uses absolute addressing for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
+            return link_elf_fail(linker, "'%s' uses absolute addressing for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
                         object->path, symbol->name);
           } else if (linker->pie && use == USE_WORD) {
             if (!(section->flags & SHF_WRITE))
-              return fail(linker, "'%s' has a text relocation for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
+              return link_elf_fail(linker, "'%s' has a text relocation for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
                           object->path, symbol->name);
             if (!add_relocation(linker, section, rela->offset, linker->word_type, symbol, rela->addend)) return false;
           } else if (direct && function_like(symbol)) {
@@ -1754,16 +1504,16 @@ static bool plan_dynamic(Linker *linker) {
           } else if (direct) {
             /* Data the executable addresses directly is copied into .bss. */
             LinkSection *copy = calloc(1, sizeof(*copy));
-            if (!copy || !grow((void **)&linker->copies, &linker->copy_capacity, linker->copy_count, sizeof(*linker->copies))) {
+            if (!copy || !link_elf_grow((void **)&linker->copies, &linker->copy_capacity, linker->copy_count, sizeof(*linker->copies))) {
               free(copy);
-              return fail(linker, "out of memory%s%s", "", "");
+              return link_elf_fail(linker, "out of memory%s%s", "", "");
             }
             linker->copies[linker->copy_count++] = copy;
             uint64_t align = 1;
             while (align < 64 && !(symbol->shared_value & align)) align <<= 1;
             *copy = (LinkSection){.name = ".bss", .size = symbol->shared_size, .type = SHT_NOBITS, .align = align,
                                   .flags = SHF_ALLOC | SHF_WRITE, .live = true, .output = OUT_BSS};
-            if (!add_to_output(linker, &linker->outputs[OUT_BSS], copy) ||
+            if (!link_elf_add_to_output(linker, &linker->outputs[OUT_BSS], copy) ||
                 !add_relocation(linker, copy, 0, linker->copy_type, symbol, 0))
               return false;
             symbol->defined = true;
@@ -1780,12 +1530,12 @@ static bool plan_dynamic(Linker *linker) {
         }
         if ((linker->shared_output || linker->pie) && (use == USE_WORD || use == USE_ABSOLUTE) && symbol->defined && !symbol->absolute) {
           if (use != USE_WORD)
-            return fail(linker, linker->shared_output
+            return link_elf_fail(linker, linker->shared_output
                                     ? "'%s' uses absolute addressing for '%s' in a shared library; recompile with -fPIC"
                                     : "'%s' uses absolute addressing for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
                         object->path, symbol->name);
           if (!(section->flags & SHF_WRITE))
-            return fail(linker, linker->shared_output
+            return link_elf_fail(linker, linker->shared_output
                                     ? "'%s' has a text relocation for '%s' in a shared library; recompile with -fPIC"
                                     : "'%s' has a text relocation for '%s' in a position-independent executable; recompile with -fPIE or link with --no-pie",
                         object->path, symbol->name);
@@ -1801,7 +1551,7 @@ static bool plan_dynamic(Linker *linker) {
   if (slots) {
     linker->got = (LinkSection){.name = ".got", .size = slots * 8, .align = 8, .type = SHT_PROGBITS,
                                 .flags = SHF_ALLOC | SHF_WRITE, .live = true, .output = OUT_GOT};
-    if (!add_to_output(linker, &linker->outputs[OUT_GOT], &linker->got)) return false;
+    if (!link_elf_add_to_output(linker, &linker->outputs[OUT_GOT], &linker->got)) return false;
   }
   if (!linker->dynamic) return true;
   /* GOT slots of imports are bound at load time; position-independent
@@ -1831,20 +1581,20 @@ static bool plan_dynamic(Linker *linker) {
       return false;
   }
   /* Strings, needed libraries and symbol versions. */
-  if (dynstr_add(linker, "") == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+  if (dynstr_add(linker, "") == UINT32_MAX) return link_elf_fail(linker, "out of memory%s%s", "", "");
   for (size_t i = 0; i < linker->dynsym_count; ++i) {
     LinkSymbol *symbol = linker->dynsyms[i];
     if (!symbol->defined && symbol->shared) symbol->shared->used = true;
     symbol->dynstr = dynstr_add(linker, symbol->name);
-    if (symbol->dynstr == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+    if (symbol->dynstr == UINT32_MAX) return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   if (linker->soname) {
     linker->soname_string = dynstr_add(linker, linker->soname);
-    if (linker->soname_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+    if (linker->soname_string == UINT32_MAX) return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   if (linker->runpath) {
     linker->runpath_string = dynstr_add(linker, linker->runpath);
-    if (linker->runpath_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+    if (linker->runpath_string == UINT32_MAX) return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   size_t needed = 0;
   for (size_t i = 0; i < linker->shared_count; ++i) {
@@ -1852,7 +1602,7 @@ static bool plan_dynamic(Linker *linker) {
     if (library->as_needed && !library->used) continue;
     library->used = true;
     library->name_string = dynstr_add(linker, library->soname ? library->soname : library->path);
-    if (library->name_string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+    if (library->name_string == UINT32_MAX) return link_elf_fail(linker, "out of memory%s%s", "", "");
     ++needed;
   }
   for (size_t i = 0; i < linker->dynsym_count; ++i) {
@@ -1865,12 +1615,12 @@ static bool plan_dynamic(Linker *linker) {
            (linker->needs[n].library != symbol->shared || strcmp(linker->needs[n].version, symbol->shared_version)))
       ++n;
     if (n == linker->need_count) {
-      if (!grow((void **)&linker->needs, &linker->need_capacity, linker->need_count, sizeof(*linker->needs)))
-        return fail(linker, "out of memory%s%s", "", "");
+      if (!link_elf_grow((void **)&linker->needs, &linker->need_capacity, linker->need_count, sizeof(*linker->needs)))
+        return link_elf_fail(linker, "out of memory%s%s", "", "");
       linker->needs[n].library = symbol->shared;
       linker->needs[n].version = symbol->shared_version;
       linker->needs[n].string = dynstr_add(linker, symbol->shared_version);
-      if (linker->needs[n].string == UINT32_MAX) return fail(linker, "out of memory%s%s", "", "");
+      if (linker->needs[n].string == UINT32_MAX) return link_elf_fail(linker, "out of memory%s%s", "", "");
       ++linker->need_count;
     }
     symbol->version = (uint16_t)(n + 2);
@@ -1924,18 +1674,14 @@ static bool plan_dynamic(Linker *linker) {
    segment when nothing relocates at load time. Otherwise it leads the
    writable segment, ends on a page boundary, and PT_GNU_RELRO tells the
    loader to make it read-only once relocations are applied. */
-typedef struct {
-  uint64_t offset, address, file_size, memory_size, load_address;
-  uint32_t flags;
-} Segment;
-static void place(LinkOutput *output, uint64_t *offset, uint64_t delta, bool allocated) {
-  *offset = align_up(*offset, output->align);
+void link_elf_place(LinkOutput *output, uint64_t *offset, uint64_t delta, bool allocated) {
+  *offset = link_elf_align_up(*offset, output->align);
   output->file_offset = *offset;
   output->address = allocated ? delta + *offset : 0;
   uint64_t size = 0;
   for (size_t i = 0; i < output->count; ++i) {
     LinkSection *section = output->sections[i];
-    size = align_up(size, section->align);
+    size = link_elf_align_up(size, section->align);
     section->offset = size;
     section->address = output->address + size;
     size += section->size;
@@ -1965,13 +1711,13 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     LinkOutput *output = &linker->extra[e];
     if (!output->placed || !output->before || !output->count) continue;
     uint64_t align = output->align > page ? output->align : page;
-    offset = align_up(offset, align);
-    uint64_t address = align_up(base, output->align), start = offset;
-    place(output, &offset, address - start, true);
+    offset = link_elf_align_up(offset, align);
+    uint64_t address = link_elf_align_up(base, output->align), start = offset;
+    link_elf_place(output, &offset, address - start, true);
     uint32_t flags = 4 | (output->flags & SHF_WRITE ? 2 : 0) | (output->flags & SHF_EXEC ? 1 : 0);
     segments[count++] = (Segment){start, address, output->type == SHT_NOBITS ? 0 : offset - start,
                                   output->size, address, flags};
-    base = align_up(address + output->size, page);
+    base = link_elf_align_up(address + output->size, page);
   }
   end = base;
   size_t first = count;
@@ -1983,50 +1729,50 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
     if (g == 2) any |= linker->outputs[OUT_BSS].count != 0 || linker->outputs[OUT_TBSS].count != 0;
     if (!any) continue;
     uint64_t start = g ? offset : 0;
-    uint64_t address = g ? align_up(end, page) + (offset & (page - 1)) : linker->base;
+    uint64_t address = g ? link_elf_align_up(end, page) + (offset & (page - 1)) : linker->base;
     if (linker->bare && count == first) {
-      offset = start = align_up(offset, page);
+      offset = start = link_elf_align_up(offset, page);
       address = base;
     } else if (linker->bare && linker->efi_stub.size) {
       /* PE sections start on pages, in the file as in memory. */
-      offset = start = align_up(offset, page);
-      address = align_up(end, page);
+      offset = start = link_elf_align_up(offset, page);
+      address = link_elf_align_up(end, page);
     } else if (linker->bare) {
       start = offset;
-      address = align_up(end, page) + (offset & (page - 1));
+      address = link_elf_align_up(end, page) + (offset & (page - 1));
     }
     uint64_t load_address = address;
     if (linker->bare && linker->data_base && g == 2) {
-      offset = start = align_up(offset, page);
-      load_address = align_up(end, page);
+      offset = start = link_elf_align_up(offset, page);
+      load_address = link_elf_align_up(end, page);
       address = linker->data_base;
     }
     uint64_t delta = address - start;
     int relro_end = linker->lazy_plt ? OUT_DATA_REL_RO : OUT_GOT;
     for (int k = groups[g][0]; k <= groups[g][1]; ++k) {
       if (k == OUT_DATA_REL_RO && !linker->dynamic) continue;
-      place(&linker->outputs[k], &offset, delta, true);
+      link_elf_place(&linker->outputs[k], &offset, delta, true);
       if (k == relro_end && relro(linker)) {
         linker->relro_offset = start;
         linker->relro_address = address;
-        offset = align_up(offset, page);
+        offset = link_elf_align_up(offset, page);
         linker->relro_size = offset - start;
       }
     }
     if (g == 0 && !linker->dynamic) {
-      place(&linker->outputs[OUT_DATA_REL_RO], &offset, delta, true);
+      link_elf_place(&linker->outputs[OUT_DATA_REL_RO], &offset, delta, true);
       linker->outputs[OUT_DATA_REL_RO].flags &= ~(uint64_t)SHF_WRITE;
     }
     uint64_t file_end = offset, memory_end = offset;
     if (g == 2) {
       uint64_t tls_end = offset;
-      place(&linker->outputs[OUT_TBSS], &tls_end, delta, true);
+      link_elf_place(&linker->outputs[OUT_TBSS], &tls_end, delta, true);
       if (!linker->outputs[OUT_TDATA].count && linker->outputs[OUT_TBSS].count) {
         linker->outputs[OUT_TDATA].address = linker->outputs[OUT_TBSS].address;
         linker->outputs[OUT_TDATA].file_offset = linker->outputs[OUT_TBSS].file_offset;
       }
       uint64_t bss = offset;
-      place(&linker->outputs[OUT_BSS], &bss, delta, true);
+      link_elf_place(&linker->outputs[OUT_BSS], &bss, delta, true);
       memory_end = bss + linker->outputs[OUT_BSS].size;
     }
     segments[count++] = (Segment){start, address, file_end - start, memory_end - start, load_address, flags[g]};
@@ -2045,9 +1791,9 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
           linker->extra[k].region_start == output->region_start &&
           linker->extra[k].address + linker->extra[k].size > cursor)
         cursor = linker->extra[k].address + linker->extra[k].size;
-    offset = align_up(offset, align);
-    uint64_t address = align_up(cursor, align), start = offset;
-    place(output, &offset, address - start, true);
+    offset = link_elf_align_up(offset, align);
+    uint64_t address = link_elf_align_up(cursor, align), start = offset;
+    link_elf_place(output, &offset, address - start, true);
     uint64_t memory_end = output->address + output->size;
     uint32_t flags = 4 | (output->flags & SHF_WRITE ? 2 : 0) | (output->flags & SHF_EXEC ? 1 : 0);
     segments[count++] = (Segment){start, address, output->type == SHT_NOBITS ? 0 : offset - start,
@@ -2056,13 +1802,13 @@ static size_t layout(Linker *linker, Segment *segments, uint64_t header_size) {
   }
   linker->image_top = image_top;
   for (size_t e = 0; e < linker->extra_count; ++e)
-    if (!linker->extra[e].placed) place(&linker->extra[e], &offset, 0, false);
+    if (!linker->extra[e].placed) link_elf_place(&linker->extra[e], &offset, 0, false);
   return count;
 }
 
 /* Start of .plt for the link in progress; links run one at a time. */
 static uint64_t plt_address;
-static uint64_t symbol_address(const LinkSymbol *symbol) {
+uint64_t link_elf_symbol_address(const LinkSymbol *symbol) {
   if (!symbol->defined) return symbol->plt ? plt_address + (uint64_t)(symbol->plt - 1) * 16 : 0;
   if (symbol->absolute || !symbol->section) return symbol->value;
   return symbol->section->address + symbol->value;
@@ -2073,12 +1819,12 @@ static void tls_layout(const Linker *linker, uint64_t *start_out, uint64_t *mems
   if (align < 1) align = 1;
   uint64_t start = data->count ? data->address : bss->address;
   uint64_t end = bss->count ? bss->address + bss->size : data->address + data->size;
-  uint64_t memsz = end > start ? align_up(end - start, align) : 0;
+  uint64_t memsz = end > start ? link_elf_align_up(end - start, align) : 0;
   if (start_out) *start_out = start;
   if (memsz_out) *memsz_out = memsz;
   if (align_out) *align_out = align;
 }
-static void define_linker_symbols(Linker *linker, Segment *segments, size_t segment_count) {
+void link_elf_define_linker_symbols(Linker *linker, Segment *segments, size_t segment_count) {
   const LinkOutput *init = &linker->outputs[OUT_INIT_ARRAY], *fini = &linker->outputs[OUT_FINI_ARRAY];
   const LinkOutput *bss = &linker->outputs[OUT_BSS], *text = &linker->outputs[OUT_TEXT];
   const LinkOutput *tdata = &linker->outputs[OUT_TDATA];
@@ -2100,7 +1846,7 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
     {"end", linker->reserve_start ? linker->reserve_start : last->address + last->memory_size, false},
   };
   for (size_t i = 0; i < sizeof(defined) / sizeof(*defined); ++i) {
-    LinkSymbol *symbol = symbol_find(linker, defined[i].name);
+    LinkSymbol *symbol = link_elf_symbol_find(linker, defined[i].name);
     if (!symbol || (symbol->defined && !(defined[i].override_weak && symbol->binding == STB_WEAK))) continue;
     symbol->defined = symbol->absolute = true;
     symbol->binding = STB_GLOBAL;
@@ -2110,21 +1856,21 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
     uint64_t eff_align = tls_align < 16 ? 16 : tls_align;
     write64(linker->tls_info_data, tls_memsz);
     write64(linker->tls_info_data + 8, eff_align);
-    LinkSymbol *s_start = symbol_find(linker, "__dyn_tdata_start");
+    LinkSymbol *s_start = link_elf_symbol_find(linker, "__dyn_tdata_start");
     if (s_start && (!s_start->defined || s_start->binding == STB_WEAK)) {
       s_start->defined = s_start->absolute = true;
       s_start->section = NULL;
       s_start->binding = STB_GLOBAL;
       s_start->value = tls_start;
     }
-    LinkSymbol *s_end = symbol_find(linker, "__dyn_tdata_end");
+    LinkSymbol *s_end = link_elf_symbol_find(linker, "__dyn_tdata_end");
     if (s_end && (!s_end->defined || s_end->binding == STB_WEAK)) {
       s_end->defined = s_end->absolute = true;
       s_end->section = NULL;
       s_end->binding = STB_GLOBAL;
       s_end->value = tls_start + tdata->size;
     }
-    LinkSymbol *s_memsz = symbol_find(linker, "__dyn_tls_memsz");
+    LinkSymbol *s_memsz = link_elf_symbol_find(linker, "__dyn_tls_memsz");
     if (s_memsz && (!s_memsz->defined || s_memsz->binding == STB_WEAK)) {
       s_memsz->defined = true;
       s_memsz->absolute = false;
@@ -2132,7 +1878,7 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
       s_memsz->binding = STB_GLOBAL;
       s_memsz->value = 0;
     }
-    LinkSymbol *s_align = symbol_find(linker, "__dyn_tls_align");
+    LinkSymbol *s_align = link_elf_symbol_find(linker, "__dyn_tls_align");
     if (s_align && (!s_align->defined || s_align->binding == STB_WEAK)) {
       s_align->defined = true;
       s_align->absolute = false;
@@ -2147,7 +1893,7 @@ static void define_linker_symbols(Linker *linker, Segment *segments, size_t segm
    placed, unless an input defines them. They are in the symbol table even
    when nothing refers to them, for debuggers and checks. */
 static void define_absolute(Linker *linker, const char *name, uint64_t value) {
-  LinkSymbol *symbol = symbol_intern(linker, name);
+  LinkSymbol *symbol = link_elf_symbol_intern(linker, name);
   if (!symbol || symbol->defined) return;
   symbol->binding = STB_GLOBAL;
   symbol->defined = symbol->absolute = true;
@@ -2165,7 +1911,7 @@ static bool define_board_symbols(Linker *linker) {
   define_absolute(linker, "__dyn_heap_boot", 0);
   /* The image's last byte, placed sections and reservations included: the
      start of the memory a boot-time heap may use. */
-  define_absolute(linker, "__dyn_image_end", align_up(linker->image_top, 16));
+  define_absolute(linker, "__dyn_image_end", link_elf_align_up(linker->image_top, 16));
   if (o->stack_reserve) {
     uint64_t bottom = linker->reserve[0].address;
     define_absolute(linker, "__dyn_stack_bottom", bottom);
@@ -2173,14 +1919,14 @@ static bool define_board_symbols(Linker *linker) {
     define_absolute(linker, "__dyn_stack_limit", bottom + 4096);
   }
   if (o->heap_empty) {
-    define_absolute(linker, "__dyn_heap_start", align_up(linker->image_top, 16));
-    define_absolute(linker, "__dyn_heap_end", align_up(linker->image_top, 16));
+    define_absolute(linker, "__dyn_heap_start", link_elf_align_up(linker->image_top, 16));
+    define_absolute(linker, "__dyn_heap_end", link_elf_align_up(linker->image_top, 16));
   } else if (o->heap_reserve) {
     define_absolute(linker, "__dyn_heap_start", linker->reserve[1].address);
     define_absolute(linker, "__dyn_heap_end", linker->reserve[1].address + o->heap_reserve);
   } else if (o->heap_after_image) {
-    uint64_t start = align_up(linker->image_top, 4096), end = o->heap_limit;
-    if (start > end) return fail(linker, "the image leaves no room for the board's heap%s%s", "", "");
+    uint64_t start = link_elf_align_up(linker->image_top, 4096), end = o->heap_limit;
+    if (start > end) return link_elf_fail(linker, "the image leaves no room for the board's heap%s%s", "", "");
     if (o->heap_max && end - start > o->heap_max) end = start + o->heap_max;
     define_absolute(linker, "__dyn_heap_start", start);
     define_absolute(linker, "__dyn_heap_end", end);
@@ -2192,8 +1938,8 @@ static bool define_board_symbols(Linker *linker) {
    PE base relocation. Addresses outside it (absolute values) stay. */
 static bool efi_fixup(Linker *linker, uint64_t place, uint64_t value) {
   if (value < linker->base || value > linker->image_top) return true;
-  if (!grow((void **)&linker->efi_fixups, &linker->efi_fixup_capacity, linker->efi_fixup_count, sizeof(uint64_t)))
-    return fail(linker, "out of memory%s%s", "", "");
+  if (!link_elf_grow((void **)&linker->efi_fixups, &linker->efi_fixup_capacity, linker->efi_fixup_count, sizeof(uint64_t)))
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   linker->efi_fixups[linker->efi_fixup_count++] = place;
   return true;
 }
@@ -2224,7 +1970,7 @@ static bool relax_aarch64(Linker *linker, LinkSection *section, size_t i, uint8_
   uint8_t *at = out + first->offset;
   uint32_t adrp = read32(at), next = read32(at + 4), rd = adrp & 31;
   if ((adrp & 0x9f000000u) != 0x90000000u) return false;
-  uint64_t place = section->address + first->offset, target = symbol_address(symbol) + first->addend;
+  uint64_t place = section->address + first->offset, target = link_elf_symbol_address(symbol) + first->addend;
   if (first->type == R_AARCH64_ADR_GOT_PAGE && second->type == R_AARCH64_LD64_GOT_LO12_NC) {
     if ((next & 0xffc00000u) != 0xf9400000u || (next & 31) != rd || ((next >> 5) & 31) != rd || first->addend) return false;
     if (!fits_signed((int64_t)(page_of(target) - page_of(place)), 33)) return false;
@@ -2256,7 +2002,7 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   int width = rela->type == R_AARCH64_ABS64 || rela->type == R_AARCH64_PREL64 ? 8
               : rela->type == R_AARCH64_ABS16 || rela->type == R_AARCH64_PREL16 ? 2 : 4;
   if ((uint64_t)width > section->size || rela->offset > section->size - (uint64_t)width)
-    return fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
+    return link_elf_fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
   switch (rela->type) {
   case 0: case R_AARCH64_NONE: return true;
   case R_AARCH64_ABS64:
@@ -2267,7 +2013,7 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   case R_AARCH64_ABS32:
     if ((linker->relocatable_image || linker->efi_stub.size) && !debug && target >= linker->base &&
         target <= linker->image_top)
-      return fail(linker, linker->efi_stub.size ? "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s"
+      return link_elf_fail(linker, linker->efi_stub.size ? "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s"
                                                 : "a Linux Image relocates itself: '%s' takes a 32-bit absolute address of %s",
                   section->object->path, symbol ? symbol->name : "the image");
     ok = fits_signed((int64_t)target, 32) || target <= UINT32_MAX;
@@ -2312,10 +2058,10 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
   }
   case R_AARCH64_LD64_GOT_LO12_NC: set_bits(at, 0xfff, 10, (got & 0xfff) >> 3); break;
   case R_AARCH64_TLSLE_ADD_TPREL_HI12: case R_AARCH64_TLSLE_ADD_TPREL_LO12_NC: {
-    if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", section->object->path, "");
+    if (!symbol || symbol->type != STT_TLS) return link_elf_fail(linker, "invalid TLS offset in '%s'%s", section->object->path, "");
     uint64_t tls_start = 0, tls_align = 16;
     tls_layout(linker, &tls_start, NULL, &tls_align);
-    uint64_t tcb = align_up(16, tls_align);
+    uint64_t tcb = link_elf_align_up(16, tls_align);
     uint64_t tprel = tcb + (value - tls_start) + rela->addend;
     if (rela->type == R_AARCH64_TLSLE_ADD_TPREL_HI12) {
       ok = tprel < (1ull << 24);
@@ -2329,7 +2075,7 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
     if (rela->type >= R_AARCH64_MOVW_UABS_G0 && rela->type <= R_AARCH64_MOVW_UABS_G3) {
       if ((linker->relocatable_image || linker->efi_stub.size) && !debug && target >= linker->base &&
           target <= linker->image_top)
-        return fail(linker, linker->efi_stub.size
+        return link_elf_fail(linker, linker->efi_stub.size
                                 ? "an EFI application is relocated: '%s' builds an absolute address of %s with movz/movk"
                                 : "a Linux Image relocates itself: '%s' builds an absolute address of %s with movz/movk",
                     section->object->path, symbol ? symbol->name : "the image");
@@ -2338,10 +2084,10 @@ static bool relocate_aarch64(Linker *linker, LinkSection *section, LinkRela *rel
     }
     char type[32];
     snprintf(type, sizeof(type), "%u", rela->type);
-    return fail(linker, "unsupported relocation type %s in '%s'", type, section->object->path);
+    return link_elf_fail(linker, "unsupported relocation type %s in '%s'", type, section->object->path);
   }
   if (!ok && !debug)
-    return fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", section->object->path);
+    return link_elf_fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", section->object->path);
   return true;
 }
 static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela *rela,
@@ -2353,7 +2099,7 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
   if (type == R_RISCV_ADD8 || type == R_RISCV_SUB8 || type == R_RISCV_SET8 || type == R_RISCV_SET6 || type == R_RISCV_SUB6) width = 1;
   if (type == R_RISCV_ADD16 || type == R_RISCV_SUB16 || type == R_RISCV_SET16) width = 2;
   if (rela->offset > section->size || width > section->size - rela->offset)
-    return fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
+    return link_elf_fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
   uint64_t target = value + rela->addend;
   int64_t relative = (int64_t)(target - (section->address + rela->offset));
   /* A Linux Image that relocates itself lists its 64-bit addresses and
@@ -2362,13 +2108,13 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
     if (type == R_RISCV_64 && !efi_fixup(linker, section->address + rela->offset, target)) return false;
     if ((type == R_RISCV_32 || type == R_RISCV_HI20 || type == R_RISCV_LO12_I || type == R_RISCV_LO12_S) &&
         target >= linker->base && target <= linker->image_top)
-      return fail(linker, "a Linux Image relocates itself: '%s' takes an absolute address of %s (lui or a 32-bit word)",
+      return link_elf_fail(linker, "a Linux Image relocates itself: '%s' takes an absolute address of %s (lui or a 32-bit word)",
                   section->object->path, symbol ? symbol->name : "the image");
   }
   if ((type == R_RISCV_CALL || type == R_RISCV_CALL_PLT || type == R_RISCV_JAL) && symbol && symbol->plt)
     relative = (int64_t)(plt_address + (uint64_t)(symbol->plt - 1) * 16 + rela->addend - (section->address + rela->offset));
   if (type == R_RISCV_PCREL_LO12_I || type == R_RISCV_PCREL_LO12_S) {
-    if (rela->addend) return fail(linker, "nonzero RISC-V LO12 addend in '%s'%s", section->object->path, "");
+    if (rela->addend) return link_elf_fail(linker, "nonzero RISC-V LO12 addend in '%s'%s", section->object->path, "");
     /* LO12 names a local label at its matching HI20, not the target symbol. */
     LinkSection *high_section = symbol_section(symbol);
     const LinkRela *high = NULL;
@@ -2377,15 +2123,15 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
       if (candidate->offset == symbol->value &&
           (candidate->type == R_RISCV_PCREL_HI20 || candidate->type == R_RISCV_GOT_HI20)) { high = candidate; break; }
     }
-    if (!high) return fail(linker, "missing RISC-V HI20 pair in '%s'%s", section->object->path, "");
+    if (!high) return link_elf_fail(linker, "missing RISC-V HI20 pair in '%s'%s", section->object->path, "");
     LinkSymbol *destination = high_section->object->symbols[high->symbol];
     if (!destination || (high->type == R_RISCV_GOT_HI20 && !destination->got))
-      return fail(linker, "invalid RISC-V HI20 target in '%s'%s", section->object->path, "");
+      return link_elf_fail(linker, "invalid RISC-V HI20 target in '%s'%s", section->object->path, "");
     uint64_t address = high->type == R_RISCV_GOT_HI20
-        ? linker->got.address + (uint64_t)(destination->got - 1) * 8 : symbol_address(destination);
+        ? linker->got.address + (uint64_t)(destination->got - 1) * 8 : link_elf_symbol_address(destination);
     relative = (int64_t)(address + high->addend - (high_section->address + high->offset));
   } else if (type == R_RISCV_GOT_HI20) {
-    if (!symbol || !symbol->got) return fail(linker, "invalid RISC-V GOT target in '%s'%s", section->object->path, "");
+    if (!symbol || !symbol->got) return link_elf_fail(linker, "invalid RISC-V GOT target in '%s'%s", section->object->path, "");
     relative = (int64_t)(linker->got.address + (uint64_t)(symbol->got - 1) * 8 + rela->addend - (section->address + rela->offset));
   }
   switch (type) {
@@ -2429,7 +2175,7 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
   case R_RISCV_SET32: write32(at, (uint32_t)target); return true;
   case R_RISCV_TPREL_ADD: return true;
   case R_RISCV_TPREL_HI20: case R_RISCV_TPREL_LO12_I: case R_RISCV_TPREL_LO12_S: {
-    if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", section->object->path, "");
+    if (!symbol || symbol->type != STT_TLS) return link_elf_fail(linker, "invalid TLS offset in '%s'%s", section->object->path, "");
     uint64_t tls_start = 0;
     tls_layout(linker, &tls_start, NULL, NULL);
     int64_t tprel = (int64_t)((value - tls_start) + rela->addend);
@@ -2445,10 +2191,10 @@ static bool relocate_riscv(Linker *linker, LinkSection *section, const LinkRela 
   }
   default: {
     char number[32]; snprintf(number, sizeof(number), "%u", type);
-    return fail(linker, "unsupported RISC-V relocation %s in '%s'", number, section->object->path);
+    return link_elf_fail(linker, "unsupported RISC-V relocation %s in '%s'", number, section->object->path);
   }
   }
-  return fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", section->object->path);
+  return link_elf_fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", section->object->path);
 }
 /* Thumb: code addresses carry bit 0 (T) wherever they are taken, and every
    function is Thumb, so T is set for any target in an executable section. */
@@ -2463,7 +2209,7 @@ static bool relocate_arm(Linker *linker, LinkSection *section, const LinkRela *r
   uint32_t type = rela->type;
   if (type == R_ARM_NONE || type == R_ARM_V4BX) return true;
   if (rela->offset > section->size || 4 > section->size - rela->offset)
-    return fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
+    return link_elf_fail(linker, "relocation outside its section in '%s'%s", section->object->path, "");
   LinkSection *target_section = symbol ? symbol_section(symbol) : NULL;
   uint64_t thumb = target_section && (target_section->flags & SHF_EXEC) ? 1 : 0;
   /* Debug ranges describe instruction addresses, not callable pointers. */
@@ -2489,10 +2235,10 @@ static bool relocate_arm(Linker *linker, LinkSection *section, const LinkRela *r
   }
   default: {
     char number[32]; snprintf(number, sizeof(number), "%u", type);
-    return fail(linker, "unsupported Arm relocation %s in '%s'", number, section->object->path);
+    return link_elf_fail(linker, "unsupported Arm relocation %s in '%s'", number, section->object->path);
   }
   }
-  return fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", section->object->path);
+  return link_elf_fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", section->object->path);
 }
 static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
   LinkObject *object = section->object;
@@ -2509,19 +2255,19 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       LinkSection *target = symbol_section(symbol);
       dead = symbol->defined && target && !target->live;
       if (!symbol->defined && !symbol->shared && !linker->shared_output && symbol->strong_reference && !debug)
-        return fail(linker, "undefined symbol '%s' (referenced from %s)", symbol->name, object->path);
-      value = symbol_address(symbol);
+        return link_elf_fail(linker, "undefined symbol '%s' (referenced from %s)", symbol->name, object->path);
+      value = link_elf_symbol_address(symbol);
     }
     if (dead && debug) {
       /* Point descriptions of discarded code at nothing, as lld does. */
       bool ranges = !strcmp(section->name, ".debug_ranges") || !strcmp(section->name, ".debug_loc");
       if (rela->type == linker->word_type) {
         if (8 > section->size || rela->offset > section->size - 8)
-          return fail(linker, "relocation outside its section in '%s'%s", object->path, "");
+          return link_elf_fail(linker, "relocation outside its section in '%s'%s", object->path, "");
         write64(at, ranges ? 1 : 0);
       } else if (rela->type == (linker->machine == MACHINE_RISCV ? R_RISCV_32 : linker->machine == MACHINE_ARM ? R_ARM_ABS32 : arm ? R_AARCH64_ABS32 : R_X86_64_32)) {
         if (4 > section->size || rela->offset > section->size - 4)
-          return fail(linker, "relocation outside its section in '%s'%s", object->path, "");
+          return link_elf_fail(linker, "relocation outside its section in '%s'%s", object->path, "");
         write32(at, 0);
       }
       continue;
@@ -2530,7 +2276,7 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       if (!relocate_arm(linker, section, rela, symbol, at, value, debug)) return false;
       continue;
     }
-    if (dead) return fail(linker, "'%s' references discarded section of '%s'", object->path, symbol->name);
+    if (dead) return link_elf_fail(linker, "'%s' references discarded section of '%s'", object->path, symbol->name);
     if (linker->machine == MACHINE_RISCV) {
       if (!relocate_riscv(linker, section, rela, symbol, at, value, debug)) return false;
       continue;
@@ -2551,11 +2297,11 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
     case R_X86_64_TLSLD:
       result = linker->tls_index.address + addend - place; width = 32; break;
     case R_X86_64_DTPOFF32: case R_X86_64_DTPOFF64:
-      if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", object->path, "");
+      if (!symbol || symbol->type != STT_TLS) return link_elf_fail(linker, "invalid TLS offset in '%s'%s", object->path, "");
       result = value - linker->outputs[OUT_TDATA].address + addend;
       width = rela->type == R_X86_64_DTPOFF64 ? 64 : 32; break;
     case R_X86_64_TPOFF32: case R_X86_64_TPOFF64: {
-      if (!symbol || symbol->type != STT_TLS) return fail(linker, "invalid TLS offset in '%s'%s", object->path, "");
+      if (!symbol || symbol->type != STT_TLS) return link_elf_fail(linker, "invalid TLS offset in '%s'%s", object->path, "");
       uint64_t start = 0, size = 0;
       tls_layout(linker, &start, &size, NULL);
       result = value - start - size + addend;
@@ -2571,7 +2317,7 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
       width = 32;
       is_signed = rela->type == R_X86_64_32S;
       if (linker->efi_stub.size && !debug && result >= linker->base && result <= linker->image_top)
-        return fail(linker, "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s", object->path,
+        return link_elf_fail(linker, "an EFI application is relocated: '%s' takes a 32-bit absolute address of %s", object->path,
                     symbol ? symbol->name : "the image");
       break;
     case R_X86_64_PLT32:
@@ -2584,7 +2330,7 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
     case R_X86_64_SIZE32: result = (symbol ? symbol->size : 0) + addend; width = 32; is_signed = false; break;
     case R_X86_64_SIZE64: result = (symbol ? symbol->size : 0) + addend; width = 64; break;
     case R_X86_64_GOTPCREL: case R_X86_64_GOTPCRELX: case R_X86_64_REX_GOTPCRELX:
-      if (!symbol) return fail(linker, "missing GOT relocation symbol in '%s'%s", object->path, "");
+      if (!symbol) return link_elf_fail(linker, "missing GOT relocation symbol in '%s'%s", object->path, "");
       /* A load of a defined symbol's address becomes lea, as lld does. */
       if (rela->type != R_X86_64_GOTPCREL && symbol->defined && !symbol->absolute && !preemptible(linker, symbol) &&
           rela->offset >= 2 && at[-2] == 0x8b) {
@@ -2593,22 +2339,22 @@ static bool relocate(Linker *linker, LinkSection *section, uint8_t *out) {
         width = 32;
         break;
       }
-      if (!symbol->got) return fail(linker, "missing GOT slot for '%s' in '%s'", symbol->name, object->path);
+      if (!symbol->got) return link_elf_fail(linker, "missing GOT slot for '%s' in '%s'", symbol->name, object->path);
       result = linker->got.address + (uint64_t)(symbol->got - 1) * 8 + addend - place;
       width = 32;
       break;
     default: {
       char type[32];
       snprintf(type, sizeof(type), "%u", rela->type);
-      return fail(linker, "unsupported relocation type %s in '%s'", type, object->path);
+      return link_elf_fail(linker, "unsupported relocation type %s in '%s'", type, object->path);
     }
     }
     if ((uint64_t)(width / 8) > section->size || rela->offset > section->size - (uint64_t)(width / 8))
-      return fail(linker, "relocation outside its section in '%s'%s", object->path, "");
+      return link_elf_fail(linker, "relocation outside its section in '%s'%s", object->path, "");
     if (width == 64) { write64(at, result); continue; }
     bool fits = is_signed ? (int64_t)result == (int64_t)(int32_t)(uint32_t)result : result <= UINT32_MAX;
     if (!fits && !debug)
-      return fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", object->path);
+      return link_elf_fail(linker, "relocation to '%s' out of range in '%s'", symbol ? symbol->name : "?", object->path);
     write32(at, (uint32_t)result);
   }
   return true;
@@ -2643,7 +2389,7 @@ static bool symbol_entry(Linker *linker, Bytes *symbols, Bytes *names, const Lin
   write32(entry, (uint32_t)names->size);
   entry[4] = (uint8_t)((global ? symbol->binding : STB_LOCAL) << 4 | symbol->type);
   write16(entry + 6, output_index(linker, symbol));
-  write64(entry + 8, symbol_address(symbol) - (symbol->type == STT_TLS ? linker->outputs[OUT_TDATA].address : 0));
+  write64(entry + 8, link_elf_symbol_address(symbol) - (symbol->type == STT_TLS ? linker->outputs[OUT_TDATA].address : 0));
   write64(entry + 16, symbol->size);
   return bytes_append(names, symbol->name, strlen(symbol->name) + 1) && bytes_append(symbols, entry, 24);
 }
@@ -2709,7 +2455,7 @@ static bool order_text(Linker *linker, DynLinkLayout layout) {
       size_t k = 0;
       while (k < edge_count && (edges[k].from != a || edges[k].to != b)) ++k;
       if (k == edge_count) {
-        if (!(ok = grow((void **)&edges, &edge_capacity, edge_count, sizeof(*edges)))) break;
+        if (!(ok = link_elf_grow((void **)&edges, &edge_capacity, edge_count, sizeof(*edges)))) break;
         edges[edge_count++] = (SectionEdge){a, b, 0};
       }
       edges[k].weight += object->profile[i].weight;
@@ -2767,7 +2513,7 @@ static bool order_text(Linker *linker, DynLinkLayout layout) {
     }
   }
   free(edges); free(nodes); free(sizes); free(counts); free(offsets); free(order); free(calls);
-  return ok || fail(linker, "call-graph ordering failed%s%s", "", "");
+  return ok || link_elf_fail(linker, "call-graph ordering failed%s%s", "", "");
 }
 /* Writes .interp, .hash, .dynsym, versions, .rela.dyn, .plt and .dynamic
    once addresses and section indexes are final. */
@@ -2787,7 +2533,7 @@ static void fill_dynamic(Linker *linker) {
     entry[4] = (uint8_t)(binding << 4 | type);
     entry[5] = symbol->defined ? symbol->visibility : 0;
     write16(entry + 6, symbol->defined ? output_index(linker, symbol) : SHN_UNDEF);
-    write64(entry + 8, symbol->defined || symbol->canonical ? symbol_address(symbol) - (symbol->type == STT_TLS ? linker->outputs[OUT_TDATA].address : 0) : 0);
+    write64(entry + 8, symbol->defined || symbol->canonical ? link_elf_symbol_address(symbol) - (symbol->type == STT_TLS ? linker->outputs[OUT_TDATA].address : 0) : 0);
     write64(entry + 16, symbol->defined ? symbol->size : 0);
   }
   /* SysV hash: one bucket per symbol. */
@@ -2835,7 +2581,7 @@ static void fill_dynamic(Linker *linker) {
     bool relative = relocation->type == linker->relative_type;
     write64(entry, relocation->section->address + relocation->offset);
     write64(entry + 8, (uint64_t)(relative ? 0 : relocation->symbol->dynsym) << 32 | relocation->type);
-    write64(entry + 16, relative ? symbol_address(relocation->symbol) + relocation->addend : relocation->addend);
+    write64(entry + 16, relative ? link_elf_symbol_address(relocation->symbol) + relocation->addend : relocation->addend);
   }
   /* Each PLT entry jumps through its GOT slot. x86-64: jmp *slot(%rip),
      then traps. AArch64: adrp x16, slot; ldr x17, [x16, :lo12:slot];
@@ -2923,16 +2669,15 @@ static void fill_dynamic(Linker *linker) {
   DYNAMIC_ENTRY(DT_NULL, 0);
 #undef DYNAMIC_ENTRY
 }
-#include "link_script.inc"
 
 /* An input section's bytes in the image, relocated; the GOT is filled. */
 static bool write_section(Linker *linker, uint8_t *at, LinkSection *section) {
   if (section == &linker->got) {
     for (size_t g = 0; g < linker->got_count; ++g)
       if (!preemptible(linker, linker->got_symbols[g])) {
-        write64(at + g * 8, symbol_address(linker->got_symbols[g]));
+        write64(at + g * 8, link_elf_symbol_address(linker->got_symbols[g]));
         if ((linker->efi_stub.size || linker->relocatable_image) &&
-            !efi_fixup(linker, section->address + g * 8, symbol_address(linker->got_symbols[g])))
+            !efi_fixup(linker, section->address + g * 8, link_elf_symbol_address(linker->got_symbols[g])))
           return false;
       }
     if (linker->lazy_plt) {
@@ -2952,19 +2697,19 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
    rsi preserved); the stub calls entry with the System V one. AArch64
    firmware uses AAPCS64, entry's own: the stub is a branch to it. */
 static bool efi_stub(Linker *linker, const char *entry_name) {
-  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
-  if (!entry || !entry->defined) return fail(linker, "the EFI application has no entry symbol%s%s", "", "");
+  LinkSymbol *entry = entry_name ? link_elf_symbol_find(linker, entry_name) : NULL;
+  if (!entry || !entry->defined) return link_elf_fail(linker, "the EFI application has no entry symbol%s%s", "", "");
   if (linker->machine == MACHINE_AARCH64) {
-    int64_t offset = (int64_t)(symbol_address(entry) - linker->efi_stub.address);
-    if ((offset & 3) || !fits_signed(offset, 28)) return fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
+    int64_t offset = (int64_t)(link_elf_symbol_address(entry) - linker->efi_stub.address);
+    if ((offset & 3) || !fits_signed(offset, 28)) return link_elf_fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
     write32(linker->efi_stub_bytes, 0x14000000u | ((uint32_t)(offset >> 2) & 0x3ffffffu));
     return true;
   }
   static const uint8_t code[24] = {0x57, 0x56, 0x48, 0x83, 0xec, 0x08, 0x48, 0x89, 0xcf, 0x48, 0x89, 0xd6, 0xe8, 0, 0, 0, 0,
                                    0x48, 0x83, 0xc4, 0x08, 0x5e, 0x5f, 0xc3};
   memcpy(linker->efi_stub_bytes, code, sizeof(code));
-  int64_t relative = (int64_t)(symbol_address(entry) - (linker->efi_stub.address + 17));
-  if (relative != (int32_t)relative) return fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
+  int64_t relative = (int64_t)(link_elf_symbol_address(entry) - (linker->efi_stub.address + 17));
+  if (relative != (int32_t)relative) return link_elf_fail(linker, "the EFI entry is out of reach of its stub%s%s", "", "");
   write32(linker->efi_stub_bytes + 13, (uint32_t)relative);
   return true;
 }
@@ -2999,36 +2744,36 @@ static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment 
     if (ok && ((j - i) & 1)) ok = bytes_append(&reloc, "\0\0", 2);
     i = j;
   }
-  if (!ok) return fail(linker, "out of memory%s%s", "", "");
+  if (!ok) return link_elf_fail(linker, "out of memory%s%s", "", "");
   size_t sections = count + (reloc.size ? 1 : 0);
   if (sections > 16) {
     free(reloc.data);
-    return fail(linker, "an EFI application takes at most 15 segments%s%s", "", "");
+    return link_elf_fail(linker, "an EFI application takes at most 15 segments%s%s", "", "");
   }
-  uint64_t headers = align_up(64 + 4 + 20 + 240 + 40 * sections, FileAlign);
+  uint64_t headers = link_elf_align_up(64 + 4 + 20 + 240 + 40 * sections, FileAlign);
   /* File layout: headers, each segment's bytes, .reloc. */
   uint64_t raw[17] = {0}, raw_size[17] = {0}, at = headers, end = 0;
   for (size_t i = 0; i < count; ++i) {
     if (segments[i].address < base + SectionAlign || (segments[i].address & (SectionAlign - 1))) {
       free(reloc.data);
-      return fail(linker, "an EFI application's segments start on pages after its headers%s%s", "", "");
+      return link_elf_fail(linker, "an EFI application's segments start on pages after its headers%s%s", "", "");
     }
     raw[i] = at;
-    raw_size[i] = align_up(segments[i].file_size, FileAlign);
+    raw_size[i] = link_elf_align_up(segments[i].file_size, FileAlign);
     at += raw_size[i];
     if (segments[i].address + segments[i].memory_size > end) end = segments[i].address + segments[i].memory_size;
   }
-  uint64_t reloc_address = align_up(end, SectionAlign);
+  uint64_t reloc_address = link_elf_align_up(end, SectionAlign);
   if (reloc.size) {
     raw[count] = at;
-    raw_size[count] = align_up(reloc.size, FileAlign);
+    raw_size[count] = link_elf_align_up(reloc.size, FileAlign);
     at += raw_size[count];
     end = reloc_address + reloc.size;
   }
   uint8_t *pe = calloc(1, (size_t)at);
   if (!pe) {
     free(reloc.data);
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   uint64_t code = 0, data = 0, bss = 0;
   for (size_t i = 0; i < count; ++i) {
@@ -3058,7 +2803,7 @@ static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment 
   write32(opt + 32, SectionAlign);
   write32(opt + 36, FileAlign);
   write16(opt + 48, 1); /* subsystem version */
-  write32(opt + 56, (uint32_t)align_up(end - base, SectionAlign));
+  write32(opt + 56, (uint32_t)link_elf_align_up(end - base, SectionAlign));
   write32(opt + 60, (uint32_t)headers);
   write16(opt + 68, 10); /* IMAGE_SUBSYSTEM_EFI_APPLICATION */
   write16(opt + 70, 0x0160); /* dynamic base, NX compatible, high entropy VA */
@@ -3092,15 +2837,15 @@ static bool write_efi_image(Linker *linker, const uint8_t *image, const Segment 
   ok = file && fwrite(pe, 1, (size_t)at, file) == (size_t)at;
   if (file && fclose(file)) ok = false;
   free(pe);
-  return ok ? true : fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
+  return ok ? true : link_elf_fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
 }
 /* The Linux RISC-V Image header (Documentation/arch/riscv/boot-image-header.rst):
    code0 jumps to the entry, text_offset is the offset from the 1 GiB
    boundary below, image_size the memory the image needs. */
 static bool linux_image_header(Linker *linker, const char *entry_name) {
-  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
-  if (!entry || !entry->defined) return fail(linker, "the Linux Image has no entry symbol%s%s", "", "");
-  uint64_t base = linker->image_header.address, target = symbol_address(entry);
+  LinkSymbol *entry = entry_name ? link_elf_symbol_find(linker, entry_name) : NULL;
+  if (!entry || !entry->defined) return link_elf_fail(linker, "the Linux Image has no entry symbol%s%s", "", "");
+  uint64_t base = linker->image_header.address, target = link_elf_symbol_address(entry);
   int64_t offset = (int64_t)(target - base);
   uint8_t *h = linker->image_header_bytes;
   if (linker->machine == MACHINE_AARCH64) {
@@ -3111,11 +2856,11 @@ static bool linux_image_header(Linker *linker, const char *entry_name) {
        memory the image needs, flags little-endian, 4 KiB pages, base near
        the start of RAM; then the magic "ARM\x64". */
     if (offset <= 0 || offset >= (1 << 27) || (offset & 3))
-      return fail(linker, "the Linux Image's entry is not within 128 MiB after its header%s%s", "", "");
+      return link_elf_fail(linker, "the Linux Image's entry is not within 128 MiB after its header%s%s", "", "");
     memset(h, 0, 64);
     write32(h, 0x14000000u | (uint32_t)(offset >> 2));
     write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
-    write64(h + 16, align_up(linker->image_top, 4096) - base);
+    write64(h + 16, link_elf_align_up(linker->image_top, 4096) - base);
     /* Bit 0 little-endian, bits 1-2 4 KiB pages, bit 3 placement anywhere
        in RAM when _start relocates the image to where the loader put it,
        else as near the start of RAM as the link address says. */
@@ -3124,13 +2869,13 @@ static bool linux_image_header(Linker *linker, const char *entry_name) {
     return true;
   }
   if (offset <= 0 || offset >= (1 << 20) || (offset & 1))
-    return fail(linker, "the Linux Image's entry is not within 1 MiB after its header%s%s", "", "");
+    return link_elf_fail(linker, "the Linux Image's entry is not within 1 MiB after its header%s%s", "", "");
   uint32_t u = (uint32_t)offset;
   uint32_t jump = 0x6f | ((u >> 12) & 255) << 12 | ((u >> 11) & 1) << 20 | ((u >> 1) & 1023) << 21 | ((u >> 20) & 1) << 31;
   memset(h, 0, 64);
   write32(h, jump);
   write64(h + 8, base & ((UINT64_C(1) << 30) - 1));
-  write64(h + 16, align_up(linker->image_top, 16) - base);
+  write64(h + 16, link_elf_align_up(linker->image_top, 16) - base);
   write32(h + 32, 2); /* header version 0.2 */
   memcpy(h + 48, "RISCV\0\0\0", 8);
   memcpy(h + 56, "RSC\x05", 4);
@@ -3142,7 +2887,7 @@ static bool write_linux_image(Linker *linker, const uint8_t *image, const Segmen
   for (size_t i = 0; i < count; ++i) {
     if (!segments[i].file_size) continue;
     if (segments[i].load_address != segments[i].address || segments[i].address < base)
-      return fail(linker, "a Linux Image needs every segment after its header, loaded where it runs%s%s", "", "");
+      return link_elf_fail(linker, "a Linux Image needs every segment after its header, loaded where it runs%s%s", "", "");
     if (segments[i].address + segments[i].file_size > end) end = segments[i].address + segments[i].file_size;
   }
   /* arm64 and riscv64: the relocation table, {link base, count, u32
@@ -3150,11 +2895,11 @@ static bool write_linux_image(Linker *linker, const uint8_t *image, const Segmen
      64-bit address. */
   uint64_t table_size = linker->relocatable_image ? 16 + 4 * (uint64_t)linker->efi_fixup_count : 0;
   if (linker->relocatable_image) {
-    if (linker->relocation_table < end) return fail(linker, "the Linux Image's relocation table overlaps it%s%s", "", "");
+    if (linker->relocation_table < end) return link_elf_fail(linker, "the Linux Image's relocation table overlaps it%s%s", "", "");
     end = linker->relocation_table + table_size;
   }
   uint8_t *raw = calloc(1, (size_t)(end - base) + 1);
-  if (!raw) return fail(linker, "out of memory%s%s", "", "");
+  if (!raw) return link_elf_fail(linker, "out of memory%s%s", "", "");
   for (size_t i = 0; i < count; ++i)
     if (segments[i].file_size)
       memcpy(raw + (segments[i].address - base), image + segments[i].offset, (size_t)segments[i].file_size);
@@ -3164,31 +2909,31 @@ static bool write_linux_image(Linker *linker, const uint8_t *image, const Segmen
     write64(table + 8, linker->efi_fixup_count);
     for (size_t i = 0; i < linker->efi_fixup_count; ++i) {
       if (linker->efi_fixups[i] < base || linker->efi_fixups[i] - base > UINT32_MAX)
-        return free(raw), fail(linker, "a Linux Image address is outside it%s%s", "", "");
+        return free(raw), link_elf_fail(linker, "a Linux Image address is outside it%s%s", "", "");
       write32(table + 16 + 4 * i, (uint32_t)(linker->efi_fixups[i] - base));
     }
     /* image_size covers the table, should it reach past .bss. */
-    uint64_t size = align_up(end > linker->image_top ? end : linker->image_top, 4096) - base;
+    uint64_t size = link_elf_align_up(end > linker->image_top ? end : linker->image_top, 4096) - base;
     if (size > read64(raw + 16)) write64(raw + 16, size);
   }
   FILE *file = fopen(linker->options->image_path, "wb");
   bool ok = file && fwrite(raw, 1, (size_t)(end - base), file) == (size_t)(end - base);
   if (file && fclose(file)) ok = false;
   free(raw);
-  return ok ? true : fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
+  return ok ? true : link_elf_fail(linker, "cannot write '%s'%s", linker->options->image_path, "");
 }
 static bool write_output(Linker *linker, const char *entry_name) {
   size_t placed = 0;
   for (size_t e = 0; e < linker->extra_count; ++e) placed += linker->extra[e].placed && linker->extra[e].count;
   Segment segments[3 + 64];
-  if (placed > 64) return fail(linker, "more than 64 placed sections%s%s", "", "");
+  if (placed > 64) return link_elf_fail(linker, "more than 64 placed sections%s%s", "", "");
   /* Loads and the stack note; dynamic output adds PT_DYNAMIC, and
      executables PT_PHDR and PT_INTERP. A board's placed sections get a load
      segment each; the fixed four count three loads. */
   size_t script_loads = 0;
   for (size_t e = 0; linker->script && e < linker->extra_count; ++e)
     script_loads += linker->extra[e].placed && linker->extra[e].count;
-  if (script_loads > 64) return fail(linker, "more than 64 output sections%s%s", "", "");
+  if (script_loads > 64) return link_elf_fail(linker, "more than 64 output sections%s%s", "", "");
   size_t image_loads = 0;
   if (!linker->script) {
     static const int groups[3][2] = {{OUT_INTERP, OUT_EH_FRAME}, {OUT_TEXT, OUT_PLT}, {OUT_DYNAMIC, OUT_TDATA}};
@@ -3209,11 +2954,11 @@ static bool write_output(Linker *linker, const char *entry_name) {
                             (linker->outputs[OUT_NOTE].count ? 1 : 0);
   uint64_t header_size = 64 + 56 * phdr_count;
   if (linker->script) {
-    size_t segment_count = script_layout(linker, segments, header_size);
+    size_t segment_count = link_script_layout(linker, segments, header_size);
     if (!segment_count) return false;
     if (linker->reserve[0].size || linker->reserve[1].size)
       linker->reserve_start = linker->reserve[0].size ? linker->reserve[0].address : linker->reserve[1].address;
-    script_linker_symbols(linker);
+    link_script_linker_symbols(linker);
     if (!define_board_symbols(linker)) return false;
     return write_image(linker, entry_name, segments, segment_count, phdr_count, header_size);
   }
@@ -3232,19 +2977,19 @@ static bool write_output(Linker *linker, const char *entry_name) {
       const Segment *segment = &segments[s++];
       uint64_t limit = output->region_start ? output->region_end : linker->image_end;
       if (limit && (segment->address > limit || segment->memory_size > limit - segment->address))
-        return fail(linker, "placed section %s does not fit its region%s", output->name, "");
+        return link_elf_fail(linker, "placed section %s does not fit its region%s", output->name, "");
     }
   }
   for (size_t i = before; i < before + image_segments; ++i) {
     const Segment *s = &segments[i];
     uint64_t limit = linker->data_base && (s->flags & 2) ? linker->data_end : linker->image_end;
     if (limit && (s->address > limit || s->memory_size > limit - s->address))
-      return fail(linker, "bare-metal image exceeds %s region%s", s->flags & 2 ? "RAM" : "ROM", "");
+      return link_elf_fail(linker, "bare-metal image exceeds %s region%s", s->flags & 2 ? "RAM" : "ROM", "");
     if (linker->image_end && (s->load_address > linker->image_end || s->file_size > linker->image_end - s->load_address))
-      return fail(linker, "bare-metal initialized data exceeds ROM%s%s", "", "");
+      return link_elf_fail(linker, "bare-metal initialized data exceeds ROM%s%s", "", "");
   }
   plt_address = linker->outputs[OUT_PLT].address + (linker->lazy_plt ? 16 : 0);
-  define_linker_symbols(linker, segments + before, image_segments);
+  link_elf_define_linker_symbols(linker, segments + before, image_segments);
   /* A relocatable Linux Image's relocation table follows its file bytes (in
      memory .bss and the reserves take later, after the start runtime
      applied it); __dyn_image_relocations is its offset from the image's
@@ -3254,7 +2999,7 @@ static bool write_output(Linker *linker, const char *entry_name) {
     for (size_t i = before; i < before + image_segments; ++i)
       if (segments[i].file_size && segments[i].address + segments[i].file_size > file_end)
         file_end = segments[i].address + segments[i].file_size;
-    linker->relocation_table = align_up(file_end, 8);
+    linker->relocation_table = link_elf_align_up(file_end, 8);
     define_absolute(linker, "__dyn_image_relocations", linker->relocation_table - linker->base);
   }
   if (!define_board_symbols(linker)) return false;
@@ -3294,7 +3039,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   if (ok && linker->dynamic) fill_dynamic(linker);
   if (!ok) {
     free(extra_names); free(shstrtab.data); free(symtab.data); free(strtab.data);
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   uint64_t end = header_size;
   for (int k = 0; k < OUT_ALLOC_COUNT; ++k)
@@ -3307,19 +3052,19 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   for (size_t s = 0; s < segment_count; ++s)
     if (segments[s].offset + segments[s].file_size > end)
       end = segments[s].offset + segments[s].file_size;
-  uint64_t symtab_offset = align_up(end, 8);
+  uint64_t symtab_offset = link_elf_align_up(end, 8);
   uint64_t strtab_offset = symtab_offset + symtab.size;
   uint64_t shstrtab_offset = strtab_offset + strtab.size;
-  uint64_t section_headers = align_up(shstrtab_offset + shstrtab.size, 8);
+  uint64_t section_headers = link_elf_align_up(shstrtab_offset + shstrtab.size, 8);
   header_count += 3;
   uint64_t file_size = section_headers + (uint64_t)header_count * 64;
   uint8_t *image = calloc(1, file_size);
   if (!image) {
     free(extra_names); free(shstrtab.data); free(symtab.data); free(strtab.data);
-    return fail(linker, "out of memory%s%s", "", "");
+    return link_elf_fail(linker, "out of memory%s%s", "", "");
   }
   /* Section contents, relocated in place. */
-  int trap_byte = linker->machine == MACHINE_AARCH64 ? 0xd4
+  int trap_byte = linker->machine == MACHINE_AARCH64 ? 0x00
                 : linker->machine == MACHINE_RISCV   ? 0x00
                 : linker->machine == MACHINE_ARM     ? 0xde
                                                      : 0xcc;
@@ -3340,13 +3085,13 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
     for (size_t i = 0; ok && i < output->count; ++i)
       ok = write_section(linker, image + output->file_offset + output->sections[i]->offset, output->sections[i]);
   }
-  LinkSymbol *entry = entry_name ? symbol_find(linker, entry_name) : NULL;
+  LinkSymbol *entry = entry_name ? link_elf_symbol_find(linker, entry_name) : NULL;
   if (ok) {
     memcpy(image, "\x7f" "ELF\x02\x01\x01", 7);
     write16(image + 16, linker->shared_output || linker->pie ? ELF_DYN : ELF_EXEC);
     write16(image + 18, linker->machine);
     write32(image + 20, 1);
-    write64(image + 24, entry ? symbol_address(entry) | (linker->machine == MACHINE_ARM) : 0);
+    write64(image + 24, entry ? link_elf_symbol_address(entry) | (linker->machine == MACHINE_ARM) : 0);
     write64(image + 32, 64);
     write64(image + 40, section_headers);
     if (linker->machine == MACHINE_RISCV) write32(image + 48, linker->riscv_flags);
@@ -3442,16 +3187,16 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   if (ok && linker->class32) {
     uint8_t *narrow = NULL; size_t narrow_size = 0;
     if (linker->dynamic || !dyn_elf_narrow(image, file_size, &narrow, &narrow_size))
-      ok = fail(linker, "cannot write '%s' as a 32-bit static executable%s", linker->output_path, "");
+      ok = link_elf_fail(linker, "cannot write '%s' as a 32-bit static executable%s", linker->output_path, "");
     else { free(image); image = narrow; file_size = narrow_size; }
   }
   if (ok) {
     FILE *file = fopen(linker->output_path, "wb");
     ok = file && fwrite(image, 1, file_size, file) == file_size;
     if (file && fclose(file)) ok = false;
-    if (!ok) fail(linker, "cannot write '%s'%s", linker->output_path, "");
+    if (!ok) link_elf_fail(linker, "cannot write '%s'%s", linker->output_path, "");
 #ifndef _WIN32
-    if (ok && chmod(linker->output_path, 0755)) ok = fail(linker, "cannot mark '%s' executable%s", linker->output_path, "");
+    if (ok && chmod(linker->output_path, 0755)) ok = link_elf_fail(linker, "cannot mark '%s' executable%s", linker->output_path, "");
 #endif
   }
   free(image);
@@ -3460,7 +3205,7 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
 
 static void linker_free(Linker *linker) {
   free(linker->efi_fixups);
-  script_free(linker->script);
+  link_script_free(linker->script);
   for (size_t o = 0; o < linker->object_count; ++o) {
     LinkObject *object = linker->objects[o];
     for (size_t i = 0; i < object->section_count; ++i) {
@@ -3542,11 +3287,11 @@ static bool local_version_text(Linker *linker, const char *path, const char *p, 
     const char *start = p;
     while (p < end && (isalnum((unsigned char)*p) || *p == '_' || *p == '.' || *p == '$')) ++p;
     if (p == start) goto unsupported;
-    char *name = keep_string(linker, start, (size_t)(p - start));
+    char *name = link_elf_keep_string(linker, start, (size_t)(p - start));
     if (!name) return false;
     SKIP_SPACE();
     if (p == end || *p++ != ';') goto unsupported;
-    LinkSymbol *symbol = symbol_find(linker, name);
+    LinkSymbol *symbol = link_elf_symbol_find(linker, name);
     if (symbol && symbol->defined) symbol->visibility = STV_HIDDEN;
   }
   SKIP_SPACE();
@@ -3556,12 +3301,12 @@ static bool local_version_text(Linker *linker, const char *path, const char *p, 
 #undef SKIP_SPACE
   return true;
 unsupported:
-  return fail(linker, "unsupported version script '%s': only anonymous local symbol lists are supported%s", path, "");
+  return link_elf_fail(linker, "unsupported version script '%s': only anonymous local symbol lists are supported%s", path, "");
 }
 
 static bool local_version_script(Linker *linker, const char *path) {
   size_t size = 0;
-  uint8_t *data = read_file(linker, path, &size);
+  uint8_t *data = link_elf_read_file(linker, path, &size);
   return data && local_version_text(linker, path, (const char *)data, size);
 }
 
@@ -3593,7 +3338,7 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
     if (!strncmp(input, "-rpath=", 7)) linker.runpath = input + 7;
     else if (!strncmp(input, "--rpath=", 8)) linker.runpath = input + 8;
     else if (!strncmp(input, "--version-script=", 17)) continue;
-    else if (input[0] == '-') ok = fail(&linker, "unsupported ELF linker option '%s'%s", input, "");
+    else if (input[0] == '-') ok = link_elf_fail(&linker, "unsupported ELF linker option '%s'%s", input, "");
     else ok = load_input(&linker, input, false, 0);
   }
   ok = ok && resolve_archives(&linker) && allocate_commons(&linker);
@@ -3608,14 +3353,15 @@ int dyn_link_elf(const char *const *inputs, size_t input_count, const char *outp
   linker.dynamic = linker.shared_output || linker.shared_count > 0 || linker.pie;
   listing_linker = &linker;
   if (ok && options->script) {
-    ok = script_load(&linker, options->script);
-    if (ok && linker.script->entry && entry && strcmp(linker.script->entry, entry))
-      ok = fail(&linker, "the linker script's ENTRY(%s) is not the board's entry %s", linker.script->entry, entry);
-    if (ok && linker.script->entry && !entry) entry = linker.script->entry;
+    ok = link_script_load(&linker, options->script);
+    const char *script_entry = ok ? link_script_entry(linker.script) : NULL;
+    if (ok && script_entry && entry && strcmp(script_entry, entry))
+      ok = link_elf_fail(&linker, "the linker script's ENTRY(%s) is not the board's entry %s", script_entry, entry);
+    if (ok && script_entry && !entry) entry = script_entry;
   }
   ok = ok && collect_garbage(&linker, entry) &&
-       assign_outputs(&linker) && (!options->android_api || android_note(&linker, options->android_api)) &&
-       plan_dynamic(&linker) && (!linker.script || script_assign(&linker)) &&
+       link_elf_assign_outputs(&linker) && (!options->android_api || android_note(&linker, options->android_api)) &&
+       plan_dynamic(&linker) && (!linker.script || link_script_assign(&linker)) &&
        (linker.script || !options->layout || order_text(&linker, options->layout)) && write_output(&linker, entry);
   if (!ok) {
     fprintf(stderr, "error: link: %s\n", linker.error[0] ? linker.error : "out of memory");
@@ -3634,7 +3380,7 @@ typedef struct {
   size_t count, capacity;
 } NameList;
 static bool name_add(NameList *list, const char *name, size_t length) {
-  if (!grow((void **)&list->names, &list->capacity, list->count, sizeof(*list->names))) return false;
+  if (!link_elf_grow((void **)&list->names, &list->capacity, list->count, sizeof(*list->names))) return false;
   char *copy = malloc(length + 1);
   if (!copy) return false;
   memcpy(copy, name, length);
@@ -3716,7 +3462,7 @@ static bool scan_script_file(void *context, const char *word, size_t length, boo
 static bool scan_file(const char *path, NameList *defined, NameList *used, int depth) {
   Linker scratch = {0};
   size_t size = 0;
-  uint8_t *data = read_file(&scratch, path, &size);
+  uint8_t *data = link_elf_read_file(&scratch, path, &size);
   bool ok = true;
   if (data) {
     if (size >= 8 && !memcmp(data, "!<arch>\n", 8)) {

@@ -1,3 +1,4 @@
+#raw
 use "core/io"
 extern fn sqlite_open "sqlite3_open"(name: c.string, database: *rawptr) c.int
 extern fn sqlite_close "sqlite3_close"(database: rawptr) c.int

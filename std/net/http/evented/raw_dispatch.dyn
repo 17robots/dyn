@@ -1,0 +1,106 @@
+#raw
+#target(pointer_bits: 64)
+// Minimal type-erasure and worker-thread dispatch boundary for std/net/http/evented.
+
+fn output_write(data: rawptr, source: []const u8) usize!io.IoErr {
+  return try connection_output_write(#cast(*Connection, data), source)
+}
+
+fn reserve_body(data: rawptr, capacity: usize) []u8 {
+  return connection_reserve_body(#cast(*Connection, data), capacity)
+}
+
+fn commit_body(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
+  return try connection_commit_body(#cast(*Connection, data), head, length)
+}
+
+// The connection behind an evented response, or nil for any other response.
+fn connection_of(response: *http.Response) *Connection {
+  if response.output.write == output_write { return #cast(*Connection, response.output.data) }
+  writer := atomic.load_u64(&h2_writer, atomic.Acquire)
+  if writer == 0 || #cast(usize, #cast(rawptr, response.output.write)) != writer { return nil }
+  return #cast(*Connection, response.output.data)
+}
+
+fn worker_main(worker: *Worker) {
+  region slot_mem {
+    worker.slot_reg = #cast(rawptr, &slot_mem)
+    defer { worker.slot_reg = nil }
+    worker_loop(worker)
+  }
+}
+
+fn raw_slot_reg(worker: *Worker) *region {
+  return #cast(*region, worker.slot_reg)
+}
+
+fn raw_spawn_worker(worker: *Worker, config: Config) !io.IoErr in region {
+  if config.spawner != nil {
+    worker.native = config.spawner.spawn(config.spawner.data, config.stack_size, #cast(fn(rawptr) isize, worker_main), worker)
+    // The spawner could not start a worker.
+    if worker.native == nil { fail .System(0) }
+  } else {
+    stack := #alloc([]u8, config.stack_size)
+    worker.thread = try threading.spawn_raw(#cast(fn(rawptr), worker_main), worker, threading.SpawnOptions{ stack: stack })
+  }
+}
+
+// The handler and state a typed start binds, in the active region: the one
+// place a request's context becomes *T again.
+struct Bound<T> {
+  state: *T,
+  handler: fn(*http.Response, *const http.Request, *T) !io.IoErr,
+}
+
+fn bound_dispatch<T>(response: *http.Response, request: *const http.Request) !io.IoErr {
+  bound := #cast(*Bound<T>, request.context)
+  try bound.handler(response, request, bound.state)
+}
+
+fn bind<T>(handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) *Bound<T> in region {
+  bound := #alloc(Bound<T>)
+  bound.state = state
+  bound.handler = handler
+  return bound
+}
+
+// The state a typed start or serve bound, from a request: for the untyped
+// hooks, such as a large_bodies handler, that receive only the request. T
+// must be the state's type.
+pub fn state<T>(request: *const http.Request) *T {
+  return #cast(*Bound<T>, request.context).state
+}
+
+// Zeroed, properly aligned storage for T inside a pre-allocated job slot.
+fn job_alloc<T>(storage: []u8) *T {
+  if storage.len == 0 { return nil }
+  align := #alignof(T)
+  base := #cast(usize, &storage[0])
+  aligned := (base + align - 1) & ~(align - 1)
+  offset := aligned - base
+  if offset + #sizeof(T) > storage.len { return nil }
+  for i in 0..#sizeof(T) {
+    storage[offset + i] = 0
+  }
+  return #cast(*T, aligned)
+}
+
+fn raw_erase_body_chunk<J>(chunk: fn(*J, []const u8) bool) fn(rawptr, []const u8) bool {
+  return #cast(fn(rawptr, []const u8) bool, chunk)
+}
+
+fn raw_erase_body_finish<J>(finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr {
+  return #cast(fn(*http.Response, *const http.Request, rawptr, BodyEnd) !io.IoErr, finish)
+}
+
+fn raw_erase_job_work<J>(work: fn(*J)) fn(rawptr) {
+  return #cast(fn(rawptr), work)
+}
+
+fn raw_erase_job_finish<J>(finish: fn(*http.Response, *const http.Request, *J) !io.IoErr) fn(*http.Response, *const http.Request, rawptr) !io.IoErr {
+  return #cast(fn(*http.Response, *const http.Request, rawptr) !io.IoErr, finish)
+}
+
+fn raw_submit_job(pool: *tasks.Pool, connection: *Connection) bool {
+  return tasks.submit_raw(pool, #cast(fn(rawptr), job_main), connection)
+}

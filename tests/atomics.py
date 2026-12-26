@@ -20,7 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-PROBE = '''use atomic "core/sync/atomic"
+PROBE = '''#raw
+use atomic "core/sync/atomic"
 
 export fn load_relaxed "probe_load_relaxed"(cell: *atomic.AtomicU32) u32 {
   return atomic.load_u32(cell, atomic.Relaxed)
@@ -60,7 +61,8 @@ fn main() {
 }
 '''
 
-COUNTER = '''use "std/console"
+COUNTER = '''#raw
+use "std/console"
 use "std/thread"
 use atomic "core/sync/atomic"
 
@@ -98,7 +100,7 @@ fn main() {
     stacks: [Workers][65536]u8
     workers: [Workers]*thread.Thread
     for i in 0..Workers {
-      workers[i] = thread.spawn(work, &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
+      workers[i] = thread.spawn_raw(#cast(fn(rawptr), work), &shared, thread.SpawnOptions{ stack: stacks[i][..] }) catch { #panic("spawn") }
     }
     for i in 0..Workers {
       thread.join(workers[i]) catch { #panic("join") }
@@ -207,30 +209,24 @@ with tempfile.TemporaryDirectory(prefix='dyn-atomics-') as temporary:
     (probe / 'main.dyn').write_text(PROBE)
     for target, arch in TARGETS:
         for mode in ([], ['--release']):
-            for tree in (False, True):
-                if tree and arch in ('riscv32', 'thumb'):
-                    continue  # these always use the tree emitter
-                env = dict(ENV, DYN_NO_SSA='1') if tree else ENV
-                obj = work / f'probe-{target}{len(mode)}{int(tree)}'
-                run(DYN, 'build', probe, '--target', target, '--quiet', '--no-cache', '--emit-object', '--no-link',
-                    '--output', obj, *mode, env=env)
-                found = functions(f'{obj}.o', arch)
-                label = (target, 'release' if mode else 'debug', 'tree' if tree else 'ssa')
-                # No function calls a routine (debug builds reach them through
-                # core/sync/atomic's own functions), and the object declares none.
-                symbols = run('llvm-objdump', '-t', f'{obj}.o').stdout
-                references = sorted(set(re.findall(r'dyn_atomic_\w+', '\n'.join(sum(found.values(), [])) + symbols)))
-                assert not references, (label, references)
-                if mode:
-                    for name, patterns in EXPECT.get(arch, {}).items():
-                        text = '\n'.join(found[name])
-                        for pattern in patterns:
-                            if pattern.startswith('!'):
-                                assert not re.search(pattern[1:], text), (label, name, pattern, text)
-                            elif tree and arch != 'thumb' and not re.search(r'xchg|xadd|cmpxchg|amo|lr\.|ldaxr|ldxr', pattern):
-                                pass  # the tree emitter may lose the ordering constant: SeqCst forms
-                            else:
-                                assert re.search(pattern, text), (label, name, pattern, text)
+            obj = work / f'probe-{target}{len(mode)}'
+            run(DYN, 'build', probe, '--target', target, '--quiet', '--no-cache', '--emit-object', '--no-link',
+                '--output', obj, *mode)
+            found = functions(f'{obj}.o', arch)
+            label = (target, 'release' if mode else 'debug')
+            # No function calls a routine (debug builds reach them through
+            # core/sync/atomic's own functions), and the object declares none.
+            symbols = run('llvm-objdump', '-t', f'{obj}.o').stdout
+            references = sorted(set(re.findall(r'dyn_atomic_\w+', '\n'.join(sum(found.values(), [])) + symbols)))
+            assert not references, (label, references)
+            if mode:
+                for name, patterns in EXPECT.get(arch, {}).items():
+                    text = '\n'.join(found[name])
+                    for pattern in patterns:
+                        if pattern.startswith('!'):
+                            assert not re.search(pattern[1:], text), (label, name, pattern, text)
+                        else:
+                            assert re.search(pattern, text), (label, name, pattern, text)
 
     counter = work / 'counter'
     counter.mkdir()
@@ -272,4 +268,4 @@ fn main() {
         exe = work / f'address{len(mode)}'
         run(DYN, 'build', address, '--quiet', '--no-cache', '--output', exe, *mode)
         assert run(exe).stdout == '7\n', mode
-print('PASS core/sync/atomic #asm on 10 native targets (debug/release, SSA/tree), threads exact, wasm, address')
+print('PASS core/sync/atomic #asm on 10 native targets (debug/release), threads exact, wasm, address')

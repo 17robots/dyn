@@ -615,8 +615,7 @@ struct HostsCache {
   alias_bytes: []u8,
 }
 
-hosts_cache_lock: sync.Mutex
-hosts_cache: HostsCache
+hosts_cache: sync.Locked<HostsCache>
 
 fn hash_ascii_fold(data: []const u8) u32 {
   h: u32 = 2166136261
@@ -822,12 +821,12 @@ fn hosts_load_and_scan_v4(paths: []const str, start_index: usize, name: str, out
       break
     }
     if !loaded { fail .NotFound }
-    sync.lock(&hosts_cache_lock)
-    if !hosts_cache.ready || hosts_cache.path_index != loaded_index || !fs.unchanged(hosts_cache.meta, loaded_meta) {
-      hosts_install(&hosts_cache, loaded_index, loaded_meta, parsed)
+    hc := sync.acquire(&hosts_cache)
+    if !hc.ready || hc.path_index != loaded_index || !fs.unchanged(hc.meta, loaded_meta) {
+      hosts_install(hc, loaded_index, loaded_meta, parsed)
     }
-    count := hosts_scan_v4(&hosts_cache, name, out_ips)
-    sync.unlock(&hosts_cache_lock)
+    count := hosts_scan_v4(hc, name, out_ips)
+    sync.release(&hosts_cache)
     return count
   }
 }
@@ -850,12 +849,12 @@ fn hosts_load_and_scan_v6(paths: []const str, start_index: usize, name: str, out
       break
     }
     if !loaded { fail .NotFound }
-    sync.lock(&hosts_cache_lock)
-    if !hosts_cache.ready || hosts_cache.path_index != loaded_index || !fs.unchanged(hosts_cache.meta, loaded_meta) {
-      hosts_install(&hosts_cache, loaded_index, loaded_meta, parsed)
+    hc := sync.acquire(&hosts_cache)
+    if !hc.ready || hc.path_index != loaded_index || !fs.unchanged(hc.meta, loaded_meta) {
+      hosts_install(hc, loaded_index, loaded_meta, parsed)
     }
-    count := hosts_scan_v6(&hosts_cache, name, out_ips)
-    sync.unlock(&hosts_cache_lock)
+    count := hosts_scan_v6(hc, name, out_ips)
+    sync.release(&hosts_cache)
     return count
   }
 }
@@ -872,12 +871,12 @@ pub fn lookup_hosts_ipv4(name: str) []Ipv4!io.IoErr in region out {
   found: [32]Ipv4
   count: usize = 0
   hit := false
-  sync.lock(&hosts_cache_lock)
-  if hosts_cache.ready && hosts_cache.path_index == stat.path_index && fs.unchanged(hosts_cache.meta, stat.meta) {
-    count = hosts_scan_v4(&hosts_cache, name, found[..])
+  hc := sync.acquire(&hosts_cache)
+  if hc.ready && hc.path_index == stat.path_index && fs.unchanged(hc.meta, stat.meta) {
+    count = hosts_scan_v4(hc, name, found[..])
     hit = true
   }
-  sync.unlock(&hosts_cache_lock)
+  sync.release(&hosts_cache)
   if !hit {
     count = try hosts_load_and_scan_v4(paths[..], stat.path_index, name, found[..])
   }
@@ -901,12 +900,12 @@ pub fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out {
   found: [32]Ipv6
   count: usize = 0
   hit := false
-  sync.lock(&hosts_cache_lock)
-  if hosts_cache.ready && hosts_cache.path_index == stat.path_index && fs.unchanged(hosts_cache.meta, stat.meta) {
-    count = hosts_scan_v6(&hosts_cache, name, found[..])
+  hc := sync.acquire(&hosts_cache)
+  if hc.ready && hc.path_index == stat.path_index && fs.unchanged(hc.meta, stat.meta) {
+    count = hosts_scan_v6(hc, name, found[..])
     hit = true
   }
-  sync.unlock(&hosts_cache_lock)
+  sync.release(&hosts_cache)
   if !hit {
     count = try hosts_load_and_scan_v6(paths[..], stat.path_index, name, found[..])
   }
@@ -928,8 +927,7 @@ struct ResolvCache {
   count: usize,
 }
 
-resolv_cache_lock: sync.Mutex
-resolv_cache: ResolvCache
+resolv_cache: sync.Locked<ResolvCache>
 
 // Reads IPv4 nameservers from /etc/resolv.conf. Returns an empty slice when no
 // local resolver entries are configured rather than leaking queries to third parties.
@@ -939,13 +937,13 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
   empty: []socket.Ipv4Address
   stat_meta := fs.metadata("/etc/resolv.conf") catch { return empty }
   hit := false
-  sync.lock(&resolv_cache_lock)
-  if resolv_cache.ready && fs.unchanged(resolv_cache.meta, stat_meta) {
-    count = resolv_cache.count
-    for i in 0..count { found[i] = resolv_cache.servers[i] }
+  rc := sync.acquire(&resolv_cache)
+  if rc.ready && fs.unchanged(rc.meta, stat_meta) {
+    count = rc.count
+    for i in 0..count { found[i] = rc.servers[i] }
     hit = true
   }
-  sync.unlock(&resolv_cache_lock)
+  sync.release(&resolv_cache)
   if !hit {
     region scratch {
       file := fs.open("/etc/resolv.conf") catch { return empty }
@@ -974,12 +972,12 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
         }
       }
       if fmeta_ok {
-        sync.lock(&resolv_cache_lock)
-        resolv_cache.meta = fmeta
-        for i in 0..count { resolv_cache.servers[i] = found[i] }
-        resolv_cache.count = count
-        resolv_cache.ready = true
-        sync.unlock(&resolv_cache_lock)
+        rc_put := sync.acquire(&resolv_cache)
+        rc_put.meta = fmeta
+        for i in 0..count { rc_put.servers[i] = found[i] }
+        rc_put.count = count
+        rc_put.ready = true
+        sync.release(&resolv_cache)
       }
     }
   }

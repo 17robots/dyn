@@ -110,24 +110,6 @@ pub fn push_byte(state: *Builder, byte: u8) in region {
   state.length += 1
 }
 
-fn builder_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  b := #cast(*Builder, data)
-  if b.out == nil {
-    #panic("strings.Builder writer has no bound region")
-  }
-  reg := #cast(*region, &b.out)
-  in reg {
-    push_bytes(b, source)
-  }
-  return source.len
-}
-
-// An io.Writer that appends written bytes into state, growing in the active region.
-pub fn writer(state: *Builder) io.Writer in region out {
-  state.out = #cast(*const rawptr, &out).*
-  return io.Writer{ data: state, write: builder_write }
-}
-
 // Formats template with arguments onto the end of state, growing in the active region.
 pub fn push_format(state: *Builder, template: str, arguments: ...any) in region {
   stack: [512]u8

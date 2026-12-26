@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // The page's DOM through std/browser's glue: elements by handle, their
 // text, attributes and styles, input values, and events delivered to a

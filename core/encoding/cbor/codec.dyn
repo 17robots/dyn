@@ -1,0 +1,594 @@
+// Comptime reflection-based CBOR marshaling and unmarshaling using #typeof/#meta.
+// Supports primitives, str (text string), []const u8 / []u8 (byte string),
+// structs (respecting Skip/Name/OmitEmpty), slices, fixed arrays, nullable
+// pointers, unit enums (text), and payload enums (1-entry map {variant: payload}).
+
+use io "core/io"
+use strings "core/strings"
+use bytes "core/bytes"
+use "core/slice"
+
+pub struct Skip {}
+pub struct Name { text: str }
+pub struct OmitEmpty {}
+
+const CborMaxDepth: usize = 64
+
+fn cbor_put_u64_be(b: *strings.Builder, value: u64, count: usize) in region {
+  for i in 0..count {
+    shift := #cast(u64, (count - i - 1) * 8)
+    strings.push_byte(b, #cast(u8, value >> shift))
+  }
+}
+
+fn cbor_put_head(b: *strings.Builder, major: u8, arg: u64) in region {
+  base := major << 5
+  if arg < 24 {
+    strings.push_byte(b, base | #cast(u8, arg))
+  } else if arg <= 0xff {
+    strings.push_byte(b, base | 24)
+    cbor_put_u64_be(b, arg, 1)
+  } else if arg <= 0xffff {
+    strings.push_byte(b, base | 25)
+    cbor_put_u64_be(b, arg, 2)
+  } else if arg <= 0xffffffff {
+    strings.push_byte(b, base | 26)
+    cbor_put_u64_be(b, arg, 4)
+  } else {
+    strings.push_byte(b, base | 27)
+    cbor_put_u64_be(b, arg, 8)
+  }
+}
+
+fn cbor_put_signed(b: *strings.Builder, value: i64) in region {
+  if value >= 0 {
+    cbor_put_head(b, 0, #cast(u64, value))
+  } else {
+    cbor_put_head(b, 1, ~#cast(u64, value))
+  }
+}
+
+fn cbor_put_text(b: *strings.Builder, text: str) !io.IoErr in region {
+  raw := #cast([]const u8, text)
+  if !utf8.valid(raw) { fail .InvalidInput }
+  cbor_put_head(b, 3, raw.len)
+  strings.push_bytes(b, raw)
+}
+
+fn cbor_put_bytes(b: *strings.Builder, raw: []const u8) in region {
+  cbor_put_head(b, 2, raw.len)
+  strings.push_bytes(b, raw)
+}
+
+fn is_cbor_empty<T>(value: *const T) bool {
+  #case T {
+    bool => { return !value.* }
+    str => { return value.len == 0 }
+    []const u8 => { return value.len == 0 }
+    []u8 => { return value.len == 0 }
+    i64 => { return value.* == 0 }
+    i32 => { return value.* == 0 }
+    i16 => { return value.* == 0 }
+    i8 => { return value.* == 0 }
+    isize => { return value.* == 0 }
+    u64 => { return value.* == 0 }
+    u32 => { return value.* == 0 }
+    u16 => { return value.* == 0 }
+    u8 => { return value.* == 0 }
+    usize => { return value.* == 0 }
+    f64 => { return value.* == 0.0 }
+    f32 => { return value.* == 0.0 }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Slice {
+        return value.len == 0
+      } else #if #typeof(T).kind == TypeKind.Pointer {
+        return value.* == nil
+      } else {
+        return false
+      }
+    }
+  }
+}
+
+fn encode_slice_typed<E>(b: *strings.Builder, elems: []const E, depth: usize) !io.IoErr in region {
+  cbor_put_head(b, 4, #cast(u64, elems.len))
+  for i in 0..elems.len {
+    try encode_typed(b, &elems[i], depth + 1)
+  }
+}
+
+fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr in region {
+  if depth > CborMaxDepth { fail .InvalidInput }
+  #case T {
+    bool => {
+      if value.* { strings.push_byte(b, 245) } else { strings.push_byte(b, 244) }
+    }
+    i64 => { cbor_put_signed(b, value.*) }
+    i32 => { cbor_put_signed(b, #cast(i64, value.*)) }
+    i16 => { cbor_put_signed(b, #cast(i64, value.*)) }
+    i8 => { cbor_put_signed(b, #cast(i64, value.*)) }
+    isize => { cbor_put_signed(b, #cast(i64, value.*)) }
+    u64 => { cbor_put_head(b, 0, value.*) }
+    u32 => { cbor_put_head(b, 0, #cast(u64, value.*)) }
+    u16 => { cbor_put_head(b, 0, #cast(u64, value.*)) }
+    u8 => { cbor_put_head(b, 0, #cast(u64, value.*)) }
+    usize => { cbor_put_head(b, 0, #cast(u64, value.*)) }
+    f32 => {
+      strings.push_byte(b, 250)
+      cbor_put_u64_be(b, #cast(u64, #bitcast(u32, value.*)), 4)
+    }
+    f64 => {
+      strings.push_byte(b, 251)
+      cbor_put_u64_be(b, #bitcast(u64, value.*), 8)
+    }
+    str => { try cbor_put_text(b, value.*) }
+    []const u8 => { cbor_put_bytes(b, value.*) }
+    []u8 => { cbor_put_bytes(b, value.*) }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Struct {
+        count: u64 = 0
+        #for f in #typeof(T).fields {
+          #if !#meta(f, Skip) {
+            _ = f.name
+            should_write := true
+            #if #meta(f, OmitEmpty) {
+              should_write = !is_cbor_empty(&value.(f))
+            }
+            if should_write { count += 1 }
+          }
+        }
+        cbor_put_head(b, 5, count)
+        #for f in #typeof(T).fields {
+          #if !#meta(f, Skip) {
+            should_write := true
+            #if #meta(f, OmitEmpty) {
+              should_write = !is_cbor_empty(&value.(f))
+            }
+            if should_write {
+              field_key: str
+              #if #meta(f, Name) {
+                field_key = #metaof(f, Name).text
+              } else {
+                field_key = #cast(str, f.name)
+              }
+              try cbor_put_text(b, field_key)
+              try encode_typed(b, &value.(f), depth + 1)
+            }
+          }
+        }
+      } else #if #typeof(T).kind == TypeKind.Array {
+        cbor_put_head(b, 4, #cast(u64, #typeof(T).length))
+        for i in 0..#typeof(T).length {
+          try encode_typed(b, &(value.*)[i], depth + 1)
+        }
+      } else #if #typeof(T).kind == TypeKind.Slice {
+        try encode_slice_typed(b, value.*, depth)
+      } else #if #typeof(T).kind == TypeKind.Pointer {
+        if value.* == nil {
+          strings.push_byte(b, 246)
+        } else {
+          try encode_typed(b, value.*, depth + 1)
+        }
+      } else #if #typeof(T).kind == TypeKind.Enum {
+        #case value.* {
+          _(p, v) => {
+            #if v.type_id == 0 {
+              try cbor_put_text(b, #cast(str, v.name))
+            } else {
+              cbor_put_head(b, 5, 1)
+              try cbor_put_text(b, #cast(str, v.name))
+              try encode_typed(b, &p, depth + 1)
+            }
+          }
+        }
+      } else {
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+// Encodes any CBOR-representable value into a region-allocated byte slice.
+pub fn marshal<T>(value: T) []u8!io.IoErr in region out {
+  region scratch {
+    b := strings.make_builder(64)
+    try encode_typed(&b, &value, 0)
+    raw := strings.bytes(&b)
+    in out {
+      if raw.len == 0 {
+        empty: []u8
+        return empty
+      }
+      result := #alloc([]u8, raw.len)
+      _ = slice.copy(result, raw)
+      return result
+    }
+  }
+}
+
+fn cbor_next(r: *Reader) Token!parse.ParseErr {
+  more := try next(r)
+  if !more { fail .Invalid(r.offset) }
+  return r.item
+}
+
+fn cbor_next_untagged(r: *Reader, depth: usize) Token!parse.ParseErr {
+  d := depth
+  for {
+    tok := try cbor_next(r)
+    if tok.kind != .Tag { return tok }
+    d += 1
+    if d > CborMaxDepth { fail .TooLarge(r.start) }
+  }
+  fail .Invalid(r.offset)
+}
+
+fn cbor_skip_value(r: *Reader, first: Token, depth: usize) !parse.ParseErr {
+  if depth > CborMaxDepth { fail .TooLarge(r.start) }
+  tok := first
+  for tok.kind == .Tag {
+    depth += 1
+    if depth > CborMaxDepth { fail .TooLarge(r.start) }
+    tok = try cbor_next(r)
+  }
+  if tok.kind == .Array {
+    if tok.indefinite {
+      for {
+        item := try cbor_next(r)
+        if item.kind == .End { return }
+        try cbor_skip_value(r, item, depth + 1)
+      }
+    } else {
+      i: u64 = 0
+      for i < tok.value {
+        item := try cbor_next(r)
+        try cbor_skip_value(r, item, depth + 1)
+        i += 1
+      }
+    }
+  } else if tok.kind == .Map {
+    if tok.indefinite {
+      for {
+        k := try cbor_next(r)
+        if k.kind == .End { return }
+        try cbor_skip_value(r, k, depth + 1)
+        v := try cbor_next(r)
+        try cbor_skip_value(r, v, depth + 1)
+      }
+    } else {
+      i: u64 = 0
+      for i < tok.value {
+        k := try cbor_next(r)
+        try cbor_skip_value(r, k, depth + 1)
+        v := try cbor_next(r)
+        try cbor_skip_value(r, v, depth + 1)
+        i += 1
+      }
+    }
+  } else if (tok.kind == .Text || tok.kind == .Bytes) && tok.indefinite {
+    for {
+      chunk := try cbor_next(r)
+      if chunk.kind == .End { return }
+    }
+  }
+}
+
+fn cbor_read_bytes(r: *Reader, tok: Token) []u8!parse.ParseErr in region out {
+  if !tok.indefinite {
+    if tok.bytes.len == 0 {
+      empty: []u8
+      return empty
+    }
+    copied := #alloc([]u8, tok.bytes.len)
+    _ = slice.copy(copied, tok.bytes)
+    return copied
+  }
+  region scratch {
+    b := strings.make_builder(64)
+    for {
+      chunk := try cbor_next(r)
+      if chunk.kind == .End { break }
+      strings.push_bytes(&b, chunk.bytes)
+    }
+    raw := strings.bytes(&b)
+    in out {
+      if raw.len == 0 {
+        empty: []u8
+        return empty
+      }
+      copied := #alloc([]u8, raw.len)
+      _ = slice.copy(copied, raw)
+      return copied
+    }
+  }
+}
+
+fn cbor_read_text(r: *Reader, tok: Token) str!parse.ParseErr in region {
+  raw := try cbor_read_bytes(r, tok)
+  return #cast(str, raw)
+}
+
+fn cbor_decode_i64(tok: Token, at: usize) i64!parse.ParseErr {
+  if tok.kind == .Unsigned {
+    if tok.value > #cast(u64, #max(i64)) { fail .TooLarge(at) }
+    return #cast(i64, tok.value)
+  }
+  if tok.kind == .Negative {
+    if tok.value > #cast(u64, #max(i64)) { fail .TooLarge(at) }
+    return #cast(i64, ~tok.value)
+  }
+  fail .Invalid(at)
+}
+
+fn cbor_decode_u64(tok: Token, at: usize) u64!parse.ParseErr {
+  if tok.kind != .Unsigned { fail .Invalid(at) }
+  return tok.value
+}
+
+fn cbor_decode_f64(tok: Token, at: usize) f64!parse.ParseErr {
+  if tok.kind == .Float { return tok.real }
+  if tok.kind == .Unsigned { return #cast(f64, tok.value) }
+  if tok.kind == .Negative {
+    if tok.value <= #cast(u64, #max(i64)) { return #cast(f64, #cast(i64, ~tok.value)) }
+    return -1.0 - #cast(f64, tok.value)
+  }
+  fail .Invalid(at)
+}
+
+fn decode_slice_elems<E>(r: *Reader, tok: Token, _sample: []const E, depth: usize) []E!parse.ParseErr in region {
+  if tok.kind != .Array { fail .Invalid(r.start) }
+  if !tok.indefinite {
+    if tok.value == 0 {
+      empty: []E
+      return empty
+    }
+    if tok.value > #cast(u64, #max(usize)) { fail .TooLarge(r.start) }
+    n := #cast(usize, tok.value)
+    elems := #alloc([]E, n)
+    for i in 0..n {
+      #init(&elems[i])
+      item_tok := try cbor_next_untagged(r, depth + 1)
+      try decode_typed(r, item_tok, &elems[i], depth + 1)
+    }
+    return elems
+  }
+  cap: usize = 8
+  count: usize = 0
+  buf := #alloc([]E, cap)
+  for {
+    item_tok := try cbor_next(r)
+    if item_tok.kind == .End { break }
+    if count == cap {
+      if cap > #max(usize) / 2 { fail .TooLarge(r.start) }
+      next_cap := cap * 2
+      next_buf := #alloc([]E, next_cap)
+      for j in 0..count { next_buf[j] = buf[j] }
+      buf = next_buf
+      cap = next_cap
+    }
+    #init(&buf[count])
+    try decode_typed(r, item_tok, &buf[count], depth + 1)
+    count += 1
+  }
+  return buf[..count]
+}
+
+fn decode_ptr_elem<E>(r: *Reader, tok: Token, _sample: *const E, depth: usize) *E!parse.ParseErr in region {
+  ptr := #alloc(E)
+  try decode_typed(r, tok, ptr, depth + 1)
+  return ptr
+}
+
+fn decode_typed<T>(r: *Reader, raw_tok: Token, dst: *T, depth: usize) !parse.ParseErr in region {
+  if depth > CborMaxDepth { fail .TooLarge(r.start) }
+  tok := raw_tok
+  d := depth
+  for tok.kind == .Tag {
+    d += 1
+    if d > CborMaxDepth { fail .TooLarge(r.start) }
+    tok = try cbor_next(r)
+  }
+  at := r.start
+  #case T {
+    bool => {
+      if tok.kind != .Bool { fail .Invalid(at) }
+      dst.* = tok.boolean
+    }
+    i64 => { dst.* = try cbor_decode_i64(tok, at) }
+    i32 => {
+      v := try cbor_decode_i64(tok, at)
+      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) { fail .TooLarge(at) }
+      dst.* = #cast(i32, v)
+    }
+    i16 => {
+      v := try cbor_decode_i64(tok, at)
+      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) { fail .TooLarge(at) }
+      dst.* = #cast(i16, v)
+    }
+    i8 => {
+      v := try cbor_decode_i64(tok, at)
+      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) { fail .TooLarge(at) }
+      dst.* = #cast(i8, v)
+    }
+    isize => {
+      v := try cbor_decode_i64(tok, at)
+      if v < #cast(i64, #min(isize)) || v > #cast(i64, #max(isize)) { fail .TooLarge(at) }
+      dst.* = #cast(isize, v)
+    }
+    u64 => { dst.* = try cbor_decode_u64(tok, at) }
+    u32 => {
+      v := try cbor_decode_u64(tok, at)
+      if v > #cast(u64, #max(u32)) { fail .TooLarge(at) }
+      dst.* = #cast(u32, v)
+    }
+    u16 => {
+      v := try cbor_decode_u64(tok, at)
+      if v > #cast(u64, #max(u16)) { fail .TooLarge(at) }
+      dst.* = #cast(u16, v)
+    }
+    u8 => {
+      v := try cbor_decode_u64(tok, at)
+      if v > #cast(u64, #max(u8)) { fail .TooLarge(at) }
+      dst.* = #cast(u8, v)
+    }
+    usize => {
+      v := try cbor_decode_u64(tok, at)
+      if v > #cast(u64, #max(usize)) { fail .TooLarge(at) }
+      dst.* = #cast(usize, v)
+    }
+    f64 => { dst.* = try cbor_decode_f64(tok, at) }
+    f32 => { dst.* = #cast(f32, try cbor_decode_f64(tok, at)) }
+    str => {
+      if tok.kind != .Text { fail .Invalid(at) }
+      dst.* = try cbor_read_text(r, tok)
+    }
+    []const u8 => {
+      if tok.kind != .Bytes { fail .Invalid(at) }
+      dst.* = try cbor_read_bytes(r, tok)
+    }
+    []u8 => {
+      if tok.kind != .Bytes { fail .Invalid(at) }
+      dst.* = try cbor_read_bytes(r, tok)
+    }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Struct {
+        if tok.kind != .Map { fail .Invalid(at) }
+        remaining: u64 = tok.value
+        for {
+          key_tok: Token
+          if tok.indefinite {
+            key_tok = try cbor_next(r)
+            if key_tok.kind == .End { break }
+          } else {
+            if remaining == 0 { break }
+            remaining -= 1
+            key_tok = try cbor_next(r)
+          }
+          if key_tok.kind != .Text { fail .Invalid(r.start) }
+          key_bytes: []const u8
+          if !key_tok.indefinite {
+            key_bytes = key_tok.bytes
+          } else {
+            key_bytes = #cast([]const u8, try cbor_read_text(r, key_tok))
+          }
+          val_tok := try cbor_next(r)
+          matched := false
+          #for f in #typeof(T).fields {
+            #if !#meta(f, Skip) {
+              if !matched {
+                field_key: str
+                #if #meta(f, Name) {
+                  field_key = #metaof(f, Name).text
+                } else {
+                  field_key = #cast(str, f.name)
+                }
+                if bytes.equal(key_bytes, #cast([]const u8, field_key)) {
+                  if val_tok.kind != .Null {
+                    try decode_typed(r, val_tok, &dst.(f), d + 1)
+                  }
+                  matched = true
+                }
+              }
+            }
+          }
+          if !matched {
+            try cbor_skip_value(r, val_tok, d + 1)
+          }
+        }
+      } else #if #typeof(T).kind == TypeKind.Array {
+        if tok.kind != .Array { fail .Invalid(at) }
+        if !tok.indefinite {
+          if tok.value > #cast(u64, #typeof(T).length) { fail .TooLarge(at) }
+          n := #cast(usize, tok.value)
+          for i in 0..n {
+            item_tok := try cbor_next(r)
+            try decode_typed(r, item_tok, &(dst.*)[i], d + 1)
+          }
+        } else {
+          idx: usize = 0
+          for {
+            item_tok := try cbor_next(r)
+            if item_tok.kind == .End { break }
+            if idx >= #typeof(T).length { fail .TooLarge(r.start) }
+            try decode_typed(r, item_tok, &(dst.*)[idx], d + 1)
+            idx += 1
+          }
+        }
+      } else #if #typeof(T).kind == TypeKind.Slice {
+        dst.* = try decode_slice_elems(r, tok, dst.*, d)
+      } else #if #typeof(T).kind == TypeKind.Pointer {
+        if tok.kind == .Null {
+          dst.* = nil
+        } else {
+          dst.* = try decode_ptr_elem(r, tok, dst.*, d)
+        }
+      } else #if #typeof(T).kind == TypeKind.Enum {
+        if tok.kind == .Text {
+          name_bytes: []const u8
+          if !tok.indefinite {
+            name_bytes = tok.bytes
+          } else {
+            name_bytes = #cast([]const u8, try cbor_read_text(r, tok))
+          }
+          matched := false
+          #for v in #typeof(T).variants {
+            #if v.type_id == 0 {
+              if !matched && bytes.equal(name_bytes, #cast([]const u8, v.name)) {
+                dst.* = T.(v)
+                matched = true
+              }
+            }
+          }
+          if !matched { fail .Invalid(at) }
+        } else if tok.kind == .Map {
+          if !tok.indefinite && tok.value != 1 { fail .Invalid(at) }
+          key_tok := try cbor_next(r)
+          if key_tok.kind != .Text { fail .Invalid(r.start) }
+          name_bytes: []const u8
+          if !key_tok.indefinite {
+            name_bytes = key_tok.bytes
+          } else {
+            name_bytes = #cast([]const u8, try cbor_read_text(r, key_tok))
+          }
+          val_tok := try cbor_next(r)
+          matched := false
+          #for v in #typeof(T).variants {
+            #if v.type_id != 0 {
+              if !matched && bytes.equal(name_bytes, #cast([]const u8, v.name)) {
+                dst.* = T.(v)()
+                matched = true
+              }
+            }
+          }
+          if !matched { fail .Invalid(at) }
+          #case dst.* {
+            _(*p, cv) => {
+              #if cv.type_id != 0 {
+                try decode_typed(r, val_tok, p, d + 1)
+              }
+            }
+          }
+          if tok.indefinite {
+            end_tok := try cbor_next(r)
+            if end_tok.kind != .End { fail .Invalid(r.start) }
+          }
+        } else {
+          fail .Invalid(at)
+        }
+      } else {
+        fail .Unsupported(at)
+      }
+    }
+  }
+}
+
+// Decodes CBOR bytes directly into a typed Dyn value T, allocating strings,
+// byte buffers, slices, and pointed-to values in the active region.
+pub fn unmarshal<T>(data: []const u8) T!parse.ParseErr in region {
+  r := reader(data)
+  first := try cbor_next(&r)
+  result: T
+  try decode_typed(&r, first, &result, 0)
+  if try next(&r) { fail .Invalid(r.start) }
+  return result
+}

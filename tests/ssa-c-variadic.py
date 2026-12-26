@@ -8,7 +8,7 @@ arguments in their integer registers, RISC-V passes variadic floats in
 integer registers, Windows on Arm passes all floats of the call that way and
 Apple AArch64 passes variadic arguments on the stack. A freestanding C
 provider reads mixed integer, double and pointer arguments past the register
-files. Runnable targets compare SSA, tree (DYN_NO_SSA=1) and debug builds;
+files. Runnable targets compare release SSA and debug builds;
 macOS and Windows on Arm are cross-linked only."""
 import os
 from pathlib import Path
@@ -54,7 +54,8 @@ long long sum(int count, ...) {
   return total;
 }
 '''
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 extern fn mix "mix"(kinds: *const u8, ...) f64
 extern fn sum "sum"(count: i32, ...) i64
@@ -118,7 +119,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-c-variadic-') as temporary:
         subprocess.run([*cc, '-std=c11', '-O1', '-ffreestanding', '-fno-sanitize=all', '-fno-stack-protector', '-c',
                         str(work / 'provider.c'), '-o', str(provider)], check=True, timeout=120)
         for name, flags, env in (('ssa', ['--release', '--opt-remarks'], {'DYN_NO_INLINE': '1'}),
-                                 ('tree', ['--release'], {'DYN_NO_SSA': '1'}), ('debug', [], {})):
+                                 ('debug', [], {})):
             program = work / f'{target}-{name}{".exe" if "windows" in target else ""}'
             built = subprocess.run([DYN, 'build', str(project), '--target', target, *flags, '--no-cache',
                                     '--link', str(provider), '--output', str(program)],
@@ -135,7 +136,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-c-variadic-') as temporary:
                                     env={**os.environ, 'WINEDEBUG': '-all'})
             assert result.returncode == 0, (target, name, result)
             outputs[(target, name)] = result.stdout.replace('\r\n', '\n')
-    reference = outputs[('x86_64-linux', 'tree')]
+    reference = outputs[('x86_64-linux', 'debug')]
     for key, output in outputs.items():
         assert output == reference, (key, output, reference)
-print('PASS C variadic calls in SSA match the tree emitter; executed:', ', '.join(sorted({t for t, _ in outputs})))
+print('PASS C variadic calls in SSA match debug builds; executed:', ', '.join(sorted({t for t, _ in outputs})))

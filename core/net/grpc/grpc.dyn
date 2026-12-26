@@ -1,0 +1,254 @@
+// Pure-Dyn, bare-metal-safe gRPC wire framing, status codes, and HTTP/2
+// metadata/timeout helpers (per the gRPC over HTTP/2 specification).
+
+use io "core/io"
+use parse "core/parse"
+use fmt "core/fmt"
+use protobuf "core/encoding/protobuf"
+
+pub const ContentType := "application/grpc"
+pub const FrameHeaderLen: usize = 5
+
+// Canonical gRPC status codes (0..16).
+pub enum Status {
+  Ok = 0,
+  Cancelled = 1,
+  Unknown = 2,
+  InvalidArgument = 3,
+  DeadlineExceeded = 4,
+  NotFound = 5,
+  AlreadyExists = 6,
+  PermissionDenied = 7,
+  ResourceExhausted = 8,
+  FailedPrecondition = 9,
+  Aborted = 10,
+  OutOfRange = 11,
+  Unimplemented = 12,
+  Internal = 13,
+  Unavailable = 14,
+  DataLoss = 15,
+  Unauthenticated = 16,
+}
+
+// Canonical uppercase name for a gRPC status code.
+pub fn status_name(s: Status) str {
+  case s {
+    .Ok => { return "OK" }
+    .Cancelled => { return "CANCELLED" }
+    .Unknown => { return "UNKNOWN" }
+    .InvalidArgument => { return "INVALID_ARGUMENT" }
+    .DeadlineExceeded => { return "DEADLINE_EXCEEDED" }
+    .NotFound => { return "NOT_FOUND" }
+    .AlreadyExists => { return "ALREADY_EXISTS" }
+    .PermissionDenied => { return "PERMISSION_DENIED" }
+    .ResourceExhausted => { return "RESOURCE_EXHAUSTED" }
+    .FailedPrecondition => { return "FAILED_PRECONDITION" }
+    .Aborted => { return "ABORTED" }
+    .OutOfRange => { return "OUT_OF_RANGE" }
+    .Unimplemented => { return "UNIMPLEMENTED" }
+    .Internal => { return "INTERNAL" }
+    .Unavailable => { return "UNAVAILABLE" }
+    .DataLoss => { return "DATA_LOSS" }
+    .Unauthenticated => { return "UNAUTHENTICATED" }
+  }
+}
+
+// Maps a numeric gRPC status code to its Status enum, returning Unknown for
+// out-of-range codes.
+pub fn status_from_code(code: u32) Status {
+  case code {
+    0 => { return .Ok }
+    1 => { return .Cancelled }
+    2 => { return .Unknown }
+    3 => { return .InvalidArgument }
+    4 => { return .DeadlineExceeded }
+    5 => { return .NotFound }
+    6 => { return .AlreadyExists }
+    7 => { return .PermissionDenied }
+    8 => { return .ResourceExhausted }
+    9 => { return .FailedPrecondition }
+    10 => { return .Aborted }
+    11 => { return .OutOfRange }
+    12 => { return .Unimplemented }
+    13 => { return .Internal }
+    14 => { return .Unavailable }
+    15 => { return .DataLoss }
+    16 => { return .Unauthenticated }
+    _ => { return .Unknown }
+  }
+}
+
+// Numeric code (0..16) for a gRPC Status.
+pub fn status_code(s: Status) u32 {
+  return #cast(u32, s)
+}
+
+// Length-prefixed gRPC message frame: 1-byte compressed flag (0 or 1),
+// 4-byte big-endian payload length, followed by payload bytes.
+pub struct Frame {
+  compressed: bool,
+  payload: []const u8,
+}
+
+// Encodes a gRPC length-prefixed frame into caller-owned `dst`.
+// Returns the total bytes written (5 + payload.len), or fails with Capacity.
+pub fn encode_frame_to(dst: []u8, compressed: bool, payload: []const u8) usize!io.IoErr {
+  if #cast(u64, payload.len) > 0xffffffff { fail .Capacity }
+  if payload.len > #max(usize) - FrameHeaderLen { fail .Capacity }
+  total := FrameHeaderLen + payload.len
+  if dst.len < total { fail .Capacity }
+  if compressed {
+    dst[0] = 1
+  } else {
+    dst[0] = 0
+  }
+  plen := #cast(u32, payload.len)
+  dst[1] = (plen >> 24) & 0xff
+  dst[2] = (plen >> 16) & 0xff
+  dst[3] = (plen >> 8) & 0xff
+  dst[4] = plen & 0xff
+  for i in 0..payload.len {
+    dst[FrameHeaderLen + i] = payload[i]
+  }
+  return total
+}
+
+// Allocates a length-prefixed gRPC frame in the active region.
+pub fn encode_frame(compressed: bool, payload: []const u8) []u8!io.IoErr in region {
+  if #cast(u64, payload.len) > 0xffffffff { fail .Capacity }
+  if payload.len > #max(usize) - FrameHeaderLen { fail .Capacity }
+  total := FrameHeaderLen + payload.len
+  buf := #alloc([]u8, total)
+  _ = try encode_frame_to(buf, compressed, payload)
+  return buf
+}
+
+// Parses the 5-byte gRPC frame header and returns total frame length (5 + payload_len).
+pub fn frame_total_len(data: []const u8) usize!parse.ParseErr {
+  if data.len < FrameHeaderLen { fail .Invalid(data.len) }
+  if data[0] > 1 { fail .Invalid(0) }
+  plen: u64 = (#cast(u64, data[1]) << 24) |
+    (#cast(u64, data[2]) << 16) |
+    (#cast(u64, data[3]) << 8) |
+    #cast(u64, data[4])
+  max_size := #cast(u64, #max(usize))
+  if plen > max_size - FrameHeaderLen { fail .TooLarge(1) }
+  return FrameHeaderLen + #cast(usize, plen)
+}
+
+// Decodes a complete gRPC frame from `data` without copying its payload.
+pub fn decode_frame(data: []const u8) Frame!parse.ParseErr {
+  total := try frame_total_len(data)
+  if data.len < total { fail .Invalid(data.len) }
+  return Frame{
+    compressed: data[0] == 1,
+    payload: data[FrameHeaderLen..total],
+  }
+}
+
+// Formats a millisecond timeout as a spec-compliant `grpc-timeout` header
+// (1..8 decimal digits + unit suffix `m`/`S`/`M`/`H`).
+pub fn format_timeout_ms(ms: u64) str!io.IoErr in region {
+  value := ms
+  unit: u8 = 'm'
+  if value > 99999999 {
+    value = (ms + 999) / 1000
+    unit = 'S'
+  }
+  if value > 99999999 {
+    value = (value + 59) / 60
+    unit = 'M'
+  }
+  if value > 99999999 {
+    value = (value + 59) / 60
+    unit = 'H'
+  }
+  if value > 99999999 {
+    value = 99999999
+  }
+  scratch: [24]u8
+  digits := fmt.u64_decimal_to(scratch[..], value)
+  if digits.len == 0 { fail .Capacity }
+  buf := #alloc([]u8, digits.len + 1)
+  for i in 0..digits.len {
+    buf[i] = digits[i]
+  }
+  buf[digits.len] = unit
+  return #cast(str, buf)
+}
+
+// Parses a `grpc-timeout` header value (`<1..8 digits><H|M|S|m|u|n>`) into nanoseconds.
+pub fn parse_timeout_ns(header: str) u64!parse.ParseErr {
+  if header.len < 2 { fail .Invalid(0) }
+  num_len := header.len - 1
+  if num_len > 8 { fail .TooLarge(0) }
+  value: u64 = 0
+  for i in 0..num_len {
+    ch := header[i]
+    if ch < '0' || ch > '9' { fail .Invalid(i) }
+    value = value * 10 + (ch - '0')
+  }
+  unit := header[num_len]
+  mult: u64 = 0
+  case unit {
+    'H' => { mult = 3600000000000 }
+    'M' => { mult = 60000000000 }
+    'S' => { mult = 1000000000 }
+    'm' => { mult = 1000000 }
+    'u' => { mult = 1000 }
+    'n' => { mult = 1 }
+    _ => { fail .Invalid(num_len) }
+  }
+  if value > #max(u64) / mult { fail .TooLarge(0) }
+  return value * mult
+}
+
+// Parses a `grpc-status` trailer/header decimal code (0..16) into a Status.
+pub fn parse_status_header(value: str) Status!parse.ParseErr {
+  if value.len == 0 { fail .Invalid(0) }
+  code: u32 = 0
+  for i in 0..value.len {
+    ch := value[i]
+    if ch < '0' || ch > '9' { fail .Invalid(i) }
+    if code > 1000 { fail .TooLarge(0) }
+    code = code * 10 + (ch - '0')
+  }
+  if code > 16 { fail .Invalid(0) }
+  return status_from_code(code)
+}
+
+// Formats a canonical gRPC HTTP/2 `:path` (`/<service>/<method>`).
+pub fn format_method_path(service: str, method: str) str!io.IoErr in region {
+  if service.len == 0 || method.len == 0 { fail .InvalidInput }
+  for i in 0..service.len {
+    if service[i] == '/' || service[i] <= ' ' { fail .InvalidInput }
+  }
+  for i in 0..method.len {
+    if method[i] == '/' || method[i] <= ' ' { fail .InvalidInput }
+  }
+  if service.len > #max(usize) - 2 || method.len > #max(usize) - 2 - service.len { fail .Capacity }
+  total := 2 + service.len + method.len
+  buf := #alloc([]u8, total)
+  buf[0] = '/'
+  for i in 0..service.len {
+    buf[1 + i] = service[i]
+  }
+  buf[1 + service.len] = '/'
+  for i in 0..method.len {
+    buf[2 + service.len + i] = method[i]
+  }
+  return #cast(str, buf)
+}
+
+// Marshals a struct via comptime protobuf and wraps it in an uncompressed gRPC frame.
+pub fn encode_message<T: struct>(value: T) []u8!io.IoErr in region {
+  payload := try protobuf.marshal<T>(value)
+  return try encode_frame(false, payload)
+}
+
+// Unwraps an uncompressed gRPC frame and decodes its protobuf payload into `T`.
+pub fn decode_message<T: struct>(data: []const u8) T!parse.ParseErr in region {
+  frame := try decode_frame(data)
+  if frame.compressed { fail .Unsupported(0) }
+  return try protobuf.unmarshal<T>(frame.payload)
+}

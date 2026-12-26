@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 use io "core/io"
 use utf8 "core/unicode/utf8"
@@ -28,7 +29,7 @@ fn native_open_directory(path: []const u8, storage: []u8, directory: *Directory)
   result := Directory{ storage: storage, state: DirectoryState{ pending: true, active: true } }
   handle := find_first(&wide[0], &result.state.data[0])
   if handle == #cast(rawptr, #cast(usize, -1)) {
-    code := last_error()
+    code := win_last_error()
     // An empty directory reports no files.
     if code == -2 || code == -18 {
       result.state.pending = false
@@ -179,7 +180,7 @@ fn link_tag(handle: rawptr) bool {
 // where the file system reports one (else the last write time).
 fn handle_metadata(handle: rawptr, link: bool, info: *Metadata) isize {
   data: [52]u8
-  if win_information(handle, &data[0]) == 0 { return last_error() }
+  if win_information(handle, &data[0]) == 0 { return win_last_error() }
   attributes := word32(data[..], 0)
   info.* = Metadata{ size: #cast(u64, word32(data[..], 32)) << 32 | #cast(u64, word32(data[..], 36)), inode: #cast(u64, word32(data[..], 44)) << 32 | #cast(u64, word32(data[..], 48)), device: word32(data[..], 28), mode: mode_of(attributes) }
   written := word64(data[..], 20)
@@ -209,7 +210,7 @@ fn attribute_handle(path: []const u8, access: u32, link: bool) isize {
     flags |= 2097152
   }
   handle := #cast(isize, #cast(usize, win_open(&wide.units[0], access, 7, nil, 3, flags, nil)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   return handle
 }
 
@@ -230,7 +231,7 @@ fn attribute_metadata(path: []const u8, info: *Metadata) isize {
   if !wide.ok { return -123 }
   // WIN32_FILE_ATTRIBUTE_DATA: attributes, three FILETIMEs, size high, low.
   data: [36]u8
-  if win_attributes(&wide.units[0], 0, &data[0]) == 0 { return last_error() }
+  if win_attributes(&wide.units[0], 0, &data[0]) == 0 { return win_last_error() }
   attributes := word32(data[..], 0)
   size := #cast(u64, word32(data[..], 28)) << 32 | #cast(u64, word32(data[..], 32))
   info.* = Metadata{ size: size, mode: mode_of(attributes) }
@@ -252,7 +253,7 @@ fn native_file_metadata(file: *const File, info: *Metadata) isize {
 }
 
 fn wide_result(ok: i32) isize {
-  if ok == 0 { return last_error() }
+  if ok == 0 { return win_last_error() }
   return 0
 }
 
@@ -301,13 +302,17 @@ fn native_rename_exclusive(old_path: []const u8, new_path: []const u8) isize {
 
 // Opens for reading without following a final link; a symbolic link or
 // junction fails with ERROR_INVALID_PARAMETER (InvalidInput).
+fn native_open_in_root(_root: Root, _name: str, _out: *File) bool!io.IoErr {
+  return false
+}
+
 fn native_open_no_follow(path: []const u8) isize {
   wide := WidePath{}
   wide_path(path, &wide)
   if !wide.ok { return -123 }
   // GENERIC_READ, FILE_FLAG_OPEN_REPARSE_POINT | FILE_ATTRIBUTE_NORMAL.
   handle := #cast(isize, #cast(usize, win_open(&wide.units[0], 2147483648, 7, nil, 3, 2097280, nil)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   if link_tag(pointer(handle)) {
     _ = win_close(pointer(handle))
     return -87
@@ -326,7 +331,7 @@ fn native_truncate(path: []const u8, length: u64) isize {
   if !wide.ok { return -123 }
   // GENERIC_WRITE on an existing file.
   handle := #cast(isize, #cast(usize, win_open(&wide.units[0], 1073741824, 7, nil, 3, 128, nil)))
-  if !native_valid(handle) { return last_error() }
+  if !native_valid(handle) { return win_last_error() }
   code := native_resize(handle, length)
   _ = win_close(pointer(handle))
   return code

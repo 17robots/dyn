@@ -55,14 +55,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-print-structs-') as temporary:
     work = Path(temporary)
     (work / 'ok').mkdir()
     (work / 'ok' / 'main.dyn').write_text(SOURCE)
-    for name, flags, env, emulator in (
-            ('debug', ['--debug'], {}, []), ('release', ['--release'], {}, []),
-            ('tree', ['--release'], {'DYN_NO_SSA': '1'}, []),
-            ('arm', ['--target', 'aarch64-linux', '--release'], {}, ['qemu-aarch64']),
-            ('wasi.wasm', ['--target', 'wasm32-wasi'], {}, ['node', '--no-warnings', '-e', WASI])):
+    for name, flags, emulator in (
+            ('debug', ['--debug'], []), ('release', ['--release'], []),
+            ('arm', ['--target', 'aarch64-linux', '--release'], ['qemu-aarch64']),
+            ('wasi.wasm', ['--target', 'wasm32-wasi'], ['node', '--no-warnings', '-e', WASI])):
         program = work / name
         subprocess.run([DYN, 'build', str(work / 'ok'), *flags, '--quiet', '--no-cache', '--output', str(program)],
-                       check=True, timeout=180, env={**os.environ, **env})
+                       check=True, timeout=180)
         if emulator and not shutil.which(emulator[0]):
             continue
         result = subprocess.run([*emulator, str(program)], capture_output=True, text=True, timeout=60)

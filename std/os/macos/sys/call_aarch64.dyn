@@ -1,3 +1,4 @@
+#raw
 #target(kernel: darwin, arch: aarch64)
 // The BSD system call: x16 holds the number with class 2 (0x2000000),
 // arguments in x0-x5. Each function's parameters arrive in x0-x6 (number

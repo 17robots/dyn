@@ -42,7 +42,8 @@ counter: u64 = 0
 '''
 
 PROGRAMS = {
-    'riscv64': ('''use "std/console"
+    'riscv64': ('''#raw
+use "std/console"
 %COMMON%
 fn read_hart() u64 {
   value: u64 = 0
@@ -114,7 +115,8 @@ fn main() {
 }
 ''', 'riscv64-none', ['qemu-system-riscv64', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel'],
      '5 8\n7 9\n9 9\nshow 4\nshow 4\nshow 6\n5\n', r'csrr\s+\w+, mhartid'),
-    'riscv32': ('''use "std/console"
+    'riscv32': ('''#raw
+use "std/console"
 %COMMON%
 fn read_hart() u32 {
   value: u32 = 0
@@ -157,7 +159,8 @@ fn main() {
 }
 ''', 'riscv32-none', ['qemu-system-riscv32', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel'],
      '5 8\n7 9\n9 9\n5\n', r'csrr\s+\w+, mhartid'),
-    'aarch64': ('''use "std/console"
+    'aarch64': ('''#raw
+use "std/console"
 %COMMON%
 fn read_frequency() u64 {
   value: u64 = 0
@@ -192,7 +195,8 @@ fn main() {
   console.println("{}", counter > 5)
 }
 ''', 'aarch64-linux', ['qemu-aarch64'], '7 9\n9 9\ntrue\n', r'mrs\s+\w+, CNTFRQ_EL0'),
-    'thumbv7em': ('''use "std/console"
+    'thumbv7em': ('''#raw
+use "std/console"
 %COMMON%
 fn read_primask() u32 {
   value: u32 = 0
@@ -229,7 +233,8 @@ fn main() {
 }
 ''', 'thumbv7em-none', ['qemu-system-arm', '-machine', 'mps2-an500', '-nographic', '-semihosting', '-kernel'],
      '7 9\n9 9\n5\n', r'mrs\s+\w+, primask'),
-    'x86_64': ('''use "std/console"
+    'x86_64': ('''#raw
+use "std/console"
 %COMMON%
 fn read_tsc_low() u32 {
   low: u32 = 0

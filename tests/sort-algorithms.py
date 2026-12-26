@@ -16,7 +16,6 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
-ENV.pop('DYN_NO_SSA', None)
 C = r'''
 #include <stdint.h>
 #include <inttypes.h>
@@ -69,7 +68,8 @@ void check_f64(double *out) {
   if(memcmp(actual_bits,original_bits,count*8)) exit(73);
 }
 '''
-SOURCE = '''use "core/sort"
+SOURCE = '''#raw
+use "core/sort"
 extern fn next_case(kind: i32) isize
 extern fn fill_u32(out: *u32)
 extern fn fill_i64(out: *i64)
@@ -198,7 +198,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-sort-algorithms-') as directory:
     (probe / 'probe.dyn').write_text((ROOT / 'core/sort/sort.dyn').read_text().replace(
         'fn introsort<T>(', 'pub fn introsort<T>('))
     for mode, extra in (('debug', ['--debug']), ('release', ['--release']),
-                        ('release-tree', ['--release']),
                         ('heap-depth0', ['--release']), ('heap-depth1', ['--release'])):
         if mode.startswith('heap-depth'):
             depth = int(mode[-1])
@@ -207,14 +206,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-sort-algorithms-') as directory:
                 'sort.sort(storage[..count])', f'probe.introsort(storage[..count], {depth})'))
         else:
             (work / 'main.dyn').write_text(SOURCE)
-        env = dict(ENV)
-        if mode.endswith('tree'):
-            env['DYN_NO_SSA'] = '1'
         output = work / mode
         subprocess.run([DYN, 'build', str(work), *extra, '--quiet', '--no-cache',
                         '--link', str(work / 'oracle.o'), '--link', libc, '--output', str(output)],
-                       env=env, check=True, timeout=120)
-        result = subprocess.run([str(output)], input=data, env=env,
+                       env=ENV, check=True, timeout=120)
+        result = subprocess.run([str(output)], input=data, env=ENV,
                                 capture_output=True, timeout=90)
         assert result.returncode == 0, (mode, result.returncode, result.stderr.decode())
         assert not result.stdout and not result.stderr, (mode, result.stdout, result.stderr)

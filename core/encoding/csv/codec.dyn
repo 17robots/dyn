@@ -1,0 +1,397 @@
+// Comptime reflection-based CSV marshaling and unmarshaling using #typeof/#meta.
+// Supports header-driven column mapping in any order via #meta(csv.Col{ name: "..." })
+// and #meta(csv.Skip).
+
+use "core/fmt"
+use strings "core/strings"
+use bytes "core/bytes"
+
+pub struct Skip {}
+pub struct Col { name: str }
+
+fn csv_write_cell<T>(w: *Writer, value: *const T, end_record: bool) !io.IoErr {
+  #case T {
+    str => { try write_field(w, #cast([]const u8, value.*), end_record) }
+    []const u8 => { try write_field(w, value.*, end_record) }
+    []u8 => { try write_field(w, value.*, end_record) }
+    bool => {
+      if value.* {
+        try write_field(w, "true", end_record)
+      } else {
+        try write_field(w, "false", end_record)
+      }
+    }
+    i64 => {
+      buf: [32]u8
+      try write_field(w, fmt.i64_decimal_to(buf[..], value.*), end_record)
+    }
+    i32 => {
+      buf: [32]u8
+      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+    }
+    i16 => {
+      buf: [32]u8
+      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+    }
+    i8 => {
+      buf: [32]u8
+      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+    }
+    isize => {
+      buf: [32]u8
+      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+    }
+    u64 => {
+      buf: [32]u8
+      try write_field(w, fmt.u64_decimal_to(buf[..], value.*), end_record)
+    }
+    u32 => {
+      buf: [32]u8
+      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+    }
+    u16 => {
+      buf: [32]u8
+      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+    }
+    u8 => {
+      buf: [32]u8
+      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+    }
+    usize => {
+      buf: [32]u8
+      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+    }
+    f64 => {
+      buf: [48]u8
+      fb := fmt.buffer(buf[..])
+      fmt.write_f64_shortest(&fb, value.*)
+      try write_field(w, fmt.bytes(&fb), end_record)
+    }
+    f32 => {
+      buf: [48]u8
+      fb := fmt.buffer(buf[..])
+      fmt.write_f64_shortest(&fb, #cast(f64, value.*))
+      try write_field(w, fmt.bytes(&fb), end_record)
+    }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Enum {
+        #case value.* {
+          _(_, v) => {
+            #if v.type_id != 0 {
+              fail .InvalidInput
+            } else {
+              try write_field(w, #cast([]const u8, v.name), end_record)
+            }
+          }
+        }
+      } else {
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+fn csv_field_count<T: struct>() usize {
+  total: usize = 0
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      _ = f.name
+      total += 1
+    }
+  }
+  return total
+}
+
+// Writes the CSV header row for struct T, using #meta(csv.Col).name when set
+// and omitting fields marked #meta(csv.Skip).
+pub fn write_header<T: struct>(w: *Writer) !io.IoErr {
+  total := csv_field_count<T>()
+  if total == 0 { return }
+  seen: usize = 0
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      seen += 1
+      col_name: str
+      #if #meta(f, Col) {
+        col_name = #metaof(f, Col).name
+      } else {
+        col_name = #cast(str, f.name)
+      }
+      try write_field(w, #cast([]const u8, col_name), seen == total)
+    }
+  }
+}
+
+// Writes one struct T as a CSV data row, omitting fields marked #meta(csv.Skip).
+pub fn write_row<T: struct>(w: *Writer, row: T) !io.IoErr {
+  total := csv_field_count<T>()
+  if total == 0 { return }
+  seen: usize = 0
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      seen += 1
+      try csv_write_cell(w, &row.(f), seen == total)
+    }
+  }
+}
+
+// Marshals a slice of structs as CSV text (header row + data rows) in the active region.
+pub fn marshal_rows<T: struct>(rows: []const T) str!io.IoErr in region out {
+  region scratch {
+    b := strings.make_builder(128)
+    w := writer(strings.writer(&b))
+    try write_header<T>(&w)
+    for i in 0..rows.len {
+      try write_row(&w, rows[i])
+    }
+    raw := strings.bytes(&b)
+    in out {
+      if raw.len == 0 { return "" }
+      result := #alloc([]u8, raw.len)
+      _ = slice.copy(result, raw)
+      return #cast(str, result)
+    }
+  }
+}
+
+fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in region {
+  #case T {
+    str => {
+      if text.len == 0 {
+        dst.* = ""
+      } else {
+        copied := #alloc([]u8, text.len)
+        _ = slice.copy(copied, text)
+        dst.* = #cast(str, copied)
+      }
+    }
+    []const u8 => {
+      if text.len == 0 {
+        empty: []const u8
+        dst.* = empty
+      } else {
+        copied := #alloc([]u8, text.len)
+        _ = slice.copy(copied, text)
+        dst.* = copied
+      }
+    }
+    []u8 => {
+      if text.len == 0 {
+        empty: []u8
+        dst.* = empty
+      } else {
+        copied := #alloc([]u8, text.len)
+        _ = slice.copy(copied, text)
+        dst.* = copied
+      }
+    }
+    bool => {
+      dst.* = parse.value_bytes<bool>(text) catch err { fail parse.shifted(err, at) }
+    }
+    i64 => {
+      dst.* = parse.value_bytes<i64>(text) catch err { fail parse.shifted(err, at) }
+    }
+    i32 => {
+      dst.* = parse.value_bytes<i32>(text) catch err { fail parse.shifted(err, at) }
+    }
+    i16 => {
+      dst.* = parse.value_bytes<i16>(text) catch err { fail parse.shifted(err, at) }
+    }
+    i8 => {
+      dst.* = parse.value_bytes<i8>(text) catch err { fail parse.shifted(err, at) }
+    }
+    isize => {
+      dst.* = parse.value_bytes<isize>(text) catch err { fail parse.shifted(err, at) }
+    }
+    u64 => {
+      dst.* = parse.value_bytes<u64>(text) catch err { fail parse.shifted(err, at) }
+    }
+    u32 => {
+      dst.* = parse.value_bytes<u32>(text) catch err { fail parse.shifted(err, at) }
+    }
+    u16 => {
+      dst.* = parse.value_bytes<u16>(text) catch err { fail parse.shifted(err, at) }
+    }
+    u8 => {
+      dst.* = parse.value_bytes<u8>(text) catch err { fail parse.shifted(err, at) }
+    }
+    usize => {
+      dst.* = parse.value_bytes<usize>(text) catch err { fail parse.shifted(err, at) }
+    }
+    f64 => {
+      dst.* = parse.value_bytes<f64>(text) catch err { fail parse.shifted(err, at) }
+    }
+    f32 => {
+      dst.* = parse.value_bytes<f32>(text) catch err { fail parse.shifted(err, at) }
+    }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Enum {
+        matched := false
+        #for v in #typeof(T).variants {
+          #if v.type_id == 0 {
+            if !matched && bytes.equal(text, #cast([]const u8, v.name)) {
+              dst.* = T.(v)
+              matched = true
+            }
+          }
+        }
+        if !matched { fail .Invalid(at) }
+      } else {
+        fail .Unsupported(at)
+      }
+    }
+  }
+}
+
+fn csv_clone_cell<T>(dst: *T) in region {
+  #case T {
+    str => {
+      if dst.len > 0 {
+        copied := #alloc([]u8, dst.len)
+        _ = slice.copy(copied, #cast([]const u8, dst.*))
+        dst.* = #cast(str, copied)
+      }
+    }
+    []const u8 => {
+      if dst.len > 0 {
+        copied := #alloc([]u8, dst.len)
+        _ = slice.copy(copied, dst.*)
+        dst.* = copied
+      }
+    }
+    []u8 => {
+      if dst.len > 0 {
+        copied := #alloc([]u8, dst.len)
+        _ = slice.copy(copied, dst.*)
+        dst.* = copied
+      }
+    }
+    _ => {}
+  }
+}
+
+fn csv_clone_row<T: struct>(row: *T) in region {
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      csv_clone_cell(&row.(f))
+    }
+  }
+}
+
+const CsvUnmapped: usize = #max(usize)
+
+// Parses CSV text with a header row and decodes each subsequent row into a T,
+// matching columns to struct fields by #meta(csv.Col).name or field name in any
+// column order. Unknown columns are ignored; omitted columns keep T's defaults.
+pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
+  raw := #cast([]const u8, source)
+  if raw.len == 0 {
+    empty: []T
+    return empty
+  }
+  region scratch {
+    field_buf := #alloc([]u8, raw.len)
+    scan := scanner(raw)
+
+    // Parse header row and build column -> field slot mapping.
+    col_cap: usize = 16
+    col_len: usize = 0
+    col_map := #alloc([]usize, col_cap)
+    for {
+      more := try next(&scan, field_buf)
+      if !more { break }
+      field := scan.item
+      matched_slot := CsvUnmapped
+      slot: usize = 0
+      #for f in #typeof(T).fields {
+        #if !#meta(f, Skip) {
+          if matched_slot == CsvUnmapped {
+            col_name: str
+            #if #meta(f, Col) {
+              col_name = #metaof(f, Col).name
+            } else {
+              col_name = #cast(str, f.name)
+            }
+            if bytes.equal(field.text, #cast([]const u8, col_name)) {
+              matched_slot = slot
+            }
+          }
+          slot += 1
+        }
+      }
+      if col_len == col_cap {
+        if col_cap > #max(usize) / 2 { fail .TooLarge(scan.offset) }
+        next_cap := col_cap * 2
+        next_map := #alloc([]usize, next_cap)
+        for j in 0..col_len { next_map[j] = col_map[j] }
+        col_map = next_map
+        col_cap = next_cap
+      }
+      col_map[col_len] = matched_slot
+      col_len += 1
+      if field.end_record { break }
+    }
+
+    // Parse data rows in scratch, then clone strings and final slice into out.
+    row_cap: usize = 16
+    row_len: usize = 0
+    rows := #alloc([]T, row_cap)
+    for {
+      row_start := scan.offset
+      more := try next(&scan, field_buf)
+      if !more { break }
+      first_field := scan.item
+      // Skip a single trailing empty line if present.
+      if first_field.end_record && first_field.end_input && first_field.text.len == 0 && col_len > 1 {
+        break
+      }
+      row: T
+      col: usize = 0
+      field := first_field
+      field_at := row_start
+      for {
+        if col < col_len && col_map[col] != CsvUnmapped {
+          target := col_map[col]
+          slot: usize = 0
+          #for f in #typeof(T).fields {
+            #if !#meta(f, Skip) {
+              if slot == target {
+                try csv_decode_cell(field.text, &row.(f), field_at)
+              }
+              slot += 1
+            }
+          }
+        }
+        col += 1
+        if field.end_record { break }
+        field_at = scan.offset
+        next_more := try next(&scan, field_buf)
+        if !next_more { break }
+        field = scan.item
+      }
+      if row_len == row_cap {
+        if row_cap > #max(usize) / 2 { fail .TooLarge(scan.offset) }
+        next_cap := row_cap * 2
+        next_rows := #alloc([]T, next_cap)
+        for j in 0..row_len { next_rows[j] = rows[j] }
+        rows = next_rows
+        row_cap = next_cap
+      }
+      rows[row_len] = row
+      row_len += 1
+    }
+
+    in out {
+      if row_len == 0 {
+        empty: []T
+        return empty
+      }
+      result := #alloc([]T, row_len)
+      for i in 0..row_len {
+        result[i] = rows[i]
+        csv_clone_row(&result[i])
+      }
+      return result
+    }
+  }
+}

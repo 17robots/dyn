@@ -1,3 +1,4 @@
+#raw
 #target(arch: thumbv7em, kernel: none)
 // The lowest address the current stack may use, for the stack checks the
 // compiler puts in every function prologue on Thumb bare metal. A check

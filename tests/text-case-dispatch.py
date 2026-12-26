@@ -5,8 +5,7 @@ Generated cases are checked against a model of their semantics: the empty
 string, shared prefixes, many patterns of one length, several patterns per
 arm, patterns of 8 bytes and more, `_` anywhere, and bodies that return,
 assign, break or continue. On x86-64 Linux a debug build must keep no bounds
-checks in the dispatch and a release build must use a jump table. The tree
-emitter (DYN_NO_SSA=1) builds them too, in debug as in release.
+checks in the dispatch and a release build must use a jump table.
 """
 import os
 from pathlib import Path
@@ -129,7 +128,7 @@ fn main() {
 '''
 
 
-def build(source, mode, level, work, name, tree=False):
+def build(source, mode, level, work, name):
     directory = work/name
     directory.mkdir()
     (directory/'main.dyn').write_text(source)
@@ -137,8 +136,7 @@ def build(source, mode, level, work, name, tree=False):
     command = [DYN, 'build', str(directory), '--'+mode, '--no-cache', '--output', str(output)]
     if level:
         command += ['--opt-level', str(level)]
-    built = subprocess.run(command, env=dict(os.environ, DYN_NO_SSA='1' if tree else '0'),
-                           capture_output=True, text=True, timeout=120)
+    built = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert built.returncode == 0, built.stderr
     return output
 
@@ -149,13 +147,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-text-case-') as temporary:
     for seed in range(12):
         source, count = program(seed)
         total += count
-        for mode, level, tree in (('debug', None, False), ('release', 2, False), ('release', 3, False),
-                                  ('debug', None, True), ('release', 2, True)):
-            output = build(source, mode, level, work, f'seed{seed}-{mode}-{level}-{tree}', tree)
+        for mode, level in (('debug', None), ('release', 2), ('release', 3)):
+            output = build(source, mode, level, work, f'seed{seed}-{mode}-{level}')
             ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
             assert ran.returncode == 0 and ran.stdout.endswith(f'checked {count} 0\n'), (seed, mode, level, ran.stdout[-400:])
-    for mode, level, tree in (('debug', None, False), ('release', 2, False), ('debug', None, True)):
-        output = build(LOOP, mode, level, work, f'loop-{mode}-{tree}', tree)
+    for mode, level in (('debug', None), ('release', 2)):
+        output = build(LOOP, mode, level, work, f'loop-{mode}')
         ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
         # alpha +6, beta +15, delta continues, gamma +15, zeta +1005, epsilon +105, stop breaks.
         assert ran.stdout == '1146\n', (mode, ran.stdout)
@@ -170,4 +167,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-text-case-') as temporary:
                 assert 'check_failed' not in body, ('dispatch kept bounds checks', body)
             else:
                 assert re.search(r'\bjmp\s+\*', body), ('dispatch has no jump table', body)
-print(f'PASS text case dispatch: {total} generated lookups in debug and release, SSA and tree emitters, loops, no debug bounds checks, jump tables')
+print(f'PASS text case dispatch: {total} generated lookups in debug and release, loops, no debug bounds checks, jump tables')

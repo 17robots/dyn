@@ -9,8 +9,8 @@ the call's own temporary, and the tag reaches the branch in a register.
 
 Checked on x86-64 with inlining off, so every site stays a call:
 - results: ok and error paths of `!E`, `u64!E`, `struct!E`, `catch` with a
-  value and a block, and a payload enum returned by value, all against the
-  tree emitter (DYN_NO_SSA=1);
+  value and a block, and a payload enum returned by value, all against a
+  debug build;
 - shape: between each call and the branch on its tag, nothing is loaded
   from the frame;
 - value semantics (negative): a case on a local still copies it, so an arm
@@ -148,10 +148,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-fallible-results-') as temporar
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     outputs = {}
-    for label, extra in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+    for label, flags in (('release', ['--release']), ('debug', ['--debug'])):
         program = Path(temporary) / label
-        env = dict(os.environ, DYN_NO_INLINE='1', **extra)
-        subprocess.run([DYN, 'build', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
+        env = dict(os.environ, DYN_NO_INLINE='1')
+        subprocess.run([DYN, 'build', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],
                        check=True, env=env)
         run = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
         assert run.returncode == 0, (label, run.returncode, run.stderr)
@@ -164,9 +164,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-fallible-results-') as temporar
         'value 818',
         'area 15031.5 rebind 5005 1',
     ]) + '\n'
-    assert outputs['ssa'] == expected, outputs['ssa']
-    assert outputs['tree'] == expected, outputs['tree']
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'ssa')],
+    assert outputs['release'] == expected, outputs['release']
+    assert outputs['debug'] == expected, outputs['debug']
+    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'release')],
                              capture_output=True, text=True, check=True).stdout
     checked = 0
     for name in ('next', 'pair', 'run', 'area'):

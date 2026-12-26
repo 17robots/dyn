@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""SSA code generation matches the tree emitter.
+"""Release SSA code generation matches debug builds.
 
 Division by constants uses shifts or reciprocal multiplication; every result
 must equal the hardware division by the same divisor read at run time. The
-programs also run with DYN_NO_SSA=1, which selects the tree emitter.
+programs run in both release and debug builds across targets.
 """
 import os
 from pathlib import Path
@@ -260,17 +260,17 @@ def run_programs(work):
         directory.mkdir()
         (directory/'main.dyn').write_text(source)
 
-    # Every program, target and emitter builds and runs on its own.
+    # Every program, target and build mode builds and runs on its own.
     def one(case):
-        name, (target, runner), (mode, environment) = case
+        name, (target, runner), (mode, flags) = case
         directory = work/name
         output = directory/f'{target}-{mode}'
-        subprocess.run([DYN, 'build', '--no-check-overflow', directory, '--release', '--no-cache', '--quiet', '--target', target,
-                        '--output', output], check=True, timeout=300, env=dict(os.environ, **environment))
+        subprocess.run([DYN, 'build', '--no-check-overflow', directory, *flags, '--no-cache', '--quiet', '--target', target,
+                        '--output', output], check=True, timeout=300)
         result = subprocess.run([*runner, output], capture_output=True, text=True, timeout=120, cwd=directory)
         return name, target, mode, (result.returncode, result.stdout)
     cases = [(name, target, mode) for name in PROGRAMS for target in targets
-             for mode in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'}))]
+             for mode in (('release', ['--release']), ('debug', ['--debug']))]
     outputs = {}
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         for name, target, mode, result in pool.map(one, cases):
@@ -284,10 +284,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dyn-ssa-') as directory:
         work = Path(directory)
         (work/'main.dyn').write_text(division_program())
-        for name, environment in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+        for name, flags in (('release', ['--release']), ('debug', ['--debug'])):
             output = work/name
-            subprocess.run([DYN, 'build', '--no-check-overflow', work, '--release', '--no-cache', '--quiet', '--output', output],
-                           check=True, timeout=300, env=dict(os.environ, **environment))
+            subprocess.run([DYN, 'build', '--no-check-overflow', work, *flags, '--no-cache', '--quiet', '--output', output],
+                           check=True, timeout=300)
             result = subprocess.run([output], capture_output=True, text=True, timeout=60)
             assert result.returncode == 0, (name, result.stderr)
         targets = run_programs(work)
@@ -309,7 +309,7 @@ def main():
         body = listing.split('"step":', 1)[1].split('ret', 1)[0]
         assert 'rbp-' not in body and 'rbp+' not in body, body
     print(f'PASS SSA division by {len(CONSTANTS)} constants against hardware division; '
-          f'{len(PROGRAMS)} programs match the tree emitter on {targets} targets')
+          f'{len(PROGRAMS)} programs match release and debug on {targets} targets')
 
 
 if __name__ == '__main__':

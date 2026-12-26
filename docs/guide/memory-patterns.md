@@ -125,11 +125,10 @@ fn main() {
 }
 ```
 
-## Bounded growth, adoption, and struct-owned regions
+## Bounded growth and struct-owned regions
 
-`limit:` caps total backing bytes across all blocks of a region. `#adopt(&outer, &inner)` splices
-`inner`'s blocks onto `outer` in O(1) time without copying, leaving `inner` empty. Struct-owned
-`mem: region` fields release automatically when the struct leaves scope, is overwritten, or is
+`limit:` caps total backing bytes across all blocks of a region. Struct-owned
+`mem: region` fields move in O(1) via `#take` and release automatically when the struct leaves scope, is overwritten, or is
 deleted from a container.
 
 ```dyn
@@ -155,13 +154,13 @@ fn main() {
   doc := make_doc("notes")
   if doc.title != "notes" || doc.lines.len != 2 { #panic("doc") }
 
-  // Build in a staging region and splice its blocks into `target` in O(1).
-  target: Document
+  // Build in a staging struct and transfer ownership in O(1) with #take.
   staging: Document
   in staging.mem {
     staging.title = #clone("staged")
   }
-  #adopt(&target.mem, &staging.mem)
+  target := #take(&staging)
+  if target.title != "staged" { #panic("staged") }
 }
 ```
 
@@ -210,7 +209,7 @@ struct LoadedPage {
 struct FetchJob {
   live_tab: pool.Handle,
   closed_tab: pool.Handle,
-  done: *sync.Channel<LoadedPage>,
+  done: *const sync.Channel<LoadedPage>,
 }
 
 fn load_page(url: str, count: usize) Document {
@@ -231,7 +230,7 @@ fn load_page(url: str, count: usize) Document {
   return #take(&doc)
 }
 
-fn fetch_worker(job: *FetchJob) {
+fn fetch_worker(job: FetchJob) {
   defer sync.close(job.done)
 
   // First load targets a still-open tab; second targets a tab closed while loading.
@@ -266,7 +265,7 @@ fn main() {
     job := FetchJob{ live_tab: h1, closed_tab: h2, done: done }
     scope := thread.scope()
     defer thread.scope_join(&scope)
-    thread.scope_spawn(&scope, fetch_worker, &job, thread.SpawnOptions{}) catch {
+    thread.scope_spawn(&scope, fetch_worker, job, thread.SpawnOptions{}) catch {
       #panic("spawn")
     }
 

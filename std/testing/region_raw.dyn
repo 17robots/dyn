@@ -1,0 +1,10 @@
+#raw
+// Minimal region-header introspection bridge for std/testing.
+
+fn region_used_bytes(r: *const region) usize {
+  return dyn_region_used(#cast(*const rawptr, r).*)
+}
+
+fn region_alloc_count(r: *const region) u64 {
+  return dyn_region_allocs(#cast(*const rawptr, r).*)
+}

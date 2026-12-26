@@ -1,0 +1,162 @@
+// Additional embedded, industrial, and storage CRCs with compile-time
+// CTFE-generated lookup tables stored in .rodata:
+//   - crc8_smbus  (poly 0x07, init 0x00)
+//   - crc8_maxim  (reflected poly 0x8c, init 0x00, 1-Wire / Dallas)
+//   - crc16_ccitt (CCITT-FALSE: poly 0x1021, init 0xffff)
+//   - crc16_modbus (reflected poly 0xa001, init 0xffff)
+//   - crc32c / crc32c_update (Castagnoli reflected poly 0x82f63b78)
+
+fn make_crc8_smbus_table() [256]u8 {
+  t: [256]u8
+  for i in 0..256 {
+    c := #cast(u32, i)
+    for _ in 0..8 {
+      if (c & 0x80) != 0 {
+        c = ((c << 1) ^ 0x07) & 0xff
+      } else {
+        c = (c << 1) & 0xff
+      }
+    }
+    t[i] = #cast(u8, c)
+  }
+  return t
+}
+
+fn make_crc8_maxim_table() [256]u8 {
+  t: [256]u8
+  for i in 0..256 {
+    c := #cast(u32, i)
+    for _ in 0..8 {
+      if (c & 1) != 0 {
+        c = (c >> 1) ^ 0x8c
+      } else {
+        c = c >> 1
+      }
+    }
+    t[i] = #cast(u8, c)
+  }
+  return t
+}
+
+fn make_crc16_ccitt_table() [256]u16 {
+  t: [256]u16
+  for i in 0..256 {
+    c := #cast(u32, i) << 8
+    for _ in 0..8 {
+      if (c & 0x8000) != 0 {
+        c = ((c << 1) ^ 0x1021) & 0xffff
+      } else {
+        c = (c << 1) & 0xffff
+      }
+    }
+    t[i] = #cast(u16, c)
+  }
+  return t
+}
+
+fn make_crc16_modbus_table() [256]u16 {
+  t: [256]u16
+  for i in 0..256 {
+    c := #cast(u32, i)
+    for _ in 0..8 {
+      if (c & 1) != 0 {
+        c = (c >> 1) ^ 0xa001
+      } else {
+        c = c >> 1
+      }
+    }
+    t[i] = #cast(u16, c)
+  }
+  return t
+}
+
+fn make_crc32c_table() [256]u32 {
+  t: [256]u32
+  for i in 0..256 {
+    c := #cast(u32, i)
+    for _ in 0..8 {
+      if (c & 1) != 0 {
+        c = (c >> 1) ^ 0x82f63b78
+      } else {
+        c = c >> 1
+      }
+    }
+    t[i] = c
+  }
+  return t
+}
+
+const Crc8SmbusTable := make_crc8_smbus_table()
+const Crc8MaximTable := make_crc8_maxim_table()
+const Crc16CcittTable := make_crc16_ccitt_table()
+const Crc16ModbusTable := make_crc16_modbus_table()
+const Crc32cTable := make_crc32c_table()
+
+#assert(Crc8SmbusTable[0] == 0x00)
+#assert(Crc8SmbusTable[1] == 0x07)
+#assert(Crc8MaximTable[0] == 0x00)
+#assert(Crc8MaximTable[1] == 0x5e)
+#assert(Crc16CcittTable[0] == 0x0000)
+#assert(Crc16CcittTable[1] == 0x1021)
+#assert(Crc16ModbusTable[0] == 0x0000)
+#assert(Crc16ModbusTable[1] == 0xc0c1)
+#assert(Crc32cTable[0] == 0x00000000)
+#assert(Crc32cTable[1] == 0xf26b8303)
+
+// CRC-8/SMBUS (poly 0x07, init 0x00, no reflection, no final XOR).
+// Check value for "123456789" is 0xf4.
+pub fn crc8_smbus(data: []const u8) u8 {
+  crc: u8 = 0
+  for b in data {
+    crc = Crc8SmbusTable[crc ^ b]
+  }
+  return crc
+}
+
+// CRC-8/MAXIM (1-Wire / Dallas: reflected poly 0x8c, init 0x00, no final XOR).
+// Check value for "123456789" is 0xa1.
+pub fn crc8_maxim(data: []const u8) u8 {
+  crc: u8 = 0
+  for b in data {
+    crc = Crc8MaximTable[crc ^ b]
+  }
+  return crc
+}
+
+// CRC-16/CCITT-FALSE (poly 0x1021, init 0xffff, no reflection, no final XOR).
+// Check value for "123456789" is 0x29b1.
+pub fn crc16_ccitt(data: []const u8) u16 {
+  crc: u16 = 0xffff
+  for b in data {
+    idx := #cast(usize, ((crc >> 8) ^ #cast(u16, b)) & 0xff)
+    crc = #wrapping(crc << 8) ^ Crc16CcittTable[idx]
+  }
+  return crc
+}
+
+// CRC-16/MODBUS (reflected poly 0xa001, init 0xffff, no final XOR).
+// Check value for "123456789" is 0x4b37.
+pub fn crc16_modbus(data: []const u8) u16 {
+  crc: u16 = 0xffff
+  for b in data {
+    idx := #cast(usize, (crc ^ b) & 0xff)
+    crc = (crc >> 8) ^ Crc16ModbusTable[idx]
+  }
+  return crc
+}
+
+// CRC-32C (Castagnoli: reflected poly 0x82f63b78, init 0xffffffff, final XOR 0xffffffff).
+// Check value for "123456789" is 0xe3069283.
+pub fn crc32c(data: []const u8) u32 {
+  return crc32c_update(0, data)
+}
+
+// Continues a CRC-32C over additional input: crc32c_update(crc32c(a), b) == crc32c(a ++ b).
+pub fn crc32c_update(crc: u32, data: []const u8) u32 {
+  value := crc ^ 0xffffffff
+  for b in data {
+    idx := #cast(usize, (value ^ b) & 0xff)
+    value = (value >> 8) ^ Crc32cTable[idx]
+  }
+  return value ^ 0xffffffff
+}

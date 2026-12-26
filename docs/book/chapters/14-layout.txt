@@ -7,17 +7,17 @@ Most Dyn code never needs to think about exact byte offsets: normal structs are 
 | Type | Memory layout | Best for |
 | --- | --- | --- |
 | `struct` | Naturally aligned fields (may insert padding) | Everyday records and application data |
-| `packed struct` | Zero padding; supports sub-byte bitfields (`f: u8 : 4`, LSB-first) | Binary wire headers, file formats, MMIO registers |
+| `packed struct` | Zero padding between fields (alignment `1`) | Binary wire headers, file formats, MMIO registers |
 | `enum` (tagged) | Discriminant tag + payload (checked by `case`) | Safe sum types and ASTs (Chapter 8) |
 | `union` | All fields overlap at byte offset `0` with no hidden tag | Bit reinterpretation (`f32` ↔ `u32`), C unions |
 | `align(N) struct` | Pinned to power-of-two byte boundary `N` | Cache-line isolation (`align(64)`), SIMD/DMA buffers |
 
 ```dyn
+#raw
 use "std/console"
 
 packed struct PacketHeader {
-  version: u8 : 4,
-  flags: u8 : 4,
+  version_flags: u8,
   length: u16,
 }
 
@@ -31,16 +31,18 @@ align(64) struct PaddedCounter {
 }
 
 fn main() {
-  hdr := PacketHeader{ version: 2, flags: 5, length: 64 }
+  hdr := PacketHeader{ version_flags: (5 << 4) | 2, length: 64 }
+  version := hdr.version_flags & 0x0f
+  flags := hdr.version_flags >> 4
   fb := FloatBits{ f: 1.5 }
-  console.println("header={}B version={} flags={}", #sizeof(PacketHeader), hdr.version, hdr.flags)
+  console.println("header={}B version={} flags={}", #sizeof(PacketHeader), version, flags)
   console.println("1.5 as hex bits = 0x{x}", fb.bits)
   console.println("counter align={}B size={}B", #alignof(PaddedCounter), #sizeof(PaddedCounter))
 }
 ```
 
 # Walking through it
-- `PacketHeader` packs two 4-bit fields (`version` and `flags`) into byte `0` right before the 2-byte `length`, so `#sizeof(PacketHeader)` is **3 bytes** with zero padding.
+- `PacketHeader` lays out its 1-byte `version_flags` field directly before the 2-byte `length`, so `#sizeof(PacketHeader)` is **3 bytes** with zero padding, and explicit shifts/masks unpack the two 4-bit fields deterministically.
 - `FloatBits{ f: 1.5 }` writes an IEEE-754 32-bit float and reads back the exact same 4 bytes as `u32` (`0x3fc00000`).
 - `align(64) struct PaddedCounter` pins `#alignof(PaddedCounter)` and `#sizeof(PaddedCounter)` to **64 bytes**, so an array `[4]PaddedCounter` places each thread's counter on its own CPU cache line — preventing **false sharing** when cores increment adjacent counters concurrently.
 

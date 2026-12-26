@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 REMOVED = {'#len', '#instance', '#offset', '#step', '#syscall'}
 
-table = re.findall(r'^  \{"(#[a-z_]+)", DYN_BUILTIN_([A-Z]+),', (ROOT / 'src/builtins.inc').read_text(), re.M)
+table = re.findall(r'^  \{"(#[a-z_]+)", DYN_BUILTIN_([A-Z]+),', (ROOT / 'src/builtins.h').read_text(), re.M)
 names = {name for name, _ in table}
 directives = {name for name, kind in table if kind == 'DIRECTIVE'}
 assert len(table) == len(names) and names and not names & REMOVED, table

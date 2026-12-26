@@ -45,6 +45,9 @@ static const char manifest_schema[] =
     "  /// The subdirectory of the repository or archive that is the package.\n"
     "  /// Default: all of it.\n"
     "  dir?: string\n"
+    "  /// Optional capability allowlist: fs, net, process, env, ffi, raw.\n"
+    "  /// Omit to leave unrestricted; [] enforces pure compute only.\n"
+    "  allow?: [string]\n"
     "} }\n";
 
 static const char lock_schema[] =
@@ -714,6 +717,141 @@ static void free_packages(Packages *packages) {
   packages->count = 0;
 }
 
+static bool parse_cap_name(const char *s, size_t len, uint32_t *bit) {
+  if (len == 2 && !memcmp(s, "fs", 2)) { *bit = DYN_CAP_FS; return true; }
+  if (len == 3 && !memcmp(s, "net", 3)) { *bit = DYN_CAP_NET; return true; }
+  if (len == 7 && !memcmp(s, "process", 7)) { *bit = DYN_CAP_PROCESS; return true; }
+  if (len == 3 && !memcmp(s, "env", 3)) { *bit = DYN_CAP_ENV; return true; }
+  if (len == 3 && !memcmp(s, "ffi", 3)) { *bit = DYN_CAP_FFI; return true; }
+  if (len == 3 && !memcmp(s, "raw", 3)) { *bit = DYN_CAP_RAW; return true; }
+  return false;
+}
+
+static bool parse_allow_list(const char *path, const char *dep_name, const dcf_value *member,
+                             bool *has_allow, uint32_t *allow_mask) {
+  *has_allow = false;
+  *allow_mask = 0;
+  const dcf_value *al = dcf_get(member, "allow");
+  if (!al) return true;
+  *has_allow = true;
+  for (const dcf_value *item = al->first; item; item = item->next) {
+    size_t slen = 0;
+    const char *stext = item->kind == DCF_STRING ? dcf_string(item, &slen) : NULL;
+    uint32_t bit = 0;
+    if (!stext || !parse_cap_name(stext, slen, &bit))
+      return report("%s:%u: %s: unknown capability '%.*s' in allow (expected fs, net, process, env, ffi, or raw)",
+                    path, item->line, dep_name, (int)slen, stext ? stext : "");
+    *allow_mask |= bit;
+  }
+  return true;
+}
+
+static bool file_looks_binary_blob(const char *path, const char *name) {
+  size_t nlen = strlen(name);
+  static const char *const exts[] = {".o", ".a", ".so", ".dll", ".dylib", ".exe", ".lib", ".obj"};
+  for (size_t i = 0; i < sizeof(exts) / sizeof(exts[0]); ++i) {
+    size_t el = strlen(exts[i]);
+    if (nlen > el && !strcmp(name + nlen - el, exts[i])) return true;
+  }
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  unsigned char hdr[4] = {0};
+  size_t got = fread(hdr, 1, 4, f);
+  fclose(f);
+  if (got >= 4) {
+    if (hdr[0] == 0x7f && hdr[1] == 'E' && hdr[2] == 'L' && hdr[3] == 'F') return true;
+    if ((hdr[0] == 0xcf && hdr[1] == 0xfa && hdr[2] == 0xed && hdr[3] == 0xfe) ||
+        (hdr[0] == 0xfe && hdr[1] == 0xed && hdr[2] == 0xfa && hdr[3] == 0xcf) ||
+        (hdr[0] == 0xca && hdr[1] == 0xfe && hdr[2] == 0xba && hdr[3] == 0xbe)) return true;
+  }
+  if (got >= 2 && hdr[0] == 'M' && hdr[1] == 'Z') return true;
+  return false;
+}
+
+static bool scan_binary_blob_depth(const char *root, const char *rel, char *found, size_t cap, unsigned depth) {
+  if (depth > 32) return false;
+  char *here = rel[0] ? joined(root, rel) : strdup(root);
+  if (!here) return false;
+  size_t count = 0;
+  char **names = list_directory(here, &count);
+  bool hit = false;
+  for (size_t i = 0; !hit && names && i < count; ++i) {
+    if (!rel[0] && !strcmp(names[i], ".git")) continue;
+    char *child_rel = rel[0] ? joined(rel, names[i]) : strdup(names[i]);
+    char *child = child_rel ? joined(root, child_rel) : NULL;
+    struct stat st;
+    if (child && lstat(child, &st) == 0) {
+      if (S_ISDIR(st.st_mode))
+        hit = scan_binary_blob_depth(root, child_rel, found, cap, depth + 1);
+      else if (S_ISREG(st.st_mode) && file_looks_binary_blob(child, names[i])) {
+        if (found && cap) snprintf(found, cap, "%s", child_rel);
+        hit = true;
+      }
+    }
+    free(child_rel);
+    free(child);
+  }
+  free_names(names, count);
+  free(here);
+  return hit;
+}
+
+bool dyn_package_find_binary_blob(const char *dir, char *found_rel, size_t cap) {
+  if (!dir || !*dir) return false;
+  if (found_rel && cap) found_rel[0] = 0;
+  return scan_binary_blob_depth(dir, "", found_rel, cap, 0);
+}
+
+void dyn_package_free_allows(DynDepAllow *items, size_t count) {
+  if (!items) return;
+  for (size_t i = 0; i < count; ++i) free(items[i].name);
+  free(items);
+}
+
+bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t *out_count) {
+  *out = NULL;
+  *out_count = 0;
+  if (!project_dir || !*project_dir) return true;
+  char *manifest = joined(project_dir, "dyn.dcf");
+  if (!manifest) return false;
+  size_t length = 0;
+  char *text = read_text(manifest, &length);
+  if (!text) { free(manifest); return true; }
+  dcf_problem problem;
+  dcf_schema *schema = NULL;
+  dcf_document *doc = NULL;
+  bool ok = true;
+  if (dcf_schema_parse(manifest_schema, strlen(manifest_schema), &schema, &problem) != DCF_OK)
+    ok = report("<schema>:%u:%u: %s", problem.line, problem.column, problem.message);
+  else if (dcf_parse(text, length, &doc, &problem) != DCF_OK)
+    ok = report("%s:%u:%u: %s", manifest, problem.line, problem.column, problem.message);
+  else if (dcf_resolve(doc, schema, &problem) != DCF_OK)
+    ok = report("%s:%u:%u: %s%s%s", manifest, problem.line, problem.column, problem.path,
+                problem.path[0] ? ": " : "", problem.message);
+  const dcf_value *members = ok ? dcf_get(dcf_root(doc), "dependencies") : NULL;
+  size_t count = members ? dcf_length(members) : 0;
+  if (ok && count) {
+    *out = calloc(count, sizeof(DynDepAllow));
+    if (!*out) ok = report("out of memory");
+  }
+  for (const dcf_value *m = members && ok ? members->first : NULL; m && ok; m = m->next) {
+    DynDepAllow *a = &(*out)[(*out_count)++];
+    a->name = strndup(m->key, m->key_length);
+    if (!a->name) { ok = report("out of memory"); break; }
+    ok = parse_allow_list(manifest, a->name, m, &a->has_allow, &a->allow_mask);
+  }
+  dcf_free(doc);
+  dcf_schema_free(schema);
+  free(text);
+  free(manifest);
+  if (!ok) {
+    dyn_package_free_allows(*out, *out_count);
+    *out = NULL;
+    *out_count = 0;
+  }
+  return ok;
+}
+
 /* Reads a DCF file against a schema into packages: the members of the
    table named section. A missing file is an empty list when optional. */
 static bool read_packages(const char *path, const char *schema_text, const char *section, bool optional,
@@ -768,6 +906,11 @@ static bool read_packages(const char *path, const char *schema_text, const char 
       ok = report("%s:%u: %s: hash must be sha256:<64 lowercase hex>", path, m->line, p->name);
     else if (lock && p->commit && !valid_commit(p->commit))
       ok = report("%s:%u: %s: commit must be 40-64 lowercase hex characters", path, m->line, p->name);
+    else if (!lock) {
+      bool has_al = false;
+      uint32_t al_mask = 0;
+      ok = parse_allow_list(path, p->name, m, &has_al, &al_mask);
+    }
   }
   dcf_free(document);
   dcf_schema_free(schema);
@@ -1329,7 +1472,7 @@ int dyn_init_command(int argc, char **argv) {
   }
   static const char dcf_content[] =
       "// Project dependencies. Run `dyn get` to fetch and pin them in dyn.lock.\n"
-      "dependencies: {}\n";
+      "dependencies {}\n";
   static const char main_content[] =
       "use \"std/console\"\n"
       "\n"

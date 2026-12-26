@@ -53,7 +53,7 @@ fn parse_mock(s: []const u8, fail_mode: i32) i32!ParseErr {
 }
 
 // 2. Composable error union widening through try + fail
-fn load_config(fs_mode: i32, parse_mode: i32) i32!(FsErr | ParseErr) {
+fn load_config(fs_mode: i32, parse_mode: i32) i32!FsErr | ParseErr {
   text := try read_mock(fs_mode)
   n := try parse_mock(text, parse_mode)
   return n + 1
@@ -340,7 +340,7 @@ fn parse_mock(s: []const u8, fail_mode: i32) i32!ParseErr {
   return 123
 }
 
-fn load_config(fs_mode: i32, parse_mode: i32) i32!(FsErr | ParseErr) {
+fn load_config(fs_mode: i32, parse_mode: i32) i32!FsErr | ParseErr {
   text := try read_mock(fs_mode)
   n := try parse_mock(text, parse_mode)
   return n + 1
@@ -590,7 +590,7 @@ use parse "core/parse"
 use fs "std/fs"
 use io "core/io"
 
-fn read_and_parse(path: str) i64!(io.IoErr | parse.ParseErr) in region {
+fn read_and_parse(path: str) i64!io.IoErr | parse.ParseErr in region {
   raw := try fs.read_all(path, 4096)
   return try parse.value_bytes<i64>(raw)
 }

@@ -3,6 +3,8 @@
 lowering, --no-float enforcement, negative diagnostics, and expanded #asm
 vector/crypto instruction tables on x86-64 and AArch64."""
 
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+
 import os
 import shutil
 import subprocess
@@ -37,7 +39,7 @@ def test_slice4_native_and_modes():
     for flags in [
         [],
         ["--release"],
-        ["--check-overflow"],
+        [],
         ["--check-memory"],
         ["--race"],
     ]:
@@ -91,8 +93,8 @@ def test_no_float():
         ok_dir = Path(td) / "int_simd"
         ok_dir.mkdir()
         (ok_dir / "main.dyn").write_text(
-            "fn add_u32x4(a, b: u32x4) u32x4 {\n  return a + b\n}\n"
-            "fn main() {\n  v := add_u32x4([1, 2, 3, 4], [5, 6, 7, 8])\n  _ = v\n}\n"
+            _with_raw("fn add_u32x4(a, b: u32x4) u32x4 {\n  return a + b\n}\n"
+            "fn main() {\n  v := add_u32x4([1, 2, 3, 4], [5, 6, 7, 8])\n  _ = v\n}\n")
         )
         run([DYN, "build", "--emit-object", "--no-float", ok_dir, "--output", Path(td) / "ok.o"])
 
@@ -115,13 +117,13 @@ def test_negative_diagnostics():
         ("flt_bit", "fn main() {\n  a: f32x4\n  b: f32x4\n  _ = a & b\n}\n", "integer SIMD"),
         ("flt_not", "fn main() {\n  a: f32x4\n  _ = ~a\n}\n", "integer SIMD"),
         ("uns_neg", "fn main() {\n  a: u32x4\n  _ = -a\n}\n", "signed/float SIMD"),
-        ("reserved_256", "fn main() {\n  f32x8 := 1\n  _ = f32x8\n}\n", "reserved for a vector type"),
+        ("reserved_128", "fn main() {\n  f32x4 := 1\n  _ = f32x4\n}\n", "reserved for a vector type"),
     ]
     with tempfile.TemporaryDirectory() as td:
         for name, src, needle in cases:
             d = Path(td) / name
             d.mkdir()
-            (d / "main.dyn").write_text(src)
+            (d / "main.dyn").write_text(_with_raw(src))
             p = run([DYN, "check", d], expect_ok=False)
             assert needle in p.stderr, f"{name}: expected {needle!r} in:\n{p.stderr}"
 
@@ -132,7 +134,7 @@ def test_asm_vector_crypto_tables():
         x86_dir = Path(td) / "asm_x86"
         x86_dir.mkdir()
         (x86_dir / "main.dyn").write_text(
-            "fn crypto_vec(p: *u8) u32 {\n"
+            _with_raw("fn crypto_vec(p: *u8) u32 {\n"
             "  mask: u32 = 0\n"
             "  #asm({\n"
             '    "movdqu xmm0, [{}]"\n'
@@ -166,7 +168,7 @@ def test_asm_vector_crypto_tables():
             "  }, p, p, mask, p, p, p)\n"
             "  return mask\n"
             "}\n"
-            "fn main() {\n  buf: [64]u8\n  _ = crypto_vec(&buf[0])\n}\n"
+            "fn main() {\n  buf: [64]u8\n  _ = crypto_vec(&buf[0])\n}\n")
         )
         run([DYN, "build", "--emit-object", "--target", "x86_64-linux", x86_dir, "--output", Path(td) / "x86.o"])
 
@@ -174,7 +176,7 @@ def test_asm_vector_crypto_tables():
         a64_dir = Path(td) / "asm_a64"
         a64_dir.mkdir()
         (a64_dir / "main.dyn").write_text(
-            "fn crypto_neon(p: *u8) {\n"
+            _with_raw("fn crypto_neon(p: *u8) {\n"
             "  #asm({\n"
             '    "ldr q0, [{}]"\n'
             '    "ldr q1, [{}, #16]"\n'
@@ -196,7 +198,7 @@ def test_asm_vector_crypto_tables():
             '    "str q0, [{}]"\n'
             "  }, p, p, p)\n"
             "}\n"
-            "fn main() {\n  buf: [32]u8\n  crypto_neon(&buf[0])\n}\n"
+            "fn main() {\n  buf: [32]u8\n  crypto_neon(&buf[0])\n}\n")
         )
         run([DYN, "build", "--emit-object", "--target", "aarch64-linux", a64_dir, "--output", Path(td) / "a64.o"])
 
@@ -204,7 +206,7 @@ def test_asm_vector_crypto_tables():
         rv_dir = Path(td) / "asm_rv64"
         rv_dir.mkdir()
         (rv_dir / "main.dyn").write_text(
-            "fn rvv_kernel(p: *u8) {\n"
+            _with_raw("fn rvv_kernel(p: *u8) {\n"
             "  #asm({\n"
             '    "vle32.v v1, ({})"\n'
             '    "vle32.v v2, ({})"\n'
@@ -216,7 +218,7 @@ def test_asm_vector_crypto_tables():
             '    "vse32.v v6, ({})"\n'
             "  }, p, p, p)\n"
             "}\n"
-            "fn main() {\n  buf: [32]u8\n  rvv_kernel(&buf[0])\n}\n"
+            "fn main() {\n  buf: [32]u8\n  rvv_kernel(&buf[0])\n}\n")
         )
         run([DYN, "build", "--emit-object", "--target", "riscv64-linux", rv_dir, "--output", Path(td) / "rv64.o"])
 

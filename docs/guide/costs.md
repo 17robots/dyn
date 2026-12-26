@@ -17,7 +17,6 @@ work only when semantics remain unchanged.
 | `region { ... }` enter / exit | stack header + recycled OS block | ~5 ns via the thread-local block recycle cache; extra blocks released on exit |
 | `region scratch(buf[..])` | caller buffer | constant-time stack header init; zero OS calls |
 | `#clear(&r)` | none | releases extra blocks and resets primary block cursor; panics if pinned |
-| `#adopt(&outer, &inner)` | none | O(1) block-list splice, zero copies |
 | `[..]T` `#push` / `map[K]V` insert | active region | amortized O(1); small tables reuse 8-bucket free list, >16 KiB graduates to a 64 MiB virtual lane on 64-bit OS (0 copies/syscalls) |
 | `...any` call | caller stack | descriptor/value packing proportional to argument count |
 | typed call | none | native call; commonly inlined in release |

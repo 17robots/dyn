@@ -197,6 +197,13 @@ pub fn close(queue: *Queue) {
   queue.* = Queue{}
 }
 
+// Returns the active OS readiness backend name ("io_uring", "epoll", "kqueue",
+// "iocp", or "poll"), or "" when the queue is closed.
+pub fn backend_name(queue: *const Queue) str {
+  if !queue.active { return "" }
+  return native_backend_name(queue)
+}
+
 // Wakes a queue's owner from another thread. On Linux the waker is a single
 // nonblocking close-on-exec eventfd; elsewhere it is a loopback datagram
 // socket connected to itself so it works with every queue backend. The owner

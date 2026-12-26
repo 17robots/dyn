@@ -45,185 +45,149 @@ pub fn write_value<T>(destination: io.Writer, value: T) !io.IoErr {
   try drain_finish(&target)
 }
 
-fn alloc_aligned_zero(size: usize, alignment: usize) usize in region {
-  if size == 0 { return 0 }
-  align := alignment
-  if align < 1 { align = 1 }
-  if align - 1 > #max(usize) - size {
-    #panic("json: allocation size overflows")
-  }
-  raw := #alloc([]u8, size + align - 1)
-  base := #cast(usize, &raw[0])
-  aligned := (base + align - 1) & ~(align - 1)
-  dest := raw[aligned - base..aligned - base + size]
-  for i in 0..size { dest[i] = 0 }
-  return aligned
-}
-
-fn decode_number_into<N>(value: *const Value, at: usize) !parse.ParseErr {
+fn decode_number_value<N>(value: *const Value) N!parse.ParseErr {
   if value.kind != .Number { fail .Invalid(0) }
-  parsed := try parse.value<N>(value.text)
-  #cast(*N, at).* = parsed
+  return try parse.value<N>(value.text)
 }
 
-fn decode_member(value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr in region {
+fn decode_slice_elems<E>(value: *const Value, _sample: []const E, depth: usize) []E!parse.ParseErr in region {
+  if value.kind != .Array { fail .Invalid(0) }
+  n := count(value)
+  if n == 0 {
+    empty: []E
+    return empty
+  }
+  elems := #alloc([]E, n)
+  idx: usize = 0
+  child := value.first
+  for child != nil {
+    #init(&elems[idx])
+    try decode_typed(child, &elems[idx], depth + 1)
+    idx += 1
+    child = child.next
+  }
+  return elems
+}
+
+fn decode_ptr_elem<E>(value: *const Value, _sample: *const E, depth: usize) *E!parse.ParseErr in region {
+  ptr := #alloc(E)
+  try decode_typed(value, ptr, depth + 1)
+  return ptr
+}
+
+fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr in region {
   if value == nil || value.kind == .Missing { fail .Invalid(0) }
   if depth > MaxDepth { fail .TooLarge(0) }
-  if type_id == #typeof(i64).id {
-    try decode_number_into<i64>(value, at)
-  } else if type_id == #typeof(str).id {
-    if value.kind != .String { fail .Invalid(0) }
-    #cast(*str, at).* = value.text
-  } else if type_id == #typeof([]const u8).id {
-    if value.kind != .String { fail .Invalid(0) }
-    #cast(*[]const u8, at).* = #cast([]const u8, value.text)
-  } else if type_id == #typeof([]u8).id {
-    if value.kind != .String { fail .Invalid(0) }
-    copied := #alloc([]u8, value.text.len)
-    for i in 0..value.text.len { copied[i] = value.text[i] }
-    ptr: usize = 0
-    if copied.len > 0 { ptr = #cast(usize, &copied[0]) }
-    #cast(*usize, at).* = ptr
-    #cast(*usize, at + #sizeof(usize)).* = copied.len
-  } else if type_id == #typeof(bool).id {
-    if value.kind != .Bool { fail .Invalid(0) }
-    #cast(*bool, at).* = value.boolean
-  } else if type_id == #typeof(i32).id {
-    try decode_number_into<i32>(value, at)
-  } else if type_id == #typeof(u64).id {
-    try decode_number_into<u64>(value, at)
-  } else if type_id == #typeof(u32).id {
-    try decode_number_into<u32>(value, at)
-  } else if type_id == #typeof(usize).id {
-    try decode_number_into<usize>(value, at)
-  } else if type_id == #typeof(isize).id {
-    try decode_number_into<isize>(value, at)
-  } else if type_id == #typeof(i16).id {
-    try decode_number_into<i16>(value, at)
-  } else if type_id == #typeof(u16).id {
-    try decode_number_into<u16>(value, at)
-  } else if type_id == #typeof(i8).id {
-    try decode_number_into<i8>(value, at)
-  } else if type_id == #typeof(u8).id {
-    try decode_number_into<u8>(value, at)
-  } else if type_id == #typeof(f64).id {
-    try decode_number_into<f64>(value, at)
-  } else if type_id == #typeof(f32).id {
-    try decode_number_into<f32>(value, at)
-  } else {
-    try decode_reflected_at(value, at, type_id, depth)
-  }
-}
-
-fn decode_reflected_at(value: *const Value, at: usize, type_id: u64, depth: usize) !parse.ParseErr in region {
-  if depth > MaxDepth { fail .TooLarge(0) }
-  info := type_info_for(type_id)
-  if info.underlying_id != 0 {
-    try decode_member(value, at, info.underlying_id, depth + 1)
-    return
-  }
-  case info.kind {
-    .Struct => {
-      if value.kind != .Object { fail .Invalid(0) }
-      for member in info.fields {
-        child := object_get(value, #cast(str, member.name))
-        if child.kind == .Missing || child.kind == .Null { continue }
-        try decode_member(child, at + #cast(usize, member.value), member.type_id, depth + 1)
-      }
-    }
-    .Array => {
-      if value.kind != .Array { fail .Invalid(0) }
-      elem_info := type_info_for(info.element_id)
-      if elem_info.kind == .Invalid { fail .Unsupported(0) }
-      stride := elem_info.size
-      idx: usize = 0
-      child := value.first
-      for child != nil {
-        if idx >= info.length { fail .TooLarge(0) }
-        try decode_member(child, at + idx * stride, info.element_id, depth + 1)
-        idx += 1
-        child = child.next
-      }
-    }
-    .Slice => {
-      if info.element_id == #typeof(u8).id {
-        if value.kind != .String { fail .Invalid(0) }
-        #cast(*[]const u8, at).* = #cast([]const u8, value.text)
-        return
-      }
-      if value.kind != .Array { fail .Invalid(0) }
-      elem_info := type_info_for(info.element_id)
-      if elem_info.kind == .Invalid { fail .Unsupported(0) }
-      n := count(value)
-      if n == 0 {
-        #cast(*usize, at).* = 0
-        #cast(*usize, at + #sizeof(usize)).* = 0
-        return
-      }
-      stride := elem_info.size
-      if stride > 0 && n > #max(usize) / stride { fail .TooLarge(0) }
-      data := alloc_aligned_zero(n * stride, elem_info.alignment)
-      idx: usize = 0
-      child := value.first
-      for child != nil {
-        try decode_member(child, data + idx * stride, info.element_id, depth + 1)
-        idx += 1
-        child = child.next
-      }
-      #cast(*usize, at).* = data
-      #cast(*usize, at + #sizeof(usize)).* = n
-    }
-    .Pointer => {
-      if value.kind == .Null {
-        #cast(*usize, at).* = 0
-        return
-      }
-      elem_info := type_info_for(info.element_id)
-      if elem_info.kind == .Invalid { fail .Unsupported(0) }
-      ptr := alloc_aligned_zero(elem_info.size, elem_info.alignment)
-      try decode_member(value, ptr, info.element_id, depth + 1)
-      #cast(*usize, at).* = ptr
-    }
-    .Enum => {
+  #case T {
+    i64 => { dst.* = try decode_number_value<i64>(value) }
+    str => {
       if value.kind != .String { fail .Invalid(0) }
-      for variant in info.variants {
-        if variant.type_id != 0 { fail .Unsupported(0) }
-      }
-      matched := false
-      tag: u64 = 0
-      for variant in info.variants {
-        if bytes.equal(variant.name, #cast([]const u8, value.text)) {
-          tag = variant.value
-          matched = true
-          break
+      dst.* = value.text
+    }
+    []const u8 => {
+      if value.kind != .String { fail .Invalid(0) }
+      dst.* = #cast([]const u8, value.text)
+    }
+    []u8 => {
+      if value.kind != .String { fail .Invalid(0) }
+      copied := #alloc([]u8, value.text.len)
+      for i in 0..value.text.len { copied[i] = value.text[i] }
+      dst.* = copied
+    }
+    bool => {
+      if value.kind != .Bool { fail .Invalid(0) }
+      dst.* = value.boolean
+    }
+    i32 => { dst.* = try decode_number_value<i32>(value) }
+    u64 => { dst.* = try decode_number_value<u64>(value) }
+    u32 => { dst.* = try decode_number_value<u32>(value) }
+    usize => { dst.* = try decode_number_value<usize>(value) }
+    isize => { dst.* = try decode_number_value<isize>(value) }
+    i16 => { dst.* = try decode_number_value<i16>(value) }
+    u16 => { dst.* = try decode_number_value<u16>(value) }
+    i8 => { dst.* = try decode_number_value<i8>(value) }
+    u8 => { dst.* = try decode_number_value<u8>(value) }
+    f64 => { dst.* = try decode_number_value<f64>(value) }
+    f32 => { dst.* = try decode_number_value<f32>(value) }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Struct {
+        if value.kind != .Object { fail .Invalid(0) }
+        #for f in #typeof(T).fields {
+          #if !#meta(f, Skip) {
+            field_key: str
+            #if #meta(f, Name) {
+              field_key = #metaof(f, Name).text
+            } else {
+              field_key = #cast(str, f.name)
+            }
+            child := object_get(value, field_key)
+            if child.kind != .Missing && child.kind != .Null {
+              try decode_typed(child, &dst.(f), depth + 1)
+            }
+          }
         }
-      }
-      if !matched { fail .Invalid(0) }
-      if info.size == 1 {
-        #cast(*u8, at).* = #cast(u8, tag)
-      } else if info.size == 2 {
-        #cast(*u16, at).* = #cast(u16, tag)
-      } else if info.size == 4 {
-        #cast(*u32, at).* = #cast(u32, tag)
-      } else if info.size == 8 {
-        #cast(*u64, at).* = tag
+      } else #if #typeof(T).kind == TypeKind.Array {
+        if value.kind != .Array { fail .Invalid(0) }
+        idx: usize = 0
+        child := value.first
+        for child != nil {
+          if idx >= #typeof(T).length { fail .TooLarge(0) }
+          try decode_typed(child, &(dst.*)[idx], depth + 1)
+          idx += 1
+          child = child.next
+        }
+      } else #if #typeof(T).kind == TypeKind.Slice {
+        dst.* = try decode_slice_elems(value, dst.*, depth)
+      } else #if #typeof(T).kind == TypeKind.Pointer {
+        if value.kind == .Null {
+          dst.* = nil
+        } else {
+          dst.* = try decode_ptr_elem(value, dst.*, depth)
+        }
+      } else #if #typeof(T).kind == TypeKind.Enum {
+        matched := false
+        payload_node: *const Value = nil
+        #for v in #typeof(T).variants {
+          #if v.type_id == 0 {
+            if !matched && value.kind == .String && value.text == #cast(str, v.name) {
+              dst.* = T.(v)
+              matched = true
+            }
+          } else {
+            if !matched && value.kind == .Object {
+              child := object_get(value, #cast(str, v.name))
+              if child.kind != .Missing {
+                dst.* = T.(v)()
+                payload_node = child
+                matched = true
+              }
+            }
+          }
+        }
+        if !matched { fail .Invalid(0) }
+        if payload_node != nil {
+          #case dst.* {
+            _(*p, cv) => {
+              #if cv.type_id != 0 {
+                try decode_typed(payload_node, p, depth + 1)
+              }
+            }
+          }
+        }
       } else {
         fail .Unsupported(0)
       }
-    }
-    _ => {
-      fail .Unsupported(0)
     }
   }
 }
 
 // Decodes a parsed JSON Value into a typed Dyn value T, allocating slices,
-// mutable byte buffers, and pointed-to values in the active region. Missing or
-// null struct fields retain T's zero/default values; unknown JSON object keys are ignored.
+// mutable byte buffers, and pointed-to values in the active region. Respects
+// #meta(json.Skip) and #meta(json.Name). Missing or null struct fields retain
+// T's zero/default values; unknown JSON object keys are ignored.
 pub fn decode<T>(value: *const Value) T!parse.ParseErr in region {
   result: T
-  anchor_type(&result)
-  try decode_member(value, #cast(usize, &result), #typeof(T).id, 0)
+  try decode_typed(value, &result, 0)
   return result
 }
 

@@ -34,6 +34,7 @@ static void test_free(void *p) {
 #define realloc test_realloc
 #define free test_free
 #include "parser.c"
+#include "parser_source.c"
 #include "snapshot.c"
 #undef malloc
 #undef calloc

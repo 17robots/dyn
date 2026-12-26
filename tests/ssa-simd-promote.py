@@ -52,16 +52,7 @@ fn dot_unaligned_v4(a: []const f32, b: []const f32) f32 {
   return (acc[0] + acc[1]) + (acc[2] + acc[3])
 }
 
-fn dot_v8(a: []const f32x8, b: []const f32x8, n: usize) f32 {
-  if a.len < n || b.len < n { return 0.0 }
-  acc: f32x8
-  for j in 0..n {
-    acc += a[j] * b[j]
-  }
-  return ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]))
-}
-
-// Exercises SC_V128 and SC_V256 live across calls AND spilling (>13 live vectors).
+// Exercises SC_V128 live across calls AND spilling (>13 live vectors).
 fn spill_and_call_v4(x: f32x4, y: f32x4) f32 {
   v0 := x + y
   v1 := v0 + x
@@ -83,29 +74,6 @@ fn spill_and_call_v4(x: f32x4, y: f32x4) f32 {
   k := f(v0[0])
   s := v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15
   return s[0] + s[1] + s[2] + s[3] + k
-}
-
-fn spill_and_call_v8(x: f32x8, y: f32x8) f32 {
-  v0 := x + y
-  v1 := v0 + x
-  v2 := v1 + y
-  v3 := v2 + x
-  v4 := v3 + y
-  v5 := v4 + x
-  v6 := v5 + y
-  v7 := v6 + x
-  v8 := v7 + y
-  v9 := v8 + x
-  v10 := v9 + y
-  v11 := v10 + x
-  v12 := v11 + y
-  v13 := v12 + x
-  v14 := v13 + y
-  v15 := v14 + x
-  f: fn(f32) f32 = sink
-  k := f(v0[0])
-  s := v0 + v1 + v2 + v3 + v4 + v5 + v6 + v7 + v8 + v9 + v10 + v11 + v12 + v13 + v14 + v15
-  return s[0] + s[1] + s[2] + s[3] + s[4] + s[5] + s[6] + s[7] + k
 }
 
 fn strided_dot(w: []const f32, x: []const f32, row_idx: usize, n: usize) f32 {
@@ -131,6 +99,19 @@ fn strided_dot(w: []const f32, x: []const f32, row_idx: usize, n: usize) f32 {
   return val
 }
 
+fn fma_splat_v4(alpha: f32, x: []const f32, y: []f32) {
+  va: f32x4 = [alpha, alpha, alpha, alpha]
+  n := x.len
+  if y.len < n { n = y.len }
+  j: usize = 0
+  for j + 4 <= n {
+    vx := simd.load_f32x4(x[j..j + 4])
+    vy := simd.load_f32x4(y[j..j + 4])
+    simd.store_f32x4(y[j..j + 4], #fma(va, vx, vy))
+    j += 4
+  }
+}
+
 fn check(ok: bool, msg: str) {
   if !ok { #panic(msg) }
 }
@@ -146,21 +127,9 @@ fn main() {
     f4: fn([]const f32x4, []const f32x4, usize) f32 = dot_v4
     check(f4(a4, b4, 16) == 640.0, "dot_v4")
 
-    a8 := #alloc([]f32x8, 8)
-    b8 := #alloc([]f32x8, 8)
-    for i in 0..8 {
-      a8[i] = [1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0]
-      b8[i] = [2.0, 3.0, 4.0, 5.0, 2.0, 3.0, 4.0, 5.0]
-    }
-    f8: fn([]const f32x8, []const f32x8, usize) f32 = dot_v8
-    check(f8(a8, b8, 8) == 640.0, "dot_v8")
-
     fs4: fn(f32x4, f32x4) f32 = spill_and_call_v4
     // x=[1,1,1,1], y=[2,2,2,2]: v0=3, v1=4, v2=6, v3=7, v4=9, v5=10, ..., v15=25 -> lane sum = 224 -> 4*224 + 4 = 900
     check(fs4([1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0]) == 900.0, "spill_and_call_v4")
-
-    fs8: fn(f32x8, f32x8) f32 = spill_and_call_v8
-    check(fs8([1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]) == 1796.0, "spill_and_call_v8")
 
     w := #alloc([]f32, 26)
     x := #alloc([]f32, 13)
@@ -177,6 +146,13 @@ fn main() {
     dst_u: [5]f32
     simd.store_f32x4(dst_u[1..], simd.load_f32x4(ua[1..]) + [10.0, 10.0, 10.0, 10.0])
     check(dst_u[1] == 11.0 && dst_u[2] == 12.0 && dst_u[3] == 13.0 && dst_u[4] == 14.0, "store_f32x4")
+
+    // Dynamic SIMD splat + #fma + unaligned load/store promotion (no GP copy round-trips).
+    fa: [8]f32 = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+    fy: [8]f32 = [10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0]
+    ffma: fn(f32, []const f32, []f32) = fma_splat_v4
+    ffma(2.0, fa[..], fy[..])
+    check(fy[0] == 12.0 && fy[3] == 48.0 && fy[7] == 96.0, "fma_splat_v4")
 
     args := process.arguments() catch { return }
     if args.len >= 2 && args[1].len > 0 && args[1][0] == 'o' {
@@ -242,16 +218,22 @@ with tempfile.TemporaryDirectory(prefix="dyn-simd-promote-") as td:
         checks = count_index_checks(body_sd)
         assert checks <= 2, f"expected <=2 index checks in strided_dot, got {checks}:\n{body_sd}"
 
-        # Verify dot_v8 uses AVX2 register ops and hoisted vzeroupper when host supports AVX2.
-        cpuinfo = Path("/proc/cpuinfo").read_text() if Path("/proc/cpuinfo").exists() else ""
-        if re.search(r"\bavx2\b", cpuinfo):
-            body_v8 = disasm_fn(td / "native", "dot_v8")
-            assert "vmulps" in body_v8 and "vaddps" in body_v8, body_v8
-            m8 = re.search(r"(vmovups.*?vmulps.*?vaddps.*?\bjb\b)", body_v8, re.S)
-            assert m8, body_v8
-            assert "vzeroupper" not in m8.group(1), f"vzeroupper inside dot_v8 loop:\n{m8.group(1)}"
-            assert "%rbp" not in m8.group(1), f"unexpected stack spill in dot_v8 loop:\n{m8.group(1)}"
-            assert body_v8.count("vzeroupper") >= 1, body_v8
+        # Verify dynamic SIMD splat uses shufps/vbroadcastss instead of scalar stack stores,
+        # and native #fma promotes load/store directly to movups with zero stack GP copies
+        # and folds slice base+index addressing directly into movups (no redundant lea).
+        body_fma_rel = disasm_fn(td / "release", "fma_splat_v4")
+        assert ("shufps" in body_fma_rel or "vbroadcastss" in body_fma_rel), body_fma_rel
+        body_fma_nat = disasm_fn(td / "native", "fma_splat_v4")
+        if "vfmadd" in body_fma_nat:
+            assert "vbroadcastss" in body_fma_nat or "shufps" in body_fma_nat, body_fma_nat
+            m_fma = re.search(r"(movups.*?vfmadd.*?movups)", body_fma_nat, re.S)
+            assert m_fma, body_fma_nat
+            assert "(%rsp)" not in m_fma.group(1) and "(%rbp)" not in m_fma.group(1), (
+                f"unexpected stack round-trip in native fma_splat_v4:\n{m_fma.group(1)}"
+            )
+            assert "\tlea" not in m_fma.group(1), (
+                f"unexpected redundant lea before movups in native fma_splat_v4:\n{m_fma.group(1)}"
+            )
 
     # Verify AArch64 NEON register promotion (SC_V128) + unaligned ldr q when qemu-aarch64 / llvm-objdump exist.
     a64_exe = td / "a64_release"

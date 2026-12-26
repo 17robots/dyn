@@ -1,3 +1,4 @@
+#raw
 // Memory-mapped device registers. Every call performs exactly one access of
 // the stated width, in program order with other mmio calls and with calls:
 // the compiler never removes, merges, duplicates or caches it. Use this, not

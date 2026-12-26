@@ -169,20 +169,20 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-struct-registers-') as temporar
     source = Path(temporary) / 'main.dyn'
     source.write_text(SOURCE)
     outputs = {}
-    for label, extra in (('ssa', {}), ('tree', {'DYN_NO_SSA': '1'})):
+    for label, flags in (('release', ['--release']), ('debug', ['--debug'])):
         program = Path(temporary) / label
-        subprocess.run([DYN, 'build', str(source), '--release', '--no-cache', '--quiet', '--output', str(program)],
-                       check=True, env=dict(os.environ, DYN_NO_INLINE='1', **extra))
+        subprocess.run([DYN, 'build', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],
+                       check=True, env=dict(os.environ, DYN_NO_INLINE='1'))
         run = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
         # checked(&q, 0) divides by zero: a panic, after everything printed.
         assert run.returncode == 101 and 'divide' in run.stderr, (label, run.returncode, run.stderr)
         outputs[label] = run.stdout
-    assert outputs['ssa'] == outputs['tree'], outputs
+    assert outputs['release'] == outputs['debug'], outputs
     first = 3 + 20 * 3 + 11 * 5 + 0xFFFFFFFF * 7 + 0xFFFFFFFF * 11 + 3 * 13 + 1 - 3 + 10
     second = 0xFFFFFFF0 + 7 * 3 + 0xFFFFFFF1 * 5 + 0xFFFFFFFF * 18 + 65535 * 13 + 1
     expected = EXPECTED.replace('{} {}', f'{first} {second}', 1)
-    assert outputs['ssa'] == expected, (outputs['ssa'], expected)
-    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'ssa')],
+    assert outputs['release'] == expected, (outputs['release'], expected)
+    listing = subprocess.run(['objdump', '-d', '--no-show-raw-insn', str(Path(temporary) / 'release')],
                              capture_output=True, text=True, check=True).stdout
     # add_node stores the literal's words straight into the argument area:
     # nothing goes through the frame.
@@ -196,4 +196,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-struct-registers-') as temporar
     # fill builds the header in place: no temporary, no block copy.
     code = function(listing, 'fill')
     assert not any('rep movs' in line or re.search(r'-0x[0-9a-f]+\(%rbp\)', line) for line in code), code
-print('PASS small structs in registers: composed loads, System V word arguments, literals in place; aliasing and panics match the tree emitter')
+print('PASS small structs in registers: composed loads, System V word arguments, literals in place; aliasing and panics match debug builds')

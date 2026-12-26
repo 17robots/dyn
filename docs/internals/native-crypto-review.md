@@ -307,6 +307,7 @@ WASM32 in debug/release. This specifically exercises the ceiling division and
 counter bound without allocating or reading the forged payload:
 
 ```dyn
+#raw
 use chacha "core/crypto/chacha20"
 fn main() {
   key: [32]u8

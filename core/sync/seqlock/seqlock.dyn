@@ -1,0 +1,43 @@
+#raw
+// Wait-free single-writer, optimistic multi-reader sequence lock (SeqLock<T>).
+// Ideal for high-frequency sensor/telemetry snapshots where a single writer
+// (e.g., an IMU ISR or control loop) updates state without ever blocking on readers.
+// Readers retry automatically if a write overlaps their read.
+
+use atomic "core/sync/atomic"
+
+#no_race_check
+pub nocopy struct SeqLock<T> {
+  seq: atomic.AtomicU32,
+  value: T,
+}
+
+// Creates a SeqLock initialized with initial.
+pub fn make<T>(initial: T) SeqLock<T> {
+  s := SeqLock<T>{
+    seq: atomic.atomic_u32(0),
+    value: #take(&initial),
+  }
+  return #take(&s)
+}
+
+// Single-writer wait-free update. Increments sequence to odd before writing
+// and to even (Release) after writing so readers detect torn snapshots.
+pub fn write<T>(lock: *SeqLock<T>, value: T) {
+  s := atomic.load_u32(&lock.seq, atomic.Relaxed)
+  atomic.store_u32(&lock.seq, #wrapping(s + 1), atomic.SeqCst)
+  lock.value = #take(&value)
+  atomic.store_u32(&lock.seq, #wrapping(s + 2), atomic.Release)
+}
+
+// Optimistic lock-free read. Spins while a write is in progress (odd sequence)
+// and retries if the sequence changed during the copy.
+pub fn read<T>(lock: *const SeqLock<T>) T {
+  for {
+    s1 := atomic.load_u32(&lock.seq, atomic.Acquire)
+    if (s1 & 1) != 0 { continue }
+    snapshot := lock.value
+    s2 := atomic.load_u32(&lock.seq, atomic.SeqCst)
+    if s1 == s2 { return snapshot }
+  }
+}

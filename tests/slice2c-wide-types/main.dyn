@@ -2,13 +2,10 @@ use "std/testing"
 
 const BIG_U128: u128 = 0x123456789abcdef0fedcba9876543210
 const NEG_I128: i128 = -170141183460469231731687303715884105727
-const HALF_ONE: f16 = 1.0
-const HALF_NEG_TWO: f16 = -2.0
 
 struct WideRecord {
   id: u128,
   delta: i128,
-  weight: f16,
 }
 
 fn add_u128(a: u128, b: u128) u128 {
@@ -19,14 +16,9 @@ fn mul_i128(a: i128, b: i128) i128 {
   return a * b
 }
 
-fn fma_f16(a: f16, b: f16, c: f16) f16 {
-  return a * b + c
-}
-
 fn test_sizes_and_limits() {
   testing.expect(#sizeof(u128) == 16 && #alignof(u128) == 16, "u128 layout")
   testing.expect(#sizeof(i128) == 16 && #alignof(i128) == 16, "i128 layout")
-  testing.expect(#sizeof(f16) == 2 && #alignof(f16) == 2, "f16 layout")
 
   testing.expect(#min(u128) == 0, "u128 min")
   testing.expect(#max(u128) == 0xffffffffffffffffffffffffffffffff, "u128 max")
@@ -107,36 +99,7 @@ fn as_i128(v: i64) i128 {
   return v
 }
 
-fn test_f16_ieee754() {
-  // Exact binary16 encodings
-  testing.expect(#bitcast(u16, HALF_ONE) == 0x3c00, "1.0 in f16")
-  testing.expect(#bitcast(u16, HALF_NEG_TWO) == 0xc000, "-2.0 in f16")
-
-  h: f16 = 1.5
-  testing.expect(#bitcast(u16, h) == 0x3e00, "1.5 in f16")
-  testing.expect(#bitcast(u16, -h) == 0xbe00, "-1.5 in f16")
-
-  // Arithmetic & comparisons
-  sum := fma_f16(h, 2.0, 0.5)
-  testing.expect(sum == 3.5, "1.5 * 2.0 + 0.5 == 3.5")
-  testing.expect(sum > h && h < sum && sum >= 3.5 && sum <= 3.5, "f16 comparisons")
-  q: f16 = 7.0
-  q /= 2.0
-  testing.expect(q == 3.5, "f16 compound /=")
-
-  // Subnormal (2^-24 = 0x0001) round-trip through f32
-  min_sub := #bitcast(f16, #cast(u16, 0x0001))
-  sub_f32: f32 = min_sub
-  testing.expect(#bitcast(u32, sub_f32) == 0x33800000, "min subnormal f16 -> f32")
-  testing.expect(#bitcast(u16, #cast(f16, sub_f32)) == 0x0001, "f32 -> f16 subnormal round-trip")
-
-  // Max finite normal (65504.0 = 0x7bff) and overflow to +Inf (0x7c00)
-  max_h := #cast(f16, #cast(f32, 65504.0))
-  testing.expect(#bitcast(u16, max_h) == 0x7bff, "max normal f16")
-  inf_h := #cast(f16, #cast(f32, 70000.0))
-  testing.expect(#bitcast(u16, inf_h) == 0x7c00, "overflow to +Inf")
-
-  // Integer <-> f16 casts and struct storage
-  rec := WideRecord{id: BIG_U128, delta: -42, weight: #cast(f16, #cast(i32, 12))}
-  testing.expect(rec.id == BIG_U128 && rec.delta == -42 && #cast(i32, rec.weight) == 12, "struct with u128/i128/f16")
+fn test_wide_struct() {
+  rec := WideRecord{id: BIG_U128, delta: -42}
+  testing.expect(rec.id == BIG_U128 && rec.delta == -42, "struct with u128/i128")
 }

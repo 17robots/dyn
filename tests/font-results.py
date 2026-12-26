@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic TrueType outlines and independent coverage/metadata oracles."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -49,7 +51,8 @@ def fixture(long_loca=False, cmap12=False):
         body += data; offset += len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body,positions
 
-SOURCE = r'''use font "core/font"
+SOURCE = r'''#raw
+use font "core/font"
 use ui_font "core/ui/font"
 use ui "core/ui"
 use software "core/ui/software"
@@ -184,7 +187,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-font-results-') as directory:
     for long_loca,cmap12 in ((False,False),(True,True)):
         data,positions=fixture(long_loca,cmap12)
         declaration='data: ['+str(len(data))+']u8 = ['+','.join(map(str,data))+']\n'
-        (work/'main.dyn').write_text(declaration+SOURCE)
+        (work/'main.dyn').write_text(_with_raw(declaration+SOURCE))
         for mode in ('--debug','--release'):
             output=work/'program'
             subprocess.run([DYN,'build',str(work),mode,'--quiet','--no-cache','--output',str(output)],check=True,timeout=300)

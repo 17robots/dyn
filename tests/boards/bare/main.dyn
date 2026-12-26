@@ -1,3 +1,4 @@
+#raw
 // Runtime "none" on QEMU virt: start.S sets the stack and calls main, which
 // initializes the globals; the console, exit and panic hooks are this
 // program's.

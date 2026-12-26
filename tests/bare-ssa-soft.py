@@ -9,6 +9,8 @@ ROOT, DYN, CLANG, DYN_QEMU_ARM/RISCV32 and TMPDIR are portable overrides.
 Container wrappers must mount TMPDIR identically and bound their own guests.
 All subprocesses are bounded; fixtures are removed on success or failure.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import ast
 import os
 from pathlib import Path
@@ -30,13 +32,10 @@ def replace_once(text, old, new):
 
 
 def remarks(log, mode, names):
-    if mode == 'tree':
-        assert 'SSA code generation' not in log, log
-    else:
-        for name in names:
-            messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.M)
-            assert any(m.startswith('SSA code generation,') for m in messages), (name, log)
-            assert not any('tree emitter' in m for m in messages), (name, messages)
+    for name in names:
+        messages = re.findall(r'^remark: ' + re.escape(name) + r': (.*)$', log, re.M)
+        assert any(m.startswith('SSA code generation,') for m in messages), (name, log)
+        assert not any('tree emitter' in m for m in messages), (name, messages)
 
 
 def controls(names):
@@ -48,12 +47,6 @@ def controls(names):
         except AssertionError:
             continue
         raise AssertionError(('missing remark accepted', names[i]))
-    remarks('', 'tree', names)
-    try:
-        remarks('\n'.join(lines), 'tree', names)
-    except AssertionError:
-        return
-    raise AssertionError('tree accepted SSA remarks')
 
 
 def aggregate_generator():
@@ -128,10 +121,7 @@ def arithmetic(ns, body, lowering):
             result = subprocess.run([*command, '--opt-remarks'], check=True,
                                     timeout=120, capture_output=True, **kwargs)
             log = (result.stdout + result.stderr).decode()
-            if '--release' in command:
-                remarks(log, lowering, NAMES)
-            elif lowering == 'tree':
-                remarks(log, lowering, NAMES)
+            remarks(log, lowering, ['cleanup', 'descend', 'main'] if str(command[-1]).endswith('panic.elf') else NAMES)
             return result
         return subprocess.run(command, check=True, timeout=120, **kwargs)
     ns['run'] = run
@@ -146,26 +136,22 @@ def aggregates(g, ns, target, flags, board, qemu):
         if target.startswith('thumb'):
             # Verify CP10/11 remain disabled around the entire oracle.
             c += '\nunsigned cpacr(void){return *(volatile unsigned*)0xe000ed88u;}\n'
-            source = 'extern fn cpacr() u32\n' + source
+            source = '#raw\nextern fn cpacr() u32\n' + source
             source = replace_once(source, 'n:=oracle()', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU entry") }\nn:=oracle()\nif (cpacr() & 0x00f00000) != 0 { #panic("FPU exit") }')
         project = work/'source'
         project.mkdir()
-        (project/'main.dyn').write_text(source)
+        (project/'main.dyn').write_text(_with_raw(source))
         (work/'oracle.c').write_text(c)
         obj = work/'oracle.o'
         subprocess.run([*CLANG, *flags, '-ffreestanding', '-fno-stack-protector',
                         '-O2', '-c', str(work/'oracle.c'), '-o', str(obj)], check=True, timeout=60)
         if target.startswith('thumb'):
             ns['explicit_arm_addends'](obj)
-        for mode in ('ssa', 'tree'):
-            env = dict(os.environ)
-            env.pop('DYN_NO_SSA', None)
-            if mode == 'tree':
-                env['DYN_NO_SSA'] = '1'
+        for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
             image = work/f'{mode}.elf'
-            result = subprocess.run([DYN, 'build', str(project), '--release', '--target', target,
+            result = subprocess.run([DYN, 'build', str(project), flag, '--target', target,
                 '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                env=env, capture_output=True, text=True, timeout=120)
+                env=os.environ, capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, result.stdout + result.stderr
             remarks(result.stdout + result.stderr, mode, g['names'])
             count = ns['check_image'](image)
@@ -178,7 +164,7 @@ def main():
     g = aggregate_generator()
     controls(g['names'])
     controls(NAMES)
-    print('PASS soft SSA: 173 missing-remark and 2 tree-remark controls', flush=True)
+    print('PASS soft SSA: 173 missing-remark controls', flush=True)
     for label, command in [('DYN', [DYN]), ('CLANG', CLANG)]:
         if not command or not shutil.which(command[0]):
             print(f'SKIP bare-ssa-soft: {label} unavailable: {command}', flush=True)
@@ -196,12 +182,8 @@ def main():
         ns, body = fixture('rv32' if rv else 'thumb')
         extend(ns)
         aggregates(g, ns, target+'-soft', flags, board, qemu)
-        for mode in ('ssa', 'tree'):
-            os.environ.pop('DYN_NO_SSA', None)
-            if mode == 'tree':
-                os.environ['DYN_NO_SSA'] = '1'
-            print(f'RUN {target}-soft {mode}: debug/release known-bit oracle', flush=True)
-            arithmetic(ns, body, mode)
+        print(f'RUN {target}-soft ssa: debug/release known-bit oracle', flush=True)
+        arithmetic(ns, body, 'ssa')
         completed += 1
     if completed:
         print(f'PASS bare-ssa-soft: {completed}/2 targets; per target 2 aggregate + 4 arithmetic guests; '

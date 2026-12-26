@@ -84,9 +84,17 @@ static void query_symbol(const DynSource *s, DynAstProgram *a, const char *kind,
   printf("{\"id\":\"%s:%zu\",\"kind\":", kind, id); query_text(kind);
   printf(",\"name\":"); query_name(s, name);
   printf(",\"resolved_name\":");
-  if (s->text && name.start_byte <= name.end_byte && name.end_byte <= s->length)
-    query_string(s->text + name.start_byte, name.end_byte - name.start_byte);
-  else
+  if (s->text && name.start_byte <= name.end_byte && name.end_byte <= s->length) {
+    const char *mpath = s->modules.count ? dyn_source_module_symbol_path(s, dyn_source_module_at(s, name.start_byte)) : NULL;
+    char readable[4096];
+    size_t used = 0;
+    if (mpath && dyn_symbol_readable_path(mpath, readable, sizeof(readable), &used) &&
+        dyn_symbol_append(readable, sizeof(readable), &used, ".", 1) &&
+        dyn_symbol_append(readable, sizeof(readable), &used, s->text + name.start_byte, name.end_byte - name.start_byte))
+      query_string(readable, used);
+    else
+      query_string(s->text + name.start_byte, name.end_byte - name.start_byte);
+  } else
     query_string("", 0);
   printf(",\"type_id\":%u,\"type\":", type); query_text(formatted);
   printf(",\"public\":%s,", public ? "true" : "false"); query_location(s, name);
@@ -136,7 +144,7 @@ static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, Dyn
       query_emit_type_refs(s, a, a->slices[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
     return;
   }
-  if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_DISTINCT_BASE) {
+  if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_PARAM_BASE) {
     uint32_t idx = t - DYN_TYPE_FN_BASE;
     if (idx < a->fn_type_count) {
       const DynAstFnType *ft = &a->fn_types[idx];
@@ -192,16 +200,6 @@ static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, Dyn
         query_emit_type_refs(s, a, en->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
     }
     return;
-  }
-  if (t >= DYN_TYPE_DISTINCT_BASE && t < DYN_TYPE_PARAM_BASE) {
-    uint32_t idx = t - DYN_TYPE_DISTINCT_BASE;
-    if (idx < a->alias_count && query_type_symbol_matches(s, a, "alias", idx, symbol_filter)) {
-      if (*comma) putchar(',');
-      *comma = true;
-      printf("{\"symbol_id\":\"alias:%u\",\"type_id\":%u,\"context\":\"%s\",", idx, t, context);
-      query_location(s, at);
-      putchar('}');
-    }
   }
 }
 
@@ -380,10 +378,9 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
     query_location(&merged, e->span); putchar('}');
   }
   printf("],\"types\":["); comma = false;
-  const size_t counts[] = {DYN_TYPE_REGION + 1, a.struct_count, a.enum_count, a.pointer_count, a.array_count, a.slice_count, a.fn_type_count, a.alias_count};
-  const DynType bases[] = {0, DYN_TYPE_STRUCT_BASE, DYN_TYPE_ENUM_BASE, DYN_TYPE_POINTER_BASE, DYN_TYPE_ARRAY_BASE, DYN_TYPE_SLICE_BASE, DYN_TYPE_FN_BASE, DYN_TYPE_DISTINCT_BASE};
-  for (size_t group = 0; group < 8; ++group) for (size_t i = 0; i < counts[group]; ++i) {
-    if (group == 7 && !a.aliases[i].distinct) continue;
+  const size_t counts[] = {DYN_TYPE_REGION + 1, a.struct_count, a.enum_count, a.pointer_count, a.array_count, a.slice_count, a.fn_type_count};
+  const DynType bases[] = {0, DYN_TYPE_STRUCT_BASE, DYN_TYPE_ENUM_BASE, DYN_TYPE_POINTER_BASE, DYN_TYPE_ARRAY_BASE, DYN_TYPE_SLICE_BASE, DYN_TYPE_FN_BASE};
+  for (size_t group = 0; group < 7; ++group) for (size_t i = 0; i < counts[group]; ++i) {
     DynType type = bases[group] + (DynType)i; char name[1024];
     dyn_type_format(&a, type, &merged, name, sizeof(name));
     if (sym_filter && !strstr(name, sym_filter)) continue;

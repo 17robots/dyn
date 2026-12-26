@@ -16,13 +16,8 @@ else:
     prefix = Path(os.environ.get('DESTDIR', '') + os.environ.get('PREFIX', '/usr/local'))
     for relative in ('bin', 'lib/dyn', 'share/dyn'):
         (prefix/relative).mkdir(parents=True, exist_ok=True)
-    programs = {'dyn': BUILD/'dyn-release', 'dyn-query': COMPILER/'tools/dyn-query.py',
-                'dyn-sandbox': COMPILER/'tools/dyn-sandbox.py', 'dyn-browser-ffmpeg': COMPILER/'tools/setup-browser-ffmpeg.py',
-                'dyn-bind': COMPILER/'tools/dyn-bind.py', 'dyn-build-vendors': COMPILER/'tools/build-vendors.py',
-                'dyn-bind-vendors': COMPILER/'tools/bind-vendors.py', 'dyn-raw-bind': COMPILER/'tools/vendor-bindings.py'}
     host_only = '--host' in sys.argv
-    if host_only:
-        programs = {'dyn.exe' if os.name == 'nt' else 'dyn': BUILD/('dyn-release.exe' if os.name == 'nt' else 'dyn-release')}
+    programs = {'dyn.exe' if os.name == 'nt' else 'dyn': BUILD/('dyn-release.exe' if os.name == 'nt' else 'dyn-release')}
     for name, source in programs.items():
         destination = prefix/'bin'/name
         shutil.copyfile(source, destination)

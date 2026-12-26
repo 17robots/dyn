@@ -1,3 +1,4 @@
+#raw
 #target(kernel: none)
 // Prints where its region memory is, which tests/boards.py checks against the board.
 use "std/console"

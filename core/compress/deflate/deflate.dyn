@@ -179,8 +179,7 @@ fn gzip_header(state: *Decoder) bool {
 // A read of the decoded bytes. Malformed input fails with InvalidInput, too
 // little storage for a header or the history with Capacity. A failure of the
 // source is reported as it came, and again on later reads.
-fn decoder_read(data: rawptr, destination: []u8) usize!io.IoErr {
-  state := #cast(*Decoder, data)
+fn decoder_read(state: *Decoder, destination: []u8) usize!io.IoErr {
   if destination.len == 0 { return 0 }
   for state.offset == state.engine.written && !state.finished && !state.failed {
     if state.gzip && state.phase < 6 {
@@ -264,7 +263,7 @@ fn if_full(full: bool) io.IoErr {
   return .InvalidInput
 }
 pub fn decoder_reader(state: *Decoder) io.Reader {
-  return io.Reader{ data: state, read: decoder_read }
+  return io.reader(state, decoder_read)
 }
 
 // Emits byte-aligned stored DEFLATE blocks. Call with final=false for each

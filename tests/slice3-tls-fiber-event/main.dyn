@@ -1,3 +1,4 @@
+#raw
 use "std/testing"
 use atomic "core/sync/atomic"
 use thread "std/thread"
@@ -48,7 +49,7 @@ fn test_thread_local_isolation() {
     handles: [4]*thread.Thread
     for i in 0..4 {
       ctxs[i].id = i + 1
-      h := thread.spawn(tls_worker, &ctxs[i], thread.SpawnOptions{ stack_size: 65536 }) catch {
+      h := thread.spawn_raw(#cast(fn(rawptr), tls_worker), &ctxs[i], thread.SpawnOptions{ stack_size: 65536 }) catch {
         #panic("thread spawn failed")
       }
       handles[i] = h
@@ -122,7 +123,7 @@ fn test_multithreaded_fibers() {
     handles: [4]*thread.Thread
     for i in 0..4 {
       ctxs[i].id = i
-      h := thread.spawn(thread_fiber_worker, &ctxs[i], thread.SpawnOptions{ stack_size: 131072 }) catch {
+      h := thread.spawn_raw(#cast(fn(rawptr), thread_fiber_worker), &ctxs[i], thread.SpawnOptions{ stack_size: 131072 }) catch {
         #panic("thread spawn failed")
       }
       handles[i] = h

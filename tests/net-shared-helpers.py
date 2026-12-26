@@ -10,7 +10,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-SOURCE = r'''use bytes "core/bytes"
+SOURCE = r'''#raw
+use bytes "core/bytes"
 use hpack "core/net/http/hpack"
 use html "core/html"
 use io "core/io"

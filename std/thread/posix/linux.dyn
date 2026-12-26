@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux)
 #link("c")
 // Linux: pthreads from libc, which std/thread's raw kernel threads lack.

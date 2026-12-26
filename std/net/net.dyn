@@ -121,20 +121,16 @@ pub fn connection_write(connection: *Connection, source: []const u8) !io.IoErr {
   }
 }
 
-fn connection_reader_read(data: rawptr, destination: []u8) usize!io.IoErr {
-  return try connection_read(#cast(*Connection, data), destination)
-}
-
-fn connection_writer_write(data: rawptr, source: []const u8) usize!io.IoErr {
-  try connection_write(#cast(*Connection, data), source)
+fn connection_writer_write(connection: *Connection, source: []const u8) usize!io.IoErr {
+  try connection_write(connection, source)
   return source.len
 }
 
 pub fn connection_reader(connection: *Connection) io.Reader {
-  return io.Reader{ data: connection, read: connection_reader_read }
+  return io.reader(connection, connection_read)
 }
 
 pub fn connection_writer(connection: *Connection) io.Writer {
-  return io.Writer{ data: connection, write: connection_writer_write }
+  return io.writer(connection, connection_writer_write)
 }
 

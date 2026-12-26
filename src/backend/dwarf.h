@@ -36,6 +36,8 @@ BackendDwarf *backend_dwarf_create_rv32(void);
    Frame base is r11+4092; no epilogue marker is needed. */
 BackendDwarf *backend_dwarf_create_t32(void);
 void backend_dwarf_free(BackendDwarf *);
+/* Best-effort capacity hints for rows, functions and variables; never sets failed. */
+void backend_dwarf_reserve(BackendDwarf *, size_t rows, size_t functions, size_t variables);
 /* All offsets are relative to this object's .text. Functions cannot overlap.
    x86-64 frames begin with push rbp; mov rbp,rsp and end with leave; ret.
    Epilogue offsets mark the first epilogue instruction. Relocation types

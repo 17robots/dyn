@@ -8,6 +8,8 @@ static unsigned failures;
 static void *ast_test_calloc(size_t count, size_t size);
 #define calloc ast_test_calloc
 #include "../src/ast.c"
+#include "../src/ast_compact.c"
+#include "../src/ast_compact_declarations.c"
 #undef calloc
 /* Declaration references: one allocation per lowering. */
 static void *ast_test_calloc(size_t count, size_t size) {

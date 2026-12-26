@@ -1,3 +1,4 @@
+#raw
 use "std/testing"
 
 const CACHE_LINE := 64

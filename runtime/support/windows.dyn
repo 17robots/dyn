@@ -1,3 +1,4 @@
+#raw
 #target(kernel: windows)
 extern fn get_tid "GetCurrentThreadId"() u32
 extern fn get_handle "GetStdHandle"(kind: u32) rawptr
@@ -24,10 +25,6 @@ fn runtime_free_pages(address: u64, bytes: u64) {
   _ = virtual_free(#cast(rawptr, #cast(usize, address)), 0, 32768)
 }
 fn runtime_discard_pages(_address: u64, _bytes: u64) {
-}
-fn runtime_small_pages(_address: u64, _bytes: u64) {
-}
-fn runtime_huge_pages(_address: u64, _bytes: u64) {
 }
 fn runtime_reserve_va(bytes: u64) u64 {
   // MEM_RESERVE = 0x2000 (8192), PAGE_NOACCESS = 1.

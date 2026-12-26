@@ -3,7 +3,9 @@
 // parser keeps its own storage; nothing here allocates. Offsets are byte
 // offsets into source. x86-64 finds the end of plain string text with an
 // SSE2 routine in the runtime, other targets with the loop below.
+use bytes "core/bytes"
 use parse "core/parse"
+use slice "core/slice"
 use utf8 "core/unicode/utf8"
 
 // How many bytes start source before the first one a JSON string scanner
@@ -26,7 +28,7 @@ pub fn skip_space(source: []const u8, at: usize) usize {
   offset := at
   for offset < source.len {
     byte := source[offset]
-    if byte != ' ' && byte != '\n' && byte != '\r' && byte != '\t' { break }
+    if byte > ' ' || (byte != ' ' && byte != '\n' && byte != '\r' && byte != '\t') { break }
     offset += 1
   }
   return offset
@@ -49,6 +51,50 @@ pub enum Form { Invalid, Integer, Real }
 // its syntax broke. For an Integer, magnitude is its absolute value and
 // negative says whether it had a '-'.
 pub struct Number { end: usize, magnitude: u64, negative: bool, form: Form }
+
+// A number span scanned by number_span when only syntax validation and the end
+// offset are needed (no u64 magnitude accumulation).
+pub struct NumberSpan { end: usize, ok: bool }
+
+pub fn number_span(source: []const u8, at: usize) NumberSpan {
+  offset := at
+  if offset < source.len && source[offset] == '-' {
+    offset += 1
+  }
+  if offset >= source.len { return NumberSpan{ end: offset, ok: false } }
+  byte := source[offset]
+  if byte == '0' {
+    offset += 1
+  } else {
+    if byte < '1' || byte > '9' { return NumberSpan{ end: offset, ok: false } }
+    offset += 1
+    for offset < source.len {
+      b := source[offset]
+      if b < '0' || b > '9' { break }
+      offset += 1
+    }
+  }
+  if offset < source.len && source[offset] == '.' {
+    offset += 1
+    begin := offset
+    for offset < source.len && source[offset] >= '0' && source[offset] <= '9' {
+      offset += 1
+    }
+    if offset == begin { return NumberSpan{ end: offset, ok: false } }
+  }
+  if offset < source.len && (source[offset] == 'e' || source[offset] == 'E') {
+    offset += 1
+    if offset < source.len && (source[offset] == '+' || source[offset] == '-') {
+      offset += 1
+    }
+    begin := offset
+    for offset < source.len && source[offset] >= '0' && source[offset] <= '9' {
+      offset += 1
+    }
+    if offset == begin { return NumberSpan{ end: offset, ok: false } }
+  }
+  return NumberSpan{ end: offset, ok: true }
+}
 
 // The JSON number that starts at at: an optional '-', an integer without
 // leading zeros, an optional fraction and an optional exponent.
@@ -110,20 +156,15 @@ pub fn number(source: []const u8, at: usize) Number {
 // escapes_valid check the escapes.
 pub struct Body { end: usize, escape: usize }
 
-// The body of the string whose opening quote ends just before start.
-pub fn string_body(source: []const u8, start: usize) Body {
-  end := start
-  if start < source.len {
-    end += text_prefix(source[start..])
-  }
+// The body of the string whose opening quote ends just before start, resuming
+// from an already-scanned plain ASCII offset at >= start.
+pub fn string_body_from(source: []const u8, start: usize, at: usize) Body {
+  end := at
   escape := source.len
-  ascii := true
+  first_non_ascii := source.len
   for end < source.len {
     byte := source[end]
     if byte == '"' { break }
-    if byte >= 128 {
-      ascii = false
-    }
     if byte == '\\' {
       if escape == source.len {
         escape = end
@@ -131,20 +172,49 @@ pub fn string_body(source: []const u8, start: usize) Body {
       end += 1
       if end >= source.len { return Body{ end: source.len, escape: source.len } }
       byte = source[end]
-      if byte >= 128 {
-        ascii = false
+      if byte < 32 { return Body{ end: source.len, escape: source.len } }
+      if byte >= 128 && first_non_ascii == source.len {
+        first_non_ascii = end
       }
+      end += 1
+      if source.len - end >= 16 {
+        end += text_prefix(source[end..])
+      }
+      continue
     }
     if byte < 32 { return Body{ end: source.len, escape: source.len } }
+    if byte >= 128 {
+      if first_non_ascii == source.len {
+        first_non_ascii = end
+      }
+      end += 1
+      for end < source.len && source[end] >= 128 {
+        end += 1
+      }
+      if source.len - end >= 16 {
+        end += text_prefix(source[end..])
+      }
+      continue
+    }
     end += 1
   }
-  if end >= source.len || (!ascii && !utf8.valid(source[start..end])) {
+  if end >= source.len || (first_non_ascii < end && !utf8.valid(source[first_non_ascii..end])) {
     return Body{ end: source.len, escape: source.len }
   }
   if escape == source.len {
     escape = end
   }
   return Body{ end: end, escape: escape }
+}
+
+// The body of the string whose opening quote ends just before start.
+pub fn string_body(source: []const u8, start: usize) Body {
+  end := start
+  if start < source.len {
+    end += text_prefix(source[start..])
+    if end < source.len && source[end] == '"' { return Body{ end: end, escape: end } }
+  }
+  return string_body_from(source, start, end)
 }
 
 // The four hex digits at at, or 0x10000 when one is not a hex digit.
@@ -206,13 +276,14 @@ pub fn unescape(output: []u8, body: []const u8) usize! {
   source_at: usize = 0
   output_at: usize = 0
   for source_at < body.len {
-    byte := body[source_at]
-    source_at += 1
-    if byte != '\\' {
-      output[output_at] = byte
-      output_at += 1
-      continue
+    if body[source_at] != '\\' {
+      run := bytes.find_byte(body[source_at..], '\\') catch (body.len - source_at)
+      _ = slice.copy(output[output_at..output_at + run], body[source_at..source_at + run])
+      source_at += run
+      output_at += run
+      if source_at >= body.len { break }
     }
+    source_at += 1
     if source_at >= body.len { fail }
     escaped := body[source_at]
     source_at += 1

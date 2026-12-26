@@ -1,3 +1,4 @@
+#raw
 // tests/mobile.py: a NativeActivity library. It fills the window with one
 // color, logs a touch and finishes the activity on it, all from the
 // callbacks on the main thread.

@@ -1,3 +1,4 @@
+#raw
 #target(arch: wasm32)
 // WebAssembly runs one thread here: plain loads and stores are atomic.
 
@@ -6,25 +7,25 @@ pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   return cell.value
 }
 
-pub fn store_u32(cell: *AtomicU32, desired: u32, order: Ordering) {
-  cell.value = desired
+pub fn store_u32(cell: *const AtomicU32, desired: u32, order: Ordering) {
+  (#cast(*AtomicU32, cell)).value = desired
 }
 
-pub fn exchange_u32(cell: *AtomicU32, desired: u32, order: Ordering) u32 {
+pub fn exchange_u32(cell: *const AtomicU32, desired: u32, order: Ordering) u32 {
   old := cell.value
-  cell.value = desired
+  (#cast(*AtomicU32, cell)).value = desired
   return old
 }
 
-pub fn compare_exchange_u32(cell: *AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
+pub fn compare_exchange_u32(cell: *const AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
   if cell.value != expected { return false }
-  cell.value = desired
+  (#cast(*AtomicU32, cell)).value = desired
   return true
 }
 
-pub fn fetch_add_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+pub fn fetch_add_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32 {
   old := cell.value
-  cell.value = #wrapping(old + amount)
+  (#cast(*AtomicU32, cell)).value = #wrapping(old + amount)
   return old
 }
 
@@ -32,25 +33,25 @@ pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
   return cell.value
 }
 
-pub fn store_u64(cell: *AtomicU64, desired: u64, order: Ordering) {
-  cell.value = desired
+pub fn store_u64(cell: *const AtomicU64, desired: u64, order: Ordering) {
+  (#cast(*AtomicU64, cell)).value = desired
 }
 
-pub fn exchange_u64(cell: *AtomicU64, desired: u64, order: Ordering) u64 {
+pub fn exchange_u64(cell: *const AtomicU64, desired: u64, order: Ordering) u64 {
   old := cell.value
-  cell.value = desired
+  (#cast(*AtomicU64, cell)).value = desired
   return old
 }
 
-pub fn compare_exchange_u64(cell: *AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
+pub fn compare_exchange_u64(cell: *const AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
   if cell.value != expected { return false }
-  cell.value = desired
+  (#cast(*AtomicU64, cell)).value = desired
   return true
 }
 
-pub fn fetch_add_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+pub fn fetch_add_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64 {
   old := cell.value
-  cell.value = #wrapping(old + amount)
+  (#cast(*AtomicU64, cell)).value = #wrapping(old + amount)
   return old
 }
 
@@ -58,25 +59,25 @@ pub fn load_u8(cell: *const AtomicU8, order: Ordering) u8 {
   return cell.value
 }
 
-pub fn store_u8(cell: *AtomicU8, desired: u8, order: Ordering) {
-  cell.value = desired
+pub fn store_u8(cell: *const AtomicU8, desired: u8, order: Ordering) {
+  (#cast(*AtomicU8, cell)).value = desired
 }
 
-pub fn exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 {
+pub fn exchange_u8(cell: *const AtomicU8, desired: u8, order: Ordering) u8 {
   old := cell.value
-  cell.value = desired
+  (#cast(*AtomicU8, cell)).value = desired
   return old
 }
 
-pub fn compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
+pub fn compare_exchange_u8(cell: *const AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
   if cell.value != expected { return false }
-  cell.value = desired
+  (#cast(*AtomicU8, cell)).value = desired
   return true
 }
 
-pub fn fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 {
+pub fn fetch_add_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8 {
   old := cell.value
-  cell.value = #wrapping(old + amount)
+  (#cast(*AtomicU8, cell)).value = #wrapping(old + amount)
   return old
 }
 
@@ -84,24 +85,24 @@ pub fn load_u16(cell: *const AtomicU16, order: Ordering) u16 {
   return cell.value
 }
 
-pub fn store_u16(cell: *AtomicU16, desired: u16, order: Ordering) {
-  cell.value = desired
+pub fn store_u16(cell: *const AtomicU16, desired: u16, order: Ordering) {
+  (#cast(*AtomicU16, cell)).value = desired
 }
 
-pub fn exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 {
+pub fn exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16 {
   old := cell.value
-  cell.value = desired
+  (#cast(*AtomicU16, cell)).value = desired
   return old
 }
 
-pub fn compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
+pub fn compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
   if cell.value != expected { return false }
-  cell.value = desired
+  (#cast(*AtomicU16, cell)).value = desired
   return true
 }
 
-pub fn fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
+pub fn fetch_add_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16 {
   old := cell.value
-  cell.value = #wrapping(old + amount)
+  (#cast(*AtomicU16, cell)).value = #wrapping(old + amount)
   return old
 }

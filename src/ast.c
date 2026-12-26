@@ -1,19 +1,4 @@
-#include "dyn_hash.h"
-#include "dyn_load.h"
-#include "dyn_ast.h"
-#include "dyn_pool.h"
-#include <ctype.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <stdatomic.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
-#ifndef _WIN32
-#include <pthread.h>
-#include <unistd.h>
-#endif
+#include "ast_internal.h"
 
 
 bool dyn_span_text_equal(DynSpan a, DynSpan b, const DynSource *s) {
@@ -35,10 +20,26 @@ static const char *module_source_path(const DynSource *source, size_t offset) {
   }
   return source->path;
 }
-/* Rewritten imported names are explicit module-qualified bindings. Unqualified
-   names may only see declarations in their own source directory. */
+/* Module-qualified uses ("alias.member") resolve through the use's module
+   import table; unqualified uses see declarations in their own module or the
+   compiler prelude. */
 bool dyn_module_name_equal(DynSpan use, DynSpan declaration,
                            const DynSource *source) {
+  const char *dp = source->text + declaration.start_byte;
+  size_t dn = declaration.end_byte - declaration.start_byte;
+  if (source->modules.count) {
+    uint32_t use_mod;
+    const char *un;
+    size_t ul;
+    if (!dyn_source_resolve_name(source, use.start_byte, use.end_byte, &use_mod, &un, &ul))
+      return false;
+    if (ul != dn || memcmp(un, dp, dn))
+      return false;
+    uint32_t decl_mod = dyn_source_module_at(source, declaration.start_byte);
+    if (decl_mod == DYN_MODULE_PRELUDE)
+      return un == source->text + use.start_byte;
+    return use_mod == decl_mod;
+  }
   if (!dyn_span_text_equal(use, declaration, source))
     return false;
   /* Compiler-generated reflection declarations precede every source map. */
@@ -55,36 +56,13 @@ bool dyn_module_name_equal(DynSpan use, DynSpan declaration,
   size_t bn = be ? (size_t)(be - b) : 0;
   return an == bn && !memcmp(a, b, an);
 }
-static inline uint64_t ast_bytes_hash(const char *text, size_t length) {
-  const unsigned char *p = (const unsigned char *)text;
-  uint64_t h = DYN_HASH_K0 ^ (uint64_t)length;
-  size_t n = length;
-  while (n >= 8) {
-    h = dyn_hash_lane(h, dyn_hash_word(p), DYN_HASH_K1);
-    p += 8;
-    n -= 8;
-  }
-  if (n) {
-    uint64_t tail = 0;
-    memcpy(&tail, p, n);
-    h = dyn_hash_lane(h, tail, DYN_HASH_K2);
-  }
-  return dyn_hash_finish(h);
-}
-static uint64_t ast_name_hash(DynSpan name, const DynSource *s) {
-  return ast_bytes_hash(s->text + name.start_byte, name.end_byte - name.start_byte);
-}
-static DynSpan ast_index_span(const void *names, size_t stride, size_t i) {
-  DynSpan name;
-  memcpy(&name, (const unsigned char *)names + stride * i, sizeof(name));
-  return name;
-}
 uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stride,
                              size_t count, DynSpan name, const DynSource *s,
                              bool module, bool *failed) {
-  if (count >= 32 && !*failed) {
+  if (!count) return UINT32_MAX;
+  if (count >= 8 && !*failed) {
     if (count > index->capacity / 2) {
-      size_t capacity = 64;
+      size_t capacity = 16;
       while (capacity / 2 < count && capacity <= SIZE_MAX / 2) capacity *= 2;
       if (capacity / 2 < count || capacity > SIZE_MAX / sizeof(DynNameSlot)) {
         *failed = true;
@@ -93,21 +71,39 @@ uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stri
         if (!slots) { *failed = true; }
         else {
           free(index->slots);
-          *index = (DynNameIndex){slots, 0, capacity};
+          *index = (DynNameIndex){slots, 0, capacity, false};
         }
       }
     }
     if (!*failed) {
       size_t mask = index->capacity - 1;
+      bool mod_table = module && s->modules.count > 0;
       for (size_t i = index->count; i < count; ++i) {
-        uint64_t h = ast_name_hash(ast_index_span(names, stride, i), s);
+        DynSpan d = ast_index_span(names, stride, i);
+        uint64_t h = ast_bytes_hash(s->text + d.start_byte, d.end_byte - d.start_byte);
+        uint32_t dm = 0;
+        if (mod_table) {
+          dm = dyn_source_module_at(s, d.start_byte);
+          if (dm == DYN_MODULE_PRELUDE) index->has_prelude = true;
+          h = ast_mix_mod(h, dm);
+        }
         uint32_t h32 = (uint32_t)(h ^ (h >> 32));
         size_t pos = (size_t)h & mask;
         while (index->slots[pos].id) pos = (pos + 1) & mask;
-        index->slots[pos] = (DynNameSlot){h32, (uint32_t)i + 1};
+        index->slots[pos] = (DynNameSlot){h32, (uint32_t)i + 1, dm};
       }
       index->count = count;
-      uint64_t h = ast_name_hash(name, s);
+      if (mod_table) {
+        uint32_t use_mod;
+        const char *un;
+        size_t ul;
+        if (!dyn_source_resolve_name(s, name.start_byte, name.end_byte, &use_mod, &un, &ul))
+          return UINT32_MAX;
+        uint64_t base_h = ast_bytes_hash(un, ul);
+        return ast_name_index_find_mod(index, names, stride, s, use_mod, un, ul, base_h,
+                                       un == s->text + name.start_byte);
+      }
+      uint64_t h = ast_bytes_hash(s->text + name.start_byte, name.end_byte - name.start_byte);
       uint32_t h32 = (uint32_t)(h ^ (h >> 32));
       for (size_t pos = (size_t)h & mask; index->slots[pos].id; pos = (pos + 1) & mask) {
         if (index->slots[pos].hash != h32) continue;
@@ -119,6 +115,24 @@ uint32_t dyn_name_index_find(DynNameIndex *index, const void *names, size_t stri
       }
       return UINT32_MAX;
     }
+  }
+  if (module && s->modules.count > 0) {
+    uint32_t use_mod;
+    const char *un;
+    size_t ul;
+    if (!dyn_source_resolve_name(s, name.start_byte, name.end_byte, &use_mod, &un, &ul))
+      return UINT32_MAX;
+    bool unqualified = un == s->text + name.start_byte;
+    for (uint32_t i = 0; i < count; ++i) {
+      DynSpan declaration = ast_index_span(names, stride, i);
+      if (declaration.end_byte - declaration.start_byte != ul ||
+          memcmp(s->text + declaration.start_byte, un, ul))
+        continue;
+      uint32_t decl_mod = dyn_source_module_at(s, declaration.start_byte);
+      if (decl_mod == use_mod || (decl_mod == DYN_MODULE_PRELUDE && unqualified))
+        return i;
+    }
+    return UINT32_MAX;
   }
   for (uint32_t i = 0; i < count; ++i) {
     DynSpan declaration = ast_index_span(names, stride, i);
@@ -135,10 +149,8 @@ const char *dyn_type_name(DynType t) {
       "<infer>", "<error>", "void",       "bool",   "i8",    "i16",   "i32",
       "i64",     "u8",      "u16",        "u32",    "u64",   "isize", "usize",
       "f32",     "f64",     "str",        "rawptr", "any",   "i128",  "u128",
-      "f16",     "u8x16",   "i8x16",      "u16x8",  "i16x8", "u32x4", "i32x4",
-      "u64x2",   "i64x2",   "f32x4",      "f64x2",  "u32x8", "i32x8", "f32x8",
-      "f64x4",   "u8x4",    "i32x2",      "i32x3",  "u32x2", "u32x3", "f32x2",
-      "f32x3",   "f64x3",   "cstr",  "region"};
+      "u8x16",   "i8x16",      "u16x8",  "i16x8", "u32x4", "i32x4",
+      "u64x2",   "i64x2",   "f32x4",      "f64x2",  "cstr",  "region"};
   return t < DYN_TYPE_STRUCT_BASE ? names[t]
          : dyn_type_is_enum(t)    ? "enum"
          : dyn_type_is_pointer(t) ? "pointer"
@@ -149,8 +161,16 @@ const char *dyn_type_name(DynType t) {
 /* Errors inside a module with no source file for the target, such as a
    signature naming a type only another target's file declares, share that
    cause: report it once per module, as sema does for bodies. */
-static _Thread_local char lowering_gap_module[4096];
-static void diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
+static DYN_THREAD_LOCAL char lowering_gap_module[4096];
+void dyn_ast_take_gap_module(char *out, size_t capacity) {
+  if (!out || !capacity) return;
+  size_t len = strlen(lowering_gap_module);
+  if (len >= capacity) len = capacity - 1;
+  memcpy(out, lowering_gap_module, len);
+  out[len] = 0;
+  lowering_gap_module[0] = 0;
+}
+void ast_diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
                             const char *message) {
   char name[4096];
   if (dyn_source_target_gap(s, p.start_byte, name, sizeof(name))) {
@@ -172,8 +192,8 @@ static void diagnostic_span(DynSpan p, const DynSource *s, unsigned *errors,
     dyn_diagnostic_source("error", s, p.start_byte, p.end_byte, message);
   ++*errors;
 }
-#define diagnostic(n, s, e, m) diagnostic_span((n), (s), (e), (m))
-static bool reserve_expr(DynAstProgram *a) {
+#define diagnostic(n, s, e, m) ast_diagnostic_span((n), (s), (e), (m))
+bool ast_reserve_expr(DynAstProgram *a) {
   if (a->expression_count < a->expression_capacity) {
     return true;
   }
@@ -188,7 +208,7 @@ static bool reserve_expr(DynAstProgram *a) {
   a->expression_capacity = c;
   return true;
 }
-static bool reserve_stmt(DynAstProgram *a) {
+bool ast_reserve_stmt(DynAstProgram *a) {
   if (a->statement_count < a->statement_capacity) {
     return true;
   }
@@ -203,7 +223,7 @@ static bool reserve_stmt(DynAstProgram *a) {
   a->statement_capacity = c;
   return true;
 }
-static bool reserve_pattern(DynAstProgram *a) {
+bool ast_reserve_pattern(DynAstProgram *a) {
   if (a->pattern_count < a->pattern_capacity) {
     return true;
   }
@@ -218,7 +238,7 @@ static bool reserve_pattern(DynAstProgram *a) {
   a->pattern_capacity = c;
   return true;
 }
-static bool reserve_case_arm(DynAstProgram *a) {
+bool ast_reserve_case_arm(DynAstProgram *a) {
   if (a->case_arm_count < a->case_arm_capacity) {
     return true;
   }
@@ -233,7 +253,7 @@ static bool reserve_case_arm(DynAstProgram *a) {
   a->case_arm_capacity = c;
   return true;
 }
-static bool reserve_child(DynAstProgram *a) {
+bool ast_reserve_child(DynAstProgram *a) {
   if (a->child_count < a->child_capacity) {
     return true;
   }
@@ -248,7 +268,7 @@ static bool reserve_child(DynAstProgram *a) {
   a->child_capacity = c;
   return true;
 }
-static bool reserve_item(DynAstProgram *a) {
+bool ast_reserve_item(DynAstProgram *a) {
   if (a->item_count < a->item_capacity) {
     return true;
   }
@@ -263,7 +283,7 @@ static bool reserve_item(DynAstProgram *a) {
   a->item_capacity = c;
   return true;
 }
-static bool reserve_items(DynAstProgram *a, size_t count) {
+bool ast_reserve_items(DynAstProgram *a, size_t count) {
   while (a->item_count + count > a->item_capacity) {
     size_t c = a->item_capacity ? a->item_capacity * 2 : 32;
     if (c < a->item_count + count)
@@ -278,7 +298,7 @@ static bool reserve_items(DynAstProgram *a, size_t count) {
   }
   return true;
 }
-static bool reserve_field(DynAstProgram *a) {
+bool ast_reserve_field(DynAstProgram *a) {
   if (a->field_count < a->field_capacity) {
     return true;
   }
@@ -293,7 +313,7 @@ static bool reserve_field(DynAstProgram *a) {
   a->field_capacity = c;
   return true;
 }
-static bool reserve_struct(DynAstProgram *a) {
+bool ast_reserve_struct(DynAstProgram *a) {
   if (a->struct_count < a->struct_capacity) {
     return true;
   }
@@ -308,7 +328,7 @@ static bool reserve_struct(DynAstProgram *a) {
   a->struct_capacity = c;
   return true;
 }
-static bool reserve_enum(DynAstProgram *a) {
+bool ast_reserve_enum(DynAstProgram *a) {
   if (a->enum_count < a->enum_capacity) {
     return true;
   }
@@ -323,7 +343,7 @@ static bool reserve_enum(DynAstProgram *a) {
   a->enum_capacity = c;
   return true;
 }
-static bool reserve_variant(DynAstProgram *a) {
+bool ast_reserve_variant(DynAstProgram *a) {
   if (a->variant_count < a->variant_capacity) {
     return true;
   }
@@ -351,7 +371,7 @@ static bool reserve_variants(DynAstProgram *a, size_t extra) {
   a->variant_capacity = c;
   return true;
 }
-static bool reserve_param(DynAstProgram *a) {
+bool ast_reserve_param(DynAstProgram *a) {
   if (a->param_count < a->param_capacity) {
     return true;
   }
@@ -366,7 +386,7 @@ static bool reserve_param(DynAstProgram *a) {
   a->param_capacity = c;
   return true;
 }
-static bool reserve_function(DynAstProgram *a) {
+bool ast_reserve_function(DynAstProgram *a) {
   if (a->function_count < a->function_capacity) {
     return true;
   }
@@ -381,7 +401,7 @@ static bool reserve_function(DynAstProgram *a) {
   a->function_capacity = c;
   return true;
 }
-static bool reserve_global(DynAstProgram *a) {
+bool ast_reserve_global(DynAstProgram *a) {
   if (a->global_count < a->global_capacity) {
     return true;
   }
@@ -441,7 +461,7 @@ static bool reserve_slice(DynAstProgram *a) {
   a->slice_capacity = c;
   return true;
 }
-static bool reserve_string(DynAstProgram *a) {
+bool ast_reserve_string(DynAstProgram *a) {
   if (a->string_count < a->string_capacity) {
     return true;
   }
@@ -488,7 +508,7 @@ static bool reserve_fn_type_params(DynAstProgram *a, size_t extra) {
   a->fn_type_param_capacity = c;
   return true;
 }
-static bool reserve_alias(DynAstProgram *a) {
+bool ast_reserve_alias(DynAstProgram *a) {
   if (a->alias_count < a->alias_capacity) {
     return true;
   }
@@ -503,6 +523,48 @@ static bool reserve_alias(DynAstProgram *a) {
   a->alias_capacity = c;
   return true;
 }
+bool ast_reserve_meta(DynAstProgram *a) {
+  if (a->meta_count < a->meta_capacity) return true;
+  size_t c = a->meta_capacity ? a->meta_capacity * 2 : 16;
+  void *p = realloc(a->metas, c * sizeof(*a->metas));
+  if (!p) { a->allocation_failed = true; return false; }
+  a->metas = p;
+  a->meta_capacity = c;
+  return true;
+}
+bool ast_push_constraint_type(DynAstProgram *a, DynType t) {
+  if (a->constraint_type_count == a->constraint_type_capacity) {
+    size_t c = a->constraint_type_capacity ? a->constraint_type_capacity * 2 : 16;
+    void *p = realloc(a->constraint_types, c * sizeof(*a->constraint_types));
+    if (!p) { a->allocation_failed = true; return false; }
+    a->constraint_types = p;
+    a->constraint_type_capacity = c;
+  }
+  a->constraint_types[a->constraint_type_count++] = t;
+  return true;
+}
+bool ast_push_constraint_meta(DynAstProgram *a, DynType t) {
+  if (a->constraint_meta_count == a->constraint_meta_capacity) {
+    size_t c = a->constraint_meta_capacity ? a->constraint_meta_capacity * 2 : 8;
+    void *p = realloc(a->constraint_metas, c * sizeof(*a->constraint_metas));
+    if (!p) { a->allocation_failed = true; return false; }
+    a->constraint_metas = p;
+    a->constraint_meta_capacity = c;
+  }
+  a->constraint_metas[a->constraint_meta_count++] = t;
+  return true;
+}
+bool ast_push_type_set_member(DynAstProgram *a, DynType t) {
+  if (a->type_set_member_count == a->type_set_member_capacity) {
+    size_t c = a->type_set_member_capacity ? a->type_set_member_capacity * 2 : 16;
+    void *p = realloc(a->type_set_members, c * sizeof(*a->type_set_members));
+    if (!p) { a->allocation_failed = true; return false; }
+    a->type_set_members = p;
+    a->type_set_member_capacity = c;
+  }
+  a->type_set_members[a->type_set_member_count++] = t;
+  return true;
+}
 /* Lightweight thread-local hash indexes for hot type-interning tables.
    Activated once a table reaches 32 entries; falls back cleanly to linear scan
    on OOM so fault-injection tests never observe extra failures. */
@@ -513,14 +575,14 @@ typedef struct {
   size_t indexed;
 } AstTypeHash;
 
-static _Thread_local AstTypeHash ast_ptr_hash, ast_arr_hash, ast_slice_hash,
+static DYN_THREAD_LOCAL AstTypeHash ast_ptr_hash, ast_arr_hash, ast_slice_hash,
     ast_fn_hash, ast_fallible_hash, ast_dyn_array_hash, ast_map_entry_hash, ast_map_hash;
 
 static void ast_type_hash_clear(AstTypeHash *h) {
   free(h->slots);
   *h = (AstTypeHash){0};
 }
-static void ast_type_hashes_reset(void) {
+void ast_type_hashes_reset(void) {
   ast_type_hash_clear(&ast_ptr_hash);
   ast_type_hash_clear(&ast_arr_hash);
   ast_type_hash_clear(&ast_slice_hash);
@@ -573,7 +635,7 @@ static uint64_t ast_hash_fn_type(const DynType *params, uint32_t count, DynType 
     h = ast_hash_pair(h, params[i]);
   return h;
 }
-static DynType intern_pointer(DynAstProgram *a, DynType pointee,
+DynType ast_intern_pointer(DynAstProgram *a, DynType pointee,
                               bool is_const) {
   if (ast_type_hash_prepare(&ast_ptr_hash, a, a->pointer_count)) {
     for (size_t i = ast_ptr_hash.indexed; i < a->pointer_count; ++i)
@@ -602,7 +664,7 @@ static DynType intern_pointer(DynAstProgram *a, DynType pointee,
   a->pointers[a->pointer_count] = (DynAstPointer){pointee, is_const};
   return DYN_TYPE_POINTER_BASE + a->pointer_count++;
 }
-static DynType intern_array(DynAstProgram *a, DynType element,
+DynType ast_intern_array(DynAstProgram *a, DynType element,
                             uint64_t length) {
   if (ast_type_hash_prepare(&ast_arr_hash, a, a->array_count)) {
     for (size_t i = ast_arr_hash.indexed; i < a->array_count; ++i)
@@ -630,7 +692,7 @@ static DynType intern_array(DynAstProgram *a, DynType element,
   a->arrays[a->array_count] = (DynAstArray){element, length};
   return DYN_TYPE_ARRAY_BASE + a->array_count++;
 }
-static DynType intern_slice(DynAstProgram *a, DynType element, bool is_const) {
+DynType ast_intern_slice(DynAstProgram *a, DynType element, bool is_const) {
   if (ast_type_hash_prepare(&ast_slice_hash, a, a->slice_count)) {
     for (size_t i = ast_slice_hash.indexed; i < a->slice_count; ++i)
       ast_type_hash_insert(&ast_slice_hash, ast_hash_pair(a->slices[i].element, a->slices[i].is_const), (uint32_t)i);
@@ -657,7 +719,7 @@ static DynType intern_slice(DynAstProgram *a, DynType element, bool is_const) {
   a->slices[a->slice_count] = (DynAstSlice){element, is_const};
   return DYN_TYPE_SLICE_BASE + a->slice_count++;
 }
-static DynType intern_fn_type_ex(DynAstProgram *a, const DynType *params,
+DynType ast_intern_fn_type_ex(DynAstProgram *a, const DynType *params,
                                  uint32_t count, DynType result, bool in_region) {
   if (ast_type_hash_prepare(&ast_fn_hash, a, a->fn_type_count)) {
     for (size_t i = ast_fn_hash.indexed; i < a->fn_type_count; ++i) {
@@ -695,7 +757,7 @@ static DynType intern_fn_type_ex(DynAstProgram *a, const DynType *params,
       }
     }
   }
-  if (a->fn_type_count >= DYN_TYPE_DISTINCT_BASE - DYN_TYPE_FN_BASE) {
+  if (a->fn_type_count >= DYN_TYPE_PARAM_BASE - DYN_TYPE_FN_BASE) {
     a->type_capacity_exceeded = true;
     return DYN_TYPE_ERROR;
   }
@@ -723,7 +785,7 @@ bool dyn_reflection_prelude_span(DynSpan span, const DynSource *s) {
    means the same thing everywhere: TypeInfo, TypeMember and TypeKind, which
    #typeof returns, and the dyn_builtin_ (and DynBuiltin) names behind the
    math builtins. */
-static bool report_reserved_name(DynSpan name, const DynSource *s, unsigned *errors) {
+bool ast_report_reserved_name(DynSpan name, const DynSource *s, unsigned *errors) {
   if (dyn_reflection_prelude_span(name, s)) return false;
   const char *text = s->text + name.start_byte;
   size_t n = name.end_byte - name.start_byte;
@@ -732,22 +794,22 @@ static bool report_reserved_name(DynSpan name, const DynSource *s, unsigned *err
   text += prefix;
   n -= prefix;
   char message[160];
-  static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind"};
+  static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind", "TypeMeta"};
   for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
     if (n == strlen(types[i]) && !memcmp(text, types[i], n)) {
       snprintf(message, sizeof(message), "%s is a builtin type, used by #typeof; choose another name", types[i]);
-      diagnostic_span(name, s, errors, message);
+      ast_diagnostic_span(name, s, errors, message);
       return true;
     }
   if ((n >= 12 && !memcmp(text, "dyn_builtin_", 12)) || (n >= 10 && !memcmp(text, "DynBuiltin", 10))) {
-    diagnostic_span(name, s, errors, "names starting with dyn_builtin_ or DynBuiltin belong to the compiler; choose another name");
+    ast_diagnostic_span(name, s, errors, "names starting with dyn_builtin_ or DynBuiltin belong to the compiler; choose another name");
     return true;
   }
   return false;
 }
-static uint32_t find_struct(DynAstProgram *a, DynSpan name,
+uint32_t ast_find_struct(DynAstProgram *a, DynSpan name,
                             const DynSource *s) {
-  name = unqualified_span(name, s);
+  if (!s->modules.count) name = unqualified_span(name, s);
   uint32_t id = dyn_name_index_find(&a->struct_names,
       a->struct_count ? &a->structs[0].name : NULL, sizeof(*a->structs), a->struct_count,
       name, s, true, &a->allocation_failed);
@@ -757,17 +819,19 @@ static uint32_t find_struct(DynAstProgram *a, DynSpan name,
       name, s, true, &a->allocation_failed);
   return id == UINT32_MAX ? id : DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE + id;
 }
-static uint32_t find_enum(DynAstProgram *a, DynSpan name, const DynSource *s) {
+uint32_t ast_find_enum(DynAstProgram *a, DynSpan name, const DynSource *s) {
+  if (!s->modules.count) name = unqualified_span(name, s);
   return dyn_name_index_find(&a->enum_names,
       a->enum_count ? &a->enums[0].name : NULL, sizeof(*a->enums), a->enum_count,
-      unqualified_span(name, s), s, true, &a->allocation_failed);
+      name, s, true, &a->allocation_failed);
 }
-static uint32_t find_alias(DynAstProgram *a, DynSpan name, const DynSource *s) {
+uint32_t ast_find_alias(DynAstProgram *a, DynSpan name, const DynSource *s) {
+  if (!s->modules.count) name = unqualified_span(name, s);
   return dyn_name_index_find(&a->alias_names,
       a->alias_count ? &a->aliases[0].name : NULL, sizeof(*a->aliases), a->alias_count,
-      unqualified_span(name, s), s, true, &a->allocation_failed);
+      name, s, true, &a->allocation_failed);
 }
-static DynOperator op_from(const char *s) {
+DynOperator ast_op_from(const char *s) {
   struct {
     const char *s;
     DynOperator op;
@@ -793,42 +857,37 @@ static DynOperator op_from(const char *s) {
     }
   return DYN_OP_NONE;
 }
-static DynType compact_alias_type(DynAstCompactRef, const DynSource *, DynAstProgram *);
-static DynType resolve_alias(DynAstProgram *a, uint32_t id,
+DynType ast_resolve_alias(DynAstProgram *a, uint32_t id,
                              const DynSource *s) {
   DynAstAlias *x = &a->aliases[id];
-  if (x->state == 2) {
-    return x->distinct ? DYN_TYPE_DISTINCT_BASE + id : x->target;
-  }
-  if (x->state == 1) {
+  if (x->state == 2) return x->target;
+  if (x->state == 1) return DYN_TYPE_ERROR;
+  x->state = 1;
+  bool is_set = false;
+  if (ast_compact_resolve_alias_set(a, id, s, &is_set)) {
+    x = &a->aliases[id];
+    if (is_set) {
+      x->is_type_set = true;
+      x->target = DYN_TYPE_VOID;
+      x->state = 2;
+      return DYN_TYPE_VOID;
+    }
+  } else {
+    a->aliases[id].state = 3;
     return DYN_TYPE_ERROR;
   }
-  x->state = 1;
-  x->target = compact_alias_type(x->compact_type, s, a);
-  DynType representation = x->target;
-  size_t guard = 0;
-  while (dyn_type_is_distinct(representation) && guard++ <= a->alias_count) {
-    uint32_t inner = representation - DYN_TYPE_DISTINCT_BASE;
-    if (inner >= a->alias_count) {
-      representation = DYN_TYPE_ERROR;
-      break;
-    }
-    representation = a->aliases[inner].target;
-  }
-  bool numeric =
-      (representation >= DYN_TYPE_I8 && representation <= DYN_TYPE_USIZE) ||
-      representation == DYN_TYPE_I128 || representation == DYN_TYPE_U128 ||
-      representation == DYN_TYPE_F16 || representation == DYN_TYPE_F32 ||
-      representation == DYN_TYPE_F64;
+  DynType resolved = ast_compact_alias_type(a->aliases[id].compact_type, s, a);
+  x = &a->aliases[id];
+  x->target = resolved;
   if (x->target == DYN_TYPE_ERROR || x->target == DYN_TYPE_VOID ||
-      x->target == DYN_TYPE_INFER || (x->distinct && !numeric)) {
+      x->target == DYN_TYPE_INFER) {
     x->state = 3;
     return DYN_TYPE_ERROR;
   }
   x->state = 2;
-  return x->distinct ? DYN_TYPE_DISTINCT_BASE + id : x->target;
+  return x->target;
 }
-static uint64_t parse_uint(DynSpan n, const DynSource *s, bool *ok) {
+uint64_t ast_parse_uint(DynSpan n, const DynSource *s, bool *ok) {
   uint32_t i = n.start_byte, e = n.end_byte;
   unsigned base = 10;
   uint64_t v = 0;
@@ -862,7 +921,7 @@ static uint64_t parse_uint(DynSpan n, const DynSource *s, bool *ok) {
   }
   return v;
 }
-static bool parse_char(DynSpan n, const DynSource *s, uint64_t *value) {
+bool ast_parse_char(DynSpan n, const DynSource *s, uint64_t *value) {
   uint32_t i = n.start_byte + 1, e = n.end_byte - 1;
   if (i >= e) {
     return false;
@@ -964,11 +1023,11 @@ void dyn_ast_string_chunks_free(DynAstStringChunk *chunks) {
     chunks = next;
   }
 }
-static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
+uint32_t ast_parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
                              unsigned *errors) {
   uint32_t begin = n.start_byte + 1, end = n.end_byte - 1;
   size_t raw_len = end - begin;
-  if (!reserve_string(a)) {
+  if (!ast_reserve_string(a)) {
     diagnostic(n, s, errors, "out of memory");
     return UINT32_MAX;
   }
@@ -1061,10 +1120,9 @@ static uint32_t parse_string(DynSpan n, const DynSource *s, DynAstProgram *a,
   a->strings[a->string_count++] = (DynAstString){out, count};
   return id;
 }
-static DynType scope_type(DynAstProgram *, DynSpan, const DynSource *, bool);
 
 
-static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) {
+DynType ast_parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) {
   struct {
     const char *n;
     DynType t;
@@ -1074,7 +1132,7 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
            {"u8", DYN_TYPE_U8},       {"u16", DYN_TYPE_U16},
            {"u32", DYN_TYPE_U32},     {"u64", DYN_TYPE_U64},
            {"u128", DYN_TYPE_U128},   {"isize", DYN_TYPE_ISIZE},
-           {"usize", DYN_TYPE_USIZE}, {"f16", DYN_TYPE_F16},
+           {"usize", DYN_TYPE_USIZE},
            {"f32", DYN_TYPE_F32},     {"f64", DYN_TYPE_F64},
            {"rawptr", DYN_TYPE_RAWPTR}, {"cstr", DYN_TYPE_CSTR}, {"any", DYN_TYPE_ANY},
            {"region", DYN_TYPE_REGION},
@@ -1082,13 +1140,7 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
            {"u16x8", DYN_TYPE_U16X8}, {"i16x8", DYN_TYPE_I16X8},
            {"u32x4", DYN_TYPE_U32X4}, {"i32x4", DYN_TYPE_I32X4},
            {"u64x2", DYN_TYPE_U64X2}, {"i64x2", DYN_TYPE_I64X2},
-           {"f32x4", DYN_TYPE_F32X4}, {"f64x2", DYN_TYPE_F64X2},
-           {"u32x8", DYN_TYPE_U32X8}, {"i32x8", DYN_TYPE_I32X8},
-           {"f32x8", DYN_TYPE_F32X8}, {"f64x4", DYN_TYPE_F64X4},
-           {"u8x4", DYN_TYPE_U8X4},   {"i32x2", DYN_TYPE_I32X2},
-           {"i32x3", DYN_TYPE_I32X3}, {"u32x2", DYN_TYPE_U32X2},
-           {"u32x3", DYN_TYPE_U32X3}, {"f32x2", DYN_TYPE_F32X2},
-           {"f32x3", DYN_TYPE_F32X3}, {"f64x3", DYN_TYPE_F64X3}};
+           {"f32x4", DYN_TYPE_F32X4}, {"f64x2", DYN_TYPE_F64X2}};
   if (p.end_byte - p.start_byte == 3 && !memcmp(s->text + p.start_byte, "str", 3))
     return DYN_TYPE_STRING;
   for (size_t i = 0; i < sizeof(m) / sizeof(m[0]); ++i)
@@ -1096,19 +1148,24 @@ static DynType parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) 
         !memcmp(s->text + p.start_byte, m[i].n, strlen(m[i].n))) {
       return m[i].t;
     }
-  DynType bound = scope_type(a, p, s, false);
+  DynType bound = ast_scope_type(a, p, s, false);
   if (bound != DYN_TYPE_ERROR) return bound;
-  uint32_t alias = find_alias(a, p, s);
+  uint32_t alias = ast_find_alias(a, p, s);
   if (alias != UINT32_MAX) {
-    return resolve_alias(a, alias, s);
+    DynType resolved = ast_resolve_alias(a, alias, s);
+    if (a->aliases[alias].is_type_set) {
+      a->type_param_error = "type set can only be used as a generic constraint, as in <T: Float>";
+      return DYN_TYPE_ERROR;
+    }
+    return resolved;
   }
-  uint32_t id = find_struct(a, p, s);
+  uint32_t id = ast_find_struct(a, p, s);
   return id == UINT32_MAX ? DYN_TYPE_ERROR : DYN_TYPE_STRUCT_BASE + id;
 }
 
 /* A name in the generic scope. While declaring a signature, `$T` introduces
    T as type parameter k; while lowering an instance, T is a concrete type. */
-static DynType scope_type(DynAstProgram *a, DynSpan name, const DynSource *s,
+DynType ast_scope_type(DynAstProgram *a, DynSpan name, const DynSource *s,
                           bool introduce) {
   for (uint32_t i = 0; i < a->scope_count; ++i)
     if (dyn_span_text_equal(a->scope_names[i], name, s))
@@ -1121,7 +1178,6 @@ static DynType scope_type(DynAstProgram *a, DynSpan name, const DynSource *s,
   return a->scope_types[a->scope_count++];
 }
 
-#include "ast_compact.inc"
 
 void dyn_ast_program_free(DynAstProgram *a) {
   ast_type_hashes_reset();
@@ -1167,13 +1223,26 @@ void dyn_ast_program_free(DynAstProgram *a) {
   free(a->instances);
   free(a->dyn_array_cache);
   free(a->fallible_cache);
+  free(a->constraint_types);
+  free(a->constraint_metas);
+  free(a->anon_fn_ids);
+  free(a->type_set_members);
+  free(a->metas);
+  free(a->comptime_nodes);
+  free(a->comptime_vets);
   memset(a, 0, sizeof(*a));
 }
 DynType dyn_ast_named_type(DynAstProgram *a, DynSpan name, const DynSource *s) {
-  uint32_t alias = find_alias(a, name, s);
-  if (alias != UINT32_MAX)
-    return resolve_alias(a, alias, s);
-  uint32_t id = find_struct(a, name, s);
+  uint32_t alias = ast_find_alias(a, name, s);
+  if (alias != UINT32_MAX) {
+    DynType resolved = ast_resolve_alias(a, alias, s);
+    if (a->aliases[alias].is_type_set) {
+      a->type_param_error = "type set can only be used as a generic constraint, as in <T: Float>";
+      return DYN_TYPE_ERROR;
+    }
+    return resolved;
+  }
+  uint32_t id = ast_find_struct(a, name, s);
   return id == UINT32_MAX ? DYN_TYPE_ERROR : DYN_TYPE_STRUCT_BASE + id;
 }
 bool dyn_ast_type_is_open(DynAstProgram *a, DynType t) {
@@ -1201,7 +1270,7 @@ static void fill_instances(DynAstProgram *a) {
     DynAstEnum model = a->enums[en.template_of - 1];
     uint32_t start = (uint32_t)a->variant_count;
     for (uint32_t v = 0; v < model.variant_count && !a->allocation_failed; ++v) {
-      if (!reserve_variant(a)) { a->allocation_failed = true; break; }
+      if (!ast_reserve_variant(a)) { a->allocation_failed = true; break; }
       DynAstVariant variant = a->variants[model.variant_start + v];
       if (variant.payload_type != DYN_TYPE_VOID)
         variant.payload_type = dyn_ast_substitute(a, variant.payload_type, en.type_args);
@@ -1211,6 +1280,8 @@ static void fill_instances(DynAstProgram *a) {
     a->enums[i].variant_count = model.variant_count;
     a->enums[i].has_payload = model.has_payload;
     a->enums[i].tag_type = model.tag_type;
+    a->enums[i].meta_start = model.meta_start;
+    a->enums[i].meta_count = model.meta_count;
   }
   a->enums_filled = (uint32_t)a->enum_count;
   for (uint32_t i = a->instances_filled; i < a->struct_count; ++i) {
@@ -1218,12 +1289,12 @@ static void fill_instances(DynAstProgram *a) {
     if (st.open_instance) continue;
     if (st.is_dyn_array) {
       if (st.field_count == 0) {
-        DynType data_ptr = intern_pointer(a, st.elem_type, false);
+        DynType data_ptr = ast_intern_pointer(a, st.elem_type, false);
         if (data_ptr == DYN_TYPE_ERROR) { a->allocation_failed = true; break; }
         uint32_t start = (uint32_t)a->field_count;
         DynType ftypes[4] = {data_ptr, DYN_TYPE_USIZE, DYN_TYPE_USIZE, DYN_TYPE_RAWPTR};
         for (uint32_t f = 0; f < 4 && !a->allocation_failed; ++f) {
-          if (!reserve_field(a)) { a->allocation_failed = true; break; }
+          if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
           a->fields[a->field_count++] = (DynAstField){.type = ftypes[f]};
         }
         a->structs[i].field_start = start;
@@ -1236,7 +1307,7 @@ static void fill_instances(DynAstProgram *a) {
         uint32_t start = (uint32_t)a->field_count;
         DynType ftypes[2] = {st.key_type, st.val_type};
         for (uint32_t f = 0; f < 2 && !a->allocation_failed; ++f) {
-          if (!reserve_field(a)) { a->allocation_failed = true; break; }
+          if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
           a->fields[a->field_count++] = (DynAstField){.type = ftypes[f]};
         }
         a->structs[i].field_start = start;
@@ -1246,13 +1317,13 @@ static void fill_instances(DynAstProgram *a) {
     }
     if (st.is_map) {
       if (st.field_count == 0) {
-        DynType tags_ptr = intern_pointer(a, DYN_TYPE_U8, false);
-        DynType ent_ptr = intern_pointer(a, st.entry_type, false);
+        DynType tags_ptr = ast_intern_pointer(a, DYN_TYPE_U8, false);
+        DynType ent_ptr = ast_intern_pointer(a, st.entry_type, false);
         if (tags_ptr == DYN_TYPE_ERROR || ent_ptr == DYN_TYPE_ERROR) { a->allocation_failed = true; break; }
         uint32_t start = (uint32_t)a->field_count;
         DynType ftypes[6] = {tags_ptr, ent_ptr, DYN_TYPE_USIZE, DYN_TYPE_USIZE, DYN_TYPE_U64, DYN_TYPE_RAWPTR};
         for (uint32_t f = 0; f < 6 && !a->allocation_failed; ++f) {
-          if (!reserve_field(a)) { a->allocation_failed = true; break; }
+          if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
           a->fields[a->field_count++] = (DynAstField){.type = ftypes[f]};
         }
         a->structs[i].field_start = start;
@@ -1264,13 +1335,16 @@ static void fill_instances(DynAstProgram *a) {
     DynAstStruct model = a->structs[st.template_of - 1];
     uint32_t start = (uint32_t)a->field_count;
     for (uint32_t f = 0; f < model.field_count && !a->allocation_failed; ++f) {
-      if (!reserve_field(a)) { a->allocation_failed = true; break; }
+      if (!ast_reserve_field(a)) { a->allocation_failed = true; break; }
       DynAstField field = a->fields[model.field_start + f];
       field.type = dyn_ast_substitute(a, field.type, st.type_args);
       a->fields[a->field_count++] = field;
     }
     a->structs[i].field_start = start;
     a->structs[i].field_count = model.field_count;
+    a->structs[i].meta_start = model.meta_start;
+    a->structs[i].meta_count = model.meta_count;
+    a->structs[i].is_trusted_sync = model.is_trusted_sync;
   }
   a->instances_filled = (uint32_t)a->struct_count;
   }
@@ -1322,7 +1396,7 @@ DynType dyn_ast_struct_instance(DynAstProgram *a, uint32_t template_id, const Dy
     if (a->structs[i].template_of == template_id + 1 &&
         !memcmp(a->structs[i].type_args, args, count * sizeof(*args)))
       return DYN_TYPE_STRUCT_BASE + i;
-  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !ast_reserve_struct(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1349,7 +1423,7 @@ DynType dyn_ast_enum_instance(DynAstProgram *a, uint32_t template_id, const DynT
     if (a->enums[i].template_of == template_id + 1 &&
         !memcmp(a->enums[i].type_args, args, count * sizeof(*args)))
       return DYN_TYPE_ENUM_BASE + i;
-  if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !reserve_enum(a)) {
+  if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !ast_reserve_enum(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1416,7 +1490,7 @@ DynType dyn_ast_intern_error_union(DynAstProgram *a, const DynType *members, uin
       if (a->variants[en->variant_start + k].payload_type != flat[k]) { same = false; break; }
     if (same) return DYN_TYPE_ENUM_BASE + i;
   }
-  if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !reserve_enum(a)) {
+  if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !ast_reserve_enum(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1469,7 +1543,7 @@ DynType dyn_ast_intern_fallible(DynAstProgram *a, DynType ok_type, DynType err_t
         return DYN_TYPE_ENUM_BASE + a->fallible_cache[i].id;
     }
   }
-  if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !reserve_enum(a)) {
+  if (a->enum_count >= DYN_TYPE_POINTER_BASE - DYN_TYPE_ENUM_BASE || !ast_reserve_enum(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1523,7 +1597,7 @@ DynType dyn_ast_intern_dyn_array(DynAstProgram *a, DynType elem_type) {
         return DYN_TYPE_STRUCT_BASE + a->dyn_array_cache[i].id;
     }
   }
-  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !ast_reserve_struct(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1573,7 +1647,7 @@ static DynType intern_map_entry(DynAstProgram *a, DynType key_type, DynType val_
         return DYN_TYPE_STRUCT_BASE + i;
     }
   }
-  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !ast_reserve_struct(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1616,7 +1690,7 @@ DynType dyn_ast_intern_map(DynAstProgram *a, DynType key_type, DynType val_type,
   }
   DynType entry_t = intern_map_entry(a, key_type, val_type);
   if (entry_t == DYN_TYPE_ERROR) return DYN_TYPE_ERROR;
-  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !reserve_struct(a)) {
+  if (a->struct_count >= DYN_TYPE_ENUM_BASE - DYN_TYPE_STRUCT_BASE || !ast_reserve_struct(a)) {
     a->allocation_failed = true;
     return DYN_TYPE_ERROR;
   }
@@ -1625,6 +1699,8 @@ DynType dyn_ast_intern_map(DynAstProgram *a, DynType key_type, DynType val_type,
                      .is_map = true, .key_type = key_type, .val_type = val_type,
                      .entry_type = entry_t, .map_hash_span = hash_span, .map_eq_span = eq_span,
                      .map_hash_fn = UINT32_MAX, .map_eq_fn = UINT32_MAX};
+  if (hash_span.end_byte > hash_span.start_byte || eq_span.end_byte > eq_span.start_byte)
+    a->has_custom_maps = true;
   uint32_t id = (uint32_t)a->struct_count;
   a->structs[a->struct_count++] = st;
   if (!a->structs_open && !a->filling_instances && !is_open) {
@@ -1679,17 +1755,17 @@ DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
   if (dyn_type_is_pointer(t)) {
     DynAstPointer p = a->pointers[t - DYN_TYPE_POINTER_BASE];
     DynType pointee = dyn_ast_substitute(a, p.pointee, args);
-    return pointee == p.pointee ? t : intern_pointer(a, pointee, p.is_const);
+    return pointee == p.pointee ? t : ast_intern_pointer(a, pointee, p.is_const);
   }
   if (dyn_type_is_slice(t)) {
     DynAstSlice p = a->slices[t - DYN_TYPE_SLICE_BASE];
     DynType element = dyn_ast_substitute(a, p.element, args);
-    return element == p.element ? t : intern_slice(a, element, p.is_const);
+    return element == p.element ? t : ast_intern_slice(a, element, p.is_const);
   }
   if (dyn_type_is_array(t)) {
     DynAstArray p = a->arrays[t - DYN_TYPE_ARRAY_BASE];
     DynType element = dyn_ast_substitute(a, p.element, args);
-    return element == p.element ? t : intern_array(a, element, p.length);
+    return element == p.element ? t : ast_intern_array(a, element, p.length);
   }
   if (dyn_type_is_function(t)) {
     DynAstFnType f = a->fn_types[t - DYN_TYPE_FN_BASE];
@@ -1704,7 +1780,7 @@ DynType dyn_ast_substitute(DynAstProgram *a, DynType t, const DynType *args) {
     DynType result = dyn_ast_substitute(a, f.return_type, args);
     if (!changed && result == f.return_type)
       return t;
-    return intern_fn_type_ex(a, params, f.param_count, result, f.in_region);
+    return ast_intern_fn_type_ex(a, params, f.param_count, result, f.in_region);
   }
   return t;
 }
@@ -1720,7 +1796,7 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
     a->instances = p;
     a->instance_capacity = c;
   }
-  if (!reserve_function(a))
+  if (!ast_reserve_function(a))
     return UINT32_MAX;
   DynAstFn fn = a->functions[g.function];
   fn.is_generic = false;
@@ -1735,14 +1811,14 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
   if (g.variadic) {
     fn.variadic = true;
     fn.variadic_name = g.variadic_name;
-    fn.variadic_type = intern_slice(a, dyn_ast_substitute(a, g.variadic_pattern, args), true);
+    fn.variadic_type = ast_intern_slice(a, dyn_ast_substitute(a, g.variadic_pattern, args), true);
     fn.variadic_local_id = UINT32_MAX;
   }
   for (uint32_t i = 0; i < g.param_count; ++i) {
     DynAstGenericParam p = a->generic_params[g.param_start + i];
     if (p.is_type)
       continue;
-    if (!reserve_param(a))
+    if (!ast_reserve_param(a))
       return UINT32_MAX;
     a->params[a->param_count++] = (DynAstParam){
         .name = p.name, .type = dyn_ast_substitute(a, p.pattern, args),
@@ -1767,17 +1843,22 @@ bool dyn_ast_lower_instance(DynAstProgram *a, const DynSource *s, uint32_t funct
     if (compact_kind(c) == SRC_BLOCK) prepared = c;
   memcpy(a->scope_names, g.type_names, sizeof(a->scope_names));
   memcpy(a->scope_types, instance.args, sizeof(a->scope_types));
+  memcpy(a->scope_constraints, g.type_constraints, sizeof(a->scope_constraints));
   a->scope_count = g.type_param_count;
   uint32_t start = 0, count = 0;
   bool ok = !compact_null(prepared) &&
-      compact_block(prepared, s, a, errors, 0, &start, &count);
+      ast_compact_block(prepared, s, a, errors, 0, &start, &count);
   a->scope_count = 0;
   fn = &a->functions[function];
   fn->body_start = start;
   fn->body_count = count;
   return ok;
 }
-static uint64_t declaration_owner(DynSpan name, const DynSource *s) {
+uint64_t ast_declaration_owner(DynSpan name, const DynSource *s) {
+  if (s->modules.count) {
+    uint32_t m = dyn_source_module_at(s, name.start_byte);
+    return m < s->modules.count ? s->modules.modules[m].owner_hash : 0;
+  }
   const char *text = s->text + name.start_byte;
   size_t prefix = dyn_module_prefix_length(text, name.end_byte - name.start_byte);
   if (!prefix) return 0;
@@ -1798,7 +1879,7 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
   if (*slot == 2)
     return true;
   if (*slot == 1) {
-    diagnostic_span(a->structs[id].span, s, errors,
+    ast_diagnostic_span(a->structs[id].span, s, errors,
                     "struct contains itself by value");
     return false;
   }
@@ -1816,7 +1897,7 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
     *slot = 2;
     return true;
   }
-  uint64_t size = 0, max_align = 1, bit_pos = 0;
+  uint64_t size = 0, max_align = 1;
   uint64_t limit = dyn_target_pointer_bytes(dyn_context_target(&s->context)) == 4 ? UINT32_MAX : UINT64_MAX;
   for (uint32_t i = 0; i < st->field_count; ++i) {
     DynAstField *f = &a->fields[st->field_start + i];
@@ -1832,22 +1913,6 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
       f->offset = 0;
       if (field_size > size)
         size = field_size;
-    } else if (st->packed) {
-      if (f->bit_width) {
-        if (bit_pos / 8 > limit || bit_pos > UINT32_MAX - f->bit_width) goto oversized_struct;
-        f->bit_offset = (uint32_t)bit_pos;
-        f->offset = bit_pos / 8;
-        bit_pos += f->bit_width;
-      } else {
-        bit_pos = (bit_pos + 7) & ~UINT64_C(7);
-        uint64_t byte_at = bit_pos / 8;
-        if (field_size > limit - byte_at) goto oversized_struct;
-        f->offset = byte_at;
-        f->bit_offset = 0;
-        if (field_size > (UINT64_MAX - bit_pos) / 8) goto oversized_struct;
-        bit_pos += field_size * 8;
-      }
-      size = (bit_pos + 7) / 8;
     } else {
       if (size > limit - (align - 1)) goto oversized_struct;
       size = (size + align - 1) / align * align;
@@ -1866,18 +1931,12 @@ static bool layout_struct(uint32_t id, DynAstProgram *a, LayoutState *ls,
   *slot = 2;
   return true;
 oversized_struct:
-  diagnostic_span(st->span, s, errors, "struct layout exceeds target address space");
+  ast_diagnostic_span(st->span, s, errors, "struct layout exceeds target address space");
   return false;
 }
 static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
                             LayoutState *ls, const DynSource *s,
                             unsigned *errors) {
-  if (dyn_type_is_distinct(t)) {
-    uint32_t id = t - DYN_TYPE_DISTINCT_BASE;
-    if (id >= a->alias_count)
-      return 0;
-    return type_layout(a->aliases[id].target, alignment, a, ls, s, errors);
-  }
   if (dyn_type_is_struct(t)) {
     uint32_t id = t - DYN_TYPE_STRUCT_BASE;
     if (id >= a->struct_count || !layout_struct(id, a, ls, s, errors))
@@ -1895,7 +1954,7 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
     uint64_t unit = type_layout(x->element, alignment, a, ls, s, errors);
     uint64_t limit = dyn_target_pointer_bytes(dyn_context_target(&s->context)) == 4 ? UINT32_MAX : UINT64_MAX;
     if (!alignment && unit && x->length > limit / unit) {
-      diagnostic_span((DynSpan){0}, s, errors, "array layout exceeds target address space");
+      ast_diagnostic_span((DynSpan){0}, s, errors, "array layout exceeds target address space");
       return 0;
     }
     return alignment ? unit : unit * x->length;
@@ -1909,7 +1968,7 @@ static uint64_t type_layout(DynType t, bool alignment, DynAstProgram *a,
   if (dyn_type_is_pointer(t) || dyn_type_is_function(t) || t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR ||
       t == DYN_TYPE_REGION || t == DYN_TYPE_USIZE || t == DYN_TYPE_ISIZE) return pointer;
   uint64_t size = t == DYN_TYPE_BOOL || t == DYN_TYPE_I8 || t == DYN_TYPE_U8 ? 1
-                  : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 || t == DYN_TYPE_F16 ? 2
+                  : t == DYN_TYPE_I16 || t == DYN_TYPE_U16 ? 2
                   : t == DYN_TYPE_I32 || t == DYN_TYPE_U32 || t == DYN_TYPE_F32
                       ? 4
                       : 8;
@@ -1923,7 +1982,7 @@ static bool layout_enum(uint32_t id, DynAstProgram *a, LayoutState *ls,
   if (a->enums[id].is_template || a->enums[id].open_instance) *slot = 2;
   if (*slot == 2) return true;
   if (*slot == 1) {
-    diagnostic_span(a->enums[id].name, s, errors,
+    ast_diagnostic_span(a->enums[id].name, s, errors,
                     "enum contains itself by value");
     return false;
   }
@@ -1940,7 +1999,7 @@ static bool layout_enum(uint32_t id, DynAstProgram *a, LayoutState *ls,
     uint64_t pa = type_layout(p, true, a, ls, s, errors),
              ps = type_layout(p, false, a, ls, s, errors);
     if (!pa || !ps) {
-      diagnostic_span(a->variants[en->variant_start + j].name, s, errors,
+      ast_diagnostic_span(a->variants[en->variant_start + j].name, s, errors,
                       "recursive or incomplete enum payload layout");
       continue;
     }
@@ -1956,7 +2015,7 @@ static bool layout_enum(uint32_t id, DynAstProgram *a, LayoutState *ls,
   uint64_t limit = dyn_target_pointer_bytes(dyn_context_target(&s->context)) == 4 ? UINT32_MAX : UINT64_MAX;
   if (en->payload_size > limit - offset ||
       offset + en->payload_size > limit - (en->alignment - 1)) {
-    diagnostic_span(en->name, s, errors, "enum layout exceeds target address space");
+    ast_diagnostic_span(en->name, s, errors, "enum layout exceeds target address space");
     return false;
   }
   en->size = (offset + en->payload_size + en->alignment - 1) / en->alignment *
@@ -1982,19 +2041,19 @@ static bool compute_layouts_v2(DynAstProgram *a, const DynSource *s,
   free(state);
   return true;
 }
-static uint32_t find_function(DynNameIndex *index, DynAstProgram *a, DynSpan name,
+uint32_t ast_find_function(DynNameIndex *index, DynAstProgram *a, DynSpan name,
                               const DynSource *s) {
   return dyn_name_index_find(index, a->function_count ? &a->functions[0].name : NULL,
                              sizeof(*a->functions), a->function_count, name, s,
                              true, &a->allocation_failed);
 }
-static uint32_t find_global(DynNameIndex *index, DynAstProgram *a, DynSpan name,
+uint32_t ast_find_global(DynNameIndex *index, DynAstProgram *a, DynSpan name,
                             const DynSource *s) {
   return dyn_name_index_find(index, a->global_count ? &a->globals[0].name : NULL,
                              sizeof(*a->globals), a->global_count, name, s,
                              true, &a->allocation_failed);
 }
-static bool reserve_generic(DynAstProgram *a, size_t params) {
+bool ast_reserve_generic(DynAstProgram *a, size_t params) {
   if (a->generic_count == a->generic_capacity) {
     size_t c = a->generic_capacity ? a->generic_capacity * 2 : 8;
     void *p = realloc(a->generics, c * sizeof(*a->generics));
@@ -2012,20 +2071,20 @@ static bool reserve_generic(DynAstProgram *a, size_t params) {
   }
   return true;
 }
-/* An owner key is "root" or a module's "dyn_m<hex>" prefix without its "_". */
-static uint64_t owner_key_value(const char *owner_key) {
+/* An owner key is "root", a module symbol path, or legacy "dyn_m<hex>". */
+uint64_t ast_owner_key_value(const char *owner_key) {
   if (!owner_key || !strcmp(owner_key, "root"))
     return 0;
   char key[4200];
   int n = snprintf(key, sizeof(key), "%s_x", owner_key);
   size_t prefix = n > 0 && (size_t)n < sizeof(key) ? dyn_module_prefix_length(key, (size_t)n) : 0;
-  if (!prefix)
-    return UINT64_MAX;
-  char path[2048];
-  dyn_module_prefix_path(key, prefix, path, sizeof(path));
-  return dyn_module_owner_value(path);
+  if (prefix) {
+    char path[2048];
+    dyn_module_prefix_path(key, prefix, path, sizeof(path));
+    return dyn_module_owner_value(path);
+  }
+  return dyn_module_owner_value(owner_key);
 }
-#include "ast_compact_declarations.inc"
 
 static bool compact_close_structs(DynAstProgram *a) {
   fill_instances(a);
@@ -2041,12 +2100,12 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
   DynNameIndex functions = {0}, globals = {0};
   a->structs_open = true;
   a->instance_source = s;
-  bool declarations_ok = compact_add_enum_names(s, a, errors) &&
-      compact_add_struct_names(s, a, errors) && compact_add_alias_names(s, a, errors) &&
-      compact_add_struct_fields(s, a, errors) && compact_add_enum_variants(s, a, errors) &&
+  bool declarations_ok = ast_compact_add_enum_names(s, a, errors) &&
+      ast_compact_add_struct_names(s, a, errors) && ast_compact_add_alias_names(s, a, errors) &&
+      ast_compact_add_struct_fields(s, a, errors) && ast_compact_add_enum_variants(s, a, errors) &&
       compact_close_structs(a) &&
-      compute_layouts_v2(a, s, errors) && compact_open_late_instances(a) && compact_add_globals(s, a, errors, &globals) &&
-      compact_add_asserts(s, a, errors) && compact_add_function_signatures(s, a, errors, &functions, &globals);
+      compute_layouts_v2(a, s, errors) && compact_open_late_instances(a) && ast_compact_add_globals(s, a, errors, &globals) &&
+      ast_compact_add_asserts(s, a, errors) && ast_compact_add_function_signatures(s, a, errors, &functions, &globals);
   if (!declarations_ok) {
     ast_name_index_free(&functions);
     ast_name_index_free(&globals);
@@ -2057,11 +2116,12 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
       diagnostic(root, s, errors, "out of memory");
     return false;
   }
-  compact_lower_function_bodies(s, a, errors, owner_key, &functions, lazy);
-  /* Release syntax snapshots not needed by generic templates or constant extents
-     before sema runs: non-generic files need no syntax tree after body lowering. */
+  ast_compact_lower_function_bodies(s, a, errors, owner_key, &functions, lazy);
+  /* Release syntax snapshots not needed by generic templates, deferred comptime
+     statements, or constant extents before sema runs: files without any of those
+     need no syntax tree after body lowering. */
   if (a->compact_declarations) {
-    size_t retain_cap = a->generic_count;
+    size_t retain_cap = a->generic_count + a->comptime_node_count;
     for (size_t i = 0; i < a->struct_count; ++i)
       if (a->structs[i].is_template && a->structs[i].template_node.snapshot) ++retain_cap;
     for (size_t i = 0; i < a->enum_count; ++i)
@@ -2073,6 +2133,11 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
       } else {
         for (size_t i = 0; i < a->generic_count; ++i) {
           ExpSnapshot *snap = a->generics[i].compact_node.snapshot;
+          if (snap && exp_snapshot_retain(snap))
+            a->compact_bodies[a->compact_body_count++].snapshot = snap;
+        }
+        for (size_t i = 0; i < a->comptime_node_count; ++i) {
+          ExpSnapshot *snap = a->comptime_nodes[i].snapshot;
           if (snap && exp_snapshot_retain(snap))
             a->compact_bodies[a->compact_body_count++].snapshot = snap;
         }
@@ -2093,7 +2158,7 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
       size_t kept = 0;
       for (size_t i = 0; i < a->compact_declaration_count; ++i) {
         CompactNode d = compact_first(compact_declaration(a, i));
-        if (has_templates && compact_kind(d) == SRC_CONST && compact_integer_constant(d, s, a)) {
+        if (has_templates && compact_kind(d) == SRC_CONST && ast_compact_integer_constant(d, s, a)) {
           a->compact_declarations[kept++] = a->compact_declarations[i];
         } else {
           exp_snapshot_release(a->compact_declarations[i].ref.snapshot);
@@ -2136,7 +2201,7 @@ bool dyn_ast_lower_compact_lazy(const DynSource *s, DynAstProgram *a,
       ++a->decl_count;
     }
   }
-  if (!compact_prepare_bodies(a,s)) {
+  if (!ast_compact_prepare_bodies(a,s)) {
     a->decl_count=0;
     if (a->allocation_failed) diagnostic(root,s,errors,"out of memory");
     return false;

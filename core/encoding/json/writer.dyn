@@ -1,6 +1,15 @@
 use "core/fmt"
-use reflect "core/reflect"
 use utf8 "core/unicode/utf8"
+
+// Field metadata tags for JSON serialization and deserialization:
+//   struct User {
+//     id: i64 #meta(json.Name{ text: "user_id" }),
+//     secret: str #meta(json.Skip),
+//     nickname: str #meta(json.OmitEmpty),
+//   }
+pub struct Skip {}
+pub struct Name { text: str }
+pub struct OmitEmpty {}
 
 // JSON output into bounded caller storage, without a Value tree. Separators
 // are automatic: write a key before each object member, then its value.
@@ -51,12 +60,12 @@ pub fn writer(storage: []u8) Writer {
 
 // Growable JSON writer backed by the active region (Stream-A slice, zero
 // os_maps). Finish with finish() / finish_bytes() just like writer().
-pub fn region_writer(capacity: usize) Writer in region out {
+pub fn region_writer(capacity: usize) Writer in region {
   cap: usize = capacity
   if cap < 64 { cap = 64 }
   return Writer{
     buffer: fmt.buffer(#alloc([]u8, cap)),
-    out: #cast(*const rawptr, &out).*,
+    out: stash_active_region(),
   }
 }
 
@@ -69,15 +78,6 @@ pub fn sink_writer(storage: []u8, sink: io.Writer) Writer {
 // Flushes any buffered bytes to the sink and reports sink or JSON errors.
 pub fn finish_sink(target: *Writer) !io.IoErr {
   try drain_finish(target)
-}
-
-fn grow_region_in(raw: rawptr, cap: usize) in region {
-  target := #cast(*Writer, raw)
-  next := #alloc([]u8, cap)
-  if target.buffer.length > 0 {
-    _ = slice.copy(next[..target.buffer.length], target.buffer.data[..target.buffer.length])
-  }
-  target.buffer.data = next
 }
 
 fn grow_region(target: *Writer, need: usize) {
@@ -97,11 +97,7 @@ fn grow_region(target: *Writer, need: usize) {
     }
   }
   if cap < want { cap = want }
-  raw := #cast(rawptr, target)
-  reg := #cast(*region, &target.out)
-  in reg {
-    grow_region_in(raw, cap)
-  }
+  grow_writer_in_stashed_region(target, cap)
 }
 
 fn failed(target: *const Writer) bool {
@@ -531,23 +527,22 @@ pub fn field(target: *Writer, name: str, value: any) {
 }
 
 // Writes the struct value as a JSON object: each field by name, in
-// declaration order. Supports integers, floats, bool, text ([]const u8, []u8),
-// distinct numeric types, plain enums (as variant name strings), fixed arrays,
-// slices, nullable pointers, and nested structs recursively. Any other type
-// (such as payload enums or function pointers) fails the writer.
-pub fn object_of<T>(target: *Writer, value: T) {
+// declaration order, respecting #meta(json.Skip), #meta(json.Name), and
+// #meta(json.OmitEmpty). Supports integers, floats, bool, text (str,
+// []const u8, []u8), plain and payload enums, fixed arrays, slices, nullable
+// pointers, and nested structs recursively with zero runtime TypeInfo walks.
+pub fn object_of<T: struct>(target: *Writer, value: T) {
   object_at(target, &value)
 }
 
 // Writes any JSON-representable value (struct, slice, array, primitive, plain
-// enum, distinct number, or pointer) through reflection.
+// or payload enum, or pointer) using compile-time specialization.
 pub fn value_of<T>(target: *Writer, value: T) {
-  anchor_type(&value)
-  write_member(target, #cast(usize, &value), #typeof(T).id, 0)
+  write_typed(target, &value, 0)
 }
 
 // Writes the structs in values as a JSON array of objects (see object_of).
-pub fn array_of<T>(target: *Writer, values: []const T) {
+pub fn array_of<T: struct>(target: *Writer, values: []const T) {
   array_begin(target)
   for i in 0..values.len {
     object_at(target, &values[i])
@@ -555,161 +550,132 @@ pub fn array_of<T>(target: *Writer, values: []const T) {
   array_end(target)
 }
 
-// Boxing *const T into any registers T and every nested field, element, and
-// distinct underlying type in the compiler's TypeInfo table without copying T.
-fn anchor_type(_boxed: any) {
+fn is_json_empty<T>(value: *const T) bool {
+  #case T {
+    bool => { return !value.* }
+    str => { return value.len == 0 }
+    []const u8 => { return value.len == 0 }
+    []u8 => { return value.len == 0 }
+    i64 => { return value.* == 0 }
+    i32 => { return value.* == 0 }
+    i16 => { return value.* == 0 }
+    i8 => { return value.* == 0 }
+    isize => { return value.* == 0 }
+    u64 => { return value.* == 0 }
+    u32 => { return value.* == 0 }
+    u16 => { return value.* == 0 }
+    u8 => { return value.* == 0 }
+    usize => { return value.* == 0 }
+    f64 => { return value.* == 0.0 }
+    f32 => { return value.* == 0.0 }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Slice {
+        return value.len == 0
+      } else #if #typeof(T).kind == TypeKind.Pointer {
+        return value.* == nil
+      } else {
+        return false
+      }
+    }
+  }
 }
 
-fn object_at<T>(target: *Writer, value: *const T) {
-  #assert(#typeof(T).kind == TypeKind.Struct, "json.object_of: value must be a struct")
-  anchor_type(value)
-  info := #typeof(T)
-  base := #cast(usize, value)
+fn object_at<T: struct>(target: *Writer, value: *const T) {
+  write_struct_at(target, value, 0)
+}
+
+fn write_struct_at<T: struct>(target: *Writer, value: *const T, depth: usize) {
+  if failed(target) { return }
+  if depth > MaxDepth {
+    rejected(target, "nesting deeper than MaxDepth")
+    return
+  }
   object_begin(target)
-  for member in info.fields {
-    key(target, #cast(str, member.name))
-    write_member(target, base + #cast(usize, member.value), member.type_id, 1)
+  #for f in #typeof(T).fields {
+    #if !#meta(f, Skip) {
+      should_write := true
+      #if #meta(f, OmitEmpty) {
+        should_write = !is_json_empty(&value.(f))
+      }
+      if should_write {
+        field_key: str
+        #if #meta(f, Name) {
+          field_key = #metaof(f, Name).text
+        } else {
+          field_key = #cast(str, f.name)
+        }
+        key(target, field_key)
+        write_typed(target, &value.(f), depth + 1)
+      }
+    }
   }
   object_end(target)
 }
 
-fn write_member(target: *Writer, at: usize, type_id: u64, depth: usize) {
+fn write_slice_typed<E>(target: *Writer, elems: []const E, depth: usize) {
+  array_begin(target)
+  for i in 0..elems.len {
+    write_typed(target, &elems[i], depth + 1)
+  }
+  array_end(target)
+}
+
+fn write_typed<T>(target: *Writer, value: *const T, depth: usize) {
   if failed(target) { return }
   if depth > MaxDepth {
     rejected(target, "nesting deeper than MaxDepth")
     return
   }
-  if type_id == #typeof(i64).id {
-    integer(target, #cast(*const i64, at).*)
-  } else if type_id == #typeof(str).id {
-    text(target, #cast(*const str, at).*)
-  } else if type_id == #typeof([]const u8).id || type_id == #typeof([]u8).id {
-    text(target, #cast(str, #cast(*const []const u8, at).*))
-  } else if type_id == #typeof(bool).id {
-    boolean(target, #cast(*const bool, at).*)
-  } else if type_id == #typeof(i32).id {
-    integer(target, #cast(*const i32, at).*)
-  } else if type_id == #typeof(u64).id {
-    unsigned(target, #cast(*const u64, at).*)
-  } else if type_id == #typeof(u32).id {
-    unsigned(target, #cast(*const u32, at).*)
-  } else if type_id == #typeof(usize).id {
-    unsigned(target, #cast(*const usize, at).*)
-  } else if type_id == #typeof(isize).id {
-    integer(target, #cast(*const isize, at).*)
-  } else if type_id == #typeof(i16).id {
-    integer(target, #cast(*const i16, at).*)
-  } else if type_id == #typeof(u16).id {
-    unsigned(target, #cast(*const u16, at).*)
-  } else if type_id == #typeof(i8).id {
-    integer(target, #cast(*const i8, at).*)
-  } else if type_id == #typeof(u8).id {
-    unsigned(target, #cast(*const u8, at).*)
-  } else if type_id == #typeof(f64).id {
-    float(target, #cast(*const f64, at).*)
-  } else if type_id == #typeof(f32).id {
-    float(target, #cast(*const f32, at).*)
-  } else {
-    write_reflected_at(target, at, type_id, depth)
-  }
-}
-
-fn type_info_for(type_id: u64) TypeInfo {
-  probe: any
-  reflect.point(&probe, type_id, 0)
-  return #typeof(probe)
-}
-
-fn write_reflected_at(target: *Writer, at: usize, type_id: u64, depth: usize) {
-  if failed(target) { return }
-  if depth > MaxDepth {
-    rejected(target, "nesting deeper than MaxDepth")
-    return
-  }
-  info := type_info_for(type_id)
-  if info.underlying_id != 0 {
-    write_member(target, at, info.underlying_id, depth + 1)
-    return
-  }
-  case info.kind {
-    .Struct => {
-      object_begin(target)
-      for member in info.fields {
-        key(target, #cast(str, member.name))
-        write_member(target, at + #cast(usize, member.value), member.type_id, depth + 1)
-      }
-      object_end(target)
-    }
-    .Array => {
-      elem_info := type_info_for(info.element_id)
-      if elem_info.kind == .Invalid {
-        rejected(target, "unknown array element type")
-        return
-      }
-      stride := elem_info.size
-      array_begin(target)
-      for i in 0..info.length {
-        write_member(target, at + i * stride, info.element_id, depth + 1)
-      }
-      array_end(target)
-    }
-    .Slice => {
-      if info.element_id == #typeof(u8).id {
-        text(target, #cast(str, #cast(*const []const u8, at).*))
-        return
-      }
-      elem_info := type_info_for(info.element_id)
-      if elem_info.kind == .Invalid {
-        rejected(target, "unknown slice element type")
-        return
-      }
-      data := #cast(*const usize, at).*
-      length := #cast(*const usize, at + #sizeof(usize)).*
-      stride := elem_info.size
-      array_begin(target)
-      for i in 0..length {
-        write_member(target, data + i * stride, info.element_id, depth + 1)
-      }
-      array_end(target)
-    }
-    .Pointer => {
-      ptr := #cast(*const usize, at).*
-      if ptr == 0 {
-        null(target)
-        return
-      }
-      write_member(target, ptr, info.element_id, depth + 1)
-    }
-    .Enum => {
-      tag: u64 = 0
-      if info.size == 1 {
-        tag = #cast(*const u8, at).*
-      } else if info.size == 2 {
-        tag = #cast(*const u16, at).*
-      } else if info.size == 4 {
-        tag = #cast(*const u32, at).*
-      } else if info.size == 8 {
-        tag = #cast(*const u64, at).*
-      } else {
-        rejected(target, "unsupported enum size")
-        return
-      }
-      for variant in info.variants {
-        if variant.type_id != 0 {
-          rejected(target, "payload enum has no JSON form")
-          return
-        }
-      }
-      for variant in info.variants {
-        if variant.value == tag {
-          text(target, #cast(str, variant.name))
-          return
-        }
-      }
-      rejected(target, "unknown enum tag")
-    }
+  #case T {
+    i64 => { integer(target, value.*) }
+    str => { text(target, value.*) }
+    []const u8 => { text(target, #cast(str, value.*)) }
+    []u8 => { text(target, #cast(str, value.*)) }
+    bool => { boolean(target, value.*) }
+    i32 => { integer(target, value.*) }
+    u64 => { unsigned(target, value.*) }
+    u32 => { unsigned(target, value.*) }
+    usize => { unsigned(target, value.*) }
+    isize => { integer(target, value.*) }
+    i16 => { integer(target, value.*) }
+    u16 => { unsigned(target, value.*) }
+    i8 => { integer(target, value.*) }
+    u8 => { unsigned(target, value.*) }
+    f64 => { float(target, value.*) }
+    f32 => { float(target, value.*) }
     _ => {
-      rejected(target, "a value of a type JSON cannot hold")
+      #if #typeof(T).kind == TypeKind.Struct {
+        write_struct_at(target, value, depth)
+      } else #if #typeof(T).kind == TypeKind.Array {
+        array_begin(target)
+        for i in 0..#typeof(T).length {
+          write_typed(target, &(value.*)[i], depth + 1)
+        }
+        array_end(target)
+      } else #if #typeof(T).kind == TypeKind.Slice {
+        write_slice_typed(target, value.*, depth)
+      } else #if #typeof(T).kind == TypeKind.Pointer {
+        if value.* == nil {
+          null(target)
+        } else {
+          write_typed(target, value.*, depth + 1)
+        }
+      } else #if #typeof(T).kind == TypeKind.Enum {
+        #case value.* {
+          _(p, v) => {
+            #if v.type_id == 0 {
+              text(target, #cast(str, v.name))
+            } else {
+              object_begin(target)
+              key(target, #cast(str, v.name))
+              write_typed(target, &p, depth + 1)
+              object_end(target)
+            }
+          }
+        }
+      } else {
+        rejected(target, "a value of a type JSON cannot hold")
+      }
     }
   }
 }

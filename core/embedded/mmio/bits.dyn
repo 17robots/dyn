@@ -1,0 +1,44 @@
+// Read-modify-write and bitfield helpers over MMIO registers.
+// Each operation uses the architecture-ordered load_*/store_* routines in this module.
+
+pub fn modify_u32(addr: usize, clear_mask: u32, set_mask: u32) {
+  v := load_u32(addr)
+  store_u32(addr, (v & ~clear_mask) | set_mask)
+}
+
+pub fn set_bits_u32(addr: usize, mask: u32) {
+  store_u32(addr, load_u32(addr) | mask)
+}
+
+pub fn clear_bits_u32(addr: usize, mask: u32) {
+  store_u32(addr, load_u32(addr) & ~mask)
+}
+
+pub fn read_field_u32(addr: usize, shift: u32, width: u32) u32 {
+  if width == 0 || shift >= 32 { return 0 }
+  v := load_u32(addr) >> shift
+  if width >= 32 { return v }
+  mask := (#cast(u32, 1) << width) - 1
+  return v & mask
+}
+
+pub fn write_field_u32(addr: usize, shift: u32, width: u32, value: u32) {
+  if width == 0 || shift >= 32 { return }
+  field_mask: u32 = 0xffffffff
+  if width < 32 {
+    field_mask = (#cast(u32, 1) << width) - 1
+  }
+  clear_mask := #wrapping(field_mask << shift)
+  set_mask := #wrapping((value & field_mask) << shift)
+  modify_u32(addr, clear_mask, set_mask)
+}
+
+pub fn modify_u16(addr: usize, clear_mask: u16, set_mask: u16) {
+  v := load_u16(addr)
+  store_u16(addr, (v & ~clear_mask) | set_mask)
+}
+
+pub fn modify_u8(addr: usize, clear_mask: u8, set_mask: u8) {
+  v := load_u8(addr)
+  store_u8(addr, (v & ~clear_mask) | set_mask)
+}

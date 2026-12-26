@@ -1,3 +1,4 @@
+#raw
 // Enum helpers. Tags count 0, 1, 2 in order unless a variant sets one
 // (Ok = 0, NoEnt = 2); reflection reports each variant's tag. Dense enums
 // index directly; enums with set values search their variants.
@@ -53,7 +54,6 @@ pub fn name<E>(value: E) str {
 // Every variant of E in declaration order, in read-only memory, for a loop
 // over them: for dir in enums.all<Dir>() { ... }. E must be an enum without
 // payloads.
-pub fn all<E>() []const E {
-  #assert(#typeof(E).kind == TypeKind.Enum, "enums.all: E must be an enum without payloads")
+pub fn all<E: enum>() []const E {
   return #variants(E)
 }

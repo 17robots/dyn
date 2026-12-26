@@ -1,7 +1,7 @@
 use "core/slice"
 use dns "std/net/dns"
 use socket "std/net/socket"
-use tls13 "std/net/tls13"
+use tls13 "std/net/tls"
 // The HTTP/1.1 client: one exchange over a connection, pooled keep-alive
 // client with redirects and pure-Dyn TLS 1.3, and request/response writers.
 
@@ -49,6 +49,108 @@ pub struct ClientResponse {
   raw: []u8,
   body: []u8,
   status: u16,
+}
+
+// Rich thread-local error detail for HTTP client failures (status code,
+// failing host, JSON parse byte offset, and operation name).
+pub struct ClientErrorDetail {
+  err: io.IoErr,
+  status: u16,
+  op: str,
+  host: str,
+  parse_offset: usize,
+  detail: str,
+}
+
+struct ClientErrorSlot {
+  err: io.IoErr,
+  status: u16,
+  op: str,
+  host_buf: [128]u8,
+  host_len: usize,
+  parse_offset: usize,
+  detail_buf: [128]u8,
+  detail_len: usize,
+  has_error: bool,
+}
+
+thread_local http_client_last_error: ClientErrorSlot
+
+fn client_record_error(err: io.IoErr, status: u16, op: str, host: str, parse_offset: usize, detail: str) {
+  http_client_last_error.err = err
+  http_client_last_error.status = status
+  http_client_last_error.op = op
+  hn := host.len
+  if hn > http_client_last_error.host_buf.len {
+    hn = http_client_last_error.host_buf.len
+  }
+  if hn > 0 {
+    _ = slice.copy(http_client_last_error.host_buf[..hn], #cast([]const u8, host)[..hn])
+  }
+  http_client_last_error.host_len = hn
+  http_client_last_error.parse_offset = parse_offset
+  dn := detail.len
+  if dn > http_client_last_error.detail_buf.len {
+    dn = http_client_last_error.detail_buf.len
+  }
+  if dn > 0 {
+    _ = slice.copy(http_client_last_error.detail_buf[..dn], #cast([]const u8, detail)[..dn])
+  }
+  http_client_last_error.detail_len = dn
+  http_client_last_error.has_error = true
+}
+
+// Returns rich context for the most recent HTTP client failure on this thread.
+pub fn client_last_error() ClientErrorDetail {
+  if !http_client_last_error.has_error { return ClientErrorDetail{} }
+  host := ""
+  if http_client_last_error.host_len > 0 {
+    host = #cast(str, http_client_last_error.host_buf[..http_client_last_error.host_len])
+  }
+  detail := ""
+  if http_client_last_error.detail_len > 0 {
+    detail = #cast(str, http_client_last_error.detail_buf[..http_client_last_error.detail_len])
+  }
+  return ClientErrorDetail{
+    err: http_client_last_error.err,
+    status: http_client_last_error.status,
+    op: http_client_last_error.op,
+    host: host,
+    parse_offset: http_client_last_error.parse_offset,
+    detail: detail,
+  }
+}
+
+// Clears the thread-local HTTP client error detail.
+pub fn client_clear_last_error() {
+  http_client_last_error.status = 0
+  http_client_last_error.op = ""
+  http_client_last_error.host_len = 0
+  http_client_last_error.parse_offset = 0
+  http_client_last_error.detail_len = 0
+  http_client_last_error.has_error = false
+}
+
+fn client_url_host(url_text: str) str {
+  parsed := parse_url(url_text) catch { return "" }
+  return parsed.host
+}
+
+fn client_status_detail(status: u16) str {
+  case status {
+    400 => { return "bad request" }
+    401 => { return "unauthorized" }
+    403 => { return "forbidden" }
+    404 => { return "not found" }
+    409 => { return "conflict" }
+    422 => { return "unprocessable content" }
+    429 => { return "too many requests" }
+    500 => { return "internal server error" }
+    502 => { return "bad gateway" }
+    503 => { return "service unavailable" }
+    504 => { return "gateway timeout" }
+    _ => { return "unexpected HTTP status" }
+  }
 }
 
 // The response body viewed as str (zero-copy view into response.body).
@@ -539,7 +641,10 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
   ip6_lit: dns.Ipv6
   if try_parse_ipv6_literal(host, &ip6_lit) {
     addr6 := socket.ipv6(ip6_lit.bytes, port, 0)
-    return try pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns)
+    return pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns) catch err {
+      client_record_error(err, 0, "http.connect", host, 0, "tcp connect failed")
+      fail err
+    }
   }
   // Try IPv4 first (literal, hosts, A record), then fall back to IPv6 (hosts, AAAA record).
   region scratch {
@@ -565,6 +670,7 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
         return #take(&c)
       }
     }
+    client_record_error(last_err, 0, "http.connect", host, 0, "tcp connect failed")
     fail last_err
   }
 }
@@ -1000,11 +1106,55 @@ pub fn client_delete(url_text: str) ClientResponse!io.IoErr in region {
   return try client_request(url_text, "DELETE", no_headers, "")
 }
 
-fn client_check_status(status: u16) !io.IoErr {
+fn client_check_status_op(op: str, host: str, status: u16) !io.IoErr {
   if status >= 200 && status < 300 { return }
-  if status == StatusNotFound { fail .NotFound }
-  if status == StatusUnauthorized || status == StatusForbidden { fail .PermissionDenied }
-  fail .InvalidInput
+  err: io.IoErr = .InvalidInput
+  if status == StatusNotFound {
+    err = .NotFound
+  } else if status == StatusUnauthorized || status == StatusForbidden {
+    err = .PermissionDenied
+  }
+  client_record_error(err, status, op, host, 0, client_status_detail(status))
+  fail err
+}
+
+fn client_check_status(status: u16) !io.IoErr {
+  try client_check_status_op("http.status", "", status)
+}
+
+// Structured JSON fetch response preserving HTTP status and raw body on non-2xx replies.
+pub struct JsonResponse<T> {
+  status: u16,
+  ok: bool,
+  value: T,
+  raw_body: str,
+}
+
+// Performs an HTTP/HTTPS request on pool and decodes a 2xx JSON response into T
+// while preserving status and raw_body when the server returns a non-2xx status.
+pub fn client_fetch_json<T>(
+  pool: *ClientPool,
+  url_text: str,
+  options: FetchOptions,
+) JsonResponse<T>!io.IoErr in region out {
+  resp := try client_fetch_with(pool, url_text, options)
+  raw_body := response_body_str(&resp)
+  if resp.status < 200 || resp.status >= 300 {
+    err: io.IoErr = .InvalidInput
+    if resp.status == StatusNotFound {
+      err = .NotFound
+    } else if resp.status == StatusUnauthorized || resp.status == StatusForbidden {
+      err = .PermissionDenied
+    }
+    client_record_error(err, resp.status, "http.fetch_json", client_url_host(url_text), 0, client_status_detail(resp.status))
+    empty_val: T
+    return JsonResponse<T>{ status: resp.status, ok: false, value: empty_val, raw_body: raw_body }
+  }
+  val := json_codec.unmarshal_bytes<T>(resp.body) catch perr {
+    client_record_error(.InvalidInput, resp.status, "http.fetch_json", client_url_host(url_text), parse.offset(perr), "json decode failed")
+    fail .InvalidInput
+  }
+  return JsonResponse<T>{ status: resp.status, ok: true, value: val, raw_body: raw_body }
 }
 
 // One-shot GET request expecting a 2xx JSON response decoded into T in the active region.
@@ -1012,9 +1162,13 @@ pub fn client_get_json<T>(url_text: str) T!io.IoErr in region out {
   region scratch {
     headers: [1]Header = [Header{ name: "Accept", value: "application/json" }]
     resp := try client_request(url_text, "GET", headers[..], "")
-    try client_check_status(resp.status)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.get_json", host, resp.status)
     in out {
-      return json_codec.unmarshal_bytes<T>(resp.body) catch { fail .InvalidInput }
+      return json_codec.unmarshal_bytes<T>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.get_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
     }
   }
 }
@@ -1030,9 +1184,69 @@ pub fn client_post_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in r
       Header{ name: "Accept", value: "application/json" },
     ]
     resp := try client_request(url_text, "POST", headers[..], #cast([]const u8, encoded))
-    try client_check_status(resp.status)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.post_json", host, resp.status)
     in out {
-      return json_codec.unmarshal_bytes<Res>(resp.body) catch { fail .InvalidInput }
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.post_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+// One-shot PUT request marshaling payload as JSON and decoding a 2xx JSON response into Res.
+pub fn client_put_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_request(url_text, "PUT", headers[..], #cast([]const u8, encoded))
+    host := client_url_host(url_text)
+    try client_check_status_op("http.put_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.put_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+// One-shot PATCH request marshaling payload as JSON and decoding a 2xx JSON response into Res.
+pub fn client_patch_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_request(url_text, "PATCH", headers[..], #cast([]const u8, encoded))
+    host := client_url_host(url_text)
+    try client_check_status_op("http.patch_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.patch_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+// One-shot DELETE request expecting a 2xx JSON response decoded into Res.
+pub fn client_delete_json<Res>(url_text: str) Res!io.IoErr in region out {
+  region scratch {
+    headers: [1]Header = [Header{ name: "Accept", value: "application/json" }]
+    resp := try client_request(url_text, "DELETE", headers[..], "")
+    host := client_url_host(url_text)
+    try client_check_status_op("http.delete_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.delete_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
     }
   }
 }

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: none)
 // Bare metal: one hart, output through the board console in the start runtime.
 extern fn console_write "dyn_console_write"(data: *const u8, size: u64)
@@ -78,10 +79,6 @@ fn runtime_free_pages(address: u64, bytes: u64) {
   }
 }
 fn runtime_discard_pages(_address: u64, _bytes: u64) {
-}
-fn runtime_small_pages(_address: u64, _bytes: u64) {
-}
-fn runtime_huge_pages(_address: u64, _bytes: u64) {
 }
 fn runtime_reserve_va(_bytes: u64) u64 {
   return 0

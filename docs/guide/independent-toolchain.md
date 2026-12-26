@@ -17,7 +17,7 @@ Cross-compiling a program does not provide third-party target libraries or make
 every SDK package portable.
 
 Independent emission is now the only compiler backend. The LLVM implementation
-and its C++ ThinLTO bridge have been removed. `--backend llvm` reports an error.
+and its C++ ThinLTO bridge have been removed.
 External LLVM tools remain optional format-validation oracles in tests.
 
 ## Textual outputs

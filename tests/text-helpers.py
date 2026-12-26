@@ -41,7 +41,8 @@ for name, encoded in (('hex', raw.hex().encode()), ('base64', base64.b64encode(r
     for b in bad {{ expect(b == 7, "{name} untouched") }}
   }}''')
 
-SOURCE = '''use json "core/encoding/json"
+SOURCE = '''#raw
+use json "core/encoding/json"
 use hex "core/encoding/hex"
 use base64 "core/encoding/base64"
 use base32 "core/encoding/base32"

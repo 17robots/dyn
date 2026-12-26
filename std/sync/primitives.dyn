@@ -1,0 +1,405 @@
+#raw
+// High-level cloud concurrency primitives: WaitGroup, RwLock, Barrier,
+// timed semaphore acquisition, and timeout/cancel-aware channel operations.
+
+#target(pointer_bits: 64)
+#no_race_check
+
+fn clamp_timeout_ns(timeout_ns: u64) i64 {
+  if timeout_ns >= 9223372036854775807 { return 9223372036854775807 }
+  return #cast(i64, timeout_ns)
+}
+
+// ---------------------------------------------------------------------------
+// WaitGroup
+// ---------------------------------------------------------------------------
+
+// Waits for a collection of concurrent tasks to finish. Zero-initialized is valid.
+pub nocopy struct WaitGroup {
+  lock: Mutex,
+  cond: Condition,
+  count: i64,
+}
+
+pub fn wait_group() WaitGroup {
+  return WaitGroup{}
+}
+
+// Adds delta (positive or negative) to the WaitGroup counter. Panics if the
+// resulting counter is negative.
+pub fn wg_add(wg: *const WaitGroup, delta: i64) {
+  if wg == nil { #panic("sync.WaitGroup operation on nil") }
+  cell := #cast(*WaitGroup, wg)
+  lock(&cell.lock)
+  cell.count += delta
+  if cell.count < 0 {
+    unlock(&cell.lock)
+    #panic("sync.WaitGroup negative counter")
+  }
+  if cell.count == 0 {
+    condition_broadcast(&cell.cond)
+  }
+  unlock(&cell.lock)
+}
+
+// Decrements the WaitGroup counter by one.
+pub fn wg_done(wg: *const WaitGroup) {
+  wg_add(wg, -1)
+}
+
+// Blocks until the WaitGroup counter reaches zero.
+pub fn wg_wait(wg: *const WaitGroup) {
+  if wg == nil { #panic("sync.WaitGroup operation on nil") }
+  cell := #cast(*WaitGroup, wg)
+  lock(&cell.lock)
+  for cell.count > 0 {
+    condition_wait(&cell.cond, &cell.lock)
+  }
+  unlock(&cell.lock)
+}
+
+// Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
+// Returns true if the counter reached zero, false on timeout.
+pub fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool {
+  if wg == nil { #panic("sync.WaitGroup operation on nil") }
+  cell := #cast(*WaitGroup, wg)
+  lock(&cell.lock)
+  if cell.count == 0 {
+    unlock(&cell.lock)
+    return true
+  }
+  if timeout_ns == 0 {
+    unlock(&cell.lock)
+    return false
+  }
+  deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
+  for cell.count > 0 {
+    rem := time.deadline_remaining(&deadline)
+    if rem <= 0 {
+      unlock(&cell.lock)
+      return false
+    }
+    _ = condition_wait_timeout(&cell.cond, &cell.lock, rem) catch { break }
+  }
+  done := cell.count == 0
+  unlock(&cell.lock)
+  return done
+}
+
+// ---------------------------------------------------------------------------
+// RwLock (writer-preferring)
+// ---------------------------------------------------------------------------
+
+// Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
+// Waiting writers block new readers to prevent writer starvation.
+pub nocopy struct RwLock {
+  lock: Mutex,
+  readers_ok: Condition,
+  writers_ok: Condition,
+  active_readers: usize,
+  waiting_writers: usize,
+  writer_active: bool,
+}
+
+pub fn rwlock() RwLock {
+  return RwLock{}
+}
+
+pub fn rlock(rw: *const RwLock) {
+  if rw == nil { #panic("sync.RwLock operation on nil") }
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  for cell.writer_active || cell.waiting_writers > 0 {
+    condition_wait(&cell.readers_ok, &cell.lock)
+  }
+  cell.active_readers += 1
+  unlock(&cell.lock)
+}
+
+pub fn try_rlock(rw: *const RwLock) bool {
+  if rw == nil { #panic("sync.RwLock operation on nil") }
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if cell.writer_active || cell.waiting_writers > 0 {
+    unlock(&cell.lock)
+    return false
+  }
+  cell.active_readers += 1
+  unlock(&cell.lock)
+  return true
+}
+
+pub fn runlock(rw: *const RwLock) {
+  if rw == nil { #panic("sync.RwLock operation on nil") }
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if cell.active_readers == 0 {
+    unlock(&cell.lock)
+    #panic("sync.RwLock runlock without rlock")
+  }
+  cell.active_readers -= 1
+  if cell.active_readers == 0 && cell.waiting_writers > 0 {
+    condition_signal(&cell.writers_ok)
+  }
+  unlock(&cell.lock)
+}
+
+pub fn wlock(rw: *const RwLock) {
+  if rw == nil { #panic("sync.RwLock operation on nil") }
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  cell.waiting_writers += 1
+  for cell.writer_active || cell.active_readers > 0 {
+    condition_wait(&cell.writers_ok, &cell.lock)
+  }
+  cell.waiting_writers -= 1
+  cell.writer_active = true
+  unlock(&cell.lock)
+}
+
+pub fn try_wlock(rw: *const RwLock) bool {
+  if rw == nil { #panic("sync.RwLock operation on nil") }
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if cell.writer_active || cell.active_readers > 0 {
+    unlock(&cell.lock)
+    return false
+  }
+  cell.writer_active = true
+  unlock(&cell.lock)
+  return true
+}
+
+pub fn wunlock(rw: *const RwLock) {
+  if rw == nil { #panic("sync.RwLock operation on nil") }
+  cell := #cast(*RwLock, rw)
+  lock(&cell.lock)
+  if !cell.writer_active {
+    unlock(&cell.lock)
+    #panic("sync.RwLock wunlock without wlock")
+  }
+  cell.writer_active = false
+  if cell.waiting_writers > 0 {
+    condition_signal(&cell.writers_ok)
+  } else {
+    condition_broadcast(&cell.readers_ok)
+  }
+  unlock(&cell.lock)
+}
+
+// ---------------------------------------------------------------------------
+// Barrier (reusable generation-based)
+// ---------------------------------------------------------------------------
+
+// Synchronizes `parties` threads at a rendezvous point. Reusable across phases.
+pub nocopy struct Barrier {
+  lock: Mutex,
+  cond: Condition,
+  parties: usize,
+  arrived: usize,
+  generation: u64,
+}
+
+pub fn barrier(count: usize) Barrier {
+  if count == 0 { #panic("sync.barrier requires count >= 1") }
+  return Barrier{ parties: count }
+}
+
+// Blocks until all `parties` threads have arrived. Returns true for exactly one
+// thread (the leader) in each generation, and false for all other threads.
+pub fn barrier_wait(b: *const Barrier) bool {
+  if b == nil || b.parties == 0 { #panic("sync.Barrier invalid or uninitialized") }
+  cell := #cast(*Barrier, b)
+  lock(&cell.lock)
+  gen := cell.generation
+  cell.arrived += 1
+  if cell.arrived >= cell.parties {
+    cell.arrived = 0
+    cell.generation = #wrapping(cell.generation + 1)
+    condition_broadcast(&cell.cond)
+    unlock(&cell.lock)
+    return true
+  }
+  for cell.generation == gen {
+    condition_wait(&cell.cond, &cell.lock)
+  }
+  unlock(&cell.lock)
+  return false
+}
+
+// ---------------------------------------------------------------------------
+// Timed Semaphore acquisition
+// ---------------------------------------------------------------------------
+
+// Acquires a permit from `s`, waiting up to `timeout_ns` nanoseconds.
+// Returns true if acquired, false if the timeout elapsed.
+pub fn semaphore_acquire_timeout(s: *const Semaphore, timeout_ns: u64) bool {
+  if s == nil { return false }
+  cell := #cast(*Semaphore, s)
+  if semaphore_try_wait(cell) { return true }
+  if timeout_ns == 0 { return false }
+  deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
+  for {
+    if semaphore_try_wait(cell) { return true }
+    rem := time.deadline_remaining(&deadline)
+    if rem <= 0 { return false }
+    code := native_wait_timeout(&cell.count, 0, rem)
+    if code != 0 && code != 1 && !native_wait_interrupted(code) { return semaphore_try_wait(cell) }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Timeout & Cancel-aware Channel operations
+// ---------------------------------------------------------------------------
+
+// Queues `value` into `ch`, waiting up to `timeout_ns` nanoseconds if full.
+// Fails with WouldBlock on timeout or InvalidInput if the channel is closed.
+pub fn send_timeout<T: Send>(ch: *const Channel<T>, value: T, timeout_ns: u64) !io.IoErr {
+  c := #cast(*Channel<T>, ch)
+  channel_check(c)
+  lock(&c.lock)
+  if c.closed {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  if c.count < c.items.len {
+    channel_put(c, #take(&value))
+    unlock(&c.lock)
+    return
+  }
+  if timeout_ns == 0 {
+    unlock(&c.lock)
+    fail .WouldBlock
+  }
+  deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
+  for c.count == c.items.len && !c.closed {
+    rem := time.deadline_remaining(&deadline)
+    if rem <= 0 {
+      unlock(&c.lock)
+      fail .WouldBlock
+    }
+    _ = condition_wait_timeout(&c.writable, &c.lock, rem) catch err {
+      unlock(&c.lock)
+      fail err
+    }
+  }
+  if c.closed {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  channel_put(c, #take(&value))
+  unlock(&c.lock)
+}
+
+// Receives a value from `ch`, waiting up to `timeout_ns` nanoseconds if empty.
+// Fails with WouldBlock on timeout or InvalidInput if the channel is closed and drained.
+pub fn receive_timeout<T: Send>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr {
+  c := #cast(*Channel<T>, ch)
+  channel_check(c)
+  lock(&c.lock)
+  if c.count > 0 {
+    value := channel_take(c)
+    unlock(&c.lock)
+    return #take(&value)
+  }
+  if c.closed {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  if timeout_ns == 0 {
+    unlock(&c.lock)
+    fail .WouldBlock
+  }
+  deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
+  for c.count == 0 && !c.closed {
+    rem := time.deadline_remaining(&deadline)
+    if rem <= 0 {
+      unlock(&c.lock)
+      fail .WouldBlock
+    }
+    _ = condition_wait_timeout(&c.readable, &c.lock, rem) catch err {
+      unlock(&c.lock)
+      fail err
+    }
+  }
+  if c.count == 0 {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  value := channel_take(c)
+  unlock(&c.lock)
+  return #take(&value)
+}
+
+// Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or
+// expires while waiting, or InvalidInput if the channel is closed.
+pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
+  c := #cast(*Channel<T>, ch)
+  channel_check(c)
+  if tok != nil && is_cancelled(tok) { fail .Interrupted }
+  lock(&c.lock)
+  for c.count == c.items.len && !c.closed {
+    if tok == nil {
+      condition_wait(&c.writable, &c.lock)
+      continue
+    }
+    if is_cancelled(tok) {
+      unlock(&c.lock)
+      fail .Interrupted
+    }
+    rem := cancel_remaining_ns(tok)
+    if rem == 0 {
+      unlock(&c.lock)
+      fail .Interrupted
+    }
+    wait_ns := time.Millisecond
+    if rem > 0 && rem < wait_ns { wait_ns = rem }
+    _ = condition_wait_timeout(&c.writable, &c.lock, wait_ns) catch err {
+      unlock(&c.lock)
+      fail err
+    }
+  }
+  if c.closed {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  channel_put(c, #take(&value))
+  unlock(&c.lock)
+}
+
+// Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or
+// expires while waiting, or InvalidInput if the channel is closed and drained.
+pub fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr {
+  c := #cast(*Channel<T>, ch)
+  channel_check(c)
+  if tok != nil && is_cancelled(tok) { fail .Interrupted }
+  lock(&c.lock)
+  for c.count == 0 && !c.closed {
+    if tok == nil {
+      condition_wait(&c.readable, &c.lock)
+      continue
+    }
+    if is_cancelled(tok) {
+      unlock(&c.lock)
+      fail .Interrupted
+    }
+    rem := cancel_remaining_ns(tok)
+    if rem == 0 {
+      unlock(&c.lock)
+      fail .Interrupted
+    }
+    wait_ns := time.Millisecond
+    if rem > 0 && rem < wait_ns { wait_ns = rem }
+    _ = condition_wait_timeout(&c.readable, &c.lock, wait_ns) catch err {
+      unlock(&c.lock)
+      fail err
+    }
+  }
+  if c.count == 0 {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  value := channel_take(c)
+  unlock(&c.lock)
+  return #take(&value)
+}

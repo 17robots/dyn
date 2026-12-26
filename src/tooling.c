@@ -324,8 +324,6 @@ static void format_spacing(FormatEdits *edits, const ExpNode *nodes, uint32_t id
           format_space_after(edits, i + 2, node->end);
           ++i;
         } else if (text[i] == ':') {
-          if (node->kind == SRC_STRUCT_MEMBER && child != UINT32_MAX && nodes[child].kind == SRC_BITWIDTH)
-            format_space_before(edits, i, node->start);
           format_space_after(edits, i + 1, node->end);
         } else if (text[i] == '=' && node->kind != EXP_MEMBER && node->kind != (uint16_t)SRC_TARGET_CONDITION &&
                    node->kind != (uint16_t)SRC_QUALIFIER) {

@@ -12,7 +12,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get("DYN", ROOT / "build/dyn-release")).resolve()
 
-SOURCE = r'''use csv "core/encoding/csv"
+SOURCE = r'''#raw
+use csv "core/encoding/csv"
 use xml "core/encoding/xml"
 use parse "core/parse"
 use io "core/io"

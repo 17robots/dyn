@@ -19,7 +19,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 TEXTS = ['', 'a', 'ab', 'abc', 'abcd', 'abcde', 'abcdef', 'abcdefg', 'abcdefgh', 'abcdefghi']
-lines = ['use "std/console"', 'use "core/slice"', '', 'storage: [64]u8', '',
+lines = ['#raw', 'use "std/console"', 'use "core/slice"', '', 'storage: [64]u8', '',
          'export fn put "put"(at: usize) usize {', '  return slice.copy(storage[at..], ",;")', '}', '',
          'fn show(label: []const u8) {', '  console.println("{} {}", label, storage[..24])', '}', '',
          'fn reset() {', '  for i in 0..64 { storage[i] = #cast(u8, 65 + i % 26) }', '}', '', 'fn main() {']
@@ -53,5 +53,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-small-copies-') as temporary:
         assert found, 'put'
         body = [line.split('\t', 1)[-1].strip() for line in found.group(1).splitlines()]
         assert not any('movsb' in line or re.match(r'call.*slice\.copy', line) or '$0x20,%rcx' in line for line in body), body
-        assert sum(1 for line in body if re.match(r'mov\s+%(?:[abcd]l|[sd]il|[sb]pl|r(?:[89]|1[0-5])b),', line)) == 2, body
+        byte_moves = sum(1 for line in body if re.match(r'mov\s+%(?:[abcd]l|[sd]il|[sb]pl|r(?:[89]|1[0-5])b),', line))
+        word_imm = any(re.match(r'movw\s+\$0x3b2c,', line) for line in body)
+        assert byte_moves == 2 or word_imm, body
 print(f'PASS small copies: {len(TEXTS)} literal lengths, overlapping ranges both ways, put is byte moves')

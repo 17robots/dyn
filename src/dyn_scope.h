@@ -111,14 +111,38 @@ static inline bool dyn_scope_compact_collect(DynScopeIndex *index, const DynSour
   return true;
 }
 static inline bool dyn_scope_compact_build(DynScopeIndex *index, const DynSource *source, const ExpSnapshotTree *tree) {
+  if (!index->capacity && tree->count >= 256) {
+    size_t est = tree->count / 24;
+    if (est < 32) est = 32;
+    if (est <= SIZE_MAX / sizeof(*index->items)) {
+      DynScopeBinding *items = malloc(est * sizeof(*items));
+      if (!items) return false;
+      index->items = items;
+      index->capacity = est;
+    }
+  }
+  const ExpNode *nodes = tree->nodes;
   uint32_t node = tree->root;
   while (node != UINT32_MAX) {
-    if (!dyn_work_step(&source->context, 1) || !dyn_scope_compact_collect(index, source, tree, node)) return false;
-    if (tree->nodes[node].first != UINT32_MAX) {
-      node = tree->nodes[node].first; continue;
+    if (!dyn_work_step(&source->context, 1)) return false;
+    switch (nodes[node].kind) {
+    case SRC_BLOCK:
+    case SRC_FN:
+    case SRC_FOR:
+    case SRC_CASE_ARM:
+    case SRC_STRUCT:
+    case SRC_ENUM:
+    case EXP_CATCH:
+      if (!dyn_scope_compact_collect(index, source, tree, node)) return false;
+      break;
+    default:
+      break;
     }
-    while (node != UINT32_MAX && tree->nodes[node].next == UINT32_MAX) node = tree->nodes[node].parent;
-    if (node != UINT32_MAX) node = tree->nodes[node].next;
+    if (nodes[node].first != UINT32_MAX) {
+      node = nodes[node].first; continue;
+    }
+    while (node != UINT32_MAX && nodes[node].next == UINT32_MAX) node = nodes[node].parent;
+    if (node != UINT32_MAX) node = nodes[node].next;
   }
   return true;
 }

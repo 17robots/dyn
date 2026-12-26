@@ -1,3 +1,4 @@
+#raw
 use dynlib "std/dynlib"
 use io "core/io"
 use utf8 "core/unicode/utf8"

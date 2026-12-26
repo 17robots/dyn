@@ -10,8 +10,7 @@ slow side calls the function itself, which tests G again.
 
 Checked:
 - results and effect order (a trace of the slow paths taken) match across
-  O2, O3, uninlined (DYN_NO_INLINE=1), the tree emitter (DYN_NO_SSA=1) and
-  debug builds;
+  O2, O3, uninlined (DYN_NO_INLINE=1) and debug builds;
 - shape on x86-64: `byte_at` is gone (every call expanded),
   `same` is not called, `put` stays a function its callers call for the
   slow path, and `drain` is called from main only where main calls it."""
@@ -151,7 +150,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-inlining-partial-') as temporary:
     for label, compiler, extra, flags in (('o2', DYN, {}, ['--release']),
                                           ('o3', DYN, {}, ['--release', '--opt-level', '3']),
                                           ('called', DYN, {'DYN_NO_INLINE': '1'}, ['--release']),
-                                          ('tree', DYN, {'DYN_NO_SSA': '1'}, ['--release']),
                                           ('debug', DEBUG, {}, [])):
         program = Path(temporary) / label
         built = subprocess.run([compiler, 'build', '--no-check-overflow', str(source), *flags, '--no-cache', '--quiet', '--output', str(program)],

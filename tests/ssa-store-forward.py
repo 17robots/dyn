@@ -36,7 +36,8 @@ assert payload_reads('0:\tmov %rdi,0x10(%rip)\n1:\tmov 0x10(%rip),%rax')
 assert not payload_reads('0:\tlea 0x10(%rip),%rax\n1:\tmov %rdi,(%rax)')
 assert not payload_reads('0:\tmov 0x10(%rip),%rax\n1:\tmov %rdi,(%rax)')
 
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 global: u64 = 0
 calls: u64 = 0
 struct Pair { a: u64, b: u64 }
@@ -133,28 +134,26 @@ with tempfile.TemporaryDirectory(prefix='dyn-store-forward-') as temporary:
     (source/'main.dyn').write_text(SOURCE)
     for mode in ('debug', 'release'):
         for level in ((2, 3) if mode == 'release' else (2,)):
-            for tree in ('0', '1'):
-                output = work/f'{mode}-{level}-{tree}'
-                env = dict(os.environ, DYN_NO_SSA=tree)
-                command = [DYN, 'build', str(source), '--'+mode, '--no-cache', '--output', str(output)]
-                if mode == 'release':
-                    command += ['--opt-level', str(level)]
-                built = subprocess.run(command, env=env, capture_output=True, text=True, timeout=90)
-                assert built.returncode == 0, built.stderr
-                ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
-                assert ran.returncode == 0 and ran.stdout == 'store forwarding passed\n', ran
-                if (mode == 'release' and level == 2 and tree == '0' and
-                        platform.system() == 'Linux' and platform.machine() == 'x86_64' and shutil.which('objdump')):
-                    assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(output)], text=True)
-                    for symbol in ('exact', 'floating'):
-                        body = assembly.split('<'+symbol+'>:\n')[1].split('\n\n')[0]
-                        reads = payload_reads(body)
-                        assert not reads, ('store result reloaded', symbol, body)
+            output = work/f'{mode}-{level}'
+            command = [DYN, 'build', str(source), '--'+mode, '--no-cache', '--output', str(output)]
+            if mode == 'release':
+                command += ['--opt-level', str(level)]
+            built = subprocess.run(command, capture_output=True, text=True, timeout=90)
+            assert built.returncode == 0, built.stderr
+            ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
+            assert ran.returncode == 0 and ran.stdout == 'store forwarding passed\n', ran
+            if (mode == 'release' and level == 2 and
+                    platform.system() == 'Linux' and platform.machine() == 'x86_64' and shutil.which('objdump')):
+                assembly = subprocess.check_output(['objdump', '-d', '--no-show-raw-insn', str(output)], text=True)
+                for symbol in ('exact', 'floating'):
+                    body = assembly.split('<'+symbol+'>:\n')[1].split('\n\n')[0]
+                    reads = payload_reads(body)
+                    assert not reads, ('store result reloaded', symbol, body)
     (source/'main.dyn').write_text(PANIC)
     results = []
-    for tree in ('0', '1'):
-        output = work/('panic-'+tree)
-        built = subprocess.run([DYN, 'build', str(source), '--release', '--opt-level', '2', '--no-cache', '--output', str(output)], env=dict(os.environ, DYN_NO_SSA=tree), capture_output=True, text=True, timeout=90)
+    for level in ('2', '1'):
+        output = work/('panic-o'+level)
+        built = subprocess.run([DYN, 'build', str(source), '--release', '--opt-level', level, '--no-cache', '--output', str(output)], capture_output=True, text=True, timeout=90)
         assert built.returncode == 0, built.stderr
         ran = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
         assert ran.returncode != 0, ran

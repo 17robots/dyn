@@ -41,6 +41,7 @@ b = module('bare-ssa')
 soft = module('bare-ssa-soft')
 
 SOURCE = r'''
+#raw
 use "std/console"
 enum Key { A,B,C,D,E }
 pub fn dense(x:i64) i64 { case x { -2=>{return 12}-1=>{return 13}0,1=>{return 21}2=>{return 22}3=>{return 23}_=>{return 99} } }
@@ -114,10 +115,7 @@ int dyn_native_object(const DynSource *source, const DynIrProgram *ir, const cha
 
 def environment(mode, adapter=False):
     env = dict(os.environ)
-    env.pop('DYN_NO_SSA', None)
     env.pop('SSA_CASE_IR', None)
-    if mode == 'tree':
-        env['DYN_NO_SSA'] = '1'
     if adapter:
         env['SSA_CASE_IR'] = '1'
         env['DYN_SDK'] = str(ROOT)
@@ -126,10 +124,9 @@ def environment(mode, adapter=False):
 
 def remarks(log, mode):
     soft.remarks(log, mode, NAMES)
-    if mode == 'ssa':
-        messages = re.findall(r'^remark: protected: (.*)$', log, re.M)
-        assert any('SSA code generation' in m for m in messages), log
-        assert not any('tree emitter' in m for m in messages), log
+    messages = re.findall(r'^remark: protected: (.*)$', log, re.M)
+    assert any('SSA code generation' in m for m in messages), log
+    assert not any('tree emitter' in m for m in messages), log
 
 
 def controls():
@@ -138,15 +135,13 @@ def controls():
     remarks('\n'.join(lines), 'ssa')
     bad = [('\n'.join(lines[:i] + lines[i+1:]), 'ssa') for i in range(len(lines))]
     bad += [('\n'.join(lines + [f'remark: {n}: tree emitter (paired SSA boundary)']), 'ssa') for n in NAMES]
-    bad += [('\n'.join(lines + ['remark: protected: tree emitter (paired SSA boundary)']), 'ssa'),
-            ('\n'.join(lines), 'tree')]
+    bad += [('\n'.join(lines + ['remark: protected: tree emitter (paired SSA boundary)']), 'ssa')]
     for log, mode in bad:
         try:
             remarks(log, mode)
         except AssertionError:
             continue
         raise AssertionError(('lowering negative control accepted', mode, log))
-    remarks('', 'tree')
     print(f'PASS cases: {len(bad)} named-remark negative controls', flush=True)
 
 
@@ -189,8 +184,8 @@ def frontend_negatives(work, target):
          'an integer or text case needs a _ arm'),
     ]:
         (project/'main.dyn').write_text('pub fn rejected(x:i64) i64 { '+source+' }\nfn main() {}\n')
-        for mode in ('ssa', 'tree'):
-            result = subprocess.run([DYN, 'build', str(project), '--release', '--target', target,
+        for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
+            result = subprocess.run([DYN, 'build', str(project), flag, '--target', target,
                 '--no-cache', '--output', str(work/'rejected.elf')], env=environment(mode),
                 capture_output=True, text=True, timeout=120)
             assert result.returncode != 0 and diagnostic in result.stdout+result.stderr, (name, result)
@@ -219,9 +214,9 @@ def guests(work, compiler, target, flags, board, qemu, adapter, audit):
         project.mkdir()
         check = 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU") }\n' if audit and target.startswith('thumb') else ''
         (project/'main.dyn').write_text(SOURCE+'fn main() {\n'+check+body+'\n'+check+'}\n')
-        for mode in ('ssa', 'tree'):
+        for mode, opt_flags in (('ssa', ['--release']), ('o1', ['--release', '--opt-level', '1'])):
             image = work/f'{fixture}-{mode}.elf'
-            result = subprocess.run([compiler, 'build', str(project), '--release', '--target', target,
+            result = subprocess.run([compiler, 'build', str(project), *opt_flags, '--target', target,
                 '--no-cache', '--opt-remarks', '--output', str(image), '--link', str(obj)],
                 env=environment(mode, adapter), capture_output=True, text=True, timeout=120)
             assert result.returncode == 0, result.stdout+result.stderr

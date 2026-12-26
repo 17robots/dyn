@@ -8,6 +8,8 @@ Real Clang va_list consumers independently check the C ABI. Optional
 LLVM_OBJDUMP checks actual indirect instructions. The retained internal
 sanitized preflight harness is temporary evidence, not part of this suite.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import importlib.util
 import os
 from pathlib import Path
@@ -69,13 +71,13 @@ for typ,ct,val,bits in [('f32','float','1.5','0x3fc00000'),('f64','double','3.5'
  fn('ret'+typ,'',typ,f'return c{typ}(1,#cast(f32,1.5))')
  c+=f'{ct} c{typ}(W x,...){{va_list ap;va_start(ap,x);U u=bits(va_arg(ap,double));va_end(ap);return u==0x3ff8000000000000ULL ? {val}:0;}}\n'
  checks.append(f'ret{typ}()!={val}')
-src+='extern fn cv(x:u32,...) u32\nextern fn choose() u32\n'
+src+='#raw\nextern fn cv(x:u32,...) u32\nextern fn choose() u32\n'
 fn('indirect','','u32','p:=cv\nif choose()!=0 { p=cvother }\nreturn p(1,#cast(f32,1.5),23)')
-src+='extern fn cvother(x:u32,...) u32\n'
+src+='#raw\nextern fn cvother(x:u32,...) u32\n'
 c+='W choose(void){return 0;} W cv(W x,...){va_list ap;va_start(ap,x);W ok=bits(va_arg(ap,double))==0x3ff8000000000000ULL && va_arg(ap,int)==23;va_end(ap);return ok?77:0;} W cvother(W x,...){return 99;}\n'
 checks.append('indirect()!=77')
 fn('callback','x:f64','f64','return x')
-src+='extern fn cb(p:fn(f64) f64,...) f64\n'
+src+='#raw\nextern fn cb(p:fn(f64) f64,...) f64\n'
 fn('reentry','','f64','return cb(callback,#cast(f32,1.5))')
 c+='double cb(double(*p)(double),...){va_list ap;va_start(ap,p);double x=va_arg(ap,double);va_end(ap);return p(x);}\n'
 checks.append('reentry()!=1.5')
@@ -83,24 +85,24 @@ fn('nestedarg','','u32','return cv(1,callback(1.5),23)')
 checks.append('nestedarg()!=77')
 src+='seq:u32\n'
 fn('step','n:u32','u32','seq=seq*10+n\nreturn n')
-src+='extern fn order(x:u32,...) u32\n'
+src+='#raw\nextern fn order(x:u32,...) u32\n'
 fn('ordering','','u32','seq=0\n_=order(step(1),step(2),step(3))\nreturn seq')
 c+='W order(W x,...){va_list ap;va_start(ap,x);W a=va_arg(ap,W),b=va_arg(ap,W);va_end(ap);return x+a+b;}\n';checks.append('ordering()!=123')
 src+='state:Large\nextern fn snap(x:Large,...) u32\n'
 fn('change','','u32','state.a=99\nreturn 7')
 fn('snapshot','','u32','state=Large{a:11,e:55}\nreturn snap(state,change())')
 c+='W snap(Large x,...){va_list ap;va_start(ap,x);W a=va_arg(ap,int);va_end(ap);return x.a==11 && x.e==55 && a==7?88:0;}\n';checks.append('snapshot()!=88')
-src+='extern fn touch(p:rawptr)\n';c+='void touch(void*p){__asm__ volatile(""::"r"(p):"memory");}\n'
+src+='#raw\nextern fn touch(p:rawptr)\n';c+='void touch(void*p){__asm__ volatile(""::"r"(p):"memory");}\n'
 fn('largeframe','','u32','a:[2049]u64\ntouch(&a)\nreturn cv(1,#cast(f32,1.5),23)');checks.append('largeframe()!=77')
-src+='extern fn capacity(x:u32,...) u32\n'
+src+='#raw\nextern fn capacity(x:u32,...) u32\n'
 fn('capacitycall','','u32','return capacity(511,'+','.join(['1']*511)+')')
 c+='W capacity(W x,...){va_list ap;va_start(ap,x);W sum=0;for(W i=0;i<x;i++)sum+=va_arg(ap,int);va_end(ap);return sum;}\n';checks.append('capacitycall()!=511')
-src+='extern fn capret(n:u32,...) Large\n'
+src+='#raw\nextern fn capret(n:u32,...) Large\n'
 fn('capsret','','u32','x:=capret(510,'+','.join(['1']*510)+')\nreturn #cast(u32,x.a)')
 fn('capsretindirect','','u32','p:=capret\nx:=p(510,'+','.join(['1']*510)+')\nreturn #cast(u32,x.a)')
 c+='Large capret(W n,...){va_list ap;va_start(ap,n);W sum=0;for(W i=0;i<n;i++)sum+=va_arg(ap,int);va_end(ap);Large r={sum,2,3,4,5};return r;}\n'
 checks+=['capsret()!=510','capsretindirect()!=510']
-src+='extern fn cpacr() u32\nfn main(){'+''.join(f'if {ch} {{ #panic("case {i}") }}\n' for i,ch in enumerate(checks))+'console.print("VARARGS OK\\n") }\n'
+src+='#raw\nextern fn cpacr() u32\nfn main(){'+''.join(f'if {ch} {{ #panic("case {i}") }}\n' for i,ch in enumerate(checks))+'console.print("VARARGS OK\\n") }\n'
 
 cases={
 'bool':'x:=true', 'rawptr':'x:=#cast(rawptr,0)', 'array':'x:[2]u32=[1,2]',
@@ -120,14 +122,6 @@ def run_guest(command):
     return process.returncode, stdout.replace(b'\r\n', b'\n'), stderr
 
 
-def environment(mode):
-    env = dict(os.environ)
-    env.pop('DYN_NO_SSA', None)
-    if mode == 'tree':
-        env['DYN_NO_SSA'] = '1'
-    return env
-
-
 def rejections(base):
     completed = 0
     for target in ('riscv32-none', 'riscv32-none-soft', 'thumbv7em-none', 'thumbv7em-none-soft'):
@@ -136,11 +130,11 @@ def rejections(base):
             work.mkdir()
             source = 'struct S { a:u32 }\nextern fn cv(n:u32,...) u32\nfn packed_call(x:...u32) u32 { return 0 }\nfn main(){'+body+('\n_=cv(1,x)' if name!='pointer' else '')+'}\n'
             if name == 'any':
-                source = 'extern fn cv(n:u32,...) u32\npub fn rejected(x:any){_=cv(1,x)}\nfn main(){}\n'
-            (work/'main.dyn').write_text(source)
-            for mode in ('ssa', 'tree'):
-                result = subprocess.run([DYN, 'build', str(work), '--release', '--target', target,
-                    '--no-cache', '--output', str(work/(mode+'.elf'))], env=environment(mode),
+                source = '#raw\nextern fn cv(n:u32,...) u32\npub fn rejected(x:any){_=cv(1,x)}\nfn main(){}\n'
+            (work/'main.dyn').write_text(_with_raw(source))
+            for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
+                result = subprocess.run([DYN, 'build', str(work), flag, '--target', target,
+                    '--no-cache', '--output', str(work/(mode+'.elf'))], env=os.environ,
                     capture_output=True, text=True, timeout=120)
                 expected = ('native variadic function pointers are not supported' if name == 'pointer'
                             else 'C variadic argument requires integer, float, or pointer')
@@ -211,18 +205,18 @@ def main():
                         source = source.replace('fn main(){',
                             'fn main(){ if (cpacr() & 0x00f00000) != 0 { #panic("FPU") }\n').replace(
                             '_ = io.write_all', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU exit") }\n_ = io.write_all')
-                (project/'main.dyn').write_text(source)
+                (project/'main.dyn').write_text(_with_raw(source))
                 (work/'oracle.c').write_text(c)
                 obj = work/'oracle.o'
                 subprocess.run([*CLANG, *f, '-ffreestanding', '-fno-stack-protector', '-O2',
                     '-c', str(work/'oracle.c'), '-o', str(obj)], check=True, timeout=60)
                 if not rv:
                     b.arm_addends(obj)
-                for mode in ('ssa', 'tree'):
+                for mode, flag in (('ssa', '--release'), ('debug', '--debug')):
                     image = work/(mode+'.elf')
-                    result = subprocess.run([DYN, 'build', str(project), '--release', '--target', label,
+                    result = subprocess.run([DYN, 'build', str(project), flag, '--target', label,
                         '--no-cache', '--opt-remarks', '--link', str(obj), '--output', str(image)],
-                        env=environment(mode), capture_output=True, text=True, timeout=120)
+                        env=os.environ, capture_output=True, text=True, timeout=120)
                     log = result.stdout + result.stderr
                     assert result.returncode == 0, (label, mode, log)
                     soft.remarks(log, mode, names)

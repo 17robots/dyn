@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // HTTP requests through the page's fetch(): request starts one, and the
 // listener's callback gets the reply as its event once the body has

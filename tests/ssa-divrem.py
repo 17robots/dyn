@@ -22,7 +22,7 @@ def run(command, **kwargs):
                           timeout=120, **kwargs)
 
 
-functions = ['extern fn observed(value: u64) u64', 'extern fn mutate(value: *u64)']
+functions = ['#raw\nextern fn observed(value: u64) u64', '#raw\nextern fn mutate(value: *u64)']
 prototypes = []
 for signed in [False, True]:
     wide = 'i64' if signed else 'u64'
@@ -189,10 +189,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-divrem-') as directory:
     obj = work / 'oracle.o'
     result = run([os.environ.get('CC', 'cc'), '-O2', '-ffreestanding', '-fno-stack-protector', '-c', work / 'oracle.c', '-o', obj])
     assert result.returncode == 0, result.stderr
-    for mode, flags in [('debug', ['--debug']), ('release', ['--release']), ('o1', ['--release', '--opt-level', '1']), ('o3', ['--release', '--opt-level', '3']), ('tree', ['--release'])]:
+    for mode, flags in [('debug', ['--debug']), ('release', ['--release']), ('o1', ['--release', '--opt-level', '1']), ('o3', ['--release', '--opt-level', '3'])]:
         binary = work / mode
-        result = run([DYN, 'build', project, *flags, '--no-cache', '--quiet', '--link', obj, '--output', binary],
-                     env={**os.environ, 'DYN_NO_SSA': '1' if mode == 'tree' else '0'})
+        result = run([DYN, 'build', project, *flags, '--no-cache', '--quiet', '--link', obj, '--output', binary])
         assert result.returncode == 0, (mode, result.stderr)
         result = run([binary]); assert result.returncode == 0, (mode, result.stdout, result.stderr)
         if mode in ['release', 'o3']:
@@ -262,4 +261,4 @@ fn main() {{ calculate(-128,-1) }}
                 observed = result.stdout, detail[1]
                 if expected is None: expected = observed
                 assert observed == expected, (observed, expected)
-print(f'PASS runtime div/rem: {sum(map(len,cases.values()))*2} oracle pairs per mode, signed/unsigned widths, calls/live values, aliasing, dominance, loops, assembly counts and exact panic order (debug/O1/O2/O3/tree)')
+print(f'PASS runtime div/rem: {sum(map(len,cases.values()))*2} oracle pairs per mode, signed/unsigned widths, calls/live values, aliasing, dominance, loops, assembly counts and exact panic order (debug/O1/O2/O3)')

@@ -22,9 +22,9 @@ one function name per line (`#` starts a comment). The output's `DT_NEEDED` name
 functions it calls are imported unversioned. Android links use the stubs that come with Dyn
 (`libandroid.so`, `liblog.so`) and never a host library.
 An explicit `.so` input enables the x86-64 Linux dynamic loader. No library search, implicit libc,
-automatic ownership conversion is performed. `dyn-bind` (`tools/dyn-bind.py` in a source checkout)
-is a conservative header-text translator (not a complete C preprocessor or Clang AST frontend) generating declarations for representable scalar,
-pointer, function-pointer, simple struct/record typedef, function, and variadic declarations.
+automatic ownership conversion is performed. `dyn bind` (built into the `dyn` CLI)
+is a conservative C11 header translator generating declarations for representable scalar,
+pointer, function-pointer, struct/union/enum/typedef, function, and variadic declarations.
 The translator does not preprocess conditional headers or implement arbitrary C declarators.
 Unsupported C constructs are omitted instead of guessed and are listed with reasons at the end of
 the generated file. By-value unions, bitfields, anonymous fields, expression/function-like macros,
@@ -121,15 +121,15 @@ that needs releasing before exit belongs in the panic handler.
 ## Binding reports and layout verification
 
 ```sh
-dyn-bind api.h -o bindings.dyn --report bindings.json \
-  --verify-layout x86_64-linux --cc cc --dyn build/dyn-release --run-layout
+dyn bind api.h -o bindings.dyn --report bindings.json \
+  --verify-layout x86_64-linux --cc cc --run-layout
 ```
 
 The JSON report lists any omitted declarations with kind, name, reason and source line.
-`tools/dyn-bind.py` includes a pure-Python C11 preprocessor (`#include`, `-I`, `-D`,
+`dyn bind` includes a built-in C11 preprocessor (`#include`, `-I`, `-D`,
 object and function-like `#define` macros with `#` stringification and `##` token pasting,
 `#ifdef`/`#ifndef`/`#if`/`#elif`/`#else`/`#endif`, `#pragma once`/`pack`) and recursive-descent
-C11 parser translating `struct`, `packed`, `align(N)`, bitfields, `union`, `enum` expressions,
+C11 parser translating `struct`, `packed`, `align(N)`, `union`, `enum` expressions,
 `typedef`, function pointers, and `__int128`/`_Float16`. Ordinary UTF-8 source string literals
 are translated byte-for-byte, including C octal/hex/simple escapes; wide/universal
 escapes and out-of-byte-range escapes are reported instead of guessed. Comment

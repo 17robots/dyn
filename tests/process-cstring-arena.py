@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Execute the shared POSIX spawn setup (std/os/unix) with bounded host mocks;
 cross-check the Darwin ABIs."""
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import subprocess
@@ -87,7 +89,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-process-cstring-') as temporary:
     root = Path(temporary)
     host = root / 'host'
     host.mkdir()
-    (host / 'main.dyn').write_text(adapter + MOCKS)
+    (host / 'main.dyn').write_text(_with_raw(adapter + MOCKS))
     for mode in ('--debug', '--release'):
         output = root / mode[2:]
         subprocess.run([DYN, 'build', str(host), mode, '--no-cache', '--quiet', '--jobs', '1', '--output', str(output)], cwd=ROOT, check=True, timeout=90)
@@ -95,7 +97,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-process-cstring-') as temporary:
         assert ran.stdout == 'checked\n', ran.stdout
     native = root / 'native'
     native.mkdir()
-    (native / 'main.dyn').write_text('''use "std/process"
+    (native / 'main.dyn').write_text(_with_raw('''use "std/process"
 fn main() {
   storage: [4096]u8
   region storage[..] {
@@ -103,7 +105,7 @@ fn main() {
     _ = process.spawn(arguments[0], arguments[..], process.Options{}) catch { return }
   }
 }
-''')
+'''))
     for target in ('x86_64-macos', 'aarch64-macos'):
         subprocess.run([DYN, 'build', str(native), '--target', target, '--no-link', '--no-cache', '--quiet', '--jobs', '1', '--output', str(root / target)], cwd=ROOT, check=True, timeout=90)
 print('PASS POSIX spawn CString bytes, vectors, validation, rewind; host debug/release and Darwin x64/arm64')

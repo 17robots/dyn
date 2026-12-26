@@ -8,7 +8,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 enum Color { Red, Green, Blue }
 enum Shape { Dot, Circle(f64) }
@@ -51,11 +52,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-init-fresh-') as temporary:
     project = Path(temporary) / 'project'
     project.mkdir()
     (project / 'main.dyn').write_text(SOURCE)
-    for name, flags, env in (('debug', ['--debug'], {}), ('release', ['--release'], {}),
-                             ('tree', ['--release'], {'DYN_NO_SSA': '1'})):
+    for name, flags in (('debug', ['--debug']), ('release', ['--release'])):
         program = Path(temporary) / name
         subprocess.run([DYN, 'build', str(project), *flags, '--quiet', '--no-cache', '--output', str(program)],
-                       check=True, timeout=180, env={**os.environ, **env})
+                       check=True, timeout=180)
         output = subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=30).stdout
         assert output == EXPECTED, (name, output)
-print('PASS #init: zero then defaults for structs, numbers, arrays, slices, enums (debug, release, tree)')
+print('PASS #init: zero then defaults for structs, numbers, arrays, slices, enums (debug, release)')

@@ -263,11 +263,11 @@ def render_reference(dyn_bin, env, outputs):
         '## Standard library layers',
         '',
         f'The SDK ships **{len(surface["std_modules"])} modules** ({decl_count:,} public declarations in the '
-        '[std index](../guide/std-index.md)), split into three layers:',
+        '[std index](../guide/std-index.md)), split into two layers:',
         '',
         '| Layer | Contract | Modules |',
         '| --- | --- | ---: |',
-        f'| `core/` | OS-free, allocation-free (works on bare metal and Wasm) | {len(by_layer["core"])} |',
+        f'| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | {len(by_layer["core"])} |',
         f'| `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | {len(by_layer["std"])} |',
         '',
     ]

@@ -1,3 +1,4 @@
+#raw
 #target(pointer_bits: 64)
 
 // Why a channel call did not move a value: the channel was closed (and, for
@@ -23,12 +24,9 @@ pub nocopy struct Channel<T> {
 }
 
 // A channel that holds up to capacity values. A capacity of zero panics. T
-// is plain data, or nocopy so that sending moves it; a T that holds other
-// pointers is a compile error, since both threads could then reach the same
-// memory: see channel_borrowing.
-pub fn channel<T>(capacity: usize) *Channel<T> in region {
-  #assert(!#typeof(T).has_pointers || #typeof(T).nocopy,
-    "sync.channel: T holds pointers both threads could reach; send plain data or a nocopy owner, or use sync.channel_borrowing")
+// must be Send (plain data, *const Sync, or an owned nocopy region holder);
+// for borrowed shared pointers see channel_borrowing.
+pub fn channel<T: Send>(capacity: usize) *Channel<T> in region {
   return channel_borrowing<T>(capacity)
 }
 
@@ -73,7 +71,8 @@ fn channel_take<T>(c: *Channel<T>) T {
 
 // Queues value, waiting while the channel is full. Fails with Closed, queuing
 // nothing, when the channel is closed before or during the wait.
-pub fn send<T>(c: *Channel<T>, value: T) !ChannelErr {
+pub fn send<T>(ch: *const Channel<T>, value: T) !ChannelErr {
+  c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
   for c.count == c.items.len && !c.closed {
@@ -89,7 +88,8 @@ pub fn send<T>(c: *Channel<T>, value: T) !ChannelErr {
 
 // As send, without waiting: whether value was queued; false when there is
 // no room.
-pub fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr {
+pub fn try_send<T>(ch: *const Channel<T>, value: T) bool!ChannelErr {
+  c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
   if c.closed {
@@ -107,7 +107,8 @@ pub fn try_send<T>(c: *Channel<T>, value: T) bool!ChannelErr {
 
 // The oldest queued value, waiting while the channel is empty. Values sent
 // before close are still received; Closed comes only once they are drained.
-pub fn receive<T>(c: *Channel<T>) T!ChannelErr {
+pub fn receive<T>(ch: *const Channel<T>) T!ChannelErr {
+  c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
   for c.count == 0 && !c.closed {
@@ -124,7 +125,8 @@ pub fn receive<T>(c: *Channel<T>) T!ChannelErr {
 
 // As receive, without waiting: whether a value was taken into destination;
 // false when nothing is queued and the channel is open.
-pub fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr {
+pub fn try_receive<T>(ch: *const Channel<T>, destination: *T) bool!ChannelErr {
+  c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
   if c.count == 0 {
@@ -140,7 +142,8 @@ pub fn try_receive<T>(c: *Channel<T>, destination: *T) bool!ChannelErr {
 
 // Stops further sends and wakes every waiting thread. Closing a closed
 // channel does nothing.
-pub fn close<T>(c: *Channel<T>) {
+pub fn close<T>(ch: *const Channel<T>) {
+  c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
   c.closed = true
@@ -150,7 +153,8 @@ pub fn close<T>(c: *Channel<T>) {
 }
 
 // Values queued right now. Other threads can change it at once.
-pub fn channel_count<T>(c: *Channel<T>) usize {
+pub fn channel_count<T>(ch: *const Channel<T>) usize {
+  c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
   count := c.count

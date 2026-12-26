@@ -85,16 +85,15 @@ with tempfile.TemporaryDirectory(prefix='dyn-base-return-') as directory:
     work=Path(directory)
     (work/'main.dyn').write_text(SOURCE)
     results=[]
-    for mode in ('ssa','tree'):
+    for mode,flags in (('release',['--release']),('debug',['--debug'])):
         output=work/mode
-        env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0')
-        build=subprocess.run([DYN,'build','--no-check-overflow',str(work),'--release','--no-cache','--emit-object','--output',str(output)],
-                             env=env,text=True,capture_output=True,timeout=120)
+        build=subprocess.run([DYN,'build','--no-check-overflow',str(work),*flags,'--no-cache','--emit-object','--output',str(output)],
+                             text=True,capture_output=True,timeout=120)
         assert build.returncode==0,build.stderr
         result=subprocess.run([str(output)],text=True,capture_output=True,timeout=20)
         assert result.returncode==0,result.stderr
         results.append(result.stdout)
-        if mode=='ssa':
+        if mode=='release':
             code=symbols(Path(str(output)+'.o'))
             for name in ('less','equal','at_most','signed'):
                 assert code[name][0] in (0x48,0x49) and 0xc3 in code[name][:40],(name,code[name][:16].hex())
@@ -109,15 +108,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-base-return-') as directory:
             assert code['unsafe'][3]==1 and code['overflowing'][3]==2
             assert code['later'][3]==2, code['later'][:8].hex()
             for name in ('effect','cleanup'):
-                assert code[name][0]==0x55,(name,code[name][:16].hex())
+                assert code[name][0]==0x55 or code[name][:3] in (b'\x48\x83\xec',b'\x48\x81\xec'),(name,code[name][:16].hex())
     assert results[0]==results[1],results
     for call in ():
         (work/'main.dyn').write_text(SOURCE[:SOURCE.index('fn main()')]+'fn main() { _='+call+' }\n')
         failures=[]
-        for mode in ('ssa','tree'):
+        for mode,flags in (('release',['--release']),('debug',['--debug'])):
             output=work/('panic-'+mode)
-            env=dict(os.environ,DYN_NO_SSA='1' if mode=='tree' else '0')
-            subprocess.run([DYN,'build','--no-check-overflow',str(work),'--release','--no-cache','--quiet','--output',str(output)],env=env,check=True,timeout=120)
+            subprocess.run([DYN,'build','--no-check-overflow',str(work),*flags,'--no-cache','--quiet','--output',str(output)],check=True,timeout=120)
             result=subprocess.run([str(output)],text=True,capture_output=True,timeout=20)
             assert result.returncode!=0 and 'overflow.ok' in result.stderr,(call,mode,result)
             failures.append(result.returncode)

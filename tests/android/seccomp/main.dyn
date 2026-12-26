@@ -1,3 +1,4 @@
+#raw
 // tests/android-seccomp.py runs this under bionic's app seccomp filter: it
 // makes the system calls an app's Dyn code makes, and prints "ok" only when
 // every one returned (a call outside the filter kills it with SIGSYS).
@@ -85,7 +86,7 @@ fn main() {
     local := socket.Address{}
     socket.local_address(shared.listener.descriptor, &local) catch { #panic("local_address") }
     port := (#cast(u16, local.bytes[2]) << 8) | #cast(u16, local.bytes[3])
-    server := thread.spawn(serve, &shared, thread.SpawnOptions{ stack_size: 1 << 18 }) catch { #panic("thread") }
+    server := thread.spawn_raw(#cast(fn(rawptr), serve), &shared, thread.SpawnOptions{ stack_size: 1 << 18 }) catch { #panic("thread") }
     address = socket.ipv4(127, 0, 0, 1, port)
     connection := net.connect_tcp_ipv4(&address) catch { #panic("connect") }
     net.connection_write(&connection, "ping") catch { #panic("client write") }

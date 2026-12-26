@@ -1,14 +1,34 @@
+/* ---- Whole-program / interprocedural IR optimizer (native_opt.c) ----
+ *
+ * Boundary with the per-function SSA backend (src/backend/ssa_*.c):
+ *   native_opt.c owns whole-program, cross-function passes over DynIrProgram
+ *   that run once before backend code generation (shared by native and Wasm):
+ *     1. Cross-function / const-global constant folding & pre-inline dead-branch
+ *        pruning (so inline cost budgets and reachability see folded constants).
+ *     2. Profile ingestion (--profile-use / sample profiles) attaching block
+ *        hints and site weights to IR statements and case arms.
+ *     3. Priority-ranked inlining, partial cold-guard expansion, dispatch-from-
+ *        inlined-case, indirect-call devirtualization, and uniform-parameter
+ *        propagation.
+ *     4. Whole-program call-graph summaries (readonly_fn, nonnull_params,
+ *        nonnull/aligned struct fields) consumed by per-function SSA passes.
+ *
+ *   Intraprocedural scalar, memory/SROA, loop, CSE/GVN, range-proving,
+ *   register allocation, and target lowering passes belong exclusively in
+ *   src/backend/ssa_*.c — do not add per-function scalar rewrites here.
+ */
 #include "native_opt.h"
 #include "profile.h"
 #include "dyn_timing.h"
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+#include "dyn_pool.h"
+#include <stdatomic.h>
+#endif
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __GLIBC__
-#include <malloc.h>
-#endif
 
 static bool is_backend_intrinsic(const DynIrFunction *f) {
   return f->math_intrinsic != DYN_MATH_INTRINSIC_NONE ||
@@ -419,6 +439,7 @@ static void profile_apply(DynIrProgram *ir, ProfileUse *u, size_t function, cons
     if (s->body_count) stack[top++] = (ProfileFrame){s->body_start, s->body_count, 0, body};
   }
   u->peak[function] = peak;
+  ir->functions[function].profile_weight = peak ? peak : entries;
   if (peak > u->program_peak) u->program_peak = peak;
   ++u->matched;
 }
@@ -597,11 +618,12 @@ typedef struct {
      which starts past every original ID. */
   uint32_t loop_stride, next_loop;
   uint32_t *loop_low, *loop_span;
+  uint8_t *call_sites;
   unsigned expansions, constants, budget, resource_budget, reserved_growth, reserved_resources, opt_level;
   /* costs: copied records, for the growth budget. sizes: the same with
      literals and integer casts free in loop-free callees, for the checks
      that keep large callees calls (see inline_expression_cost). */
-  unsigned *costs, *sizes;
+  unsigned *costs, *sizes, *base_growth;
   /* Per function: size at most INLINE_FLAT_SIZE, no loop and no call
      anywhere in the body (inline_growth). */
   bool *flat;
@@ -623,9 +645,15 @@ typedef struct {
      pointer loop or case. A pointer parameter neither this nor addressed
      marks points at its argument for the whole body. */
   bool *rebound;
-  /* Original expression ID -> 1 + the rebuilt expression holding its value,
-     for pure leaf calls hoisted out of the statement being rebuilt. */
-  uint32_t *substitute;
+  /* Pure leaf calls hoisted out of the statement being rebuilt (at most 32
+     per nesting level; replaces a program-sized substitute table). */
+  struct { DynExprId key, value; } sub_stack[256];
+  unsigned sub_count;
+  bool allow_hoist;
+  bool delta_mode;
+  size_t base_expression, base_statement, base_item, base_child, base_local, base_case_arm;
+  struct { DynExprId id; DynIrExpr value; } *uniform_edits;
+  size_t uniform_edit_count, uniform_edit_capacity;
   /* Original local ID -> 0 unknown, 1 varying/unsafe, or literal ID + 2.
      Facts only describe readonly scalar parameters of private direct callees. */
   uint32_t *param_literals;
@@ -646,6 +674,9 @@ typedef struct {
      case's arms (see inline_dispatch). */
   const struct InlineScope *dispatch_scope;
   uint32_t dispatch_arm_start, dispatch_arm_count, dispatch_select, dispatch_shared;
+  /* O(1) lookup from pointee DynType -> mutable *T pointer DynType (when pointer_count <= 1024). */
+  struct { DynType pointee, ptr_type; } *mut_ptr_slots;
+  size_t mut_ptr_mask;
   /* Released statement-list buffers, reused by the next lists: every block
      of every caller builds one. */
   struct { uint32_t *ids; size_t capacity; } spare[32];
@@ -656,7 +687,7 @@ typedef struct {
 typedef struct InlinePlan {
   uint32_t parent, function;
   DynExprId site;
-  double weight;
+  double weight, score;
   unsigned growth, resources;
   /* Parameters (the first 32) the site passes a literal. */
   uint32_t literal_params;
@@ -669,7 +700,7 @@ typedef struct InlineScope {
   uint32_t local_base, loop_base, exit_loop, result_local, check_origin;
   /* 1 + the plan node this body belongs to, or 0 for unplanned bodies. */
   uint32_t plan;
-  bool returns, expand, in_loop;
+  bool returns, expand, in_loop, in_unroll;
   /* Parameters bound to a caller's local instead of a copy: parameter
      alias_from[i] (an input local ID) is output local alias_to[i]. */
   uint32_t alias_from[8], alias_to[8];
@@ -714,16 +745,39 @@ static bool inline_grow(Inline *b, void **array, size_t *capacity, size_t need,
   }
   *array = p;
   *capacity = n;
-  b->view.expressions = b->out.expressions;
-  b->view.statements = b->out.statements;
+  if (!b->delta_mode) {
+    b->view.expressions = b->out.expressions;
+    b->view.statements = b->out.statements;
+  }
   return true;
 }
-#define INLINE_APPEND(b, field, cap, value, result)                            \
-  do {                                                                         \
-    (result) = (uint32_t)(b)->out.field##_count;                               \
-    if (inline_grow((b), (void **)&(b)->out.field##s, &(b)->cap,               \
-                    (b)->out.field##_count + 1, sizeof(*(b)->out.field##s)))   \
-      (b)->out.field##s[(b)->out.field##_count++] = (value);                   \
+static inline const DynIrExpr *inline_out_expr(const Inline *b, DynExprId id) {
+  return id < b->base_expression ? &b->in->expressions[id] : &b->out.expressions[id - b->base_expression];
+}
+static inline DynIrStmt *inline_out_stmt(Inline *b, uint32_t id) {
+  return &b->out.statements[id - b->base_statement];
+}
+static inline const DynIrLocal *inline_out_local(const Inline *b, uint32_t id) {
+  return id < b->base_local ? &b->in->locals[id] : &b->out.locals[id - b->base_local];
+}
+static inline bool inline_sub_lookup(const Inline *b, DynExprId id, DynExprId *out) {
+  if (!b->sub_count) return false;
+  for (unsigned i = b->sub_count; i-- > 0;)
+    if (b->sub_stack[i].key == id) {
+      if (out) *out = b->sub_stack[i].value;
+      return true;
+    }
+  return false;
+}
+#define INLINE_APPEND(b, field, cap, value, result)                                  \
+  do {                                                                               \
+    (result) = (uint32_t)(b)->out.field##_count;                                     \
+    if (inline_grow((b), (void **)&(b)->out.field##s, &(b)->cap,                     \
+                    (b)->out.field##_count - (b)->base_##field + 1,                  \
+                    sizeof(*(b)->out.field##s))) {                                   \
+      (b)->out.field##s[(b)->out.field##_count - (b)->base_##field] = (value);       \
+      ++(b)->out.field##_count;                                                      \
+    }                                                                                \
   } while (0)
 static void inline_list(Inline *b, InlineList *list, uint32_t id) {
   if (!list->ids && b->spare_count) {
@@ -746,9 +800,9 @@ static void inline_list_release(Inline *b, InlineList *list) {
 static uint32_t inline_children(Inline *b, InlineList *list) {
   uint32_t start = (uint32_t)b->out.child_count;
   if (inline_grow(b, (void **)&b->out.children, &b->children_cap,
-                  b->out.child_count + list->count, sizeof(*b->out.children))) {
+                  b->out.child_count - b->base_child + list->count, sizeof(*b->out.children))) {
     if (list->count)
-      memcpy(b->out.children + start, list->ids,
+      memcpy(b->out.children + (start - b->base_child), list->ids,
              list->count * sizeof(*list->ids));
     b->out.child_count += list->count;
   }
@@ -774,10 +828,10 @@ static uint32_t inline_locals(Inline *b, const DynIrFunction *f) {
     return start;
   }
   if (inline_grow(b, (void **)&b->out.locals, &b->locals_cap,
-                  b->out.local_count + f->local_count,
+                  b->out.local_count - b->base_local + f->local_count,
                   sizeof(*b->out.locals))) {
     if (f->local_count)
-      memcpy(b->out.locals + start, b->in->locals + f->local_start,
+      memcpy(b->out.locals + (start - b->base_local), b->in->locals + f->local_start,
              f->local_count * sizeof(*b->out.locals));
     b->out.local_count += f->local_count;
   }
@@ -808,24 +862,32 @@ static uint32_t inline_loop_id(Inline *b) {
 }
 /* The lowest and highest loop IDs a body's statements use. */
 static void inline_loop_range(const DynIrProgram *ir, uint32_t start, uint32_t count, uint32_t *low, uint32_t *high,
-                              unsigned depth) {
-  if (depth > 1024 || (uint64_t)start + count > ir->child_count) return;
+                              bool *has_loop, unsigned depth) {
+  if (depth > 32) {
+    *has_loop = true;
+    if (depth > 1024) return;
+  }
+  if ((uint64_t)start + count > ir->child_count) { *has_loop = true; return; }
   for (uint32_t i = 0; i < count; ++i) {
     uint32_t id = ir->children[start + i];
-    if (id >= ir->statement_count) continue;
+    if (id >= ir->statement_count) { *has_loop = true; continue; }
     const DynIrStmt *s = &ir->statements[id];
+    if (s->kind == DYN_STMT_FOR) *has_loop = true;
     uint32_t loop = s->kind == DYN_STMT_FOR ? s->loop_id
                   : s->kind == DYN_STMT_BREAK || s->kind == DYN_STMT_CONTINUE ? s->target_loop_id : UINT32_MAX;
     if (loop != UINT32_MAX) {
       if (loop < *low) *low = loop;
       if (loop > *high || *high == UINT32_MAX) *high = loop;
     }
-    inline_loop_range(ir, s->body_start, s->body_count, low, high, depth + 1);
-    inline_loop_range(ir, s->else_start, s->else_count, low, high, depth + 1);
-    if ((uint64_t)s->case_arm_start + s->case_arm_count <= ir->case_arm_count)
+    inline_loop_range(ir, s->body_start, s->body_count, low, high, has_loop, depth + 1);
+    inline_loop_range(ir, s->else_start, s->else_count, low, high, has_loop, depth + 1);
+    if ((uint64_t)s->case_arm_start + s->case_arm_count <= ir->case_arm_count) {
       for (uint32_t j = 0; j < s->case_arm_count; ++j)
         inline_loop_range(ir, ir->case_arms[s->case_arm_start + j].body_start,
-                          ir->case_arms[s->case_arm_start + j].body_count, low, high, depth + 1);
+                          ir->case_arms[s->case_arm_start + j].body_count, low, high, has_loop, depth + 1);
+    } else {
+      *has_loop = true;
+    }
   }
 }
 /* Keep constant subtrees shared. Cloning their IR identities would duplicate
@@ -895,19 +957,41 @@ static void inline_uniform_call(Inline *b, const DynIrExpr *call) {
     bool scalar = param->type == DYN_TYPE_BOOL ||
       (param->type >= DYN_TYPE_I8 && param->type <= DYN_TYPE_U64) ||
       param->type == DYN_TYPE_ISIZE || param->type == DYN_TYPE_USIZE;
-    if (!scalar || argument->type != param->type ||
-        (argument->kind != DYN_EXPR_INT && argument->kind != DYN_EXPR_BOOL &&
-         argument->kind != DYN_EXPR_CHAR)) { *fact = 1; continue; }
-    uint64_t bits = argument->kind == DYN_EXPR_BOOL ? argument->boolean : argument->integer;
-    // Large constants may be rematerialized inside loops. Limit this target's
-    // specialization to values encodable as sign-extended 32-bit immediates.
-    if (argument->kind == DYN_EXPR_INT && bits > (uint64_t)INT32_MAX &&
-        bits < UINT64_MAX - (uint64_t)INT32_MAX) { *fact = 1; continue; }
+    bool is_flt = param->type == DYN_TYPE_F32 || param->type == DYN_TYPE_F64;
+    bool is_fn = dyn_type_is_function(param->type);
+    bool is_enum = dyn_type_is_enum(param->type);
+    bool ok_arg = false;
+    if (argument->type == param->type) {
+      if (scalar && (argument->kind == DYN_EXPR_INT || argument->kind == DYN_EXPR_BOOL || argument->kind == DYN_EXPR_CHAR))
+        ok_arg = true;
+      else if (is_flt && argument->kind == DYN_EXPR_FLOAT)
+        ok_arg = true;
+      else if (is_fn && argument->kind == DYN_EXPR_FUNCTION && argument->integer < b->in->function_count)
+        ok_arg = true;
+      else if (is_enum && argument->kind == DYN_EXPR_ENUM && !argument->item_count)
+        ok_arg = true;
+    }
+    if (!ok_arg) { *fact = 1; continue; }
+    if (argument->kind == DYN_EXPR_INT) {
+      uint64_t bits = argument->integer;
+      // Large constants may be rematerialized inside loops. Limit this target's
+      // specialization to values encodable as sign-extended 32-bit immediates.
+      if (bits > (uint64_t)INT32_MAX && bits < UINT64_MAX - (uint64_t)INT32_MAX) { *fact = 1; continue; }
+    }
     if (*fact > 1) {
       const DynIrExpr *previous = &b->in->expressions[*fact - 2];
-      uint64_t a = argument->kind == DYN_EXPR_BOOL ? argument->boolean : argument->integer;
-      uint64_t p = previous->kind == DYN_EXPR_BOOL ? previous->boolean : previous->integer;
-      if (a != p) *fact = 1;
+      bool same = previous->kind == argument->kind;
+      if (same && argument->kind == DYN_EXPR_FLOAT) {
+        uint64_t ab, pb;
+        memcpy(&ab, &argument->floating, sizeof(ab));
+        memcpy(&pb, &previous->floating, sizeof(pb));
+        same = ab == pb;
+      } else if (same) {
+        uint64_t a = argument->kind == DYN_EXPR_BOOL ? argument->boolean : argument->integer;
+        uint64_t p = previous->kind == DYN_EXPR_BOOL ? previous->boolean : previous->integer;
+        same = a == p;
+      }
+      if (!same) *fact = 1;
     } else *fact = id + 2;
   }
 }
@@ -915,9 +999,48 @@ static DynExprId inline_name(Inline *b, uint32_t local, DynSpan span);
 /* An expression with no operands whose value never changes. */
 static bool inline_constant(const DynIrProgram *ir, const DynIrExpr *e) {
   if (e->kind == DYN_EXPR_ENUM) return !e->item_count;
+  if (e->kind == DYN_EXPR_FUNCTION) return e->integer < ir->function_count;
+  if (e->kind == DYN_EXPR_BOOL || e->kind == DYN_EXPR_CHAR || e->kind == DYN_EXPR_FLOAT) return true;
+  if (e->kind == DYN_EXPR_INT)
+    return e->integer <= (uint64_t)INT32_MAX || e->integer >= UINT64_MAX - (uint64_t)INT32_MAX;
   if (e->kind != DYN_EXPR_GLOBAL || e->integer >= ir->global_count) return false;
   const DynIrGlobal *g = &ir->globals[e->integer];
   return g->is_const && !g->foreign && g->type == e->type;
+}
+/* Resolve an indirect callee expression statically to a known function index,
+   or UINT32_MAX if unknown. Checks direct function refs, scope literal bindings,
+   uniform function-pointer parameters, and immutable const globals. */
+static uint32_t inline_known_callee(const Inline *b, const InlineScope *scope, DynExprId id) {
+  for (unsigned hops = 0; hops < 8 && id < b->in->expression_count; ++hops) {
+    const DynIrExpr *e = &b->in->expressions[id];
+    if (e->kind == DYN_EXPR_FUNCTION && e->integer < b->in->function_count)
+      return (uint32_t)e->integer;
+    if (e->kind == DYN_EXPR_NAME) {
+      bool stepped = false;
+      if (scope) {
+        for (uint32_t i = 0; i < scope->literal_count; ++i) {
+          if (scope->literal_from[i] == e->integer) { id = scope->literal_to[i]; stepped = true; break; }
+        }
+      }
+      if (stepped) continue;
+      if (b->uniform_params && b->param_literals && e->integer < b->in->local_count &&
+          b->param_literals[e->integer] > 1 && b->in->unstable_locals &&
+          !b->in->unstable_locals[e->integer] && !b->addressed[e->integer]) {
+        id = b->param_literals[e->integer] - 2;
+        continue;
+      }
+      return UINT32_MAX;
+    }
+    if (e->kind == DYN_EXPR_GLOBAL && e->integer < b->in->global_count) {
+      const DynIrGlobal *g = &b->in->globals[e->integer];
+      if (g->is_const && !g->foreign && g->type == e->type && g->initializer < b->in->expression_count) {
+        id = g->initializer;
+        continue;
+      }
+    }
+    break;
+  }
+  return UINT32_MAX;
 }
 static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id, unsigned depth);
 /* The output local a pointer parameter named by expression id points at,
@@ -967,8 +1090,9 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
     b->failed = true;
     return DYN_NO_EXPR;
   }
-  if (b->substitute && b->substitute[id])
-    return b->substitute[id] - 1;
+  DynExprId sub_val;
+  if (inline_sub_lookup(b, id, &sub_val))
+    return sub_val;
   unsigned shared_budget = 1024;
   if (inline_shared_expr(b->in, id, 0, &shared_budget,
                          scope->check_origin != 0))
@@ -997,7 +1121,16 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
     /* This prefix is the optimizer's owned copy, not the prepared input.
        Keep uniform-only changes even when no body is expanded and rebuilt
        local/statement tables are discarded below. */
-    b->out.expressions[id] = constant;
+    if (b->delta_mode) {
+      if (inline_grow(b, (void **)&b->uniform_edits, &b->uniform_edit_capacity,
+                      b->uniform_edit_count + 1, sizeof(*b->uniform_edits))) {
+        b->uniform_edits[b->uniform_edit_count].id = id;
+        b->uniform_edits[b->uniform_edit_count].value = constant;
+        ++b->uniform_edit_count;
+      }
+    } else {
+      b->out.expressions[id] = constant;
+    }
     ++b->constants;
     return literal;
   }
@@ -1009,11 +1142,21 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
     e.integer = inline_expr(b, scope, (DynExprId)e.integer, depth + 1);
   e.left = inline_expr(b, scope, e.left, depth + 1);
   e.right = inline_expr(b, scope, e.right, depth + 1);
+  /* Static devirtualization: an indirect call whose callee resolved to a
+     known function reference becomes a direct call. */
+  if (e.kind == DYN_EXPR_INDIRECT_CALL && e.left < b->out.expression_count) {
+    const DynIrExpr *callee_e = inline_out_expr(b, e.left);
+    if (callee_e && callee_e->kind == DYN_EXPR_FUNCTION && callee_e->integer < b->in->function_count) {
+      e.kind = DYN_EXPR_CALL;
+      e.integer = callee_e->integer;
+      e.left = DYN_NO_EXPR;
+    }
+  }
   /* A field of a constant struct (atomic.Acquire.kind, after the inliner
      gave the ordering parameter its constant) is the field's literal, so a
      case on it folds. */
   if (e.kind == DYN_EXPR_FIELD && e.left < b->out.expression_count) {
-    const DynIrExpr *record = &b->out.expressions[e.left];
+    const DynIrExpr *record = inline_out_expr(b, e.left);
     for (unsigned hops = 0; record && record->kind == DYN_EXPR_GLOBAL && hops < 8; ++hops) {
       const DynIrGlobal *g = record->integer < b->in->global_count ? &b->in->globals[record->integer] : NULL;
       record = g && g->is_const && !g->foreign && g->type == record->type && g->initializer < b->in->expression_count
@@ -1040,13 +1183,13 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
   /* Reserve each contiguous item range before recursively cloning values. */
   uint32_t start = (uint32_t)b->out.item_count;
   if (!inline_grow(b, (void **)&b->out.items, &b->items_cap,
-                   b->out.item_count + e.item_count, sizeof(*b->out.items)))
+                   b->out.item_count - b->base_item + e.item_count, sizeof(*b->out.items)))
     return DYN_NO_EXPR;
   b->out.item_count += e.item_count;
   for (uint32_t i = 0; i < e.item_count; ++i) {
     DynIrItem item = b->in->items[e.item_start + i];
     item.expression = inline_expr(b, scope, item.expression, depth + 1);
-    b->out.items[start + i] = item;
+    b->out.items[(start - b->base_item) + i] = item;
   }
   e.item_start = start;
   uint32_t result;
@@ -1055,7 +1198,7 @@ static DynExprId inline_expr(Inline *b, const InlineScope *scope, DynExprId id,
 }
 static DynExprId inline_name(Inline *b, uint32_t local, DynSpan span) {
   DynIrExpr e = {.kind = DYN_EXPR_NAME,
-                 .type = b->out.locals[local].type,
+                 .type = inline_out_local(b, local)->type,
                  .integer = local,
                  .left = DYN_NO_EXPR,
                  .right = DYN_NO_EXPR,
@@ -1096,7 +1239,7 @@ static unsigned inline_expression_cost(const DynIrProgram *ir, DynExprId id,
               (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL || e->kind == DYN_EXPR_CHAR ||
                e->kind == DYN_EXPR_NIL ||
                ((e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) && e->type < DYN_TYPE_STRUCT_BASE &&
-                e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 &&
+                e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 &&
                 e->type != DYN_TYPE_I128 && e->type != DYN_TYPE_U128 && !dyn_type_is_simd(e->type)));
   unsigned cost = e->kind == DYN_EXPR_CALL ? 8 : free ? 0 : 1;
   cost += inline_expression_cost(ir, e->left, depth + 1, discount);
@@ -1145,6 +1288,80 @@ static unsigned inline_cost(const DynIrProgram *ir, uint32_t start,
     cost += largest;
   }
   return cost;
+}
+static void inline_expression_cost_both(const DynIrProgram *ir, DynExprId id, unsigned depth,
+                                        unsigned *raw_out, unsigned *disc_out) {
+  if (id == DYN_NO_EXPR) { *raw_out = *disc_out = 0; return; }
+  if (id >= ir->expression_count || depth > 32) { *raw_out = *disc_out = 257; return; }
+  const DynIrExpr *e = &ir->expressions[id];
+  bool free_op = e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL || e->kind == DYN_EXPR_CHAR ||
+                 e->kind == DYN_EXPR_NIL ||
+                 ((e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_CONVERT) && e->type < DYN_TYPE_STRUCT_BASE &&
+                  e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 &&
+                  e->type != DYN_TYPE_I128 && e->type != DYN_TYPE_U128 && !dyn_type_is_simd(e->type));
+  unsigned raw = e->kind == DYN_EXPR_CALL ? 8 : 1;
+  unsigned disc = e->kind == DYN_EXPR_CALL ? 8 : free_op ? 0 : 1;
+  unsigned lr, ld, rr, rd;
+  inline_expression_cost_both(ir, e->left, depth + 1, &lr, &ld);
+  raw += lr; disc += ld;
+  if (disc > 256) { *raw_out = *disc_out = 257; return; }
+  inline_expression_cost_both(ir, e->right, depth + 1, &rr, &rd);
+  raw += rr; disc += rd;
+  if (e->kind == DYN_EXPR_SLICE && disc <= 256) {
+    unsigned sr, sd;
+    inline_expression_cost_both(ir, (DynExprId)e->integer, depth + 1, &sr, &sd);
+    raw += sr; disc += sd;
+  }
+  if ((uint64_t)e->item_start + e->item_count > ir->item_count) { *raw_out = *disc_out = 257; return; }
+  for (uint32_t i = 0; i < e->item_count && disc <= 256; ++i) {
+    unsigned iraw, idisc;
+    inline_expression_cost_both(ir, ir->items[e->item_start + i].expression, depth + 1, &iraw, &idisc);
+    raw += 1 + iraw;
+    disc += 1 + idisc;
+  }
+  *raw_out = raw > 256 ? 257 : raw;
+  *disc_out = disc > 256 ? 257 : disc;
+}
+static void inline_cost_both(const DynIrProgram *ir, uint32_t start, uint32_t count, unsigned depth,
+                             unsigned *raw_out, unsigned *disc_out) {
+  if (depth > 32 || (uint64_t)start + count > ir->child_count) { *raw_out = *disc_out = 257; return; }
+  unsigned raw = 0, disc = 0;
+  for (uint32_t i = 0; i < count && disc <= 256; ++i) {
+    uint32_t id = ir->children[start + i];
+    if (id >= ir->statement_count) { *raw_out = *disc_out = 257; return; }
+    const DynIrStmt *s = &ir->statements[id];
+    unsigned er, ed, tr, td, br, bd, lr, ld;
+    inline_expression_cost_both(ir, s->expression, 0, &er, &ed);
+    inline_expression_cost_both(ir, s->target, 0, &tr, &td);
+    inline_cost_both(ir, s->body_start, s->body_count, depth + 1, &br, &bd);
+    inline_cost_both(ir, s->else_start, s->else_count, depth + 1, &lr, &ld);
+    raw += 1 + er + tr + br + lr;
+    disc += 1 + ed + td + bd + ld;
+    if ((uint64_t)s->case_arm_start + s->case_arm_count > ir->case_arm_count) { *raw_out = *disc_out = 257; return; }
+    const DynIrExpr *subject = s->kind == DYN_STMT_CASE && s->expression < ir->expression_count
+                                   ? &ir->expressions[s->expression] : NULL;
+    if (subject && subject->kind == DYN_EXPR_FIELD && subject->left < ir->expression_count)
+      subject = &ir->expressions[subject->left];
+    bool fold = subject && subject->kind == DYN_EXPR_NAME && s->expression < ir->expression_count &&
+                ir->expressions[s->expression].type < DYN_TYPE_STRUCT_BASE &&
+                !dyn_type_is_enum(ir->expressions[s->expression].type);
+    unsigned largest_r = 0, largest_d = 0;
+    for (uint32_t j = 0; j < s->case_arm_count && disc <= 256; ++j) {
+      const DynIrCaseArm *arm = &ir->case_arms[s->case_arm_start + j];
+      unsigned ar, ad;
+      inline_cost_both(ir, arm->body_start, arm->body_count, depth + 1, &ar, &ad);
+      ar += 1; ad += 1;
+      if (!fold) { raw += ar; disc += ad; }
+      else {
+        if (ar > largest_r) largest_r = ar;
+        if (ad > largest_d) largest_d = ad;
+      }
+    }
+    raw += largest_r; disc += largest_d;
+    if (raw > 257) raw = 257;
+  }
+  *raw_out = raw > 256 ? 257 : raw;
+  *disc_out = disc > 256 ? 257 : disc;
 }
 /* Whether the statements hold a loop at any depth. */
 static bool inline_has_loop(const DynIrProgram *ir, uint32_t start, uint32_t count, unsigned depth) {
@@ -1288,12 +1505,30 @@ static DynType inline_target_pointer(const DynIrProgram *ir, DynExprId id) {
       return DYN_TYPE_POINTER_BASE + (DynType)i;
   return DYN_TYPE_VOID;
 }
-static bool inline_simple_target(const DynIrProgram *ir, DynExprId id) {
+static DynType inline_target_pointer_cached(const Inline *b, DynExprId id) {
+  const DynIrProgram *ir = b->in;
+  if (!b->mut_ptr_slots) return inline_target_pointer(ir, id);
+  if (id >= ir->expression_count) return DYN_TYPE_VOID;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF &&
+      e->left < ir->expression_count)
+    return ir->expressions[e->left].type;
+  if ((e->kind != DYN_EXPR_INDEX && e->kind != DYN_EXPR_FIELD) ||
+      ir->pointer_count > 1024 || !inline_target_aligned(ir, id, 0))
+    return DYN_TYPE_VOID;
+  uint64_t h = (uint64_t)e->type * UINT64_C(0x9e3779b97f4a7c15);
+  size_t mask = b->mut_ptr_mask;
+  for (size_t pos = (size_t)(h ^ (h >> 32)) & mask; b->mut_ptr_slots[pos].ptr_type; pos = (pos + 1) & mask)
+    if (b->mut_ptr_slots[pos].pointee == e->type) return b->mut_ptr_slots[pos].ptr_type;
+  return DYN_TYPE_VOID;
+}
+static bool inline_simple_target(const Inline *b, DynExprId id) {
+  const DynIrProgram *ir = b->in;
   if (id == DYN_NO_EXPR) return true;
   if (id >= ir->expression_count) return false;
   const DynIrExpr *e = &ir->expressions[id];
   return e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_GLOBAL ||
-         inline_target_pointer(ir, id) != DYN_TYPE_VOID;
+         inline_target_pointer_cached(b, id) != DYN_TYPE_VOID;
 }
 /* Snapshot the checked assignment address before argument capture. Merely
    requiring read-only arguments would still reorder null/alignment failures
@@ -1301,7 +1536,7 @@ static bool inline_simple_target(const DynIrProgram *ir, DynExprId id) {
 static DynExprId inline_capture_target(Inline *b, const InlineScope *scope,
                                        DynExprId id, InlineList *list) {
   const DynIrExpr original = b->in->expressions[id], *target = &original;
-  DynType pointer_type = inline_target_pointer(b->in, id);
+  DynType pointer_type = inline_target_pointer_cached(b, id);
   DynIrLocal local = {.name = "__inline_target", .type = pointer_type};
   uint32_t local_id;
   INLINE_APPEND(b, local, locals_cap, local, local_id);
@@ -1504,7 +1739,8 @@ static void inline_partial_shape(Inline *b, uint32_t function) {
       }
     }
     (void)cold_count;
-    if (shape == INLINE_PARTIAL_NONE && s->kind == DYN_STMT_IF && !s->else_count &&
+    if (shape == INLINE_PARTIAL_NONE && b->sizes[function] > 64 &&
+        s->kind == DYN_STMT_IF && !s->else_count &&
         s->body_count == 1 && s->profile_hint != DYN_PROFILE_BODY_COLD &&
         (uint64_t)s->body_start + 1 <= ir->child_count &&
         inline_mem_free(ir, s->expression, 0)) {
@@ -1564,10 +1800,12 @@ static void inline_partial_call(Inline *b, const InlineScope *scope, uint32_t fu
   DynIrExpr call = {.kind = DYN_EXPR_CALL, .type = f->return_type, .integer = function, .left = DYN_NO_EXPR,
                     .right = DYN_NO_EXPR, .span = span, .check_origin = scope->check_origin,
                     .item_start = (uint32_t)b->out.item_count, .item_count = f->param_count};
-  if (!inline_grow(b, (void **)&b->out.items, &b->items_cap, b->out.item_count + f->param_count, sizeof(*b->out.items)))
+  if (!inline_grow(b, (void **)&b->out.items, &b->items_cap, b->out.item_count - b->base_item + f->param_count, sizeof(*b->out.items)))
     return;
-  for (uint32_t i = 0; i < f->param_count; ++i)
-    b->out.items[b->out.item_count++] = (DynIrItem){.expression = arguments[i], .field_index = UINT32_MAX};
+  for (uint32_t i = 0; i < f->param_count; ++i) {
+    b->out.items[b->out.item_count - b->base_item] = (DynIrItem){.expression = arguments[i], .field_index = UINT32_MAX};
+    ++b->out.item_count;
+  }
   DynIrStmt run = inline_empty(scope->result_local == UINT32_MAX ? DYN_STMT_EXPR : DYN_STMT_ASSIGN, span);
   run.check_origin = scope->check_origin;
   run.local_id = scope->result_local;
@@ -1717,8 +1955,10 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
                        2 * f->param_count + 16;
   bool hot = !scope->plan && !b->leaf_only && !scope->returns && scope->in_loop && cost <= 16;
   /* Like LLVM's threshold bonus for calls in loops: a call that repeats
-     may be twice the size, still within the caller's growth budget. */
-  unsigned limit = scope->in_loop && !b->leaf_only ? 128 : 64;
+     may be twice the size, still within the caller's growth budget.
+     Inside #for/#case unrolled code, cap inlining to tiny leaf helpers
+     so unrolling never multiplies big callees across every iteration. */
+  unsigned limit = scope->in_unroll ? 16 : (scope->in_loop && !b->leaf_only ? 128 : 64);
   return !(b->sizes[id] > limit || growth > b->budget || resources > b->resource_budget ||
            (!hot && (growth > b->budget - b->reserved_growth ||
                      resources > b->resource_budget - b->reserved_resources)));
@@ -1727,15 +1967,23 @@ static bool inline_admits(const Inline *b, const InlineScope *scope, uint64_t id
 static bool inline_call_bound(Inline *b, const InlineScope *scope,
                               const DynIrExpr *site, InlineList *list,
                               DynExprId *result, unsigned depth, const DynExprId *bound) {
-  const DynIrExpr original = *site, *call = &original;
+  DynIrExpr original = *site, *call = &original;
   bool overridden = b->overridden;
   uint32_t node = overridden ? b->override_node : 0;
   b->overridden = false;
+  if (call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
+    uint32_t known_fn = inline_known_callee(b, scope, call->left);
+    if (known_fn != UINT32_MAX && b->in->functions[known_fn].return_type == call->type) {
+      call->kind = DYN_EXPR_CALL;
+      call->integer = known_fn;
+      call->left = DYN_NO_EXPR;
+    }
+  }
   if (call->kind != DYN_EXPR_CALL || (uint64_t)call->item_start + call->item_count > b->in->item_count)
     return false;
   /* Already expanded by inline_hoist; its value is substituted. */
   DynExprId original_site = inline_site(b, site);
-  if (!overridden && b->substitute && original_site != DYN_NO_EXPR && b->substitute[original_site])
+  if (!overridden && original_site != DYN_NO_EXPR && inline_sub_lookup(b, original_site, NULL))
     return false;
   if (!overridden && scope->expand) {
     node = inline_plan_node(b, scope, inline_site(b, site));
@@ -1795,6 +2043,11 @@ static bool inline_call_bound(Inline *b, const InlineScope *scope,
     for (uint32_t k = 0; given < b->in->expression_count && b->in->expressions[given].kind == DYN_EXPR_NAME &&
                          k < scope->literal_count; ++k)
       if (scope->literal_from[k] == b->in->expressions[given].integer) given = scope->literal_to[k];
+    if (!bound && given < b->in->expression_count && b->in->expressions[given].kind == DYN_EXPR_NAME &&
+        b->uniform_params && b->param_literals && b->in->expressions[given].integer < b->in->local_count &&
+        b->param_literals[b->in->expressions[given].integer] > 1 && b->in->unstable_locals &&
+        !b->in->unstable_locals[b->in->expressions[given].integer] && !b->addressed[b->in->expressions[given].integer])
+      given = b->param_literals[b->in->expressions[given].integer] - 2;
     if (!bound && b->written && param < b->in->local_count && nested.literal_count < 8 &&
         !b->written[param] && !b->addressed[param] && given < b->in->expression_count &&
         inline_constant(b->in, &b->in->expressions[given]) &&
@@ -1903,12 +2156,13 @@ static DynExprId inline_call_of(Inline *b, const DynIrExpr *site, DynExprKind ki
   call.right = DYN_NO_EXPR;
   call.item_start = (uint32_t)b->out.item_count;
   if (!inline_grow(b, (void **)&b->out.items, &b->items_cap,
-                   b->out.item_count + site->item_count, sizeof(*b->out.items)))
+                   b->out.item_count - b->base_item + site->item_count, sizeof(*b->out.items)))
     return DYN_NO_EXPR;
   for (uint32_t i = 0; i < site->item_count; ++i) {
     DynIrItem item = b->in->items[site->item_start + i];
     item.expression = arguments[i];
-    b->out.items[b->out.item_count++] = item;
+    b->out.items[b->out.item_count - b->base_item] = item;
+    ++b->out.item_count;
   }
   uint32_t id;
   INLINE_APPEND(b, expression, expressions_cap, call, id);
@@ -2021,7 +2275,7 @@ static bool inline_guarded_call(Inline *b, const InlineScope *scope,
 static bool inline_literal(const DynIrExpr *e) {
   return e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_CHAR ||
          e->kind == DYN_EXPR_FLOAT || e->kind == DYN_EXPR_BOOL ||
-         e->kind == DYN_EXPR_NIL;
+         e->kind == DYN_EXPR_NIL || e->kind == DYN_EXPR_FUNCTION;
 }
 /* Evaluating a call before this operand cannot change the operand's value
    or trap order: a literal, or a local no pointer can reach. */
@@ -2170,19 +2424,20 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
         if (b->failed) break;
         if (arg_exp) {
           any_arg_expanded = true;
-          if ((int)i < last_expanding && arg_val < b->out.expression_count &&
-              b->out.expressions[arg_val].kind != DYN_EXPR_NAME &&
-              !inline_literal(&b->out.expressions[arg_val])) {
-            DynIrLocal holder = {.name = "__inline_arg", .type = b->out.expressions[arg_val].type};
-            uint32_t local;
-            INLINE_APPEND(b, local, locals_cap, holder, local);
-            if (!b->failed) {
-              DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site_span);
-              cap.check_origin = scope->check_origin;
-              cap.local_id = local;
-              cap.expression = arg_val;
-              inline_statement(b, &body, cap);
-              arg_val = inline_name(b, local, site_span);
+          if ((int)i < last_expanding && arg_val < b->out.expression_count) {
+            const DynIrExpr *ae = inline_out_expr(b, arg_val);
+            if (ae->kind != DYN_EXPR_NAME && !inline_literal(ae)) {
+              DynIrLocal holder = {.name = "__inline_arg", .type = ae->type};
+              uint32_t local;
+              INLINE_APPEND(b, local, locals_cap, holder, local);
+              if (!b->failed) {
+                DynIrStmt cap = inline_empty(DYN_STMT_LOCAL, site_span);
+                cap.check_origin = scope->check_origin;
+                cap.local_id = local;
+                cap.expression = arg_val;
+                inline_statement(b, &body, cap);
+                arg_val = inline_name(b, local, site_span);
+              }
             }
           }
           args[i] = arg_val;
@@ -2232,8 +2487,8 @@ static bool inline_cast_call(Inline *b, const InlineScope *scope,
                e.op != DYN_OP_LOGICAL_AND && e.op != DYN_OP_LOGICAL_OR &&
                inline_would_expand(b, scope, e.right, depth + 1)) {
       DynExprId lhs_val = *result;
-      if (lhs_val < b->out.expression_count && !inline_literal(&b->out.expressions[lhs_val])) {
-        DynIrLocal holder = {.name = "__inline_lhs", .type = b->out.expressions[lhs_val].type};
+      if (lhs_val < b->out.expression_count && !inline_literal(inline_out_expr(b, lhs_val))) {
+        DynIrLocal holder = {.name = "__inline_lhs", .type = inline_out_expr(b, lhs_val)->type};
         uint32_t local;
         INLINE_APPEND(b, local, locals_cap, holder, local);
         if (!b->failed) {
@@ -2282,9 +2537,12 @@ static bool inline_would_expand(const Inline *b, const InlineScope *scope, DynEx
   const DynIrExpr *site = &b->in->expressions[id];
   if (site->kind == DYN_EXPR_CALL || site->kind == DYN_EXPR_INDIRECT_CALL) {
     uint64_t target = site->integer;
-    if (site->kind == DYN_EXPR_INDIRECT_CALL)
-      target = site->left < b->in->expression_count ? inline_guess(b, b->in->expressions[site->left].type) : UINT32_MAX;
-    if (!(b->substitute && b->substitute[id])) {
+    if (site->kind == DYN_EXPR_INDIRECT_CALL) {
+      target = site->left < b->in->expression_count ? inline_known_callee(b, scope, site->left) : UINT32_MAX;
+      if (target == UINT32_MAX && site->left < b->in->expression_count)
+        target = inline_guess(b, b->in->expressions[site->left].type);
+    }
+    if (!inline_sub_lookup(b, id, NULL)) {
       if (target != UINT32_MAX &&
           inline_admits(b, scope, target, site->item_count, depth, inline_plan_node(b, scope, id)))
         return true;
@@ -2541,7 +2799,7 @@ static bool inline_eligible(const Inline *b, const DynIrStmt *s) {
   return s->kind == DYN_STMT_LOCAL || s->kind == DYN_STMT_RETURN ||
          s->kind == DYN_STMT_EXPR || s->kind == DYN_STMT_IF ||
          (s->kind == DYN_STMT_ASSIGN && s->assignment_op == DYN_OP_NONE &&
-          inline_simple_target(b->in, s->target)) ||
+          inline_simple_target(b, s->target)) ||
          (s->kind == DYN_STMT_ASSIGN && s->assignment_op != DYN_OP_NONE &&
           inline_stable_operand(b->in, b->addressed, s->target));
 }
@@ -2605,7 +2863,7 @@ static bool inline_reserve_hot(Inline *b, uint32_t start, uint32_t count,
    the expansion containing it is chosen, until the caller's budget is
    spent. A rarely run call can then no longer take the budget a hot one
    needs merely because it comes first. */
-enum { INLINE_PLAN_NODES = 2048, INLINE_PLAN_VISITS = 65536, INLINE_FLAT_SIZE = 16 };
+enum { INLINE_PLAN_NODES = 2048, INLINE_PLAN_VISITS = 65536, INLINE_FLAT_SIZE = 28 };
 /* Which parameters of a partially expanding function (inline_partial) the
    call `site` passes literals: numbers, bools, chars, nil and strings. */
 static uint32_t inline_literal_params(const Inline *b, DynExprId site, uint32_t function) {
@@ -2624,11 +2882,66 @@ static uint32_t inline_literal_params(const Inline *b, DynExprId site, uint32_t 
   }
   return mask;
 }
+static bool inline_short_string_arg(const Inline *b, DynExprId site, uint64_t max_len) {
+  const DynIrProgram *ir = b->in;
+  if (site >= ir->expression_count) return false;
+  const DynIrExpr *call = &ir->expressions[site];
+  if (call->kind != DYN_EXPR_CALL || (uint64_t)call->item_start + call->item_count > ir->item_count) return false;
+  for (uint32_t i = 0; i < call->item_count; ++i) {
+    DynExprId arg = ir->items[call->item_start + i].expression;
+    if (arg >= ir->expression_count) continue;
+    const DynIrExpr *e = &ir->expressions[arg];
+    if (e->kind == DYN_EXPR_STRING && e->integer < ir->string_count &&
+        ir->strings[e->integer].length > 0 && ir->strings[e->integer].length <= max_len)
+      return true;
+  }
+  return false;
+}
 static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t function, double weight) {
   if (b->plan_count >= INLINE_PLAN_NODES) return;
   if (!inline_grow(b, (void **)&b->plan, &b->plan_capacity, b->plan_count + 1, sizeof(*b->plan))) return;
-  InlinePlan node = {.parent = parent, .function = function, .site = site, .weight = weight,
-                     .literal_params = inline_literal_params(b, site, function)};
+  uint32_t lit = inline_literal_params(b, site, function);
+  unsigned growth = 0, resources = 0;
+  double score = 0;
+  if (site != DYN_NO_EXPR && function < b->in->function_count) {
+    const DynIrFunction *f = &b->in->functions[function];
+    unsigned cost = b->costs[function];
+    growth = b->base_growth[function];
+    if (lit && f->param_count) {
+      uint32_t used = f->param_count >= 32 ? UINT32_MAX : (UINT32_C(1) << f->param_count) - 1;
+      uint64_t cut = (uint64_t)growth * (uint64_t)__builtin_popcount(lit & used) / f->param_count;
+      growth -= (unsigned)(cut < growth / 2 ? cut : growth / 2);
+    }
+    /* At -O3, a small call-free callee receiving a short string literal (e.g.
+       `at(p, i, "//")`, `token_is(p, "if")`) unrolls and folds down to 1-2 word
+       compares in SSA, shrinking below call overhead. Draw from the bounded
+       free-expansion pool instead of starving the caller's growth budget. */
+    if (b->opt_level >= 3 && growth > 0 && b->sizes[function] <= 64 &&
+        (!b->partial || !b->partial[function]) &&
+        inline_short_string_arg(b, site, 8) &&
+        !inline_block_calls(b->in, f->body_start, f->body_count, 0)) {
+      growth = 0;
+    } else if (b->opt_level >= 3 && growth > 4 && b->sizes[function] <= 32 &&
+               (!b->partial || !b->partial[function]) &&
+               inline_short_string_arg(b, site, 8)) {
+      growth = growth / 4;
+      if (growth < 4) growth = 4;
+    } else if (b->opt_level >= 3 && growth > 4 && b->partial && b->partial[function] &&
+               inline_short_string_arg(b, site, 16)) {
+      growth = growth / 2;
+      if (growth < 4) growth = 4;
+    } else if (b->opt_level >= 3 && !b->profile && growth > 4 && b->call_sites &&
+               b->call_sites[function] <= 2 && !f->exported && b->sizes[function] <= 64) {
+      /* At -O3, a small non-exported helper called from 1-2 sites adds little or
+         no net code size when inlined into its callers. */
+      growth = growth / 4;
+      if (growth < 4) growth = 4;
+    }
+    resources = 4 * cost + 3 * f->local_count + 2 * f->param_count + 16;
+    score = growth ? weight / (double)growth : 1e18 + weight;
+  }
+  InlinePlan node = {.parent = parent, .function = function, .site = site, .weight = weight, .score = score,
+                     .growth = growth, .resources = resources, .literal_params = lit};
   b->plan[b->plan_count++] = node;
 }
 /* The call an expression's spine starts with, plus nested direct-call
@@ -2646,7 +2959,8 @@ static void inline_plan_site(Inline *b, uint32_t parent, DynExprId expression, d
         inline_plan_site(b, parent, b->in->items[call->item_start + i].expression, weight, level + 1);
     }
   } else if (level == 0 && call->kind == DYN_EXPR_INDIRECT_CALL && call->left < b->in->expression_count) {
-    uint32_t guess = inline_guess(b, b->in->expressions[call->left].type);
+    uint32_t guess = inline_known_callee(b, NULL, call->left);
+    if (guess == UINT32_MAX) guess = inline_guess(b, b->in->expressions[call->left].type);
     if (guess != UINT32_MAX) inline_plan_add(b, parent, e, guess, weight);
   }
   if (level < 16) {
@@ -2792,34 +3106,25 @@ static void inline_plan(Inline *b, uint32_t caller) {
   unsigned free_left = 2 * b->resource_budget;
   b->reserved_growth = b->reserved_resources = 0;
   double caller_entries = b->profile && b->profile->entries[caller] != UINT64_MAX ? (double)b->profile->entries[caller] : 0;
+  size_t open_start = 1;
   for (;;) {
     uint32_t best = 0;
     double best_score = 0;
-    for (size_t i = 1; i < b->plan_count; ++i) {
+    while (open_start < b->plan_count && b->plan[open_start].closed) ++open_start;
+    for (size_t i = open_start; i < b->plan_count; ++i) {
       InlinePlan *x = &b->plan[i];
       if (x->closed) continue;
-      const DynIrFunction *f = &b->in->functions[x->function];
-      unsigned cost = b->costs[x->function];
-      x->growth = inline_growth(b, x->function);
-      /* A fast path given literals folds what it computes from them, as
-         LLVM's inliner credits constant arguments: a writer's
-         `put(sink, ",")` copies a known length (two byte moves) behind a
-         test of a known length. The growth drops by the literals' share of
-         the parameters, to half at most. */
-      if (x->literal_params && f->param_count) {
-        uint32_t used = f->param_count >= 32 ? UINT32_MAX : (UINT32_C(1) << f->param_count) - 1;
-        uint64_t cut = (uint64_t)x->growth * (uint64_t)__builtin_popcount(x->literal_params & used) / f->param_count;
-        x->growth -= (unsigned)(cut < x->growth / 2 ? cut : x->growth / 2);
+      unsigned *pool = x->growth ? &resources_left : &free_left;
+      if (x->growth > growth_left || x->resources > *pool || !inline_plan_fits(b, (uint32_t)i, caller_entries)) {
+        x->closed = true;
+        continue;
       }
-      x->resources = 4 * cost + 3 * f->local_count + 2 * f->param_count + 16;
-      double score = x->growth ? x->weight / (double)x->growth : 1e18 + x->weight;
-      if (!best || score > best_score) { best = (uint32_t)i; best_score = score; }
+      if (!best || x->score > best_score) { best = (uint32_t)i; best_score = x->score; }
     }
     if (!best) break;
     InlinePlan *x = &b->plan[best];
     x->closed = true;
     unsigned *pool = x->growth ? &resources_left : &free_left;
-    if (!inline_plan_fits(b, best, caller_entries) || x->growth > growth_left || x->resources > *pool) continue;
     x->chosen = true;
     growth_left -= x->growth;
     *pool -= x->resources;
@@ -2846,13 +3151,13 @@ static bool inline_pure_expr(const DynIrProgram *ir, DynExprId id, unsigned *rem
     return true;
   case DYN_EXPR_UNARY:
     if (e->op != DYN_OP_NOT && e->op != DYN_OP_BIT_NOT &&
-        !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F16 || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64 || dyn_type_is_simd(e->type))))
+        !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64 || dyn_type_is_simd(e->type))))
       return false;
     break;
   case DYN_EXPR_BINARY:
     if (e->op == DYN_OP_DIV || e->op == DYN_OP_REM)
       return false;
-    if (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 && !dyn_type_is_simd(e->type))
+    if (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 && !dyn_type_is_simd(e->type))
       return false;
     break;
   case DYN_EXPR_FIELD:
@@ -2905,10 +3210,10 @@ static bool inline_hoistable(const Inline *b, DynExprId id, unsigned depth) {
     return false;
   /* The node itself must be pure; its operands are checked recursively. */
   if (e->kind == DYN_EXPR_UNARY && e->op != DYN_OP_NOT && e->op != DYN_OP_BIT_NOT &&
-      !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F16 || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64 || dyn_type_is_simd(e->type))))
+      !(e->op == DYN_OP_NEG && (e->wrap || e->type == DYN_TYPE_F32 || e->type == DYN_TYPE_F64 || dyn_type_is_simd(e->type))))
     return false;
   if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_DIV || e->op == DYN_OP_REM ||
-      (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F16 && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 && !dyn_type_is_simd(e->type))))
+      (dyn_op_wraps(e->op) && !e->wrap && e->type != DYN_TYPE_F32 && e->type != DYN_TYPE_F64 && !dyn_type_is_simd(e->type))))
     return false;
   return inline_hoistable(b, e->left, depth + 1) && inline_hoistable(b, e->right, depth + 1);
 }
@@ -2942,20 +3247,24 @@ static void inline_hoist_sites(const Inline *b, DynExprId id, DynExprId *sites, 
 static unsigned inline_hoist(Inline *b, const InlineScope *scope, DynExprId id, InlineList *list,
                              unsigned depth, DynExprId *sites) {
   unsigned count = 0;
-  if (!scope->expand || !b->substitute || b->leaf_only) return 0;
+  if (!scope->expand || !b->allow_hoist || b->leaf_only) return 0;
   inline_hoist_sites(b, id, sites, &count, 0);
   unsigned done = 0;
   for (unsigned i = 0; i < count && !b->failed; ++i) {
+    if (b->sub_count >= sizeof(b->sub_stack) / sizeof(b->sub_stack[0])) break;
     DynExprId value = DYN_NO_EXPR;
     if (!inline_call(b, scope, &b->in->expressions[sites[i]], list, &value, depth) || value == DYN_NO_EXPR)
       continue;
-    b->substitute[sites[i]] = value + 1;
+    b->sub_stack[b->sub_count].key = sites[i];
+    b->sub_stack[b->sub_count].value = value;
+    ++b->sub_count;
     sites[done++] = sites[i];
   }
   return done;
 }
 static void inline_hoist_clear(Inline *b, const DynExprId *sites, unsigned count) {
-  for (unsigned i = 0; i < count; ++i) b->substitute[sites[i]] = 0;
+  (void)sites;
+  b->sub_count -= count;
 }
 /* Rebuilds the value of id into list and returns it. `L && R` and `L || R`
    (inline_short_circuit) become control flow on a new bool local, so the
@@ -3155,6 +3464,8 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
     InlineScope child = *scope;
     if (s.kind == DYN_STMT_FOR)
       child.in_loop = true;
+    if (s.from_unroll)
+      child.in_unroll = true;
     if (s.kind == DYN_STMT_DEFER)
       child.expand = false;
     InlineList body = {0}, otherwise = {0};
@@ -3169,7 +3480,7 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
       }
       if (body.count == 1) {
         /* Nothing expanded: keep the loop's own condition. */
-        s.expression = b->out.statements[body.ids[0]].expression;
+        s.expression = inline_out_stmt(b, body.ids[0])->expression;
         body.count = 0;
       } else {
         DynIrStmt exit = inline_empty(DYN_STMT_BREAK, s.span);
@@ -3179,8 +3490,8 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
         inline_statement(b, &leave, exit);
         uint32_t check_id = body.ids[body.count - 1];
         uint32_t leave_start = inline_children(b, &leave);
-        b->out.statements[check_id].else_start = leave_start;
-        b->out.statements[check_id].else_count = 1;
+        inline_out_stmt(b, check_id)->else_start = leave_start;
+        inline_out_stmt(b, check_id)->else_count = 1;
       }
     }
     inline_block(b, &child, s.body_start, s.body_count, &body, depth + 1);
@@ -3195,7 +3506,7 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
     }
     uint32_t arm_start = (uint32_t)b->out.case_arm_count;
     if (!inline_grow(b, (void **)&b->out.case_arms, &b->arms_cap,
-                     b->out.case_arm_count + s.case_arm_count,
+                     b->out.case_arm_count - b->base_case_arm + s.case_arm_count,
                      sizeof(*b->out.case_arms)))
       return;
     b->out.case_arm_count += s.case_arm_count;
@@ -3207,7 +3518,7 @@ static void inline_one(Inline *b, const InlineScope *scope, DynIrStmt s, InlineL
                    depth + 1);
       arm.body_count = (uint32_t)arm_body.count;
       arm.body_start = inline_children(b, &arm_body);
-      b->out.case_arms[arm_start + j] = arm;
+      b->out.case_arms[(arm_start - b->base_case_arm) + j] = arm;
     }
     s.case_arm_start = arm_start;
     if (s.kind == DYN_STMT_RETURN && scope->returns) {
@@ -3246,6 +3557,36 @@ static int inline_loop_compare(const void *a, const void *b) {
    Include retained original prefixes as well as rebuilt executable bodies. */
 static bool inline_dense_loops(DynIrProgram *ir) {
   if (ir->statement_count > UINT32_MAX || ir->statement_count > SIZE_MAX / sizeof(uint32_t)) return false;
+  uint32_t max_loop_id = 0;
+  bool any_for = false;
+  for (size_t i = 0; i < ir->statement_count; ++i) {
+    if (ir->statements[i].kind == DYN_STMT_FOR) {
+      if (ir->statements[i].loop_id > max_loop_id) max_loop_id = ir->statements[i].loop_id;
+      any_for = true;
+    }
+  }
+  if (any_for && max_loop_id < (1u << 22)) {
+    size_t table_len = (size_t)max_loop_id + 1;
+    uint32_t *remap = malloc(table_len * sizeof(*remap));
+    if (!remap) return false;
+    memset(remap, 0xff, table_len * sizeof(*remap));
+    for (size_t i = 0; i < ir->statement_count; ++i)
+      if (ir->statements[i].kind == DYN_STMT_FOR) remap[ir->statements[i].loop_id] = 0;
+    uint32_t next = 0;
+    for (size_t i = 0; i < table_len; ++i)
+      if (remap[i] != UINT32_MAX) remap[i] = next++;
+    for (size_t i = 0; i < ir->statement_count; ++i) {
+      DynIrStmt *s = &ir->statements[i];
+      uint32_t *id = s->kind == DYN_STMT_FOR ? &s->loop_id :
+                     s->kind == DYN_STMT_BREAK || s->kind == DYN_STMT_CONTINUE
+                         ? &s->target_loop_id : NULL;
+      if (!id) continue;
+      if (*id >= table_len || remap[*id] == UINT32_MAX) { free(remap); return false; }
+      *id = remap[*id];
+    }
+    free(remap);
+    return true;
+  }
   uint32_t *ids = malloc((ir->statement_count ? ir->statement_count : 1) * sizeof(*ids));
   if (!ids) return false;
   size_t count = 0;
@@ -3274,12 +3615,287 @@ static bool inline_dense_loops(DynIrProgram *ir) {
   free(ids);
   return true;
 }
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+typedef struct {
+  Inline *b;
+  bool leaf_only;
+} InlinePreTask;
+static void inline_preanalyze_worker(void *raw, unsigned id, unsigned total) {
+  InlinePreTask *t = raw;
+  Inline *b = t->b;
+  size_t f0 = b->in->function_count * id / total;
+  size_t f1 = b->in->function_count * (id + 1) / total;
+  for (size_t i = f0; i < f1; ++i) {
+    const DynIrFunction *f = &b->in->functions[i];
+    if (f->foreign || f->generic || (b->in->live.functions && !b->in->live.functions[i])) continue;
+    uint32_t low = UINT32_MAX, high = UINT32_MAX;
+    bool loops = false;
+    inline_loop_range(b->in, f->body_start, f->body_count, &low, &high, &loops, 0);
+    b->loop_low[i] = low == UINT32_MAX ? 0 : low;
+    b->loop_span[i] = low == UINT32_MAX ? 0 : high - low + 1;
+    if (loops) {
+      b->costs[i] = inline_cost(b->in, f->body_start, f->body_count, 0, false);
+      b->sizes[i] = b->costs[i];
+      b->flat[i] = false;
+    } else {
+      unsigned raw_cost = 0, disc = 0;
+      inline_cost_both(b->in, f->body_start, f->body_count, 0, &raw_cost, &disc);
+      b->costs[i] = raw_cost;
+      b->sizes[i] = disc;
+      b->flat[i] = disc <= INLINE_FLAT_SIZE && !inline_block_calls(b->in, f->body_start, f->body_count, 0);
+    }
+    if (b->partial && !t->leaf_only) inline_partial_shape(b, (uint32_t)i);
+    b->base_growth[i] = inline_growth(b, (uint32_t)i);
+  }
+}
+typedef struct {
+  size_t first, last;
+  DynIrExpr *expressions; size_t expression_count;
+  DynIrStmt *statements; size_t statement_count;
+  DynIrItem *items; size_t item_count;
+  uint32_t *children; size_t child_count;
+  DynIrLocal *locals; size_t local_count;
+  DynIrCaseArm *case_arms; size_t case_arm_count;
+  struct { DynExprId id; DynIrExpr value; } *uniform_edits; size_t uniform_edit_count;
+  size_t expansions, constants;
+  uint32_t loop_used;
+  bool failed;
+  uint32_t off_e, off_s, off_i, off_c, off_l, off_a, off_loop;
+} InlineChunk;
+typedef struct {
+  Inline *b;
+  InlineChunk *chunks;
+  size_t chunk_count;
+  unsigned budget;
+  bool *rebuilt;
+  atomic_size_t next;
+  atomic_size_t prefix_next;
+} InlineParTask;
+static void inline_expand_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  InlineParTask *t = raw;
+  Inline *main_b = t->b;
+  bool *active = calloc(main_b->in->function_count ? main_b->in->function_count : 1, sizeof(*active));
+  Inline w = {0};
+  w.in = main_b->in;
+  w.delta_mode = true;
+  w.allow_hoist = true;
+  w.uniform_params = main_b->uniform_params;
+  w.profile = main_b->profile;
+  w.opt_level = main_b->opt_level;
+  w.loop_stride = main_b->loop_stride;
+  w.costs = main_b->costs;
+  w.sizes = main_b->sizes;
+  w.base_growth = main_b->base_growth;
+  w.call_sites = main_b->call_sites;
+  w.flat = main_b->flat;
+  w.partial = main_b->partial;
+  w.partial_end = main_b->partial_end;
+  w.loop_low = main_b->loop_low;
+  w.loop_span = main_b->loop_span;
+  w.addressed = main_b->addressed;
+  w.written = main_b->written;
+  w.rebound = main_b->rebound;
+  w.param_literals = main_b->param_literals;
+  w.escaped = main_b->escaped;
+  w.guess_types = main_b->guess_types;
+  w.guess_functions = main_b->guess_functions;
+  w.guess_count = main_b->guess_count;
+  w.active = active;
+  w.base_expression = main_b->in->expression_count;
+  w.base_statement = main_b->in->statement_count;
+  w.base_item = main_b->in->item_count;
+  w.base_child = main_b->in->child_count;
+  w.base_local = main_b->in->local_count;
+  w.base_case_arm = main_b->in->case_arm_count;
+  for (;;) {
+    size_t ci = atomic_fetch_add(&t->next, 1);
+    if (ci >= t->chunk_count) break;
+    InlineChunk *c = &t->chunks[ci];
+    if (!active) { c->failed = true; continue; }
+    w.out = (DynIrProgram){0};
+    w.out.expression_count = w.base_expression;
+    w.out.statement_count = w.base_statement;
+    w.out.item_count = w.base_item;
+    w.out.child_count = w.base_child;
+    w.out.local_count = w.base_local;
+    w.out.case_arm_count = w.base_case_arm;
+    w.expressions_cap = w.statements_cap = w.items_cap = w.children_cap = w.locals_cap = w.arms_cap = 0;
+    w.uniform_edits = NULL; w.uniform_edit_count = w.uniform_edit_capacity = 0;
+    w.expansions = 0; w.constants = 0; w.failed = false; w.sub_count = 0;
+    w.next_loop = main_b->loop_stride;
+    for (size_t i = c->first; i < c->last && !w.failed; ++i) {
+      const DynIrFunction *f = &w.in->functions[i];
+      if (f->foreign || f->generic || (w.in->live.functions && !w.in->live.functions[i]))
+        continue;
+      InlineScope scope = {.function = f, .expand = true};
+      w.budget = t->budget;
+      if (w.profile && w.profile->entries[i] != UINT64_MAX) {
+        if (!w.profile->peak[i]) w.budget = 0;
+        else if (w.profile->peak[i] >= w.profile->program_peak / 1000) w.budget = 8 * t->budget;
+      }
+      w.resource_budget = 8 * w.budget;
+      w.reserved_growth = w.reserved_resources = 0;
+      w.active[i] = true;
+      inline_plan(&w, (uint32_t)i);
+      scope.plan = 1;
+      bool needs_rebuild = false;
+      for (size_t k = 1; k < w.plan_count; ++k) {
+        if (w.plan[k].chosen) { needs_rebuild = true; break; }
+      }
+      if (!needs_rebuild && w.uniform_params && f->param_count <= 8 &&
+          (uint64_t)f->param_start + f->param_count <= w.in->param_count) {
+        for (uint32_t j = 0; j < f->param_count; ++j) {
+          uint32_t loc = w.in->params[f->param_start + j].local_id;
+          if (loc < w.in->local_count && w.param_literals[loc] > 1) {
+            needs_rebuild = true;
+            break;
+          }
+        }
+      }
+      if (!needs_rebuild) {
+        w.active[i] = false;
+        continue;
+      }
+      if (!w.expressions_cap) {
+        size_t est_e = w.in->expression_count / t->chunk_count;
+        if (est_e < 512) est_e = 512;
+        else if (est_e > 8192) est_e = 8192;
+        size_t est_s = w.in->statement_count / t->chunk_count;
+        if (est_s < 256) est_s = 256;
+        else if (est_s > 4096) est_s = 4096;
+        (void)inline_grow(&w, (void **)&w.out.expressions, &w.expressions_cap, est_e, sizeof(*w.out.expressions));
+        (void)inline_grow(&w, (void **)&w.out.statements, &w.statements_cap, est_s, sizeof(*w.out.statements));
+        (void)inline_grow(&w, (void **)&w.out.children, &w.children_cap, est_s, sizeof(*w.out.children));
+        if (w.failed) { w.active[i] = false; break; }
+      }
+      scope.local_base = inline_locals(&w, f);
+      scope.loop_base = inline_loop_base(&w, f);
+      InlineList body = {0};
+      inline_block(&w, &scope, f->body_start, f->body_count, &body, 0);
+      w.active[i] = false;
+      DynIrFunction *dest = &main_b->out.functions[i];
+      dest->body_count = (uint32_t)body.count;
+      dest->body_start = inline_children(&w, &body);
+      dest->local_start = scope.local_base;
+      dest->local_count = (uint32_t)w.out.local_count - scope.local_base;
+      if (f->variadic)
+        dest->variadic_local_id = inline_local(&w, &scope, f->variadic_local_id);
+      for (uint32_t j = 0; j < f->param_count; ++j)
+        main_b->out.params[f->param_start + j].local_id =
+            inline_local(&w, &scope, w.in->params[f->param_start + j].local_id);
+      t->rebuilt[i] = true;
+    }
+    c->expressions = w.out.expressions; c->expression_count = w.out.expression_count - w.base_expression;
+    c->statements = w.out.statements; c->statement_count = w.out.statement_count - w.base_statement;
+    c->items = w.out.items; c->item_count = w.out.item_count - w.base_item;
+    c->children = w.out.children; c->child_count = w.out.child_count - w.base_child;
+    c->locals = w.out.locals; c->local_count = w.out.local_count - w.base_local;
+    c->case_arms = w.out.case_arms; c->case_arm_count = w.out.case_arm_count - w.base_case_arm;
+    c->uniform_edits = (void *)w.uniform_edits; c->uniform_edit_count = w.uniform_edit_count;
+    c->expansions = w.expansions; c->constants = w.constants;
+    c->loop_used = w.next_loop - main_b->loop_stride;
+    c->failed = w.failed;
+  }
+  free(active);
+  free(w.plan);
+  while (w.spare_count) free(w.spare[--w.spare_count].ids);
+}
+#define INLINE_SHIFT(v, base, delta) ((v) != UINT32_MAX && (v) >= (base) ? (v) + (delta) : (v))
+static void inline_merge_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  InlineParTask *t = raw;
+  Inline *b = t->b;
+  uint32_t be = (uint32_t)b->in->expression_count, bs = (uint32_t)b->in->statement_count;
+  uint32_t bi = (uint32_t)b->in->item_count, bc = (uint32_t)b->in->child_count;
+  uint32_t bl = (uint32_t)b->in->local_count, ba = (uint32_t)b->in->case_arm_count;
+  uint32_t bloop = b->loop_stride;
+  for (;;) {
+    size_t pi = atomic_fetch_add_explicit(&t->prefix_next, 1, memory_order_relaxed);
+    if (pi >= 4) break;
+    if (pi == 0 && b->in->item_count)
+      memcpy(b->out.items, b->in->items, b->in->item_count * sizeof(*b->out.items));
+    else if (pi == 1 && b->in->child_count)
+      memcpy(b->out.children, b->in->children, b->in->child_count * sizeof(*b->out.children));
+    else if (pi == 2 && b->in->local_count)
+      memcpy(b->out.locals, b->in->locals, b->in->local_count * sizeof(*b->out.locals));
+    else if (pi == 3 && b->in->case_arm_count)
+      memcpy(b->out.case_arms, b->in->case_arms, b->in->case_arm_count * sizeof(*b->out.case_arms));
+  }
+  for (;;) {
+    size_t ci = atomic_fetch_add(&t->next, 1);
+    if (ci >= t->chunk_count) break;
+    InlineChunk *c = &t->chunks[ci];
+    uint32_t de = c->off_e, ds = c->off_s, di = c->off_i, dc = c->off_c, dl = c->off_l, da = c->off_a, dloop = c->off_loop;
+    DynIrExpr *dst_e = b->out.expressions + be + de;
+    for (size_t k = 0; k < c->expression_count; ++k) {
+      DynIrExpr e = c->expressions[k];
+      e.left = INLINE_SHIFT(e.left, be, de);
+      e.right = INLINE_SHIFT(e.right, be, de);
+      if ((e.kind == DYN_EXPR_CATCH && e.boolean) || e.kind == DYN_EXPR_IF || e.kind == DYN_EXPR_CASE)
+        e.item_start = INLINE_SHIFT(e.item_start, bc, dc);
+      else if (e.kind != DYN_EXPR_OFFSET)
+        e.item_start = INLINE_SHIFT(e.item_start, bi, di);
+      if (e.kind == DYN_EXPR_NAME) e.integer = INLINE_SHIFT((uint32_t)e.integer, bl, dl);
+      else if (e.kind == DYN_EXPR_SLICE) e.integer = INLINE_SHIFT((uint32_t)e.integer, be, de);
+      dst_e[k] = e;
+    }
+    DynIrItem *dst_i = b->out.items + bi + di;
+    for (size_t k = 0; k < c->item_count; ++k) {
+      DynIrItem it = c->items[k];
+      it.expression = INLINE_SHIFT(it.expression, be, de);
+      dst_i[k] = it;
+    }
+    uint32_t *dst_c = b->out.children + bc + dc;
+    for (size_t k = 0; k < c->child_count; ++k)
+      dst_c[k] = INLINE_SHIFT(c->children[k], bs, ds);
+    DynIrStmt *dst_s = b->out.statements + bs + ds;
+    for (size_t k = 0; k < c->statement_count; ++k) {
+      DynIrStmt st = c->statements[k];
+      st.expression = INLINE_SHIFT(st.expression, be, de);
+      st.target = INLINE_SHIFT(st.target, be, de);
+      st.local_id = INLINE_SHIFT(st.local_id, bl, dl);
+      st.body_start = INLINE_SHIFT(st.body_start, bc, dc);
+      st.else_start = INLINE_SHIFT(st.else_start, bc, dc);
+      st.case_arm_start = INLINE_SHIFT(st.case_arm_start, ba, da);
+      if (st.kind == DYN_STMT_FOR) st.loop_id = INLINE_SHIFT(st.loop_id, bloop, dloop);
+      else if (st.kind == DYN_STMT_BREAK || st.kind == DYN_STMT_CONTINUE)
+        st.target_loop_id = INLINE_SHIFT(st.target_loop_id, bloop, dloop);
+      dst_s[k] = st;
+    }
+    if (c->local_count)
+      memcpy(b->out.locals + bl + dl, c->locals, c->local_count * sizeof(*c->locals));
+    DynIrCaseArm *dst_a = b->out.case_arms + ba + da;
+    for (size_t k = 0; k < c->case_arm_count; ++k) {
+      DynIrCaseArm arm = c->case_arms[k];
+      arm.body_start = INLINE_SHIFT(arm.body_start, bc, dc);
+      arm.local_id = INLINE_SHIFT(arm.local_id, bl, dl);
+      dst_a[k] = arm;
+    }
+    for (size_t i = c->first; i < c->last; ++i) {
+      if (!t->rebuilt[i]) continue;
+      DynIrFunction *dest = &b->out.functions[i];
+      dest->body_start = INLINE_SHIFT(dest->body_start, bc, dc);
+      dest->local_start = INLINE_SHIFT(dest->local_start, bl, dl);
+      if (dest->variadic) dest->variadic_local_id = INLINE_SHIFT(dest->variadic_local_id, bl, dl);
+      for (uint32_t j = 0; j < dest->param_count; ++j)
+        b->out.params[dest->param_start + j].local_id =
+            INLINE_SHIFT(b->out.params[dest->param_start + j].local_id, bl, dl);
+    }
+    free(c->expressions); free(c->statements); free(c->items);
+    free(c->children); free(c->locals); free(c->case_arms); free(c->uniform_edits);
+    c->expressions = NULL; c->statements = NULL; c->items = NULL;
+    c->children = NULL; c->locals = NULL; c->case_arms = NULL; c->uniform_edits = NULL;
+  }
+}
+#undef INLINE_SHIFT
+#endif
 /* budget: growth allowed per caller, in cost units; see inline_admits. */
 static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bool uniform_params, unsigned budget,
                                     const ProfileUse *profile) {
   Inline b = {.view = o->ir, .out = o->ir, .loop_stride = 1,
               .leaf_only = leaf_only, .uniform_params = uniform_params, .profile = profile,
-              .opt_level = budget >= 512 ? 3u : 2u};
+              .opt_level = budget >= 512 ? 3u : 2u, .allow_hoist = true};
   b.in = &b.view;
   b.expressions_cap = o->ir.expression_count;
   b.statements_cap = o->ir.statement_count;
@@ -3297,19 +3913,64 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   b.partial = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.partial));
   b.partial_end = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.partial_end));
   b.sizes = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.sizes));
+  b.base_growth = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.base_growth));
   b.flat = calloc(o->ir.function_count ? o->ir.function_count : 1, sizeof(*b.flat));
-  if (!b.active || !b.costs || !b.sizes || !b.flat) {
-    free(b.active); free(b.costs); free(b.sizes); free(b.flat);
+  b.loop_low = calloc(b.in->function_count ? b.in->function_count : 1, sizeof(uint32_t));
+  b.loop_span = calloc(b.in->function_count ? b.in->function_count : 1, sizeof(uint32_t));
+  if (!b.active || !b.costs || !b.sizes || !b.base_growth || !b.flat || !b.loop_low || !b.loop_span) {
+    free(b.active); free(b.costs); free(b.sizes); free(b.base_growth); free(b.flat);
+    free(b.partial); free(b.partial_end); free(b.loop_low); free(b.loop_span);
     return false;
   }
+  if (b.in->pointer_count > 0 && b.in->pointer_count <= 1024) {
+    size_t cap = 16;
+    while (cap < b.in->pointer_count * 2) cap *= 2;
+    b.mut_ptr_slots = calloc(cap, sizeof(*b.mut_ptr_slots));
+    if (b.mut_ptr_slots) {
+      b.mut_ptr_mask = cap - 1;
+      for (size_t i = 0; i < b.in->pointer_count; ++i) {
+        if (b.in->pointers[i].is_const) continue;
+        DynType pt = b.in->pointers[i].pointee;
+        uint64_t h = (uint64_t)pt * UINT64_C(0x9e3779b97f4a7c15);
+        size_t pos = (size_t)(h ^ (h >> 32)) & b.mut_ptr_mask;
+        while (b.mut_ptr_slots[pos].ptr_type && b.mut_ptr_slots[pos].pointee != pt)
+          pos = (pos + 1) & b.mut_ptr_mask;
+        if (!b.mut_ptr_slots[pos].ptr_type) {
+          b.mut_ptr_slots[pos].pointee = pt;
+          b.mut_ptr_slots[pos].ptr_type = DYN_TYPE_POINTER_BASE + (DynType)i;
+        }
+      }
+    }
+  }
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+  unsigned par_workers = (!leaf_only && b.in->function_count >= 128) ? dyn_pool_online() : 1;
+  if (par_workers > 16) par_workers = 16;
+  if (par_workers >= 2) {
+    InlinePreTask pre = {.b = &b, .leaf_only = leaf_only};
+    dyn_pool_run(inline_preanalyze_worker, &pre, par_workers);
+  } else
+#endif
   for (size_t i = 0; i < b.in->function_count; ++i) {
     const DynIrFunction *f = &b.in->functions[i];
     if (f->foreign || f->generic || (b.in->live.functions && !b.in->live.functions[i])) continue;
-    b.costs[i] = inline_cost(b.in, f->body_start, f->body_count, 0, false);
-    bool loops = inline_has_loop(b.in, f->body_start, f->body_count, 0);
-    b.sizes[i] = loops ? b.costs[i] : inline_cost(b.in, f->body_start, f->body_count, 0, true);
-    b.flat[i] = !loops && b.sizes[i] <= INLINE_FLAT_SIZE && !inline_block_calls(b.in, f->body_start, f->body_count, 0);
+    uint32_t low = UINT32_MAX, high = UINT32_MAX;
+    bool loops = false;
+    inline_loop_range(b.in, f->body_start, f->body_count, &low, &high, &loops, 0);
+    b.loop_low[i] = low == UINT32_MAX ? 0 : low;
+    b.loop_span[i] = low == UINT32_MAX ? 0 : high - low + 1;
+    if (loops) {
+      b.costs[i] = inline_cost(b.in, f->body_start, f->body_count, 0, false);
+      b.sizes[i] = b.costs[i];
+      b.flat[i] = false;
+    } else {
+      unsigned raw = 0, disc = 0;
+      inline_cost_both(b.in, f->body_start, f->body_count, 0, &raw, &disc);
+      b.costs[i] = raw;
+      b.sizes[i] = disc;
+      b.flat[i] = disc <= INLINE_FLAT_SIZE && !inline_block_calls(b.in, f->body_start, f->body_count, 0);
+    }
     if (b.partial && !leaf_only) inline_partial_shape(&b, (uint32_t)i);
+    b.base_growth[i] = inline_growth(&b, (uint32_t)i);
   }
   /* Reserve the bounded 512-cost-unit O3 allowance (24 at O2) independently
      for each live caller. Nested expansions debit that same reservation.
@@ -3343,10 +4004,17 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
         b.in->count)                                                           \
       memcpy(b.out.field, b.in->field, b.in->count * sizeof(*b.out.field));    \
   } while (0)
-  INLINE_COPY(items, item_count, items_cap);
-  INLINE_COPY(children, child_count, children_cap);
-  INLINE_COPY(locals, local_count, locals_cap);
-  INLINE_COPY(case_arms, case_arm_count, arms_cap);
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+  bool use_parallel = par_workers >= 2 && !leaf_only;
+#else
+  bool use_parallel = false;
+#endif
+  if (!use_parallel) {
+    INLINE_COPY(items, item_count, items_cap);
+    INLINE_COPY(children, child_count, children_cap);
+    INLINE_COPY(locals, local_count, locals_cap);
+    INLINE_COPY(case_arms, case_arm_count, arms_cap);
+  }
   size_t bytes = (b.in->function_count ? b.in->function_count : 1) *
                  sizeof(*b.out.functions);
   b.out.functions = malloc(bytes);
@@ -3358,49 +4026,41 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     memcpy(b.out.params, b.in->params, bytes);
   if (!b.out.functions || !b.out.params)
     b.failed = true;
-  for (size_t i = 0; i < b.in->statement_count; ++i) {
-    const DynIrStmt *s = &b.in->statements[i];
-    if (s->kind == DYN_STMT_FOR && s->loop_id >= b.loop_stride) {
-      if (s->loop_id == UINT32_MAX)
-        b.failed = true;
-      else
-        b.loop_stride = s->loop_id + 1;
-    }
-  }
-  b.next_loop = b.loop_stride;
-  b.loop_low = malloc((b.in->function_count ? b.in->function_count : 1) * sizeof(uint32_t));
-  b.loop_span = malloc((b.in->function_count ? b.in->function_count : 1) * sizeof(uint32_t));
-  if (!b.loop_low || !b.loop_span) b.failed = true;
-  for (size_t i = 0; i < b.in->function_count && !b.failed; ++i) {
-    uint32_t low = UINT32_MAX, high = UINT32_MAX;
-    const DynIrFunction *f = &b.in->functions[i];
-    if (!f->foreign) inline_loop_range(b.in, f->body_start, f->body_count, &low, &high, 0);
-    b.loop_low[i] = low == UINT32_MAX ? 0 : low;
-    b.loop_span[i] = low == UINT32_MAX ? 0 : high - low + 1;
-  }
   b.addressed = calloc(b.in->local_count ? b.in->local_count : 1, sizeof(bool));
   b.written = calloc(b.in->local_count ? b.in->local_count : 1, sizeof(bool));
   b.rebound = calloc(b.in->local_count ? b.in->local_count : 1, sizeof(bool));
-  if (!b.written || !b.rebound) b.failed = true;
+  if (!b.addressed || !b.written || !b.rebound) b.failed = true;
   for (size_t i = 0; i < b.in->statement_count && !b.failed; ++i) {
     const DynIrStmt *s = &b.in->statements[i];
+    if (s->kind == DYN_STMT_FOR) {
+      if (s->loop_id >= b.loop_stride) {
+        if (s->loop_id == UINT32_MAX) { b.failed = true; break; }
+        b.loop_stride = s->loop_id + 1;
+      }
+      if (!s->for_pointer || (b.in->live.statements && !b.in->live.statements[i])) continue;
+    } else {
+      if (b.in->live.statements && !b.in->live.statements[i]) continue;
+      if (s->kind != DYN_STMT_ASSIGN && s->kind != DYN_STMT_CASE) continue;
+    }
     DynExprId root = DYN_NO_EXPR;
+    bool for_ptr = false;
     if (s->kind == DYN_STMT_ASSIGN) {
       if (s->target == DYN_NO_EXPR) {
         if (s->local_id < b.in->local_count) b.written[s->local_id] = b.rebound[s->local_id] = true;
         continue;
       }
       root = s->target;
-    } else if ((s->kind == DYN_STMT_FOR && s->for_pointer) || s->kind == DYN_STMT_CASE) {
+    } else if (s->kind == DYN_STMT_FOR) {
+      root = s->expression;
+      for_ptr = true;
+    } else {
       /* An enum case may bind its payload by reference; a case on an
          integer, bool or text only reads its subject. */
-      if (s->kind == DYN_STMT_CASE && s->expression < b.in->expression_count &&
+      if (s->expression < b.in->expression_count &&
           !dyn_type_is_enum(b.in->expressions[s->expression].type) &&
           !dyn_type_is_struct(b.in->expressions[s->expression].type))
         continue;
       root = s->expression;
-    } else {
-      continue;
     }
     if (root < b.in->expression_count && b.in->expressions[root].kind == DYN_EXPR_NAME &&
         (uint64_t)b.in->expressions[root].integer < b.in->local_count)
@@ -3408,15 +4068,17 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     for (unsigned d = 0; d < 64 && root != DYN_NO_EXPR && root < b.in->expression_count; ++d) {
       const DynIrExpr *x = &b.in->expressions[root];
       if (x->kind == DYN_EXPR_NAME) {
-        if ((uint64_t)x->integer < b.in->local_count) b.written[x->integer] = true;
+        if ((uint64_t)x->integer < b.in->local_count) {
+          b.written[x->integer] = true;
+          if (for_ptr) b.addressed[x->integer] = true;
+        }
         break;
       }
       if (x->kind != DYN_EXPR_FIELD && x->kind != DYN_EXPR_INDEX && x->kind != DYN_EXPR_SLICE) break;
       root = x->left;
     }
   }
-  b.substitute = calloc(b.in->expression_count ? b.in->expression_count : 1, sizeof(*b.substitute));
-  if (!b.substitute) b.failed = true;
+  b.next_loop = b.loop_stride;
   // Uniform-parameter qualification currently covers native x86-64 SSA only;
   // other backends retain their previous optimization and allocation paths.
   if (b.uniform_params) {
@@ -3424,19 +4086,54 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     b.escaped = calloc(b.in->function_count ? b.in->function_count : 1, sizeof(*b.escaped));
     if (!b.param_literals || !b.escaped) b.failed = true;
   }
-  if (!b.addressed) b.failed = true;
+  if (!leaf_only && b.opt_level >= 3 && !b.profile && b.in->function_count) {
+    b.call_sites = calloc(b.in->function_count, sizeof(*b.call_sites));
+  }
   for (size_t i = 0; i < b.in->expression_count && !b.failed; ++i) {
+    if (b.in->live.expressions && !b.in->live.expressions[i]) continue;
     const DynIrExpr *e = &b.in->expressions[i];
-    /* Only live calls decide a uniform argument: an unreachable caller, such
-       as one in an imported module the program never calls, must not
-       change how a live function compiles. */
-    if (b.uniform_params && e->kind == DYN_EXPR_CALL &&
-        (!b.in->live.expressions || b.in->live.expressions[i]))
-      inline_uniform_call(&b, e);
+    if (e->kind == DYN_EXPR_CALL) {
+      /* Only live calls decide a uniform argument: an unreachable caller, such
+         as one in an imported module the program never calls, must not
+         change how a live function compiles. */
+      if (b.uniform_params) inline_uniform_call(&b, e);
+      if (b.call_sites && e->integer < b.in->function_count && b.call_sites[e->integer] < 255)
+        ++b.call_sites[e->integer];
+      continue;
+    }
+    if (e->kind == DYN_EXPR_FUNCTION) {
+      /* A guarded call adds a reference to its predicted function. Dead
+         callbacks have no rebuilt locals, so they cannot be predictions. */
+      if (b.in->live.functions && !b.in->live.functions[e->integer]) continue;
+      if (b.call_sites && e->integer < b.in->function_count) b.call_sites[e->integer] = 255;
+      if (b.uniform_params && e->integer < b.in->function_count && !b.escaped[e->integer]) {
+        b.escaped[e->integer] = true;
+        const DynIrFunction *f = &b.in->functions[e->integer];
+        if (f->param_count <= 8 && (uint64_t)f->param_start + f->param_count <= b.in->param_count)
+          for (uint32_t j = 0; j < f->param_count; ++j) {
+            uint32_t local = b.in->params[f->param_start + j].local_id;
+            if (local < b.in->local_count) b.param_literals[local] = 1;
+          }
+      }
+      size_t k = 0;
+      while (k < b.guess_count && b.guess_types[k] != e->type) ++k;
+      if (k == b.guess_count) {
+        if (!inline_grow(&b, (void **)&b.guess_types, &b.guess_capacity, k + 1, sizeof(*b.guess_types)))
+          break;
+        uint32_t *functions = realloc(b.guess_functions, b.guess_capacity * sizeof(*functions));
+        if (!functions) { b.failed = true; break; }
+        b.guess_functions = functions;
+        b.guess_types[k] = e->type;
+        b.guess_functions[k] = (uint32_t)e->integer;
+        ++b.guess_count;
+      } else if (b.guess_functions[k] != (uint32_t)e->integer) {
+        b.guess_functions[k] = UINT32_MAX;
+      }
+      continue;
+    }
     /* &local, &local.field, &local[i], and slices of local arrays all point
        into the local's storage. */
-    bool takes = (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) || e->kind == DYN_EXPR_SLICE;
-    if (!takes) continue;
+    if (!((e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) || e->kind == DYN_EXPR_SLICE)) continue;
     DynExprId at = e->left;
     for (unsigned d = 0; d < 64 && at < b.in->expression_count; ++d) {
       const DynIrExpr *x = &b.in->expressions[at];
@@ -3448,52 +4145,112 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
       at = x->left;
     }
   }
-  for (size_t i = 0; i < b.in->expression_count && !b.failed; ++i) {
-    const DynIrExpr *e = &b.in->expressions[i];
-    /* A guarded call adds a reference to its predicted function. Dead
-       callbacks have no rebuilt locals, so they cannot be predictions. */
-    if (e->kind != DYN_EXPR_FUNCTION ||
-        (b.in->live.expressions && !b.in->live.expressions[i]) ||
-        (b.in->live.functions && !b.in->live.functions[e->integer])) continue;
-    if (b.uniform_params && e->integer < b.in->function_count && !b.escaped[e->integer]) {
-      b.escaped[e->integer] = true;
-      const DynIrFunction *f = &b.in->functions[e->integer];
-      if (f->param_count <= 8 && (uint64_t)f->param_start + f->param_count <= b.in->param_count)
-        for (uint32_t j = 0; j < f->param_count; ++j) {
-          uint32_t local = b.in->params[f->param_start + j].local_id;
-          if (local < b.in->local_count) b.param_literals[local] = 1;
+  if (b.call_sites && !b.failed) {
+    /* Also count direct calls referenced by statements so shared expression IDs
+       (e.g. synthetic IR harnesses) cannot undercount call sites. */
+    uint8_t *stmt_calls = calloc(b.in->function_count, sizeof(*stmt_calls));
+    if (stmt_calls) {
+      for (size_t i = 0; i < b.in->statement_count; ++i) {
+        if (b.in->live.statements && !b.in->live.statements[i]) continue;
+        DynExprId ex = b.in->statements[i].expression;
+        if (ex < b.in->expression_count && b.in->expressions[ex].kind == DYN_EXPR_CALL) {
+          uint64_t fn = b.in->expressions[ex].integer;
+          if (fn < b.in->function_count && stmt_calls[fn] < 255) ++stmt_calls[fn];
         }
-    }
-    size_t k = 0;
-    while (k < b.guess_count && b.guess_types[k] != e->type) ++k;
-    if (k == b.guess_count) {
-      if (!inline_grow(&b, (void **)&b.guess_types, &b.guess_capacity, k + 1, sizeof(*b.guess_types)))
-        break;
-      uint32_t *functions = realloc(b.guess_functions, b.guess_capacity * sizeof(*functions));
-      if (!functions) { b.failed = true; break; }
-      b.guess_functions = functions;
-      b.guess_types[k] = e->type;
-      b.guess_functions[k] = (uint32_t)e->integer;
-      ++b.guess_count;
-    } else if (b.guess_functions[k] != (uint32_t)e->integer) {
-      b.guess_functions[k] = UINT32_MAX;
-    }
-  }
-  /* Pointer loops bind element addresses of their collection. */
-  for (size_t i = 0; i < b.in->statement_count && !b.failed; ++i) {
-    const DynIrStmt *st = &b.in->statements[i];
-    if (st->kind != DYN_STMT_FOR || !st->for_pointer) continue;
-    DynExprId at = st->expression;
-    for (unsigned d = 0; d < 64 && at < b.in->expression_count; ++d) {
-      const DynIrExpr *x = &b.in->expressions[at];
-      if (x->kind == DYN_EXPR_NAME) {
-        if ((uint64_t)x->integer < b.in->local_count) b.addressed[x->integer] = true;
-        break;
       }
-      if (x->kind != DYN_EXPR_FIELD && x->kind != DYN_EXPR_INDEX && x->kind != DYN_EXPR_SLICE) break;
-      at = x->left;
+      for (size_t i = 0; i < b.in->function_count; ++i)
+        if (stmt_calls[i] > b.call_sites[i]) b.call_sites[i] = stmt_calls[i];
+      free(stmt_calls);
     }
   }
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+  if (use_parallel && !b.failed) {
+    size_t chunk_count = (size_t)par_workers * 4;
+    if (chunk_count > b.in->function_count) chunk_count = b.in->function_count;
+    InlineChunk *chunks = calloc(chunk_count ? chunk_count : 1, sizeof(*chunks));
+    bool *rebuilt = calloc(b.in->function_count ? b.in->function_count : 1, sizeof(*rebuilt));
+    if (!chunks || !rebuilt) {
+      free(chunks); free(rebuilt);
+      b.failed = true;
+    } else {
+      for (size_t ci = 0; ci < chunk_count; ++ci) {
+        chunks[ci].first = b.in->function_count * ci / chunk_count;
+        chunks[ci].last = b.in->function_count * (ci + 1) / chunk_count;
+      }
+      InlineParTask task = {.b = &b, .chunks = chunks, .chunk_count = chunk_count, .budget = budget, .rebuilt = rebuilt};
+      atomic_init(&task.next, 0);
+      dyn_pool_run(inline_expand_worker, &task, par_workers);
+      size_t add_e = 0, add_s = 0, add_i = 0, add_c = 0, add_l = 0, add_a = 0;
+      uint64_t add_loop = 0;
+      for (size_t ci = 0; ci < chunk_count; ++ci) {
+        if (chunks[ci].failed) b.failed = true;
+        chunks[ci].off_e = (uint32_t)add_e; add_e += chunks[ci].expression_count;
+        chunks[ci].off_s = (uint32_t)add_s; add_s += chunks[ci].statement_count;
+        chunks[ci].off_i = (uint32_t)add_i; add_i += chunks[ci].item_count;
+        chunks[ci].off_c = (uint32_t)add_c; add_c += chunks[ci].child_count;
+        chunks[ci].off_l = (uint32_t)add_l; add_l += chunks[ci].local_count;
+        chunks[ci].off_a = (uint32_t)add_a; add_a += chunks[ci].case_arm_count;
+        chunks[ci].off_loop = (uint32_t)add_loop; add_loop += chunks[ci].loop_used;
+        b.expansions += chunks[ci].expansions;
+        b.constants += chunks[ci].constants;
+      }
+      if (!b.failed) {
+        for (size_t ci = 0; ci < chunk_count; ++ci)
+          for (size_t k = 0; k < chunks[ci].uniform_edit_count; ++k)
+            b.out.expressions[chunks[ci].uniform_edits[k].id] = chunks[ci].uniform_edits[k].value;
+      }
+      if (!b.failed && b.expansions) {
+        size_t tot_e = b.in->expression_count + add_e;
+        size_t tot_s = b.in->statement_count + add_s;
+        size_t tot_i = b.in->item_count + add_i;
+        size_t tot_c = b.in->child_count + add_c;
+        size_t tot_l = b.in->local_count + add_l;
+        size_t tot_a = b.in->case_arm_count + add_a;
+        if (tot_e > UINT32_MAX || tot_s > UINT32_MAX || tot_i > UINT32_MAX ||
+            tot_c > UINT32_MAX || tot_l > UINT32_MAX || tot_a > UINT32_MAX ||
+            (uint64_t)b.loop_stride + add_loop > UINT32_MAX) {
+          b.failed = true;
+        } else {
+          if (tot_e > b.expressions_cap) {
+            void *p = realloc(b.out.expressions, tot_e * sizeof(*b.out.expressions));
+            if (!p) b.failed = true;
+            else { b.out.expressions = p; b.expressions_cap = tot_e; b.view.expressions = p; }
+          }
+          if (!b.failed && tot_s > b.statements_cap) {
+            void *p = realloc(b.out.statements, tot_s * sizeof(*b.out.statements));
+            if (!p) b.failed = true;
+            else { b.out.statements = p; b.statements_cap = tot_s; b.view.statements = p; }
+          }
+          if (!b.failed) {
+            b.out.items = malloc((tot_i ? tot_i : 1) * sizeof(*b.out.items));
+            b.out.children = malloc((tot_c ? tot_c : 1) * sizeof(*b.out.children));
+            b.out.locals = malloc((tot_l ? tot_l : 1) * sizeof(*b.out.locals));
+            b.out.case_arms = malloc((tot_a ? tot_a : 1) * sizeof(*b.out.case_arms));
+            if (!b.out.items || !b.out.children || !b.out.locals || !b.out.case_arms) {
+              b.failed = true;
+            } else {
+              b.items_cap = tot_i; b.children_cap = tot_c; b.locals_cap = tot_l; b.arms_cap = tot_a;
+              b.out.expression_count = tot_e; b.out.statement_count = tot_s;
+              b.out.item_count = tot_i; b.out.child_count = tot_c;
+              b.out.local_count = tot_l; b.out.case_arm_count = tot_a;
+              b.next_loop = b.loop_stride + (uint32_t)add_loop;
+              atomic_init(&task.next, 0);
+              atomic_init(&task.prefix_next, 0);
+              dyn_pool_run(inline_merge_worker, &task, par_workers);
+            }
+          }
+        }
+      }
+      for (size_t ci = 0; ci < chunk_count; ++ci) {
+        free(chunks[ci].expressions); free(chunks[ci].statements); free(chunks[ci].items);
+        free(chunks[ci].children); free(chunks[ci].locals); free(chunks[ci].case_arms);
+        free(chunks[ci].uniform_edits);
+      }
+      free(chunks);
+      free(rebuilt);
+    }
+  } else
+#endif
   for (size_t i = 0; i < b.in->function_count && !b.failed; ++i) {
     const DynIrFunction *f = &b.in->functions[i];
     if (f->foreign || f->generic || (b.in->live.functions && !b.in->live.functions[i]))
@@ -3569,20 +4326,22 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
   free(b.active);
   free(b.costs);
   free(b.sizes);
+  free(b.base_growth);
   free(b.flat);
   free(b.partial);
   free(b.partial_end);
   free(b.loop_low);
   free(b.loop_span);
+  free(b.call_sites);
   free(b.addressed);
   free(b.written);
   free(b.rebound);
-  free(b.substitute);
   free(b.param_literals);
   free(b.escaped);
   free(b.guess_types);
   free(b.guess_functions);
   free(b.plan);
+  free(b.mut_ptr_slots);
   while (b.spare_count) free(b.spare[--b.spare_count].ids);
   /* The original records are still the prefix of the shared arrays. */
   o->ir.expressions = b.out.expressions;
@@ -3642,6 +4401,790 @@ void dyn_native_optimization_free(DynNativeOptimization *o) {
 }
 static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrProgram *owned,
                      unsigned level, bool allow_ssa_intrinsics, DynNativeOptimization *o);
+/* ---- Interprocedural summaries: readonly_fn and nonnull_params ----
+   Computed after inlining on the final IR so SSA can skip redundant entry
+   null/alignment checks on internal *T parameters and keep loads alive across
+   calls to proven read-only helpers (e.g. token_is, struct_start, at). */
+static uint32_t summary_type_align(const DynIrProgram *ir, DynType t, uint32_t ptr_align, unsigned depth) {
+  if (depth > 32) return 0;
+  switch (t) {
+  case DYN_TYPE_BOOL: case DYN_TYPE_I8: case DYN_TYPE_U8: return 1;
+  case DYN_TYPE_I16: case DYN_TYPE_U16: return 2;
+  case DYN_TYPE_I32: case DYN_TYPE_U32: case DYN_TYPE_F32: return 4;
+  case DYN_TYPE_I64: case DYN_TYPE_U64: case DYN_TYPE_F64: return 8;
+  case DYN_TYPE_ISIZE: case DYN_TYPE_USIZE:
+  case DYN_TYPE_RAWPTR: case DYN_TYPE_CSTR: case DYN_TYPE_REGION:
+  case DYN_TYPE_STRING: case DYN_TYPE_ANY:
+    return ptr_align;
+  case DYN_TYPE_I128: case DYN_TYPE_U128: return 16;
+  default: break;
+  }
+  if (dyn_type_is_simd(t)) return 16;
+  if (dyn_type_is_pointer(t) || dyn_type_is_slice(t) || dyn_type_is_function(t)) return ptr_align;
+  if (dyn_type_is_struct(t)) {
+    size_t idx = t - DYN_TYPE_STRUCT_BASE;
+    if (idx >= ir->struct_count) return 0;
+    const DynIrStruct *st = &ir->structs[idx];
+    uint32_t align = st->alignment ? (uint32_t)st->alignment : 1u;
+    if (!st->packed) {
+      for (uint32_t i = 0; i < st->field_count && st->field_start + i < ir->field_count; ++i) {
+        uint32_t fa = summary_type_align(ir, ir->fields[st->field_start + i].type, ptr_align, depth + 1);
+        if (!fa) return 0;
+        if (fa > align) align = fa;
+      }
+    }
+    return align;
+  }
+  if (dyn_type_is_enum(t)) {
+    size_t idx = t - DYN_TYPE_ENUM_BASE;
+    if (idx >= ir->enum_count) return 0;
+    const DynIrEnum *en = &ir->enums[idx];
+    uint32_t align = en->alignment ? (uint32_t)en->alignment : 1u;
+    uint32_t ta = summary_type_align(ir, en->tag_type, ptr_align, depth + 1);
+    if (!ta) return 0;
+    if (ta > align) align = ta;
+    if (en->has_payload) {
+      for (uint32_t i = 0; i < en->variant_count && en->variant_start + i < ir->variant_count; ++i) {
+        DynType pt = ir->variants[en->variant_start + i].payload_type;
+        if (pt == DYN_TYPE_VOID) continue;
+        uint32_t pa = summary_type_align(ir, pt, ptr_align, depth + 1);
+        if (!pa) return 0;
+        if (pa > align) align = pa;
+      }
+    }
+    return align;
+  }
+  if (dyn_type_is_array(t)) {
+    size_t idx = t - DYN_TYPE_ARRAY_BASE;
+    if (idx >= ir->array_count) return 0;
+    return summary_type_align(ir, ir->arrays[idx].element, ptr_align, depth + 1);
+  }
+  return 0;
+}
+
+static bool summary_type_has_region(const DynIrProgram *ir, DynType t, unsigned depth) {
+  if (depth > 32) return true;
+  if (t == DYN_TYPE_REGION) return true;
+  if (dyn_type_is_struct(t)) {
+    size_t idx = t - DYN_TYPE_STRUCT_BASE;
+    if (idx >= ir->struct_count) return true;
+    const DynIrStruct *st = &ir->structs[idx];
+    for (uint32_t i = 0; i < st->field_count && st->field_start + i < ir->field_count; ++i)
+      if (summary_type_has_region(ir, ir->fields[st->field_start + i].type, depth + 1)) return true;
+    return false;
+  }
+  if (dyn_type_is_enum(t)) {
+    size_t idx = t - DYN_TYPE_ENUM_BASE;
+    if (idx >= ir->enum_count) return true;
+    const DynIrEnum *en = &ir->enums[idx];
+    if (!en->has_payload) return false;
+    for (uint32_t i = 0; i < en->variant_count && en->variant_start + i < ir->variant_count; ++i) {
+      DynType pt = ir->variants[en->variant_start + i].payload_type;
+      if (pt != DYN_TYPE_VOID && summary_type_has_region(ir, pt, depth + 1)) return true;
+    }
+    return false;
+  }
+  if (dyn_type_is_array(t)) {
+    size_t idx = t - DYN_TYPE_ARRAY_BASE;
+    if (idx >= ir->array_count) return true;
+    return summary_type_has_region(ir, ir->arrays[idx].element, depth + 1);
+  }
+  return false;
+}
+
+typedef struct {
+  uint32_t caller;
+  DynExprId expr;
+} SummaryCallSite;
+
+typedef struct {
+  const DynIrProgram *ir;
+  bool *ro_local;
+  bool *escaped;
+  bool *local_mut;
+  DynExprId *local_init;
+  uint32_t *local_init_count;
+  uint32_t *call_counts;
+  SummaryCallSite *calls;
+  size_t call_count, call_cap;
+  bool failed;
+} SummaryWalk;
+
+static void summary_record_call(SummaryWalk *w, uint32_t caller, DynExprId eid) {
+  if (w->failed) return;
+  if (w->call_count == w->call_cap) {
+    size_t ncap = w->call_cap ? w->call_cap * 2 : 256;
+    SummaryCallSite *grown = realloc(w->calls, ncap * sizeof(*grown));
+    if (!grown) { w->failed = true; return; }
+    w->calls = grown;
+    w->call_cap = ncap;
+  }
+  w->calls[w->call_count++] = (SummaryCallSite){caller, eid};
+}
+
+static bool summary_assign_local_only(const DynIrProgram *ir, const DynIrFunction *f, DynExprId target, unsigned depth) {
+  if (depth > 32 || target >= ir->expression_count) return false;
+  const DynIrExpr *e = &ir->expressions[target];
+  if (e->kind == DYN_EXPR_NAME)
+    return e->integer >= f->local_start && e->integer < f->local_start + f->local_count;
+  if (e->kind == DYN_EXPR_FIELD && e->left < ir->expression_count) {
+    if (dyn_type_is_pointer(ir->expressions[e->left].type)) return false;
+    return summary_assign_local_only(ir, f, e->left, depth + 1);
+  }
+  if (e->kind == DYN_EXPR_INDEX && e->left < ir->expression_count) {
+    if (!dyn_type_is_array(ir->expressions[e->left].type)) return false;
+    return summary_assign_local_only(ir, f, e->left, depth + 1);
+  }
+  return false;
+}
+
+static void summary_walk_expr(SummaryWalk *w, uint32_t fn_idx, DynExprId eid, unsigned depth) {
+  if (w->failed || eid == DYN_NO_EXPR || eid >= w->ir->expression_count) return;
+  if (depth > 128) {
+    if (fn_idx < w->ir->function_count) w->ro_local[fn_idx] = false;
+    return;
+  }
+  const DynIrExpr *e = &w->ir->expressions[eid];
+  switch (e->kind) {
+  case DYN_EXPR_CALL:
+    if (e->integer < w->ir->function_count) {
+      ++w->call_counts[e->integer];
+      summary_record_call(w, fn_idx, eid);
+    } else if (fn_idx < w->ir->function_count) {
+      w->ro_local[fn_idx] = false;
+    }
+    break;
+  case DYN_EXPR_FUNCTION:
+    if (e->integer < w->ir->function_count) w->escaped[e->integer] = true;
+    break;
+  case DYN_EXPR_UNARY:
+    if (e->op == DYN_OP_ADDRESS && e->left < w->ir->expression_count) {
+      const DynIrExpr *inner = &w->ir->expressions[e->left];
+      if (inner->kind == DYN_EXPR_NAME && inner->integer < w->ir->local_count)
+        w->local_mut[inner->integer] = true;
+    }
+    break;
+  case DYN_EXPR_INDIRECT_CALL:
+  case DYN_EXPR_ASM:
+  case DYN_EXPR_ASM_RESULT:
+  case DYN_EXPR_TAKE:
+  case DYN_EXPR_ALLOC:
+  case DYN_EXPR_TRY_ALLOC:
+  case DYN_EXPR_CLEAR:
+  case DYN_EXPR_CLONE:
+  case DYN_EXPR_PUSH:
+  case DYN_EXPR_POP:
+  case DYN_EXPR_DELETE:
+  case DYN_EXPR_RESERVE:
+  case DYN_EXPR_UPSERT:
+  case DYN_EXPR_TIE:
+  case DYN_EXPR_RACE_SYNC:
+  case DYN_EXPR_METAOF:
+    if (fn_idx < w->ir->function_count) w->ro_local[fn_idx] = false;
+    break;
+  default:
+    break;
+  }
+  if (e->left != DYN_NO_EXPR) summary_walk_expr(w, fn_idx, e->left, depth + 1);
+  if (e->right != DYN_NO_EXPR) summary_walk_expr(w, fn_idx, e->right, depth + 1);
+  if (e->kind == DYN_EXPR_SLICE && e->integer != DYN_NO_EXPR)
+    summary_walk_expr(w, fn_idx, (DynExprId)e->integer, depth + 1);
+  for (uint32_t i = 0; i < e->item_count && e->item_start + i < w->ir->item_count; ++i) {
+    DynExprId ie = w->ir->items[e->item_start + i].expression;
+    if (ie != DYN_NO_EXPR) summary_walk_expr(w, fn_idx, ie, depth + 1);
+  }
+}
+
+static void summary_walk_stmt(SummaryWalk *w, uint32_t fn_idx, uint32_t sid, unsigned depth) {
+  if (w->failed || sid >= w->ir->statement_count) return;
+  if (depth > 128) {
+    w->ro_local[fn_idx] = false;
+    return;
+  }
+  const DynIrStmt *st = &w->ir->statements[sid];
+  const DynIrFunction *f = &w->ir->functions[fn_idx];
+  if (st->kind == DYN_STMT_LOCAL && st->local_id < w->ir->local_count) {
+    if (st->expression != DYN_NO_EXPR && w->local_init_count[st->local_id] == 0)
+      w->local_init[st->local_id] = st->expression;
+    ++w->local_init_count[st->local_id];
+  } else if (st->kind == DYN_STMT_ASSIGN) {
+    if (st->target < w->ir->expression_count) {
+      const DynIrExpr *te = &w->ir->expressions[st->target];
+      if (te->kind == DYN_EXPR_NAME && te->integer < w->ir->local_count)
+        w->local_mut[te->integer] = true;
+    }
+    if (w->ro_local[fn_idx] && !summary_assign_local_only(w->ir, f, st->target, 0))
+      w->ro_local[fn_idx] = false;
+  }
+  if (st->expression != DYN_NO_EXPR) summary_walk_expr(w, fn_idx, st->expression, 0);
+  if (st->target != DYN_NO_EXPR) summary_walk_expr(w, fn_idx, st->target, 0);
+  for (uint32_t i = 0; i < st->body_count && st->body_start + i < w->ir->child_count; ++i)
+    summary_walk_stmt(w, fn_idx, w->ir->children[st->body_start + i], depth + 1);
+  for (uint32_t i = 0; i < st->else_count && st->else_start + i < w->ir->child_count; ++i)
+    summary_walk_stmt(w, fn_idx, w->ir->children[st->else_start + i], depth + 1);
+  for (uint32_t i = 0; i < st->case_arm_count && st->case_arm_start + i < w->ir->case_arm_count; ++i) {
+    const DynIrCaseArm *arm = &w->ir->case_arms[st->case_arm_start + i];
+    for (uint32_t j = 0; j < arm->body_count && arm->body_start + j < w->ir->child_count; ++j)
+      summary_walk_stmt(w, fn_idx, w->ir->children[arm->body_start + j], depth + 1);
+  }
+}
+
+static void summary_mark_type_structs_bad(const DynIrProgram *ir, DynType t, bool *struct_ok, bool deep, unsigned depth) {
+  if (depth > 32) return;
+  if (dyn_type_is_struct(t)) {
+    size_t idx = t - DYN_TYPE_STRUCT_BASE;
+    if (idx >= ir->struct_count) return;
+    if (!struct_ok[idx]) return;
+    struct_ok[idx] = false;
+    const DynIrStruct *st = &ir->structs[idx];
+    for (uint32_t i = 0; i < st->field_count && st->field_start + i < ir->field_count; ++i)
+      summary_mark_type_structs_bad(ir, ir->fields[st->field_start + i].type, struct_ok, deep, depth + 1);
+    return;
+  }
+  if (dyn_type_is_array(t)) {
+    size_t idx = t - DYN_TYPE_ARRAY_BASE;
+    if (idx < ir->array_count) summary_mark_type_structs_bad(ir, ir->arrays[idx].element, struct_ok, deep, depth + 1);
+    return;
+  }
+  if (dyn_type_is_enum(t)) {
+    size_t idx = t - DYN_TYPE_ENUM_BASE;
+    if (idx >= ir->enum_count) return;
+    const DynIrEnum *en = &ir->enums[idx];
+    if (!en->has_payload) return;
+    for (uint32_t i = 0; i < en->variant_count && en->variant_start + i < ir->variant_count; ++i) {
+      DynType pt = ir->variants[en->variant_start + i].payload_type;
+      if (pt != DYN_TYPE_VOID) summary_mark_type_structs_bad(ir, pt, struct_ok, deep, depth + 1);
+    }
+    return;
+  }
+  if (!deep) return;
+  if (dyn_type_is_pointer(t)) {
+    size_t idx = t - DYN_TYPE_POINTER_BASE;
+    if (idx < ir->pointer_count) summary_mark_type_structs_bad(ir, ir->pointers[idx].pointee, struct_ok, true, depth + 1);
+    return;
+  }
+  if (dyn_type_is_slice(t)) {
+    size_t idx = t - DYN_TYPE_SLICE_BASE;
+    if (idx < ir->slice_count) summary_mark_type_structs_bad(ir, ir->slices[idx].element, struct_ok, true, depth + 1);
+    return;
+  }
+  if (dyn_type_is_function(t)) {
+    size_t idx = t - DYN_TYPE_FN_BASE;
+    if (idx >= ir->fn_type_count) return;
+    const DynIrFnType *ft = &ir->fn_types[idx];
+    summary_mark_type_structs_bad(ir, ft->return_type, struct_ok, true, depth + 1);
+    for (uint32_t i = 0; i < ft->param_count && ft->param_start + i < ir->fn_type_param_count; ++i)
+      summary_mark_type_structs_bad(ir, ir->fn_type_params[ft->param_start + i], struct_ok, true, depth + 1);
+    return;
+  }
+}
+
+typedef struct {
+  uint32_t caller;
+  DynExprId expr;
+} SummaryStructLit;
+
+typedef struct {
+  uint32_t caller;
+  uint32_t struct_idx;
+  uint32_t field_idx;
+  DynExprId rhs;
+} SummaryFieldWrite;
+
+typedef struct {
+  const DynIrProgram *ir;
+  bool *struct_ok;
+  uint64_t *field_bad;
+  uint32_t *lit_counts;
+  SummaryStructLit *lits;
+  size_t lit_count, lit_cap;
+  SummaryFieldWrite *writes;
+  size_t write_count, write_cap;
+  bool failed;
+} SummaryStructWalk;
+
+static void summary_record_lit(SummaryStructWalk *sw, uint32_t caller, DynExprId eid) {
+  if (sw->failed) return;
+  if (sw->lit_count == sw->lit_cap) {
+    size_t ncap = sw->lit_cap ? sw->lit_cap * 2 : 128;
+    SummaryStructLit *grown = realloc(sw->lits, ncap * sizeof(*grown));
+    if (!grown) { sw->failed = true; return; }
+    sw->lits = grown;
+    sw->lit_cap = ncap;
+  }
+  sw->lits[sw->lit_count++] = (SummaryStructLit){caller, eid};
+}
+
+static void summary_record_field_write(SummaryStructWalk *sw, uint32_t caller, uint32_t sidx, uint32_t fidx, DynExprId rhs) {
+  if (sw->failed) return;
+  if (sw->write_count == sw->write_cap) {
+    size_t ncap = sw->write_cap ? sw->write_cap * 2 : 128;
+    SummaryFieldWrite *grown = realloc(sw->writes, ncap * sizeof(*grown));
+    if (!grown) { sw->failed = true; return; }
+    sw->writes = grown;
+    sw->write_cap = ncap;
+  }
+  sw->writes[sw->write_count++] = (SummaryFieldWrite){caller, sidx, fidx, rhs};
+}
+
+static void summary_struct_walk_expr(SummaryStructWalk *sw, uint32_t fn_idx, DynExprId eid, unsigned depth) {
+  if (sw->failed || eid == DYN_NO_EXPR || eid >= sw->ir->expression_count || depth > 128) return;
+  const DynIrProgram *ir = sw->ir;
+  const DynIrExpr *e = &ir->expressions[eid];
+  switch (e->kind) {
+  case DYN_EXPR_CAST:
+  case DYN_EXPR_BITCAST:
+    summary_mark_type_structs_bad(ir, e->type, sw->struct_ok, true, 0);
+    if (e->left < ir->expression_count)
+      summary_mark_type_structs_bad(ir, ir->expressions[e->left].type, sw->struct_ok, true, 0);
+    break;
+  case DYN_EXPR_CONVERT:
+    if (e->type == DYN_TYPE_ANY && e->left < ir->expression_count)
+      summary_mark_type_structs_bad(ir, ir->expressions[e->left].type, sw->struct_ok, true, 0);
+    break;
+  case DYN_EXPR_INIT:
+    summary_mark_type_structs_bad(ir, e->type, sw->struct_ok, false, 0);
+    break;
+  case DYN_EXPR_ALLOC:
+  case DYN_EXPR_TRY_ALLOC:
+  case DYN_EXPR_CLONE:
+  case DYN_EXPR_CLEAR:
+  case DYN_EXPR_PUSH:
+  case DYN_EXPR_RESERVE:
+  case DYN_EXPR_UPSERT:
+  case DYN_EXPR_ARRAY:
+  case DYN_EXPR_TAKE:
+  case DYN_EXPR_ASM:
+  case DYN_EXPR_ASM_RESULT:
+    summary_mark_type_structs_bad(ir, e->type, sw->struct_ok, true, 0);
+    if (e->left < ir->expression_count)
+      summary_mark_type_structs_bad(ir, ir->expressions[e->left].type, sw->struct_ok, true, 0);
+    if (e->right < ir->expression_count)
+      summary_mark_type_structs_bad(ir, ir->expressions[e->right].type, sw->struct_ok, true, 0);
+    for (uint32_t i = 0; i < e->item_count && e->item_start + i < ir->item_count; ++i) {
+      DynExprId ie = ir->items[e->item_start + i].expression;
+      if (ie < ir->expression_count)
+        summary_mark_type_structs_bad(ir, ir->expressions[ie].type, sw->struct_ok, true, 0);
+    }
+    break;
+  case DYN_EXPR_UNARY:
+    if (e->op == DYN_OP_ADDRESS && e->left < ir->expression_count) {
+      const DynIrExpr *inner = &ir->expressions[e->left];
+      if (inner->kind == DYN_EXPR_FIELD && inner->left < ir->expression_count && inner->integer < 64) {
+        DynType bt = ir->expressions[inner->left].type;
+        if (dyn_type_is_pointer(bt) && bt - DYN_TYPE_POINTER_BASE < ir->pointer_count)
+          bt = ir->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
+        if (dyn_type_is_struct(bt)) {
+          size_t sidx = bt - DYN_TYPE_STRUCT_BASE;
+          if (sidx < ir->struct_count) sw->field_bad[sidx] |= UINT64_C(1) << inner->integer;
+        }
+      }
+    }
+    break;
+  case DYN_EXPR_STRUCT:
+    if (dyn_type_is_struct(e->type)) {
+      size_t sidx = e->type - DYN_TYPE_STRUCT_BASE;
+      if (sidx < ir->struct_count) {
+        ++sw->lit_counts[sidx];
+        summary_record_lit(sw, fn_idx, eid);
+        const DynIrStruct *st = &ir->structs[sidx];
+        uint64_t present = 0;
+        for (uint32_t i = 0; i < e->item_count && e->item_start + i < ir->item_count; ++i) {
+          uint32_t fi = ir->items[e->item_start + i].field_index;
+          if (fi < 64) present |= UINT64_C(1) << fi;
+        }
+        for (uint32_t fi = 0; fi < st->field_count && st->field_start + fi < ir->field_count; ++fi) {
+          if (fi >= 64 || !(present >> fi & 1))
+            summary_mark_type_structs_bad(ir, ir->fields[st->field_start + fi].type, sw->struct_ok, false, 0);
+        }
+      }
+    }
+    break;
+  default:
+    break;
+  }
+  if (e->left != DYN_NO_EXPR) summary_struct_walk_expr(sw, fn_idx, e->left, depth + 1);
+  if (e->right != DYN_NO_EXPR) summary_struct_walk_expr(sw, fn_idx, e->right, depth + 1);
+  if (e->kind == DYN_EXPR_SLICE && e->integer != DYN_NO_EXPR)
+    summary_struct_walk_expr(sw, fn_idx, (DynExprId)e->integer, depth + 1);
+  for (uint32_t i = 0; i < e->item_count && e->item_start + i < ir->item_count; ++i) {
+    DynExprId ie = ir->items[e->item_start + i].expression;
+    if (ie != DYN_NO_EXPR) summary_struct_walk_expr(sw, fn_idx, ie, depth + 1);
+  }
+}
+
+static void summary_struct_walk_stmt(SummaryStructWalk *sw, uint32_t fn_idx, uint32_t sid, unsigned depth) {
+  if (sw->failed || sid >= sw->ir->statement_count || depth > 128) return;
+  const DynIrProgram *ir = sw->ir;
+  const DynIrStmt *st = &ir->statements[sid];
+  if (st->kind == DYN_STMT_LOCAL && st->expression == DYN_NO_EXPR && st->local_id < ir->local_count) {
+    summary_mark_type_structs_bad(ir, ir->locals[st->local_id].type, sw->struct_ok, false, 0);
+  } else if (st->kind == DYN_STMT_ASSIGN && st->target < ir->expression_count) {
+    const DynIrExpr *te = &ir->expressions[st->target];
+    if (te->kind == DYN_EXPR_FIELD && te->left < ir->expression_count && te->integer < 64) {
+      DynType bt = ir->expressions[te->left].type;
+      if (dyn_type_is_pointer(bt) && bt - DYN_TYPE_POINTER_BASE < ir->pointer_count)
+        bt = ir->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
+      if (dyn_type_is_struct(bt)) {
+        size_t sidx = bt - DYN_TYPE_STRUCT_BASE;
+        if (sidx < ir->struct_count)
+          summary_record_field_write(sw, fn_idx, (uint32_t)sidx, (uint32_t)te->integer, st->expression);
+      }
+    }
+  }
+  if (st->expression != DYN_NO_EXPR) summary_struct_walk_expr(sw, fn_idx, st->expression, 0);
+  if (st->target != DYN_NO_EXPR) summary_struct_walk_expr(sw, fn_idx, st->target, 0);
+  for (uint32_t i = 0; i < st->body_count && st->body_start + i < ir->child_count; ++i)
+    summary_struct_walk_stmt(sw, fn_idx, ir->children[st->body_start + i], depth + 1);
+  for (uint32_t i = 0; i < st->else_count && st->else_start + i < ir->child_count; ++i)
+    summary_struct_walk_stmt(sw, fn_idx, ir->children[st->else_start + i], depth + 1);
+  for (uint32_t i = 0; i < st->case_arm_count && st->case_arm_start + i < ir->case_arm_count; ++i) {
+    const DynIrCaseArm *arm = &ir->case_arms[st->case_arm_start + i];
+    for (uint32_t j = 0; j < arm->body_count && arm->body_start + j < ir->child_count; ++j)
+      summary_struct_walk_stmt(sw, fn_idx, ir->children[arm->body_start + j], depth + 1);
+  }
+}
+
+static bool summary_arg_nonnull(const DynIrProgram *ir, uint32_t caller_idx, DynExprId arg_id,
+                                uint32_t need_align, uint32_t ptr_align,
+                                const uint64_t *nonnull, const uint64_t *nonnull_fields,
+                                const bool *local_mut, const DynExprId *local_init,
+                                const uint32_t *local_init_count, unsigned depth) {
+  if (!need_align || depth > 8) return false;
+  for (unsigned unwrap = 0; unwrap < 8 && arg_id < ir->expression_count; ++unwrap) {
+    const DynIrExpr *e = &ir->expressions[arg_id];
+    if (e->kind == DYN_EXPR_CONVERT && dyn_type_is_pointer(e->type) &&
+        e->left < ir->expression_count && dyn_type_is_pointer(ir->expressions[e->left].type)) {
+      arg_id = e->left;
+      continue;
+    }
+    if (e->kind == DYN_EXPR_FIELD && nonnull_fields && dyn_type_is_pointer(e->type) &&
+        e->left < ir->expression_count && e->integer < 64) {
+      DynType bt = ir->expressions[e->left].type;
+      if (dyn_type_is_pointer(bt) && bt - DYN_TYPE_POINTER_BASE < ir->pointer_count)
+        bt = ir->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
+      if (dyn_type_is_struct(bt)) {
+        size_t sidx = bt - DYN_TYPE_STRUCT_BASE;
+        if (sidx < ir->struct_count && (nonnull_fields[sidx] >> e->integer & 1)) {
+          size_t pidx = e->type - DYN_TYPE_POINTER_BASE;
+          if (pidx < ir->pointer_count) {
+            uint32_t falign = summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0);
+            if (falign >= need_align) return true;
+          }
+        }
+      }
+      return false;
+    }
+    if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS && e->left < ir->expression_count) {
+      DynExprId cur = e->left;
+      uint32_t align = summary_type_align(ir, ir->expressions[cur].type, ptr_align, 0);
+      if (align < need_align) return false;
+      for (unsigned hops = 0; hops < 16 && cur < ir->expression_count; ++hops) {
+        const DynIrExpr *in = &ir->expressions[cur];
+        if (in->kind == DYN_EXPR_NAME) return true;
+        if (in->kind == DYN_EXPR_GLOBAL && in->integer < ir->global_count && !ir->globals[in->integer].foreign)
+          return true;
+        if (in->kind == DYN_EXPR_FIELD && in->left < ir->expression_count) {
+          DynType bt = ir->expressions[in->left].type;
+          if (dyn_type_is_pointer(bt)) {
+            size_t pidx = bt - DYN_TYPE_POINTER_BASE;
+            if (pidx >= ir->pointer_count) return false;
+            DynType pt = ir->pointers[pidx].pointee;
+            if (!dyn_type_is_struct(pt)) return false;
+            size_t sidx = pt - DYN_TYPE_STRUCT_BASE;
+            if (sidx >= ir->struct_count || ir->structs[sidx].packed) return false;
+            uint32_t balign = summary_type_align(ir, pt, ptr_align, 0);
+            return summary_arg_nonnull(ir, caller_idx, in->left, balign, ptr_align,
+                                       nonnull, nonnull_fields, local_mut, local_init, local_init_count, depth + 1);
+          }
+          if (!dyn_type_is_struct(bt)) return false;
+          size_t sidx = bt - DYN_TYPE_STRUCT_BASE;
+          if (sidx >= ir->struct_count || ir->structs[sidx].packed) return false;
+          cur = in->left;
+          continue;
+        }
+        return false;
+      }
+      return false;
+    }
+    if (e->kind == DYN_EXPR_NAME && caller_idx < ir->function_count && e->integer < ir->local_count &&
+        !local_mut[e->integer]) {
+      const DynIrFunction *cf = &ir->functions[caller_idx];
+      if (nonnull[caller_idx]) {
+        for (uint32_t q = 0; q < cf->param_count && q < 64 && cf->param_start + q < ir->param_count; ++q) {
+          if (ir->params[cf->param_start + q].local_id != e->integer) continue;
+          if (!(nonnull[caller_idx] >> q & 1)) return false;
+          DynType qt = ir->params[cf->param_start + q].type;
+          if (!dyn_type_is_pointer(qt)) return false;
+          size_t pidx = qt - DYN_TYPE_POINTER_BASE;
+          if (pidx >= ir->pointer_count) return false;
+          uint32_t qalign = summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0);
+          return qalign >= need_align;
+        }
+      }
+      if (local_init_count[e->integer] == 1 && local_init[e->integer] != DYN_NO_EXPR) {
+        arg_id = local_init[e->integer];
+        continue;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir) {
+  if (!ir->function_count) return;
+  const char *arch = dyn_context_target(&source->context)->arch;
+  uint32_t ptr_align = (!strcmp(arch, "riscv32") || !strcmp(arch, "thumbv7m") || !strcmp(arch, "wasm32")) ? 4u : 8u;
+  size_t fc = ir->function_count;
+  size_t lc = ir->local_count ? ir->local_count : 1;
+  bool *ro = calloc(fc, sizeof(bool));
+  bool *escaped = calloc(fc, sizeof(bool));
+  bool *local_mut = calloc(lc, sizeof(bool));
+  DynExprId *local_init = malloc(lc * sizeof(DynExprId));
+  uint32_t *local_init_count = calloc(lc, sizeof(uint32_t));
+  uint32_t *call_counts = calloc(fc, sizeof(uint32_t));
+  uint64_t *nonnull = calloc(fc, sizeof(uint64_t));
+  if (!ro || !escaped || !local_mut || !local_init || !local_init_count || !call_counts || !nonnull) {
+    free(ro); free(escaped); free(local_mut); free(local_init); free(local_init_count); free(call_counts); free(nonnull);
+    return;
+  }
+  for (size_t l = 0; l < lc; ++l) local_init[l] = DYN_NO_EXPR;
+  for (size_t i = 0; i < fc; ++i) {
+    const DynIrFunction *f = &ir->functions[i];
+    if (f->foreign || f->exported || f->linked || f->is_main || f->asm_only || f->variadic || !f->body_count)
+      escaped[i] = true;
+    bool can_ro = !f->foreign && !f->asm_only && f->body_count > 0 &&
+                  f->math_intrinsic != DYN_MATH_INTRINSIC_VOLATILE_LOAD &&
+                  f->math_intrinsic != DYN_MATH_INTRINSIC_VOLATILE_STORE;
+    for (uint32_t l = 0; can_ro && l < f->local_count && f->local_start + l < ir->local_count; ++l)
+      if (summary_type_has_region(ir, ir->locals[f->local_start + l].type, 0)) can_ro = false;
+    ro[i] = can_ro;
+  }
+  SummaryWalk w = {.ir = ir, .ro_local = ro, .escaped = escaped, .local_mut = local_mut,
+                   .local_init = local_init, .local_init_count = local_init_count, .call_counts = call_counts};
+  for (size_t i = 0; i < fc && !w.failed; ++i) {
+    const DynIrFunction *f = &ir->functions[i];
+    if (f->foreign || !f->body_count) continue;
+    if (ir->live.functions && !ir->live.functions[i]) continue;
+    for (uint32_t s = 0; s < f->body_count && f->body_start + s < ir->child_count; ++s)
+      summary_walk_stmt(&w, (uint32_t)i, ir->children[f->body_start + s], 0);
+  }
+  for (size_t g = 0; g < ir->global_count && !w.failed; ++g) {
+    if (ir->globals[g].initializer != DYN_NO_EXPR)
+      summary_walk_expr(&w, UINT32_MAX, ir->globals[g].initializer, 0);
+  }
+  if (!w.failed) {
+    /* Readonly fixed-point: clear if any direct call targets a non-readonly callee. */
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (size_t c = 0; c < w.call_count; ++c) {
+        uint32_t caller = w.calls[c].caller;
+        if (caller >= fc || !ro[caller]) continue;
+        uint64_t callee = ir->expressions[w.calls[c].expr].integer;
+        if (callee >= fc || !ro[callee]) {
+          ro[caller] = false;
+          changed = true;
+        }
+      }
+    }
+    /* Reachability from live roots (main, exported, linked, address-taken,
+       global initializers) so dead/fully-inlined functions never poison live
+       callees' nonnull_params or struct nonnull_fields summaries. */
+    bool *reachable = calloc(fc, sizeof(bool));
+    if (reachable) {
+      for (size_t i = 0; i < fc; ++i) {
+        const DynIrFunction *f = &ir->functions[i];
+        if (f->is_main || f->exported || f->linked || escaped[i])
+          reachable[i] = true;
+      }
+      for (size_t c = 0; c < w.call_count; ++c) {
+        if (w.calls[c].caller >= fc) {
+          uint64_t callee = ir->expressions[w.calls[c].expr].integer;
+          if (callee < fc) reachable[callee] = true;
+        }
+      }
+      for (bool rchanged = true; rchanged;) {
+        rchanged = false;
+        for (size_t c = 0; c < w.call_count; ++c) {
+          uint32_t caller = w.calls[c].caller;
+          if (caller >= fc || !reachable[caller]) continue;
+          uint64_t callee = ir->expressions[w.calls[c].expr].integer;
+          if (callee < fc && !reachable[callee]) {
+            reachable[callee] = true;
+            rchanged = true;
+          }
+        }
+      }
+      memset(call_counts, 0, fc * sizeof(uint32_t));
+      for (size_t c = 0; c < w.call_count; ++c) {
+        uint32_t caller = w.calls[c].caller;
+        if (caller < fc && !reachable[caller]) continue;
+        uint64_t callee = ir->expressions[w.calls[c].expr].integer;
+        if (callee < fc) ++call_counts[callee];
+      }
+    }
+    /* Whole-program nonnull+aligned struct field eligibility walk over
+       reachable functions and globals. */
+    size_t sc = ir->struct_count;
+    bool *struct_ok = sc ? malloc(sc * sizeof(bool)) : NULL;
+    uint64_t *field_bad = sc ? calloc(sc, sizeof(uint64_t)) : NULL;
+    uint32_t *lit_counts = sc ? calloc(sc, sizeof(uint32_t)) : NULL;
+    uint64_t *nonnull_fields = sc ? calloc(sc, sizeof(uint64_t)) : NULL;
+    SummaryStructWalk sw = {.ir = ir, .struct_ok = struct_ok, .field_bad = field_bad, .lit_counts = lit_counts};
+    if (sc && struct_ok && field_bad && lit_counts && nonnull_fields) {
+      for (size_t si = 0; si < sc; ++si) {
+        const DynIrStruct *st = &ir->structs[si];
+        struct_ok[si] = !st->packed && !st->is_union && st->field_count > 0;
+      }
+      for (size_t si = 0; si < sc; ++si) {
+        const DynIrStruct *st = &ir->structs[si];
+        if (!st->packed && !st->is_union) continue;
+        for (uint32_t fi = 0; fi < st->field_count && st->field_start + fi < ir->field_count; ++fi)
+          summary_mark_type_structs_bad(ir, ir->fields[st->field_start + fi].type, struct_ok, true, 0);
+      }
+      for (size_t i = 0; i < fc; ++i) {
+        const DynIrFunction *f = &ir->functions[i];
+        if (!f->foreign && !f->exported && !f->linked && !f->asm_only && !f->variadic) continue;
+        summary_mark_type_structs_bad(ir, f->return_type, struct_ok, true, 0);
+        for (uint32_t p = 0; p < f->param_count && f->param_start + p < ir->param_count; ++p)
+          summary_mark_type_structs_bad(ir, ir->params[f->param_start + p].type, struct_ok, true, 0);
+      }
+      for (size_t g = 0; g < ir->global_count; ++g) {
+        if (ir->globals[g].foreign)
+          summary_mark_type_structs_bad(ir, ir->globals[g].type, struct_ok, true, 0);
+        else if (ir->globals[g].initializer == DYN_NO_EXPR)
+          summary_mark_type_structs_bad(ir, ir->globals[g].type, struct_ok, false, 0);
+      }
+      for (size_t i = 0; i < fc && !sw.failed; ++i) {
+        const DynIrFunction *f = &ir->functions[i];
+        if (f->foreign || !f->body_count) continue;
+        if (ir->live.functions && !ir->live.functions[i]) continue;
+        if (reachable && !reachable[i]) continue;
+        for (uint32_t s = 0; s < f->body_count && f->body_start + s < ir->child_count; ++s)
+          summary_struct_walk_stmt(&sw, (uint32_t)i, ir->children[f->body_start + s], 0);
+      }
+      for (size_t g = 0; g < ir->global_count && !sw.failed; ++g) {
+        if (ir->globals[g].initializer != DYN_NO_EXPR)
+          summary_struct_walk_expr(&sw, UINT32_MAX, ir->globals[g].initializer, 0);
+      }
+      if (!sw.failed) {
+        for (size_t si = 0; si < sc; ++si) {
+          if (!struct_ok[si] || !lit_counts[si]) continue;
+          const DynIrStruct *st = &ir->structs[si];
+          uint64_t mask = 0;
+          for (uint32_t fi = 0; fi < st->field_count && fi < 64 && st->field_start + fi < ir->field_count; ++fi) {
+            if (field_bad[si] >> fi & 1) continue;
+            DynType ft = ir->fields[st->field_start + fi].type;
+            if (!dyn_type_is_pointer(ft)) continue;
+            size_t pidx = ft - DYN_TYPE_POINTER_BASE;
+            if (pidx < ir->pointer_count && summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0) > 0)
+              mask |= UINT64_C(1) << fi;
+          }
+          nonnull_fields[si] = mask;
+        }
+      }
+    }
+    /* Nonnull+aligned parameter and struct-field joint fixed-point. */
+    for (size_t i = 0; i < fc; ++i) {
+      if (escaped[i] || !call_counts[i] || (reachable && !reachable[i])) continue;
+      const DynIrFunction *f = &ir->functions[i];
+      uint64_t mask = 0;
+      for (uint32_t p = 0; p < f->param_count && p < 64 && f->param_start + p < ir->param_count; ++p) {
+        DynType pt = ir->params[f->param_start + p].type;
+        if (!dyn_type_is_pointer(pt)) continue;
+        size_t pidx = pt - DYN_TYPE_POINTER_BASE;
+        if (pidx < ir->pointer_count && summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0) > 0)
+          mask |= UINT64_C(1) << p;
+      }
+      nonnull[i] = mask;
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (size_t c = 0; c < w.call_count; ++c) {
+        uint32_t caller = w.calls[c].caller;
+        if (reachable && caller < fc && !reachable[caller]) continue;
+        const DynIrExpr *ce = &ir->expressions[w.calls[c].expr];
+        uint64_t callee = ce->integer;
+        if (callee >= fc || !nonnull[callee]) continue;
+        const DynIrFunction *cf = &ir->functions[callee];
+        uint64_t mask = nonnull[callee];
+        for (uint32_t p = 0; p < cf->param_count && p < 64 && cf->param_start + p < ir->param_count; ++p) {
+          if (!(mask >> p & 1)) continue;
+          bool ok = false;
+          if (p < ce->item_count && ce->item_start + p < ir->item_count) {
+            DynType pt = ir->params[cf->param_start + p].type;
+            uint32_t need = summary_type_align(ir, ir->pointers[pt - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
+            ok = summary_arg_nonnull(ir, caller, ir->items[ce->item_start + p].expression,
+                                     need, ptr_align, nonnull, nonnull_fields,
+                                     local_mut, local_init, local_init_count, 0);
+          }
+          if (!ok) {
+            mask &= ~(UINT64_C(1) << p);
+            changed = true;
+          }
+        }
+        nonnull[callee] = mask;
+      }
+      if (nonnull_fields && !sw.failed) {
+        for (size_t li = 0; li < sw.lit_count; ++li) {
+          const DynIrExpr *le = &ir->expressions[sw.lits[li].expr];
+          if (!dyn_type_is_struct(le->type)) continue;
+          size_t sidx = le->type - DYN_TYPE_STRUCT_BASE;
+          if (sidx >= sc || !nonnull_fields[sidx]) continue;
+          const DynIrStruct *st = &ir->structs[sidx];
+          uint64_t mask = nonnull_fields[sidx];
+          uint64_t present = 0;
+          for (uint32_t k = 0; k < le->item_count && le->item_start + k < ir->item_count; ++k) {
+            uint32_t fi = ir->items[le->item_start + k].field_index;
+            if (fi >= 64) continue;
+            present |= UINT64_C(1) << fi;
+            if (!(mask >> fi & 1)) continue;
+            DynType ft = ir->fields[st->field_start + fi].type;
+            uint32_t need = summary_type_align(ir, ir->pointers[ft - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
+            if (!summary_arg_nonnull(ir, sw.lits[li].caller, ir->items[le->item_start + k].expression,
+                                     need, ptr_align, nonnull, nonnull_fields,
+                                     local_mut, local_init, local_init_count, 0)) {
+              mask &= ~(UINT64_C(1) << fi);
+              changed = true;
+            }
+          }
+          if ((mask & ~present) != 0) {
+            mask &= present;
+            changed = true;
+          }
+          nonnull_fields[sidx] = mask;
+        }
+        for (size_t wi = 0; wi < sw.write_count; ++wi) {
+          uint32_t sidx = sw.writes[wi].struct_idx, fi = sw.writes[wi].field_idx;
+          if (sidx >= sc || fi >= 64 || !(nonnull_fields[sidx] >> fi & 1)) continue;
+          const DynIrStruct *st = &ir->structs[sidx];
+          DynType ft = ir->fields[st->field_start + fi].type;
+          uint32_t need = summary_type_align(ir, ir->pointers[ft - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
+          if (!summary_arg_nonnull(ir, sw.writes[wi].caller, sw.writes[wi].rhs,
+                                   need, ptr_align, nonnull, nonnull_fields,
+                                   local_mut, local_init, local_init_count, 0)) {
+            nonnull_fields[sidx] &= ~(UINT64_C(1) << fi);
+            changed = true;
+          }
+        }
+      }
+    }
+    free(reachable);
+    for (size_t i = 0; i < fc; ++i) {
+      ir->functions[i].readonly_fn = ro[i];
+      ir->functions[i].nonnull_params = nonnull[i];
+    }
+    if (nonnull_fields && !sw.failed) {
+      for (size_t si = 0; si < sc; ++si) ir->structs[si].nonnull_fields = nonnull_fields[si];
+    }
+    free(sw.lits); free(sw.writes);
+    free(struct_ok); free(field_bad); free(lit_counts); free(nonnull_fields);
+  }
+  free(w.calls);
+  free(ro); free(escaped); free(local_mut); free(local_init); free(local_init_count); free(call_counts); free(nonnull);
+}
+
 bool dyn_native_optimize_for_emission(const DynSource *source, const DynIrProgram *input,
                          unsigned level, bool allow_ssa_intrinsics, DynNativeOptimization *o) {
   return optimize(source, input, NULL, level, allow_ssa_intrinsics, o);
@@ -3652,6 +5195,208 @@ bool dyn_native_optimize_for_emission(const DynSource *source, const DynIrProgra
 bool dyn_native_optimize_owned(const DynSource *source, DynIrProgram *input,
                                unsigned level, bool allow_ssa_intrinsics, DynNativeOptimization *o) {
   return optimize(source, input, input, level, allow_ssa_intrinsics, o);
+}
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+typedef struct { DynExprId id; uint64_t value; } ScalarFold;
+typedef struct {
+  ScalarFold *folds;
+  size_t count, cap;
+  size_t propagated, calls, folded;
+  bool oom;
+} ScalarFoldBuf;
+typedef struct {
+  const DynIrProgram *input;
+  const bool *addressed;
+  Eval base;
+  atomic_size_t next;
+  ScalarFoldBuf bufs[16];
+} ScalarOptWave;
+static void scalar_opt_worker(void *raw, unsigned id, unsigned total) {
+  (void)total;
+  ScalarOptWave *w = raw;
+  const DynIrProgram *input = w->input;
+  const bool *addressed = w->addressed;
+  const uint8_t *live = input->live.expressions;
+  size_t n = input->expression_count;
+  ScalarFoldBuf *b = &w->bufs[id];
+  Eval c = w->base;
+  for (;;) {
+    size_t start = atomic_fetch_add_explicit(&w->next, 4096, memory_order_relaxed);
+    if (start >= n) break;
+    size_t end = start + 4096 < n ? start + 4096 : n;
+    for (size_t i = start; i < end; ++i) {
+      if (live && !live[i]) continue;
+      const DynIrExpr *e = &input->expressions[i];
+      if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL ||
+          e->kind == DYN_EXPR_CHAR || (e->kind == DYN_EXPR_GLOBAL && addressed[i]))
+        continue;
+      uint64_t result;
+      c.remaining = 256;
+      if (!value(&c, (DynExprId)i, &result, 0))
+        continue;
+      if (b->count == b->cap) {
+        size_t ncap = b->cap ? b->cap * 2 : 128;
+        ScalarFold *grown = realloc(b->folds, ncap * sizeof(*grown));
+        if (!grown) { b->oom = true; return; }
+        b->folds = grown;
+        b->cap = ncap;
+      }
+      b->folds[b->count++] = (ScalarFold){(DynExprId)i, result};
+      if (e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_GLOBAL) ++b->propagated;
+      else if (e->kind == DYN_EXPR_CALL) ++b->calls;
+      else ++b->folded;
+    }
+  }
+}
+#endif
+/* Fast O(E + S) post-inline devirtualization and constant-branch pruning pass.
+   Runs before analyze_program_summaries so readonly_fn / nonnull_params /
+   nonnull_fields see devirtualized direct calls and pruned dead branches. */
+static bool post_inline_const_bool(const DynIrProgram *ir, const DynExprId *local_const,
+                                   DynExprId id, bool *out, unsigned depth) {
+  if (id >= ir->expression_count || depth > 8) return false;
+  const DynIrExpr *e = &ir->expressions[id];
+  if (e->kind == DYN_EXPR_BOOL) { *out = e->boolean; return true; }
+  if (e->kind == DYN_EXPR_NAME && e->integer < ir->local_count && local_const[e->integer] != DYN_NO_EXPR)
+    return post_inline_const_bool(ir, local_const, local_const[e->integer], out, depth + 1);
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_NOT) {
+    bool v;
+    if (post_inline_const_bool(ir, local_const, e->left, &v, depth + 1)) { *out = !v; return true; }
+    return false;
+  }
+  if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_LOGICAL_AND || e->op == DYN_OP_LOGICAL_OR)) {
+    bool lv = false, rv = false;
+    bool lok = post_inline_const_bool(ir, local_const, e->left, &lv, depth + 1);
+    if (lok && e->op == DYN_OP_LOGICAL_AND && !lv) { *out = false; return true; }
+    if (lok && e->op == DYN_OP_LOGICAL_OR && lv) { *out = true; return true; }
+    if (lok && post_inline_const_bool(ir, local_const, e->right, &rv, depth + 1)) {
+      *out = e->op == DYN_OP_LOGICAL_AND ? (lv && rv) : (lv || rv);
+      return true;
+    }
+    return false;
+  }
+  if (e->kind == DYN_EXPR_BINARY && (e->op == DYN_OP_EQ || e->op == DYN_OP_NE)) {
+    DynExprId l = e->left, r = e->right;
+    if (l < ir->expression_count && ir->expressions[l].kind == DYN_EXPR_NAME &&
+        ir->expressions[l].integer < ir->local_count && local_const[ir->expressions[l].integer] != DYN_NO_EXPR)
+      l = local_const[ir->expressions[l].integer];
+    if (r < ir->expression_count && ir->expressions[r].kind == DYN_EXPR_NAME &&
+        ir->expressions[r].integer < ir->local_count && local_const[ir->expressions[r].integer] != DYN_NO_EXPR)
+      r = local_const[ir->expressions[r].integer];
+    if (l < ir->expression_count && r < ir->expression_count) {
+      const DynIrExpr *le = &ir->expressions[l], *re = &ir->expressions[r];
+      if (le->kind == re->kind &&
+          (le->kind == DYN_EXPR_INT || le->kind == DYN_EXPR_BOOL || le->kind == DYN_EXPR_CHAR ||
+           (le->kind == DYN_EXPR_ENUM && !le->item_count && !re->item_count))) {
+        uint64_t lv = le->kind == DYN_EXPR_BOOL ? le->boolean : le->integer;
+        uint64_t rv = re->kind == DYN_EXPR_BOOL ? re->boolean : re->integer;
+        *out = e->op == DYN_OP_EQ ? (lv == rv) : (lv != rv);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+static void post_inline_simplify(DynIrProgram *ir, size_t *out_devirt, size_t *out_pruned) {
+  if (!ir->local_count || !ir->expression_count || !ir->statement_count) return;
+  uint8_t *mut = calloc(ir->local_count, 1);
+  DynExprId *linit = malloc(ir->local_count * sizeof(*linit));
+  if (!mut || !linit) { free(mut); free(linit); return; }
+  for (size_t i = 0; i < ir->local_count; ++i) linit[i] = DYN_NO_EXPR;
+  /* Mark function parameters as non-constant (unknown runtime values). */
+  for (size_t i = 0; i < ir->param_count; ++i)
+    if (ir->params[i].local_id < ir->local_count) mut[ir->params[i].local_id] = 1;
+  /* Mark address-taken locals as mutable. */
+  for (size_t i = 0; i < ir->expression_count; ++i) {
+    const DynIrExpr *e = &ir->expressions[i];
+    if ((e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) || e->kind == DYN_EXPR_SLICE) {
+      DynExprId at = e->left;
+      for (unsigned d = 0; d < 16 && at < ir->expression_count; ++d) {
+        const DynIrExpr *x = &ir->expressions[at];
+        if (x->kind == DYN_EXPR_NAME) {
+          if (x->integer < ir->local_count) mut[x->integer] = 1;
+          break;
+        }
+        if (x->kind != DYN_EXPR_FIELD && x->kind != DYN_EXPR_INDEX && x->kind != DYN_EXPR_SLICE) break;
+        at = x->left;
+      }
+    }
+  }
+  /* Scan statements for single-assignment constant/fn-ptr locals. */
+  for (size_t i = 0; i < ir->statement_count; ++i) {
+    const DynIrStmt *s = &ir->statements[i];
+    if (s->kind == DYN_STMT_LOCAL && s->local_id < ir->local_count) {
+      if (linit[s->local_id] != DYN_NO_EXPR) mut[s->local_id] = 1;
+      else if (s->expression < ir->expression_count) {
+        const DynIrExpr *v = &ir->expressions[s->expression];
+        if (v->kind == DYN_EXPR_FUNCTION || v->kind == DYN_EXPR_BOOL || v->kind == DYN_EXPR_INT ||
+            v->kind == DYN_EXPR_CHAR || (v->kind == DYN_EXPR_ENUM && !v->item_count))
+          linit[s->local_id] = s->expression;
+        else mut[s->local_id] = 1;
+      } else mut[s->local_id] = 1;
+    } else if (s->kind == DYN_STMT_ASSIGN) {
+      if (s->target == DYN_NO_EXPR && s->local_id < ir->local_count) mut[s->local_id] = 1;
+      else if (s->target < ir->expression_count) {
+        DynExprId at = s->target;
+        for (unsigned d = 0; d < 16 && at < ir->expression_count; ++d) {
+          const DynIrExpr *x = &ir->expressions[at];
+          if (x->kind == DYN_EXPR_NAME) {
+            if (x->integer < ir->local_count) mut[x->integer] = 1;
+            break;
+          }
+          if (x->kind != DYN_EXPR_FIELD && x->kind != DYN_EXPR_INDEX && x->kind != DYN_EXPR_SLICE) break;
+          at = x->left;
+        }
+      }
+    } else if (s->kind == DYN_STMT_FOR && s->local_id < ir->local_count) {
+      mut[s->local_id] = 1;
+    }
+  }
+  for (size_t i = 0; i < ir->local_count; ++i)
+    if (mut[i]) linit[i] = DYN_NO_EXPR;
+  /* 1. Devirtualize indirect calls whose callee is a known single-assignment fn local. */
+  for (size_t i = 0; i < ir->expression_count; ++i) {
+    DynIrExpr *e = &ir->expressions[i];
+    if (e->kind != DYN_EXPR_INDIRECT_CALL || e->left >= ir->expression_count) continue;
+    DynExprId cid = e->left;
+    for (unsigned hops = 0; hops < 4 && cid < ir->expression_count; ++hops) {
+      const DynIrExpr *ce = &ir->expressions[cid];
+      if (ce->kind == DYN_EXPR_FUNCTION && ce->integer < ir->function_count) {
+        e->kind = DYN_EXPR_CALL;
+        e->integer = ce->integer;
+        e->left = DYN_NO_EXPR;
+        if (out_devirt) ++*out_devirt;
+        break;
+      }
+      if (ce->kind == DYN_EXPR_NAME && ce->integer < ir->local_count && linit[ce->integer] != DYN_NO_EXPR) {
+        cid = linit[ce->integer];
+        continue;
+      }
+      break;
+    }
+  }
+  /* 2. Prune constant `if` branches exposed by inlining and uniform params. */
+  for (size_t i = 0; i < ir->statement_count; ++i) {
+    DynIrStmt *s = &ir->statements[i];
+    if (s->kind != DYN_STMT_IF || s->expression >= ir->expression_count) continue;
+    if (!s->body_count && !s->else_count) continue;
+    bool val = false;
+    if (!post_inline_const_bool(ir, linit, s->expression, &val, 0)) continue;
+    DynIrExpr *cond = &ir->expressions[s->expression];
+    cond->kind = DYN_EXPR_BOOL;
+    cond->type = DYN_TYPE_BOOL;
+    cond->boolean = val;
+    cond->integer = val ? 1 : 0;
+    cond->left = DYN_NO_EXPR;
+    cond->right = DYN_NO_EXPR;
+    if (val) {
+      if (s->else_count) { s->else_count = 0; if (out_pruned) ++*out_pruned; }
+    } else {
+      if (s->body_count) { s->body_count = 0; if (out_pruned) ++*out_pruned; }
+    }
+  }
+  free(mut);
+  free(linit);
 }
 static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrProgram *owned,
                      unsigned level, bool allow_ssa_intrinsics, DynNativeOptimization *o) {
@@ -3725,42 +5470,75 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
       addressed[e->left] = true;
   }
   bool propagate = dyn_optimization_pass_on("propagate");
-  for (size_t i = 0; propagate && i < input->expression_count; ++i) {
-    if (input->live.expressions && !input->live.expressions[i]) continue;
-    const DynIrExpr *e = &input->expressions[i];
-    if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL ||
-        e->kind == DYN_EXPR_CHAR || (e->kind == DYN_EXPR_GLOBAL && addressed[i]))
-      continue;
-    uint64_t result;
-    c.remaining = 256;
-    if (!value(&c, (DynExprId)i, &result, 0))
-      continue;
-    if (fold_count == fold_capacity) {
-      size_t capacity = fold_capacity ? fold_capacity * 2 : 256;
-      void *grown = realloc(folds, capacity * sizeof(*folds));
-      if (!grown) {
-        free(folds); free(addressed); free(samples);
-        if (owned) o->ir.expressions = NULL, o->ir.statements = NULL;
-        dyn_native_optimization_free(o);
-        return false;
-      }
-      folds = grown;
-      fold_capacity = capacity;
+#if defined(DYN_COMPILER_BUILD) && !defined(_WIN32)
+  unsigned s_workers = propagate && input->expression_count >= 16384 ? dyn_pool_online() : 1;
+  if (s_workers > 16) s_workers = 16;
+  if (s_workers > 1) {
+    ScalarOptWave wave = {.input = input, .addressed = addressed, .base = c};
+    atomic_init(&wave.next, 0);
+    dyn_pool_run(scalar_opt_worker, &wave, s_workers);
+    bool oom = false;
+    for (unsigned wi = 0; wi < s_workers; ++wi) oom |= wave.bufs[wi].oom;
+    if (oom) {
+      for (unsigned wi = 0; wi < s_workers; ++wi) free(wave.bufs[wi].folds);
+      free(addressed); free(samples);
+      if (owned) o->ir.expressions = NULL, o->ir.statements = NULL;
+      dyn_native_optimization_free(o);
+      return false;
     }
-    folds[fold_count].id = (DynExprId)i;
-    folds[fold_count++].value = result;
-    if (e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_GLOBAL)
-      ++o->propagated;
-    else if (e->kind == DYN_EXPR_CALL)
-      ++o->calls;
-    else
-      ++o->folded;
-  }
-  for (size_t f = 0; f < fold_count; ++f) {
-    DynIrExpr *dest = &o->ir.expressions[folds[f].id];
-    dest->kind = dest->type == DYN_TYPE_BOOL ? DYN_EXPR_BOOL : DYN_EXPR_INT;
-    dest->integer = folds[f].value;
-    dest->boolean = folds[f].value != 0;
+    for (unsigned wi = 0; wi < s_workers; ++wi) {
+      const ScalarFoldBuf *b = &wave.bufs[wi];
+      for (size_t f = 0; f < b->count; ++f) {
+        DynIrExpr *dest = &o->ir.expressions[b->folds[f].id];
+        dest->kind = dest->type == DYN_TYPE_BOOL ? DYN_EXPR_BOOL : DYN_EXPR_INT;
+        dest->integer = b->folds[f].value;
+        dest->boolean = b->folds[f].value != 0;
+      }
+      o->propagated += b->propagated;
+      o->calls += b->calls;
+      o->folded += b->folded;
+      free(wave.bufs[wi].folds);
+    }
+  } else
+#endif
+  {
+    for (size_t i = 0; propagate && i < input->expression_count; ++i) {
+      if (input->live.expressions && !input->live.expressions[i]) continue;
+      const DynIrExpr *e = &input->expressions[i];
+      if (e->kind == DYN_EXPR_INT || e->kind == DYN_EXPR_BOOL ||
+          e->kind == DYN_EXPR_CHAR || (e->kind == DYN_EXPR_GLOBAL && addressed[i]))
+        continue;
+      uint64_t result;
+      c.remaining = 256;
+      if (!value(&c, (DynExprId)i, &result, 0))
+        continue;
+      if (fold_count == fold_capacity) {
+        size_t capacity = fold_capacity ? fold_capacity * 2 : 256;
+        void *grown = realloc(folds, capacity * sizeof(*folds));
+        if (!grown) {
+          free(folds); free(addressed); free(samples);
+          if (owned) o->ir.expressions = NULL, o->ir.statements = NULL;
+          dyn_native_optimization_free(o);
+          return false;
+        }
+        folds = grown;
+        fold_capacity = capacity;
+      }
+      folds[fold_count].id = (DynExprId)i;
+      folds[fold_count++].value = result;
+      if (e->kind == DYN_EXPR_NAME || e->kind == DYN_EXPR_GLOBAL)
+        ++o->propagated;
+      else if (e->kind == DYN_EXPR_CALL)
+        ++o->calls;
+      else
+        ++o->folded;
+    }
+    for (size_t f = 0; f < fold_count; ++f) {
+      DynIrExpr *dest = &o->ir.expressions[folds[f].id];
+      dest->kind = dest->type == DYN_TYPE_BOOL ? DYN_EXPR_BOOL : DYN_EXPR_INT;
+      dest->integer = folds[f].value;
+      dest->boolean = folds[f].value != 0;
+    }
   }
   free(folds);
   free(addressed);
@@ -3785,12 +5563,10 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
     /* The optimized program holds the input's arrays from here on. */
     owned->expressions = NULL; owned->statements = NULL;
   }
-  const char *no_ssa = getenv("DYN_NO_SSA");
   /* Uniform-parameter inlining serves all 64-bit SSA backends. */
   const char *arch = dyn_context_target(&source->context)->arch;
   bool uniform_params = allow_ssa_intrinsics &&
-                        (!strcmp(arch, "x86_64") || !strcmp(arch, "aarch64") || !strcmp(arch, "riscv64")) &&
-                        (!no_ssa || !*no_ssa || !strcmp(no_ssa, "0"));
+                        (!strcmp(arch, "x86_64") || !strcmp(arch, "aarch64") || !strcmp(arch, "riscv64"));
   /* O2 and O3 share the ranked inliner; O2, which plain --release uses,
      grows each caller by about a third as much. At 128, a quarter, mem.push
      inlined but the arena fast path inside it no longer fit, so every push
@@ -3832,7 +5608,7 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
               profile.matched, profile.records);
   }
   if (level >= 2 && inline_calls &&
-      !inline_program_profiled(o, false, uniform_params, level == 2 ? 176 : 512, profiled ? &profile : NULL)) {
+      !inline_program_profiled(o, false, uniform_params, level == 2 ? 176 : 1024, profiled ? &profile : NULL)) {
     free(samples);
     profile_use_free(&profile);
     dyn_native_optimization_free(o);
@@ -3850,11 +5626,17 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
     free(owned->local_statements); owned->local_statements = NULL;
     free(owned->live.expressions); owned->live.expressions = NULL;
     free(owned->live.statements); owned->live.statements = NULL;
-#ifdef __GLIBC__
-    malloc_trim(0);
-#endif
   }
   profile_use_free(&profile);
+  if (level >= 2 && o->owns_expansion && dyn_optimization_pass_on("ipa")) {
+    size_t devirt = 0, pruned = 0;
+    post_inline_simplify(&o->ir, &devirt, &pruned);
+    o->branches += pruned;
+    if (policy && policy->remarks && (devirt || pruned))
+      fprintf(stderr, "remark: post-inline IPA: %zu indirect calls devirtualized, %zu constant branches pruned\n",
+              devirt, pruned);
+    analyze_program_summaries(source, &o->ir);
+  }
   dyn_timing_phase(&source->context, &optimization_time, "inlining");
   if (policy && policy->remarks)
     fprintf(stderr,

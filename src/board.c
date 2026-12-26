@@ -5,7 +5,7 @@
 #include <string.h>
 #define DCF_IMPLEMENTATION
 #include "../vendor/dcf/dcf.h"
-#include "boards.inc"
+#include "boards_data.h"
 
 void dyn_runtime_objects(const char *target, const char *kernel, const char *arch, const DynBoard *board,
                          bool release, DynRuntimeObjects *o) {
@@ -311,7 +311,7 @@ bool dyn_board_parse(const char *path, const char *text, size_t length, DynBoard
   board->hash = text_hash(text, length);
   if (!board->path) return board_error(path, 0, 0, "out of memory");
   size_t schema_length = 0;
-  char *schema_text = join_lines(board_schema_lines, &schema_length);
+  char *schema_text = join_lines(dyn_board_schema_lines, &schema_length);
   if (!schema_text) return board_error(path, 0, 0, "out of memory");
   dcf_problem problem;
   dcf_schema *schema = NULL;
@@ -337,10 +337,10 @@ bool dyn_board_parse(const char *path, const char *text, size_t length, DynBoard
 /* A shipped board by name (boards/NAME.dcf, embedded), with the error
    listing the names when there is none. */
 static bool board_named(const char *name, DynBoard *board) {
-  for (size_t i = 0; i < sizeof(board_defaults) / sizeof(*board_defaults); ++i) {
-    if (strcmp(board_defaults[i].name, name)) continue;
+  for (size_t i = 0; i < dyn_board_default_count; ++i) {
+    if (strcmp(dyn_board_defaults[i].name, name)) continue;
     size_t length = 0;
-    char *text = join_lines(board_defaults[i].lines, &length);
+    char *text = join_lines(dyn_board_defaults[i].lines, &length);
     char path[128];
     snprintf(path, sizeof(path), "<built-in %s>", name);
     bool ok = text && dyn_board_parse(path, text, length, board);
@@ -348,8 +348,8 @@ static bool board_named(const char *name, DynBoard *board) {
     return ok;
   }
   fprintf(stderr, "error: no shipped board is named '%s'; the boards are", name);
-  for (size_t i = 0; i < sizeof(board_defaults) / sizeof(*board_defaults); ++i)
-    fprintf(stderr, "%s %s", i ? "," : "", board_defaults[i].name);
+  for (size_t i = 0; i < dyn_board_default_count; ++i)
+    fprintf(stderr, "%s %s", i ? "," : "", dyn_board_defaults[i].name);
   fprintf(stderr, " (a file needs a / or the .dcf suffix)\n");
   return false;
 }
@@ -400,10 +400,10 @@ const char *dyn_board_default_name(const char *target) {
 bool dyn_board_default(const char *target, DynBoard *board) {
   memset(board, 0, sizeof(*board));
   const char *name = dyn_board_default_name(target);
-  for (size_t i = 0; name && i < sizeof(board_defaults) / sizeof(*board_defaults); ++i) {
-    if (strcmp(board_defaults[i].name, name)) continue;
+  for (size_t i = 0; name && i < dyn_board_default_count; ++i) {
+    if (strcmp(dyn_board_defaults[i].name, name)) continue;
     size_t length = 0;
-    char *text = join_lines(board_defaults[i].lines, &length);
+    char *text = join_lines(dyn_board_defaults[i].lines, &length);
     char path[128];
     snprintf(path, sizeof(path), "<built-in %s>", name);
     bool ok = text && dyn_board_parse(path, text, length, board);

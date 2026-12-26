@@ -36,7 +36,7 @@ NAMES = ('dynrt_start.o', 'dynrt_release.o', 'dynrt_shared.o',
          'dynrt_macos_x64_start.o', 'dynrt_macos_x64_shared.o',
          'dynrt_windows_arm64_start.o', 'dynrt_windows_arm64_shared.o')
 
-SOURCE = 'use "std/console"\nuse "std/thread"\nuse "core/sync/atomic"\nfn remainder(x: f64, y: f64) f64 { return x % y }\nfn remainder32(x: f32, y: f32) f32 { return x % y }\nstruct Context { count: atomic.AtomicU64 }\nfn worker(context: *Context) {\n  defer { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n  for i in 0..1000 { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n}\nfn main() {\n  region {\n    context := Context{}\n    active:=thread.spawn(worker, &context, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }\n    thread.join(active) catch { #panic("join") }\n    if atomic.load_u64(&context.count, atomic.SeqCst) != 1001 { #panic("join") }\n\n    if remainder(5.5, 2.0) != 1.5 || remainder(-5.5, 2.0) != -1.5 { #panic("fmod") }\n    if remainder32(5.5, 2.0) != 1.5 { #panic("fmodf") }\n    if (#bitcast(u64, remainder(-4.0, 2.0))) != 0x8000000000000000 { #panic("negative zero") }\n    console.println("cross runtime ready")\n  }\n}\n'
+SOURCE = '#raw\nuse "std/console"\nuse "std/thread"\nuse "core/sync/atomic"\nfn remainder(x: f64, y: f64) f64 { return x % y }\nfn remainder32(x: f32, y: f32) f32 { return x % y }\nstruct Context { count: atomic.AtomicU64 }\nfn worker(context: *Context) {\n  defer { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n  for i in 0..1000 { _ = atomic.fetch_add_u64(&context.count, 1, atomic.SeqCst) }\n}\nfn main() {\n  region {\n    context := Context{}\n    active:=thread.spawn_raw(#cast(fn(rawptr), worker), &context, thread.SpawnOptions{ stack_size: 65536 }) catch { #panic("spawn") }\n    thread.join(active) catch { #panic("join") }\n    if atomic.load_u64(&context.count, atomic.SeqCst) != 1001 { #panic("join") }\n\n    if remainder(5.5, 2.0) != 1.5 || remainder(-5.5, 2.0) != -1.5 { #panic("fmod") }\n    if remainder32(5.5, 2.0) != 1.5 { #panic("fmodf") }\n    if (#bitcast(u64, remainder(-4.0, 2.0))) != 0x8000000000000000 { #panic("negative zero") }\n    console.println("cross runtime ready")\n  }\n}\n'
 PANIC = '''use "std/console"
 fn child(value: f64) {
   defer {
@@ -176,13 +176,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-cross-runtime-') as temporary:
             for mode in ('debug', 'release'):
                 source.write_text('pub fn calculate(value: f64) f64 { return value % 2.0 }\n')
                 shared = root / (target + '-' + mode + '-shared')
-                run([compiler, 'build', project, '--target', target, '--backend', 'native',
-                     '--' + mode, '--shared', '--no-cache', '--jobs', '1', '--output', shared], env=environment)
+                run([compiler, 'build', project, '--target', target, '--' + mode, '--shared', '--no-cache', '--jobs', '1', '--output', shared], env=environment)
                 for name, text in (('success', success), ('panic', panic)):
                     source.write_text(text)
                     output = root / (target + '-' + mode + '-' + name + ('.exe' if target.endswith('windows') else ''))
-                    run([compiler, 'build', project, '--target', target, '--backend', 'native',
-                         '--' + mode, '--no-cache', '--jobs', '1', '--output', output], env=environment)
+                    run([compiler, 'build', project, '--target', target, '--' + mode, '--no-cache', '--jobs', '1', '--output', output], env=environment)
                     runner = [] if target == host_target else [rv_qemu] if target == 'riscv64-linux' and rv_qemu else [qemu] if target == 'aarch64-linux' and qemu else None
                     if runner is not None:
                         result = subprocess.run([*runner, str(output)], text=True, capture_output=True, timeout=20)

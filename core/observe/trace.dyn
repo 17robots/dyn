@@ -1,0 +1,204 @@
+// W3C Trace Context (`traceparent`) parsing/formatting and Span JSON export.
+
+use parse "core/parse"
+
+pub const TraceParentLen: usize = 55
+
+pub struct TraceId {
+  hi: u64,
+  lo: u64,
+}
+
+pub struct SpanId {
+  id: u64,
+}
+
+pub struct TraceParent {
+  version: u8,
+  trace_id: TraceId,
+  parent_id: SpanId,
+  flags: u8,
+}
+
+pub enum SpanStatus {
+  Unset,
+  Ok,
+  Error,
+}
+
+pub struct SpanRecord {
+  trace_id: TraceId,
+  span_id: SpanId,
+  parent_id: SpanId,
+  name: str,
+  start_ns: u64,
+  end_ns: u64,
+  status: SpanStatus,
+}
+
+pub fn is_sampled(tp: TraceParent) bool {
+  return (tp.flags & 1) != 0
+}
+
+fn hex_nibble_lower(ch: u8) u8! {
+  if ch >= '0' && ch <= '9' { return ch - '0' }
+  if ch >= 'a' && ch <= 'f' { return ch - 'a' + 10 }
+  fail
+}
+
+fn parse_hex_u8(text: str, at: usize) u8!parse.ParseErr {
+  hi := hex_nibble_lower(text[at]) catch { fail .Invalid(at) }
+  lo := hex_nibble_lower(text[at + 1]) catch { fail .Invalid(at + 1) }
+  return (hi << 4) | lo
+}
+
+fn parse_hex_u64(text: str, at: usize) u64!parse.ParseErr {
+  result: u64 = 0
+  for i in 0..16 {
+    nib := hex_nibble_lower(text[at + i]) catch { fail .Invalid(at + i) }
+    result = (result << 4) | nib
+  }
+  return result
+}
+
+fn hex_char(nibble: u8) u8 {
+  if nibble < 10 { return '0' + nibble }
+  return 'a' + (nibble - 10)
+}
+
+fn put_hex_u8(dst: []u8, at: usize, v: u8) {
+  dst[at] = hex_char((v >> 4) & 0x0f)
+  dst[at + 1] = hex_char(v & 0x0f)
+}
+
+fn put_hex_u64(dst: []u8, at: usize, v: u64) {
+  for i in 0..16 {
+    shift := #cast(u64, (15 - i) * 4)
+    nib := #cast(u8, (v >> shift) & 0x0f)
+    dst[at + i] = hex_char(nib)
+  }
+}
+
+// Parses a W3C Trace Context `traceparent` header:
+// `<2-hex version>-<32-hex trace-id>-<16-hex parent-id>-<2-hex trace-flags>`.
+pub fn parse_traceparent(header: str) TraceParent!parse.ParseErr {
+  if header.len < TraceParentLen { fail .Invalid(header.len) }
+  if header[2] != '-' { fail .Invalid(2) }
+  if header[35] != '-' { fail .Invalid(35) }
+  if header[52] != '-' { fail .Invalid(52) }
+  version := try parse_hex_u8(header, 0)
+  if version == 0xff { fail .Invalid(0) }
+  if version == 0 && header.len != TraceParentLen { fail .Invalid(TraceParentLen) }
+  if header.len > TraceParentLen && header[TraceParentLen] != '-' { fail .Invalid(TraceParentLen) }
+  hi := try parse_hex_u64(header, 3)
+  lo := try parse_hex_u64(header, 19)
+  if hi == 0 && lo == 0 { fail .Invalid(3) }
+  parent_id := try parse_hex_u64(header, 36)
+  if parent_id == 0 { fail .Invalid(36) }
+  flags := try parse_hex_u8(header, 53)
+  return TraceParent{
+    version: version,
+    trace_id: TraceId{ hi: hi, lo: lo },
+    parent_id: SpanId{ id: parent_id },
+    flags: flags,
+  }
+}
+
+// Formats `tp` into caller-owned `dst` (requires at least 55 bytes).
+pub fn format_traceparent_to(dst: []u8, tp: TraceParent) usize!io.IoErr {
+  if dst.len < TraceParentLen { fail .Capacity }
+  put_hex_u8(dst, 0, tp.version)
+  dst[2] = '-'
+  put_hex_u64(dst, 3, tp.trace_id.hi)
+  put_hex_u64(dst, 19, tp.trace_id.lo)
+  dst[35] = '-'
+  put_hex_u64(dst, 36, tp.parent_id.id)
+  dst[52] = '-'
+  put_hex_u8(dst, 53, tp.flags)
+  return TraceParentLen
+}
+
+// Allocates a 55-byte formatted W3C `traceparent` string in the active region.
+pub fn format_traceparent(tp: TraceParent) str!io.IoErr in region {
+  buf := #alloc([]u8, TraceParentLen)
+  _ = try format_traceparent_to(buf, tp)
+  return #cast(str, buf)
+}
+
+fn span_status_name(s: SpanStatus) str {
+  case s {
+    .Unset => { return "unset" }
+    .Ok => { return "ok" }
+    .Error => { return "error" }
+  }
+}
+
+fn write_json_escaped_str(w: io.Writer, text: str) !io.IoErr {
+  try io.write_str(w, "\"")
+  start: usize = 0
+  for i in 0..text.len {
+    ch := text[i]
+    if ch == '"' || ch == '\\' || ch < 0x20 {
+      if i > start {
+        try io.write_str(w, text[start..i])
+      }
+      if ch == '"' {
+        try io.write_str(w, "\\\"")
+      } else if ch == '\\' {
+        try io.write_str(w, "\\\\")
+      } else if ch == 8 {
+        try io.write_str(w, "\\b")
+      } else if ch == 12 {
+        try io.write_str(w, "\\f")
+      } else if ch == 10 {
+        try io.write_str(w, "\\n")
+      } else if ch == 13 {
+        try io.write_str(w, "\\r")
+      } else if ch == 9 {
+        try io.write_str(w, "\\t")
+      } else {
+        esc: [6]u8 = ['\\', 'u', '0', '0', hex_char((ch >> 4) & 0x0f), hex_char(ch & 0x0f)]
+        try io.write(w, esc[..])
+      }
+      start = i + 1
+    }
+  }
+  if start < text.len {
+    try io.write_str(w, text[start..])
+  }
+  try io.write_str(w, "\"")
+}
+
+// Writes `span` as a single JSON object to `w`.
+pub fn write_span_json(w: io.Writer, span: SpanRecord) !io.IoErr {
+  tid_buf: [32]u8
+  put_hex_u64(tid_buf[..], 0, span.trace_id.hi)
+  put_hex_u64(tid_buf[..], 16, span.trace_id.lo)
+  sid_buf: [16]u8
+  put_hex_u64(sid_buf[..], 0, span.span_id.id)
+  pid_buf: [16]u8
+  put_hex_u64(pid_buf[..], 0, span.parent_id.id)
+
+  duration_ns: u64 = 0
+  if span.end_ns >= span.start_ns {
+    duration_ns = span.end_ns - span.start_ns
+  }
+
+  try io.write_str(w, "{\"trace_id\":\"")
+  try io.write(w, tid_buf[..])
+  try io.write_str(w, "\",\"span_id\":\"")
+  try io.write(w, sid_buf[..])
+  try io.write_str(w, "\",\"parent_id\":\"")
+  try io.write(w, pid_buf[..])
+  try io.write_str(w, "\",\"name\":")
+  try write_json_escaped_str(w, span.name)
+  try io.write_str(w, ",\"start_ns\":")
+  try write_prom_u64(w, span.start_ns)
+  try io.write_str(w, ",\"end_ns\":")
+  try write_prom_u64(w, span.end_ns)
+  try io.write_str(w, ",\"duration_ns\":")
+  try write_prom_u64(w, duration_ns)
+  try io.write_str(w, ",\"status\":\"")
+  try io.write_str(w, span_status_name(span.status))
+  try io.write_str(w, "\"}")
+}

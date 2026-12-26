@@ -126,9 +126,7 @@ pub fn move<T>(destination: []T, source: []const T) usize {
     #panic("move destination too small")
   }
   if n == 0 { return 0 }
-  destination_address := #cast(usize, &destination[0])
-  source_address := #cast(usize, &source[0])
-  if #sizeof(T) != 0 && destination_address > source_address && destination_address - source_address < n * #sizeof(T) {
+  if destination_inside_source(destination, source) {
     // destination starts inside source: copy from the end so no element is
     // overwritten before it is read.
     i := n
@@ -178,4 +176,17 @@ pub fn reverse<T>(items: []T) {
     lo += 1
     hi -= 1
   }
+}
+
+// Removes the element at `index` from a dynamic array in O(1) time by moving
+// the last element into its slot. Panics if `index >= items.len`.
+pub fn swap_delete<T>(items: *[..]T, index: usize) {
+  if index >= items.len {
+    #panic("slice.swap_delete: index out of bounds")
+  }
+  last := items.len - 1
+  if index != last {
+    items.*[index] = #take(&items.*[last])
+  }
+  _ = #pop(items) catch { return }
 }

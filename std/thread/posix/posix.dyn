@@ -1,3 +1,4 @@
+#raw
 // POSIX threads, for threads that call into C libraries. On Linux they come
 // from libc: std/thread starts raw kernel threads that have no libc thread
 // state, so C code that keeps per-thread state (malloc caches, errno,
@@ -35,18 +36,52 @@ fn trampoline(context: rawptr) rawptr {
   return #cast(rawptr, #cast(usize, thread.entry(thread.context)))
 }
 
-// The system owns the stack; stack_size is rounded up to whole pages. thread
-// and context must stay alive and unmoved until join succeeds.
-// Starts entry(context) on a POSIX thread; context stays alive until join.
+struct OwnedEntry<C> {
+  run: fn(C),
+  value: C,
+}
+
+fn run_owned_entry<C>(entry: *OwnedEntry<C>) isize {
+  entry.run(#take(&entry.value))
+  return 0
+}
+
+// Starts entry(job) on a POSIX thread, moving a Send value by value.
 // The system owns the stack: options.stack_size bytes, or
 // threading.DefaultStackSize when 0; a borrowed options.stack is not
 // supported. A stack under 16 KiB or a nil entry fails with InvalidInput.
-pub fn spawn<C>(entry: fn(*C), context: *C, options: threading.SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, context)
+pub fn spawn<C: Send>(entry: fn(C), job: C, options: threading.SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, options)
+  if entry == nil || options.stack.len != 0 { fail .InvalidInput }
+  box := #alloc(OwnedEntry<C>)
+  box.run = entry
+  box.value = #take(&job)
+  size := options.stack_size
+  if size == 0 { size = threading.DefaultStackSize }
+  return try spawn_untyped(size, #cast(fn(rawptr) isize, run_owned_entry<C>), box)
+}
+
+// Starts entry(shared) on a POSIX thread, sharing a Sync value until join.
+pub fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: threading.SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, shared)
   #tie(return, options)
   if entry == nil || options.stack.len != 0 { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
+  box.data = #cast(rawptr, shared)
+  size := options.stack_size
+  if size == 0 { size = threading.DefaultStackSize }
+  return try spawn_untyped(size, #cast(fn(rawptr) isize, run_void_entry), box)
+}
+
+// Manual low-level POSIX thread spawn taking fn(rawptr) and rawptr.
+// context must stay alive and unmoved until join succeeds.
+pub fn spawn_raw(entry: fn(rawptr), context: rawptr, options: threading.SpawnOptions) *Thread!io.IoErr in region {
+  #tie(return, context)
+  #tie(return, options)
+  if entry == nil || options.stack.len != 0 { fail .InvalidInput }
+  box := #alloc(VoidEntry)
+  box.run = entry
   box.data = context
   size := options.stack_size
   if size == 0 { size = threading.DefaultStackSize }

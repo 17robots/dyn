@@ -5,28 +5,6 @@
 // core/crypto/hmac, random bytes in std/crypto/random.
 use bytes "core/bytes"
 
-// Overwrites data with zeros using volatile stores so dead-store elimination
-// cannot remove the wipe before a secret buffer leaves scope.
-pub fn zeroize(data: []u8) {
-  if data.len == 0 { return }
-  base := #cast(usize, &data[0])
-  for i in 0..data.len {
-    #volatile_store(u8, base + i, 0)
-  }
-}
-
-// Whether left and right hold the same bytes, in time that depends only on
-// their lengths. Lengths are public: different lengths are unequal at once.
-pub fn equal_constant_time(left: []const u8, right: []const u8) bool {
-  if left.len != right.len { return false }
-  difference: u8 = 0
-  for i in 0..left.len {
-    difference = difference | (left[i] ^ right[i])
-  }
-  #volatile_store(u8, #cast(usize, &difference), difference)
-  return #volatile_load(u8, #cast(usize, &difference)) == 0
-}
-
 // The argument checks of a caller-storage AEAD seal or open: a 32-byte key, a
 // nonce of nonce_min to nonce_max bytes, at most input_max payload bytes and
 // aad_max additional bytes, a 16-byte tag and output as long as input. Output
@@ -41,7 +19,7 @@ pub fn aead_valid(sealing: bool, output: []const u8, tag: []const u8, input: []c
   if bytes.overlaps(output, key) || bytes.overlaps(output, nonce) || bytes.overlaps(output, aad) || bytes.overlaps(output, tag) {
     return false
   }
-  if bytes.overlaps(output, input) && #cast(rawptr, &output[0]) != #cast(rawptr, &input[0]) { return false }
+  if !valid_overlap(output, input) { return false }
   if sealing && (bytes.overlaps(tag, input) || bytes.overlaps(tag, aad) || bytes.overlaps(tag, key) || bytes.overlaps(tag, nonce)) {
     return false
   }

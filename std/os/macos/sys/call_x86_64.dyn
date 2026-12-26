@@ -1,3 +1,4 @@
+#raw
 #target(kernel: darwin, arch: x86_64)
 // The BSD system call: rax holds the number with class 2 (0x2000000),
 // arguments in rdi, rsi, rdx, r10, r8 and r9. Each function's parameters

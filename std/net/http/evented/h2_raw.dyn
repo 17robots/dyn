@@ -1,0 +1,24 @@
+#raw
+#target(pointer_bits: 64)
+// Minimal HTTP/2 callback erasure boundary for h2.dyn. Kept separate from
+// raw_dispatch.dyn so HTTP/1.1-only servers never reference HTTP/2 code.
+
+fn raw_publish_h2_writer(writer_fn: fn(rawptr, []const u8) usize!io.IoErr) {
+  atomic.store_u64(&h2_writer, #cast(usize, #cast(rawptr, writer_fn)), atomic.Release)
+}
+
+fn h2_write_stream(data: rawptr, source: []const u8) usize!io.IoErr {
+  return try h2_write_connection(#cast(*Connection, data), source)
+}
+
+fn h2_reserve(data: rawptr, capacity: usize) []u8 {
+  return h2_reserve_connection(#cast(*Connection, data), capacity)
+}
+
+fn h2_commit(data: rawptr, head: []const u8, length: usize) usize!io.IoErr {
+  return try h2_commit_connection(#cast(*Connection, data), head, length)
+}
+
+fn raw_h2_submit_job(pool: *tasks.Pool, slot: *Slot) bool {
+  return tasks.submit_raw(pool, #cast(fn(rawptr), h2_job_main), slot)
+}

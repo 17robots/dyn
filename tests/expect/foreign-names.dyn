@@ -5,7 +5,7 @@ fn greet(name: string) { // error: unknown type 'string'; Dyn strings are []cons
   _ = name
 }
 
-fn ratio(x: float) double { // error: Dyn floats are f16, f32 and f64 (did you mean f32?) // error: unknown type 'double'
+fn ratio(x: float) double { // error: Dyn floats are f32 and f64 (did you mean f32?) // error: unknown type 'double'
   return x
 }
 

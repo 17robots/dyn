@@ -1,0 +1,394 @@
+// Pure-Dyn zero-allocation control theory, signal processing, and sensor fusion
+// primitives for robotics and embedded firmware: PID (f32 and Q16.16 fixed-point),
+// EMA low-pass filter, slew-rate limiter, 2nd-order biquad IIR filters, 1D Kalman
+// filter, and 6-DOF Madgwick AHRS IMU orientation filter.
+
+use math "core/math"
+use fixed "core/math/fixed"
+
+// Floating-point PID controller with anti-windup clamping, derivative-on-measurement,
+// and 1st-order low-pass filtering on the derivative term.
+pub struct Pid {
+  kp: f32,
+  ki: f32,
+  kd: f32,
+  min_val: f32,
+  max_val: f32,
+  deriv_alpha: f32,
+  integral: f32,
+  prev_measured: f32,
+  prev_deriv: f32,
+  initialized: bool,
+}
+
+// Constructs a PID controller. deriv_alpha is the derivative LPF smoothing factor
+// in [0, 1] (1.0 = unfiltered derivative, smaller values smooth more).
+pub fn pid_make(kp, ki, kd, min_val, max_val, deriv_alpha: f32) Pid {
+  lo := min_val
+  hi := max_val
+  if hi < lo {
+    tmp := lo
+    lo = hi
+    hi = tmp
+  }
+  alpha := deriv_alpha
+  if alpha < 0.0 { alpha = 0.0 }
+  if alpha > 1.0 { alpha = 1.0 }
+  return Pid{
+    kp: kp,
+    ki: ki,
+    kd: kd,
+    min_val: lo,
+    max_val: hi,
+    deriv_alpha: alpha,
+    integral: 0.0,
+    prev_measured: 0.0,
+    prev_deriv: 0.0,
+    initialized: false,
+  }
+}
+
+pub fn pid_reset(p: *Pid) {
+  p.integral = 0.0
+  p.prev_measured = 0.0
+  p.prev_deriv = 0.0
+  p.initialized = false
+}
+
+pub fn pid_update(p: *Pid, setpoint, measured, dt: f32) f32 {
+  err := setpoint - measured
+  p_term := p.kp * err
+
+  if dt <= 0.0 { return math.clamp(p_term + p.integral, p.min_val, p.max_val) }
+
+  raw_deriv: f32 = 0.0
+  if !p.initialized {
+    p.prev_measured = measured
+    p.prev_deriv = 0.0
+    p.initialized = true
+  } else {
+    // Derivative on measurement prevents setpoint-step derivative kick.
+    raw_deriv = -(measured - p.prev_measured) / dt
+    p.prev_measured = measured
+  }
+  p.prev_deriv = p.deriv_alpha * raw_deriv + (1.0 - p.deriv_alpha) * p.prev_deriv
+  d_term := p.kd * p.prev_deriv
+
+  // Conditional integration anti-windup: freeze integrator while saturated in
+  // the same direction as the error.
+  candidate_i := p.integral + p.ki * err * dt
+  unsat := p_term + candidate_i + d_term
+  saturated_high := unsat > p.max_val && err > 0.0
+  saturated_low := unsat < p.min_val && err < 0.0
+  if !saturated_high && !saturated_low {
+    p.integral = math.clamp(candidate_i, p.min_val, p.max_val)
+  }
+
+  return math.clamp(p_term + p.integral + d_term, p.min_val, p.max_val)
+}
+
+// Fixed-point Q16.16 PID controller with anti-windup and derivative-on-measurement
+// for deterministic integer-only motor/actuator loops.
+pub struct PidQ16 {
+  kp: fixed.Q16,
+  ki: fixed.Q16,
+  kd: fixed.Q16,
+  min_val: fixed.Q16,
+  max_val: fixed.Q16,
+  integral: fixed.Q16,
+  prev_measured: fixed.Q16,
+  initialized: bool,
+}
+
+pub fn pid_q16_make(kp, ki, kd, min_val, max_val: fixed.Q16) PidQ16 {
+  lo := min_val
+  hi := max_val
+  if hi.raw < lo.raw {
+    tmp := lo
+    lo = hi
+    hi = tmp
+  }
+  return PidQ16{
+    kp: kp,
+    ki: ki,
+    kd: kd,
+    min_val: lo,
+    max_val: hi,
+    integral: fixed.Q16_ZERO,
+    prev_measured: fixed.Q16_ZERO,
+    initialized: false,
+  }
+}
+
+pub fn pid_q16_reset(p: *PidQ16) {
+  p.integral = fixed.Q16_ZERO
+  p.prev_measured = fixed.Q16_ZERO
+  p.initialized = false
+}
+
+pub fn pid_q16_update(p: *PidQ16, setpoint, measured, dt: fixed.Q16) fixed.Q16 {
+  err := fixed.q16_sub_sat(setpoint, measured)
+  p_term := fixed.q16_mul_sat(p.kp, err)
+
+  if dt.raw <= 0 {
+    return fixed.q16_clamp(fixed.q16_add_sat(p_term, p.integral), p.min_val, p.max_val)
+  }
+
+  deriv := fixed.Q16_ZERO
+  if !p.initialized {
+    p.prev_measured = measured
+    p.initialized = true
+  } else {
+    delta := fixed.q16_sub_sat(p.prev_measured, measured)
+    deriv = fixed.q16_div(delta, dt)
+    p.prev_measured = measured
+  }
+  d_term := fixed.q16_mul_sat(p.kd, deriv)
+
+  di := fixed.q16_mul_sat(fixed.q16_mul_sat(p.ki, err), dt)
+  candidate_i := fixed.q16_add_sat(p.integral, di)
+  unsat := fixed.q16_add_sat(fixed.q16_add_sat(p_term, candidate_i), d_term)
+  saturated_high := unsat.raw > p.max_val.raw && err.raw > 0
+  saturated_low := unsat.raw < p.min_val.raw && err.raw < 0
+  if !saturated_high && !saturated_low {
+    p.integral = fixed.q16_clamp(candidate_i, p.min_val, p.max_val)
+  }
+
+  total := fixed.q16_add_sat(fixed.q16_add_sat(p_term, p.integral), d_term)
+  return fixed.q16_clamp(total, p.min_val, p.max_val)
+}
+
+// 1st-order Exponential Moving Average (EMA) low-pass filter.
+pub struct Ema {
+  alpha: f32,
+  value: f32,
+  initialized: bool,
+}
+
+pub fn ema_make(alpha: f32) Ema {
+  a := alpha
+  if a < 0.0 { a = 0.0 }
+  if a > 1.0 { a = 1.0 }
+  return Ema{ alpha: a, value: 0.0, initialized: false }
+}
+
+pub fn ema_reset(e: *Ema) {
+  e.value = 0.0
+  e.initialized = false
+}
+
+pub fn ema_update(e: *Ema, sample: f32) f32 {
+  if !e.initialized {
+    e.value = sample
+    e.initialized = true
+    return e.value
+  }
+  e.value = e.alpha * sample + (1.0 - e.alpha) * e.value
+  return e.value
+}
+
+// Rate-limited ramp (slew-rate limiter) capping change per second at max_rate.
+pub struct SlewLimiter {
+  max_rate: f32,
+  value: f32,
+}
+
+pub fn slew_make(max_rate, initial: f32) SlewLimiter {
+  rate := max_rate
+  if rate < 0.0 { rate = -rate }
+  return SlewLimiter{ max_rate: rate, value: initial }
+}
+
+pub fn slew_reset(s: *SlewLimiter, initial: f32) {
+  s.value = initial
+}
+
+pub fn slew_update(s: *SlewLimiter, target, dt: f32) f32 {
+  if dt <= 0.0 { return s.value }
+  max_step := s.max_rate * dt
+  diff := target - s.value
+  if diff > max_step {
+    s.value += max_step
+  } else if diff < -max_step {
+    s.value -= max_step
+  } else {
+    s.value = target
+  }
+  return s.value
+}
+
+// Direct Form II Transposed 2nd-order IIR biquad filter.
+pub struct Biquad {
+  b0: f32,
+  b1: f32,
+  b2: f32,
+  a1: f32,
+  a2: f32,
+  z1: f32,
+  z2: f32,
+}
+
+fn biquad_from_raw(b0, b1, b2, a0, a1, a2: f64) Biquad {
+  if a0 == 0.0 { return Biquad{ b0: 1.0 } }
+  inv := 1.0 / a0
+  return Biquad{
+    b0: #cast(f32, b0 * inv),
+    b1: #cast(f32, b1 * inv),
+    b2: #cast(f32, b2 * inv),
+    a1: #cast(f32, a1 * inv),
+    a2: #cast(f32, a2 * inv),
+    z1: 0.0,
+    z2: 0.0,
+  }
+}
+
+pub fn biquad_lowpass(sample_rate_hz, cutoff_hz, q: f32) Biquad {
+  if sample_rate_hz <= 0.0 || cutoff_hz <= 0.0 || q <= 0.0 { return Biquad{ b0: 1.0 } }
+  w0 := math.Tau * #cast(f64, cutoff_hz) / #cast(f64, sample_rate_hz)
+  cos_w0 := math.cos(w0)
+  sin_w0 := math.sin(w0)
+  alpha := sin_w0 / (2.0 * #cast(f64, q))
+  b1 := 1.0 - cos_w0
+  b0 := b1 * 0.5
+  return biquad_from_raw(b0, b1, b0, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+}
+
+pub fn biquad_highpass(sample_rate_hz, cutoff_hz, q: f32) Biquad {
+  if sample_rate_hz <= 0.0 || cutoff_hz <= 0.0 || q <= 0.0 { return Biquad{ b0: 1.0 } }
+  w0 := math.Tau * #cast(f64, cutoff_hz) / #cast(f64, sample_rate_hz)
+  cos_w0 := math.cos(w0)
+  sin_w0 := math.sin(w0)
+  alpha := sin_w0 / (2.0 * #cast(f64, q))
+  b0 := (1.0 + cos_w0) * 0.5
+  b1 := -(1.0 + cos_w0)
+  return biquad_from_raw(b0, b1, b0, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+}
+
+pub fn biquad_bandpass(sample_rate_hz, center_hz, q: f32) Biquad {
+  if sample_rate_hz <= 0.0 || center_hz <= 0.0 || q <= 0.0 { return Biquad{ b0: 1.0 } }
+  w0 := math.Tau * #cast(f64, center_hz) / #cast(f64, sample_rate_hz)
+  cos_w0 := math.cos(w0)
+  sin_w0 := math.sin(w0)
+  alpha := sin_w0 / (2.0 * #cast(f64, q))
+  return biquad_from_raw(alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+}
+
+pub fn biquad_notch(sample_rate_hz, center_hz, q: f32) Biquad {
+  if sample_rate_hz <= 0.0 || center_hz <= 0.0 || q <= 0.0 { return Biquad{ b0: 1.0 } }
+  w0 := math.Tau * #cast(f64, center_hz) / #cast(f64, sample_rate_hz)
+  cos_w0 := math.cos(w0)
+  sin_w0 := math.sin(w0)
+  alpha := sin_w0 / (2.0 * #cast(f64, q))
+  return biquad_from_raw(1.0, -2.0 * cos_w0, 1.0, 1.0 + alpha, -2.0 * cos_w0, 1.0 - alpha)
+}
+
+pub fn biquad_step(f: *Biquad, x: f32) f32 {
+  y := f.b0 * x + f.z1
+  f.z1 = f.b1 * x - f.a1 * y + f.z2
+  f.z2 = f.b2 * x - f.a2 * y
+  return y
+}
+
+pub fn biquad_reset(f: *Biquad) {
+  f.z1 = 0.0
+  f.z2 = 0.0
+}
+
+// 1D scalar Kalman filter for noisy sensor tracking.
+pub struct Kalman1d {
+  x: f64,
+  p: f64,
+  q: f64,
+  r: f64,
+}
+
+pub fn kalman1d_make(initial_x, initial_p, process_noise_q, measurement_noise_r: f64) Kalman1d {
+  return Kalman1d{
+    x: initial_x,
+    p: initial_p,
+    q: process_noise_q,
+    r: measurement_noise_r,
+  }
+}
+
+pub fn kalman1d_update(k: *Kalman1d, measurement: f64) f64 {
+  p_pred := k.p + k.q
+  denom := p_pred + k.r
+  gain: f64 = 0.0
+  if denom > 0.0 {
+    gain = p_pred / denom
+  }
+  k.x = k.x + gain * (measurement - k.x)
+  k.p = (1.0 - gain) * p_pred
+  return k.x
+}
+
+// 6-DOF Madgwick AHRS IMU orientation filter (3-axis gyroscope in rad/s + 3-axis
+// accelerometer in any consistent units), returning a normalized Hamilton math.Quat.
+pub struct MadgwickAhrs {
+  q: math.Quat,
+  beta: f32,
+}
+
+pub fn madgwick_make(beta: f32) MadgwickAhrs {
+  return MadgwickAhrs{ q: math.quat_identity(), beta: beta }
+}
+
+pub fn madgwick_update_imu(m: *MadgwickAhrs, gx, gy, gz, ax, ay, az, dt: f32) math.Quat {
+  if dt <= 0.0 { return m.q }
+  q0 := m.q.w
+  q1 := m.q.x
+  q2 := m.q.y
+  q3 := m.q.z
+
+  // Rate of change of quaternion from gyroscope.
+  qdot0: f32 = 0.5 * (-q1 * gx - q2 * gy - q3 * gz)
+  qdot1: f32 = 0.5 * (q0 * gx + q2 * gz - q3 * gy)
+  qdot2: f32 = 0.5 * (q0 * gy - q1 * gz + q3 * gx)
+  qdot3: f32 = 0.5 * (q0 * gz + q1 * gy - q2 * gx)
+
+  // Compute gradient descent corrective step when accelerometer is valid.
+  a_norm := math.sqrt(ax * ax + ay * ay + az * az)
+  if a_norm > 0.0 {
+    inv_a: f32 = 1.0 / a_norm
+    nax := ax * inv_a
+    nay := ay * inv_a
+    naz := az * inv_a
+
+    _2q0: f32 = 2.0 * q0
+    _2q1: f32 = 2.0 * q1
+    _2q2: f32 = 2.0 * q2
+    _2q3: f32 = 2.0 * q3
+    _4q0: f32 = 4.0 * q0
+    _4q1: f32 = 4.0 * q1
+    _4q2: f32 = 4.0 * q2
+    _8q1: f32 = 8.0 * q1
+    _8q2: f32 = 8.0 * q2
+    q0q0 := q0 * q0
+    q1q1 := q1 * q1
+    q2q2 := q2 * q2
+    q3q3 := q3 * q3
+
+    s0 := _4q0 * q2q2 + _2q2 * nax + _4q0 * q1q1 - _2q1 * nay
+    s1 := _4q1 * q3q3 - _2q3 * nax + 4.0 * q0q0 * q1 - _2q0 * nay - _4q1 + _8q1 * q1q1 + _8q1 * q2q2 + _4q1 * naz
+    s2 := 4.0 * q0q0 * q2 + _2q0 * nax + _4q2 * q3q3 - _2q3 * nay - _4q2 + _8q2 * q1q1 + _8q2 * q2q2 + _4q2 * naz
+    s3 := 4.0 * q1q1 * q3 - _2q1 * nax + 4.0 * q2q2 * q3 - _2q2 * nay
+
+    s_norm := math.sqrt(s0 * s0 + s1 * s1 + s2 * s2 + s3 * s3)
+    if s_norm > 0.0 {
+      inv_s: f32 = 1.0 / s_norm
+      qdot0 -= m.beta * s0 * inv_s
+      qdot1 -= m.beta * s1 * inv_s
+      qdot2 -= m.beta * s2 * inv_s
+      qdot3 -= m.beta * s3 * inv_s
+    }
+  }
+
+  q0 += qdot0 * dt
+  q1 += qdot1 * dt
+  q2 += qdot2 * dt
+  q3 += qdot3 * dt
+
+  m.q = math.quat_normalize(math.Quat{ x: q1, y: q2, z: q3, w: q0 })
+  return m.q
+}

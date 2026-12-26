@@ -4,7 +4,7 @@
 - `in r { ... }` and `in doc.mem { ... }`
 - `fn ... in region` and `fn ... in region out`, function pointers, generic `in region`
 - `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)` (with defaults & 0-count)
-- `#clear(&r)`, `#adopt(&outer, &inner)`, `#clone(val)` (str, []T, Point, NamedPoint)
+- `#clear(&r)`, `#clone(val)` (str, []T, Point, NamedPoint)
 - struct-owned `mem: region` + `#take` + auto-release + auto-pin + `active_count` panic
 - compile-time escape, active-#clear, nocopy-#clone, and missing-region errors
 """
@@ -172,14 +172,6 @@ fn main() {
   region req3 {
     console.println("doc3:{}", #clone(doc.title))
   }
-  // #adopt between two owned regions
-  a: Document
-  b: Document
-  in b.mem {
-    b.title = #clone("from-b")
-  }
-  #adopt(&a.mem, &b.mem)
-  console.println("adopted-ok")
 }
 '''
 
@@ -193,7 +185,6 @@ EXPECTED_HAPPY = (
     'doc:notes.md\n'
     'doc2:second.md\n'
     'doc3:reused.md\n'
-    'adopted-ok\n'
 )
 
 for name, comp, flags in [
@@ -224,7 +215,7 @@ fn main() {
 ''', expect_runtime_fail='fixed buffer capacity exceeded', label='panic-fixed-overflow')
 print('PASS panic-fixed-overflow')
 
-run_dyn(r'''
+run_dyn(r'''#raw
 struct Doc {
   title: str,
   mem: region,
@@ -264,7 +255,8 @@ NEGATIVES = [
      'cannot #clone type'),
     ('borrow-doc-to-local', 'struct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  in d.mem {\n    d.title = #clone("x")\n  }\n  s := d.title\n  _ = s\n}\n',
      'cannot store borrowed reference from a region-owning struct'),
-    ('thread-spawn-inner-region-ctx', '''use "std/thread"
+    ('thread-spawn-inner-region-ctx', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
   region outer {
@@ -272,27 +264,29 @@ fn main() {
     region inner {
       job := #alloc(i64)
       in outer {
-        t = thread.spawn(worker, job, thread.SpawnOptions{}) catch { return }
+        t = thread.spawn_raw(#cast(fn(rawptr), worker), job, thread.SpawnOptions{}) catch { return }
       }
     }
     thread.join(t) catch {}
   }
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('thread-spawn-inner-block-stack-ctx', '''use "std/thread"
+    ('thread-spawn-inner-block-stack-ctx', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
   region outer {
     t: *thread.Thread = nil
     if true {
       job: i64 = 7
-      t = thread.spawn(worker, &job, thread.SpawnOptions{}) catch { return }
+      t = thread.spawn_raw(#cast(fn(rawptr), worker), &job, thread.SpawnOptions{}) catch { return }
     }
     thread.join(t) catch {}
   }
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('thread-spawn-inner-stack-buf', '''use "std/thread"
+    ('thread-spawn-inner-stack-buf', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p }
 fn main() {
   region outer {
@@ -300,14 +294,15 @@ fn main() {
     region inner {
       stk := #alloc([]u8, 65536)
       in outer {
-        t = thread.spawn(worker, nil, thread.SpawnOptions{ stack: stk }) catch { return }
+        t = thread.spawn_raw(#cast(fn(rawptr), worker), nil, thread.SpawnOptions{ stack: stk }) catch { return }
       }
     }
     thread.join(t) catch {}
   }
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('thread-spawn-struct-region-ctx', '''use "std/thread"
+    ('thread-spawn-struct-region-ctx', '''#raw
+use "std/thread"
 struct Doc { mem: region, job: *i64 }
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -316,17 +311,18 @@ fn main() {
     in d.mem {
       p := #alloc(i64)
       in outer {
-        _ = thread.spawn(worker, p, thread.SpawnOptions{}) catch { return }
+        _ = thread.spawn_raw(#cast(fn(rawptr), worker), p, thread.SpawnOptions{}) catch { return }
       }
     }
   }
 }
 ''', 'retained argument borrows from a struct-owned region'),
-    ('thread-spawn-return-local-ctx', '''use "std/thread"
+    ('thread-spawn-return-local-ctx', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn launch() *thread.Thread!thread.IoErr in region {
   job: i64 = 42
-  return try thread.spawn(worker, &job, thread.SpawnOptions{})
+  return try thread.spawn_raw(#cast(fn(rawptr), worker), &job, thread.SpawnOptions{})
 }
 fn main() {
   region {
@@ -334,7 +330,8 @@ fn main() {
   }
 }
 ''', 'escapes its enclosing region'),
-    ('thread-scope-spawn-inner-region', '''use "std/thread"
+    ('thread-scope-spawn-inner-region', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
   region outer {
@@ -342,12 +339,13 @@ fn main() {
     defer thread.scope_join(&scope)
     job: i64 = 1
     region inner {
-      thread.scope_spawn(&scope, worker, &job, thread.SpawnOptions{}) catch { return }
+      thread.scope_spawn_raw(&scope, #cast(fn(rawptr), worker), &job, thread.SpawnOptions{}) catch { return }
     }
   }
 }
 ''', 'cannot call retaining function inside a shorter-lived inner region'),
-    ('thread-scope-spawn-inner-block-ctx', '''use "std/thread"
+    ('thread-scope-spawn-inner-block-ctx', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
   region outer {
@@ -355,16 +353,17 @@ fn main() {
     defer thread.scope_join(&scope)
     if true {
       job: i64 = 1
-      thread.scope_spawn(&scope, worker, &job, thread.SpawnOptions{}) catch { return }
+      thread.scope_spawn_raw(&scope, #cast(fn(rawptr), worker), &job, thread.SpawnOptions{}) catch { return }
     }
   }
 }
 ''', 'retained argument escapes its enclosing region or block into an outer owner'),
-    ('thread-scope-spawn-param-local-ctx', '''use "std/thread"
+    ('thread-scope-spawn-param-local-ctx', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn helper(scope: *thread.Scope) in region {
   job: i64 = 1
-  thread.scope_spawn(scope, worker, &job, thread.SpawnOptions{}) catch {}
+  thread.scope_spawn_raw(scope, #cast(fn(rawptr), worker), &job, thread.SpawnOptions{}) catch {}
 }
 fn main() {
   region {
@@ -442,10 +441,11 @@ fn main() {
   }
 }
 ''', 'cannot call retaining function inside a shorter-lived inner region'),
-    ('inferred-tie-thread-wrapper-escape', '''use "std/thread"
+    ('inferred-tie-thread-wrapper-escape', '''#raw
+use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn spawn_wrap(p: *i64) *thread.Thread!thread.IoErr in region {
-  return try thread.spawn(worker, p, thread.SpawnOptions{})
+  return try thread.spawn_raw(#cast(fn(rawptr), worker), p, thread.SpawnOptions{})
 }
 fn launch() *thread.Thread!thread.IoErr in region {
   local: i64 = 7
@@ -532,19 +532,19 @@ fn main() {
     thread.join(t) catch {}
   }
 }
-''', "cannot share a '*region' across threads"),
+''', "is not Send"),
     ('thread-spawn-struct-with-region-ptr-nosend', '''use "std/thread"
 struct Job { r: *region }
-fn worker(j: *Job) { _ = j }
+fn worker(j: Job) { _ = j }
 fn main() {
   region {
     r: region
     job := Job{ r: &r }
-    t := thread.spawn(worker, &job, thread.SpawnOptions{}) catch { return }
+    t := thread.spawn(worker, job, thread.SpawnOptions{}) catch { return }
     thread.join(t) catch {}
   }
 }
-''', "cannot share a '*region' across threads"),
+''', "is not Send"),
     ('channel-region-ptr-nosend', '''use "std/sync"
 fn main() {
   region {

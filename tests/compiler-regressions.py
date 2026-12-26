@@ -39,7 +39,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-compiler-regressions-') as temporar
 
     # Process exit goes through the C library when it is linked, so buffered
     # stdio reaches a pipe.
-    streams = project(root, 'exit-flush', {'main.dyn': '''#link("c")
+    streams = project(root, 'exit-flush', {'main.dyn': '''#raw
+#link("c")
 extern fn puts(text: *const u8) i32
 fn main() {
   text := "buffered\\0"
@@ -51,14 +52,16 @@ fn main() {
 
     # A Dyn function may share its name with an extern's C symbol declared in
     # another file of the same module.
-    clash = project(root, 'extern-clash', {'main.dyn': '''#link("c")
+    clash = project(root, 'extern-clash', {'main.dyn': '''#raw
+#link("c")
 pub fn free(pointer: rawptr) {
   release(pointer)
 }
 fn main() {
   free(allocate(16))
 }
-''', 'other.dyn': '''extern fn libc_malloc "malloc"(size: usize) rawptr
+''', 'other.dyn': '''#raw
+extern fn libc_malloc "malloc"(size: usize) rawptr
 extern fn libc_free "free"(pointer: rawptr)
 fn allocate(size: usize) rawptr {
   return libc_malloc(size)
@@ -131,7 +134,8 @@ fn main() { os.exit_process(check()) }
 '''}), 'not representable')
 
     # A typed pointer converts to rawptr implicitly; the reverse needs #cast.
-    raw = project(root, 'rawptr-implicit', {'main.dyn': '''#link("c")
+    raw = project(root, 'rawptr-implicit', {'main.dyn': '''#raw
+#link("c")
 extern fn libc_free "free"(pointer: rawptr)
 extern fn libc_malloc "malloc"(size: usize) rawptr
 struct Task { id: u32 }
@@ -165,7 +169,8 @@ fn main() {
     # Two bindings of one C symbol are fine when the signatures agree (std's
     # thread and process backends both bind __error on macOS); a conflicting
     # signature is still an error.
-    shared = project(root, 'extern-shared', {'main.dyn': '''#link("c")
+    shared = project(root, 'extern-shared', {'main.dyn': '''#raw
+#link("c")
 extern fn first_getpid "getpid"() i32
 extern fn second_getpid "getpid"() i32
 fn main() {
@@ -176,7 +181,8 @@ fn main() {
 '''})
     for output in build_and_run(shared):
         assert output == b'', output
-    check_fails(project(root, 'extern-conflict', {'main.dyn': '''extern fn first_getpid "getpid"() i32
+    check_fails(project(root, 'extern-conflict', {'main.dyn': '''#raw
+extern fn first_getpid "getpid"() i32
 extern fn second_getpid "getpid"() i64
 fn main() {
   _ = first_getpid()

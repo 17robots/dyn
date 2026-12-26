@@ -1,3 +1,4 @@
+#raw
 #target(kernel: linux, arch: riscv64)
 // The system call instruction: the number in a7, arguments in a0-a5;
 // ecall returns in a0. Each function's parameters arrive in a0-a6

@@ -64,7 +64,8 @@ MH_ALLOW_STACK_EXECUTION, MH_NO_HEAP_EXECUTION = 0x20000, 0x1000000
 # dynamic libraries.
 PROGRAMS = {
     'fiber': ROOT / 'tests/phase5-fiber',
-    'std': '''use "std/console"
+    'std': '''#raw
+use "std/console"
 use fs "std/fs"
 use thread "std/thread"
 use sync "std/sync"
@@ -84,7 +85,7 @@ fn add(shared: *Shared) {
 fn main() {
   region {
     shared := Shared{}
-    worker := thread.spawn(add, &shared, thread.SpawnOptions{ stack_size: 65536 }) catch { return }
+    worker := thread.spawn_raw(#cast(fn(rawptr), add), &shared, thread.SpawnOptions{ stack_size: 65536 }) catch { return }
     thread.join(worker) catch { return }
     console.println("{} {}", shared.total, time.monotonic_ns() > 0)
     text := fs.read_all("missing", 16) catch { return }

@@ -140,10 +140,11 @@ fn main() {}
 #assert(#sizeof(Header) == 12, "header layout changed")
 fn main() {}
 '''), '#assert failed: header layout changed')
-    check(project(root, 'assert-runtime', '''#assert(answer() == 1)
-fn answer() i32 { return 1 }
+    check(project(root, 'assert-runtime', '''state: i32 = 1
+#assert(answer() == 1)
+fn answer() i32 { return state }
 fn main() {}
-'''), '#assert condition must be a compile-time constant')
+'''), 'cannot access mutable global during compile-time evaluation')
     run(project(root, 'offsetof', '''struct Header { tag: u8, size: u64, flags: u16 }
 packed struct Packed { tag: u8, size: u64 }
 #assert(#offsetof(Header, size) == 8 && #offsetof(Header, flags) == 16)

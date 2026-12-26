@@ -17,7 +17,7 @@ use "core/panic"
 use "core/encoding/json"
 use "std/console"
 
-distinct type Port = u16
+type Port = u16
 
 enum Role {
   Viewer,
@@ -39,6 +39,22 @@ struct User {
   tags: []const Tag,
   note: *const str,
 }
+
+enum Action {
+  Idle,
+  Move(i32),
+  Say(str),
+}
+
+struct MetaRecord {
+  id: i64 #meta(json.Name{ text: "record_id" }),
+  secret: fn() #meta(json.Skip),
+  alias: str #meta(json.OmitEmpty),
+  retries: i32 #meta(json.OmitEmpty),
+  action: Action,
+}
+
+fn noop_fn() {}
 
 fn main() {
   region {
@@ -102,6 +118,30 @@ fn main() {
     panic.assert(big_json.len > 100000, "big size")
     big_back := json.unmarshal<[]Tag>(big_json) catch { #panic("big unmarshal") }
     panic.assert(big_back.len == 3000 && big_back[2999].value == "0123456789abcdef0123456789abcdef", "big back")
+
+    // #meta(json.Name / Skip / OmitEmpty) + payload enum serialization
+    mr1 := MetaRecord{
+      id: 99,
+      secret: noop_fn,
+      alias: "",
+      retries: 0,
+      action: .Move(12),
+    }
+    mr1_json := json.marshal(mr1) catch { #panic("meta marshal 1") }
+    panic.assert(mr1_json == `{"record_id":99,"action":{"Move":12}}`, "meta json 1")
+
+    mr2 := MetaRecord{
+      id: 100,
+      secret: noop_fn,
+      alias: "zed",
+      retries: 3,
+      action: .Idle,
+    }
+    mr2_json := json.marshal(mr2) catch { #panic("meta marshal 2") }
+    panic.assert(mr2_json == `{"record_id":100,"alias":"zed","retries":3,"action":"Idle"}`, "meta json 2")
+
+    mr_back := json.unmarshal<MetaRecord>(`{"record_id":55,"alias":"neo","retries":2,"action":"Idle"}`) catch { #panic("meta unmarshal") }
+    panic.assert(mr_back.id == 55 && mr_back.alias == "neo" && mr_back.retries == 2 && mr_back.action == .Idle && mr_back.secret == nil, "meta back")
 
     console.println("json codec ok")
   }

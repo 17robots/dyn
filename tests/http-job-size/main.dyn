@@ -1,3 +1,4 @@
+#raw
 // A job type larger than Config.job_size: evented.job panics and names the
 // type, the sizes and the fix. Prints "port N" once listening.
 use "core/io"

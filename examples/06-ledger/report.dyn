@@ -38,7 +38,7 @@ fn rows(totals: *const map[[]const u8]Total) []Row in region {
 
 // Functions are values: sort.sort_by takes the comparison as an argument.
 fn larger_amount(a: Row, b: Row) bool {
-  if a.total.amount != b.total.amount { return a.total.amount > b.total.amount }
+  if a.total.amount.raw != b.total.amount.raw { return a.total.amount.raw > b.total.amount.raw }
   return bytes.compare(a.name, b.name) < 0     // ties in name order
 }
 

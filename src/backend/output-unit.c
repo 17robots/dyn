@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 enum { NONE, ALLOCATION, DIRECTORY, OPEN, WRITE, ZERO_WRITE, CLOSE, RENAME, INTERRUPTED_SHORT };
@@ -34,6 +35,17 @@ static ssize_t test_write(int fd, const void *data, size_t n) {
   if ((failure == WRITE || failure == INTERRUPTED_SHORT) && n > 1) n = 1;
   return write(fd, data, n);
 }
+static ssize_t test_writev(int fd, const struct iovec *iov, int iovcnt) {
+  ++writes;
+  if (failure == WRITE && writes == 2) { errno = ENOSPC; return -1; }
+  if (failure == ZERO_WRITE) return 0;
+  if (failure == INTERRUPTED_SHORT && writes == 1) { errno = EINTR; return -1; }
+  if ((failure == WRITE || failure == INTERRUPTED_SHORT) && iovcnt > 0 && iov[0].iov_len > 0) {
+    size_t n = iov[0].iov_len > 2 ? 2 : 1;
+    return write(fd, iov[0].iov_base, n);
+  }
+  return writev(fd, iov, iovcnt);
+}
 static int test_close(int fd) {
   int result = close(fd);
   if (failure == CLOSE) { errno = EIO; return -1; }
@@ -47,6 +59,7 @@ static int test_rename(const char *from, const char *to) {
 #define mkdtemp test_mkdtemp
 #define open test_open
 #define write test_write
+#define writev test_writev
 #define close test_close
 #define rename test_rename
 #include "output.h"
@@ -54,6 +67,7 @@ static int test_rename(const char *from, const char *to) {
 #undef mkdtemp
 #undef open
 #undef write
+#undef writev
 #undef close
 #undef rename
 
@@ -96,6 +110,13 @@ int main(void) {
   }
   failure = INTERRUPTED_SHORT; writes = 0;
   assert(backend_write_object(path, "replacement", 11));
+  failure = NONE; read_expected("replacement"); clean_directory(directory, true);
+  struct iovec parts[] = {{"re", 2}, {"", 0}, {"place", 5}, {"ment", 4}};
+  failure = INTERRUPTED_SHORT; writes = 0;
+  assert(backend_write_object_iov(path, parts, 4));
+  failure = NONE; read_expected("replacement"); clean_directory(directory, true);
+  failure = WRITE; writes = 0;
+  assert(!backend_write_object_iov(path, parts, 4));
   failure = NONE; read_expected("replacement"); clean_directory(directory, true);
   /* This serial test changes umask before starting threads; the writer never does. */
   mode_t prior = umask(0077); assert(backend_write_object(path, "private", 7));

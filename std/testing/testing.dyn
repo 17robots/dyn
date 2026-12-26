@@ -21,7 +21,7 @@ pub fn expect_false(condition: bool, message: str) {
 // console.println prints them (text quoted). Text ([]u8, str) compares by
 // content; other values with ==.
 pub fn expect_equal<T>(actual, expected: T, message: str) {
-  case T {
+  #case T {
     str => {
       if actual != expected { text_not_equal(message, #cast([]const u8, actual), #cast([]const u8, expected)) }
     }
@@ -60,7 +60,7 @@ fn text_not_equal(message: str, actual: []const u8, expected: []const u8) {
 // Panics if actual equals unexpected. Text compares by content; other values
 // with ==.
 pub fn expect_not_equal<T>(actual, unexpected: T, message: str) {
-  case T {
+  #case T {
     str => {
       if actual == unexpected { text_equal_fail(message, #cast([]const u8, actual)) }
     }
@@ -134,23 +134,22 @@ pub struct AllocMark {
 // the returned mark to alloc_used, alloc_count, expect_no_alloc,
 // expect_alloc_at_most, or expect_alloc_count_at_most after the code runs.
 pub fn alloc_begin() AllocMark in region out {
-  hdr := #cast(*const rawptr, &out).*
   return AllocMark{
-    used: dyn_region_used(hdr),
-    allocs: dyn_region_allocs(hdr),
+    used: region_used_bytes(&out),
+    allocs: region_alloc_count(&out),
   }
 }
 
 // Bytes allocated in the active region since mark.
 pub fn alloc_used(mark: AllocMark) usize in region out {
-  now := dyn_region_used(#cast(*const rawptr, &out).*)
+  now := region_used_bytes(&out)
   if now <= mark.used { return 0 }
   return now - mark.used
 }
 
 // Number of allocations performed in the active region since mark.
 pub fn alloc_count(mark: AllocMark) u64 in region out {
-  now := dyn_region_allocs(#cast(*const rawptr, &out).*)
+  now := region_alloc_count(&out)
   if now <= mark.allocs { return 0 }
   return now - mark.allocs
 }
@@ -282,4 +281,28 @@ pub fn benchmark_elapsed(benchmark: *Benchmark) i64 {
 pub fn benchmark_nanoseconds_each(benchmark: *Benchmark) i64 {
   if benchmark.iterations == 0 { return 0 }
   return benchmark_elapsed(benchmark) / #cast(i64, benchmark.iterations)
+}
+
+// Returns the deterministic simulation seed from `dyn test --seed <N>`
+// (DYN_SEED environment variable), or a stable default seed if unset.
+pub fn sim_seed() u64 {
+  region {
+    raw := process.environment_or("DYN_SEED", "")
+    if raw.len == 0 { return 0x9e3779b97f4a7c15 }
+    v: u64 = 0
+    if raw.len >= 2 && raw[0] == 48 && (raw[1] == 120 || raw[1] == 88) {
+      for i in 2..raw.len {
+        c := raw[i]
+        d: u64 = 0
+        if c >= 48 && c <= 57 { d = c - 48 } else if c >= 97 && c <= 102 { d = c - 87 } else if c >= 65 && c <= 70 { d = c - 55 } else { return 0x9e3779b97f4a7c15 }
+        v = #wrapping((v << 4) | d)
+      }
+      return v
+    }
+    for c in raw {
+      if c < 48 || c > 57 { return 0x9e3779b97f4a7c15 }
+      v = #wrapping(v * 10 + (c - 48))
+    }
+    return v
+  }
 }

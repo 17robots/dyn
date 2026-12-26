@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-opt-') as directory:
     sizes = []
     for level in (1, 2, 3):
         output = work/f'o{level}'
-        result = run(DYN, 'build', module, '--backend', 'native', '--release',
+        result = run(DYN, 'build', module, '--release',
                      '--opt-level', level, '--opt-remarks', '--emit-object', '--output', output)
         run(output)
         sizes.append(output.with_suffix('.o').stat().st_size)
@@ -73,14 +73,14 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-opt-') as directory:
     for count in (1, 1000):
         profile.write_text(f'hot:{count}:1\n 1: {count}\n')
         output = work/f'profile{count}'
-        result = run(DYN, 'build', module, '--backend', 'native', '--release',
+        result = run(DYN, 'build', module, '--release',
                      '--sample-profile', profile, '--opt-remarks', '--output', output)
         run(output)
         observed.append(sum(map(int, re.findall(r'(\d+) constant calls', result.stderr))))
     assert observed[0] == 0 and observed[1] > 0, observed
     for contents in ('', 'invalid\n', 'hot:1:1\n 1: broken\n', 'hot:18446744073709551616:1\n'):
         profile.write_text(contents)
-        run(DYN, 'build', module, '--backend', 'native', '--release',
+        run(DYN, 'build', module, '--release',
             '--sample-profile', profile, '--output', work/'invalid', success=False)
     # Public entrypoints keep shift operands general despite literal test calls.
     (module/'main.dyn').write_text('''
@@ -97,10 +97,10 @@ fn main() {
 ''')
     for cpu in ('generic', 'native'):
         output = work/f'cpu-{cpu}'
-        result = run(DYN, 'build', module, '--backend', 'native', '--release', '--cpu', cpu,
+        result = run(DYN, 'build', module, '--release', '--cpu', cpu,
                      '--opt-remarks', '--output', output)
         run(output)
-        run(DYN, 'build', module, '--backend', 'native', '--release', '--cpu', cpu,
+        run(DYN, 'build', module, '--release', '--cpu', cpu,
             '--emit-object', '--no-link', '--output', output)
         data = output.with_suffix('.o').read_bytes()
         if cpu == 'native' and '+bmi2 variable shifts' in result.stderr:
@@ -221,7 +221,7 @@ fail() }
     (module/'main.dyn').write_text('fn main() { a: i8 = 127\nb: i8 = 0\n_ = a / b }\n')
     for level in (1, 2, 3):
         output = work/f'trap{level}'
-        run(DYN, 'build', module, '--backend', 'native', '--release', '--opt-level', level,
+        run(DYN, 'build', module, '--release', '--opt-level', level,
             '--output', output)
         run(output, success=False)
 print('PASS independent optimization levels, effect ordering, aliases, inlining, deferred cleanup, panics without cleanup and checked overflow')

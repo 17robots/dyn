@@ -15,7 +15,8 @@ os.environ['DYN_NO_INLINE'] = '1'
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
-SOURCE = '''extern fn invoke "fixture_invoke"(callback: fn(u64) u64, value: u64) u64
+SOURCE = '''#raw
+extern fn invoke "fixture_invoke"(callback: fn(u64) u64, value: u64) u64
 initialized: u64 = initialize_value()
 cleanups: u64
 const callback: fn(u64) u64 = recursive_callback
@@ -123,7 +124,8 @@ fn main() {
     # Libraries found through #link are C providers, not callers of Dyn
     # exports by name, so they must not keep public functions alive.
     if platform.system() == 'Linux' and platform.machine() == 'x86_64':
-        (module/'main.dyn').write_text('''#link("c")
+        (module/'main.dyn').write_text('''#raw
+#link("c")
 extern fn c_abs "abs"(value: i32) i32
 pub fn unused_public_marker() u64 { return 77 }
 fn main() {

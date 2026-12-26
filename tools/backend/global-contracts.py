@@ -10,7 +10,8 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[2]
 DYN=Path(os.environ.get('DYN',ROOT/'build/dyn')).resolve()
 CC=shlex.split(os.environ.get('CC','cc'))
-SOURCE='''use sys "std/os/linux/sys"
+SOURCE='''#raw
+use sys "std/os/linux/sys"
 struct Pair { a:u64,b:u64 }
 struct Box { value:Pair }
 pub counter:u64

@@ -120,8 +120,10 @@ fn main() {
       x.* += 1
     }
     rev_sum: i64 = 0
-    for x, idx in #reverse(xs) {
-      rev_sum += x * (#cast(i64, idx) + 1)
+    rev_i := xs.len
+    for rev_i > 0 {
+      rev_i -= 1
+      rev_sum += xs[rev_i] * (#cast(i64, rev_i) + 1)
     }
     console.println("iter:{},{}", sum_const(&xs), rev_sum)
 
@@ -244,7 +246,7 @@ fn main() {
 ''', expect_runtime_fail='out of bounds', label='panic-oob-delete')
 print('PASS panic-oob-delete')
 
-run_dyn(r'''
+run_dyn(r'''#raw
 struct Doc {
   title: str,
   mem: region,
@@ -268,12 +270,8 @@ fn main() {
 ''', expect_runtime_fail='borrowed by an active', label='panic-delete-pinned-doc')
 print('PASS panic-delete-pinned-doc')
 
-# 2b. Copy-free 64 MiB virtual address lanes & #adopt with lanes
+# 2b. Copy-free 64 MiB virtual address lanes
 run_dyn(r'''
-struct Staging {
-  items: [..]u64,
-  mem: region,
-}
 fn main() {
   region outer {
     a: [..]u64
@@ -294,22 +292,13 @@ fn main() {
     if #cast(usize, &b[0]) != b_base { #panic("lane b moved during growth") }
     if a[0] != 1 || a[65535] != 65535 * 3 + 1 { #panic("lane a data") }
     if b[0] != 2 || b[65535] != 65535 * 7 + 2 { #panic("lane b data") }
-
-    // #adopt transfers VA lanes from a staging region onto outer cleanly.
-    staging: Staging
-    in staging.mem {
-      for i: u64 in 0..8192 { #push(&staging.items, i + 100) }
-    }
-    #adopt(&outer, &staging.mem)
-    adopted := #take(&staging.items)
-    if adopted.len != 8192 || adopted[8191] != 8291 { #panic("adopted lane") }
   }
 }
-''', label='va-lanes-and-adopt')
-print('PASS va-lanes-and-adopt')
+''', label='va-lanes')
+print('PASS va-lanes')
 
 # 2c. Multi-threaded per-thread shard churn (lexical regions + struct-owned mem: region)
-run_dyn(r'''
+run_dyn(r'''#raw
 use "std/thread"
 struct Item {
   label: str,
@@ -338,7 +327,7 @@ fn main() {
     handles: [4]*thread.Thread
     for i in 0..4 {
       args[i] = WorkerArg{ id: #cast(u64, i + 1) }
-      handles[i] = thread.spawn(worker, &args[i], thread.SpawnOptions{}) catch { #panic("spawn") }
+      handles[i] = thread.spawn_raw(#cast(fn(rawptr), worker), &args[i], thread.SpawnOptions{}) catch { #panic("spawn") }
     }
     for i in 0..4 {
       thread.join(handles[i]) catch { #panic("join") }

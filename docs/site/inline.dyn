@@ -63,7 +63,7 @@ fn is_declaration(code: str) bool {
   return false
 }
 
-const DeclarationStarts: [8]str = ["fn ", "pub ", "struct ", "enum ", "const ", "type ", "distinct type ", "extern "]
+const DeclarationStarts: [7]str = ["fn ", "pub ", "struct ", "enum ", "const ", "type ", "extern "]
 
 // A link at text[start] == '[': [label](destination).
 fn parse_link(text: str, start: usize) Link {

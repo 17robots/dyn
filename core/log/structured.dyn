@@ -1,0 +1,236 @@
+// Structured logging attributes and JSON / logfmt formatters (bare-metal safe).
+
+use fmt "core/fmt"
+
+pub enum AttrValue {
+  Text(str),
+  Int(i64),
+  Uint(u64),
+  Float(f64),
+  Bool(bool),
+}
+
+pub struct Attr {
+  key: str,
+  value: AttrValue,
+}
+
+pub fn attr_str(key: str, value: str) Attr {
+  return Attr{ key: key, value: .Text(value) }
+}
+
+pub fn attr_int(key: str, value: i64) Attr {
+  return Attr{ key: key, value: .Int(value) }
+}
+
+pub fn attr_uint(key: str, value: u64) Attr {
+  return Attr{ key: key, value: .Uint(value) }
+}
+
+pub fn attr_float(key: str, value: f64) Attr {
+  return Attr{ key: key, value: .Float(value) }
+}
+
+pub fn attr_bool(key: str, value: bool) Attr {
+  return Attr{ key: key, value: .Bool(value) }
+}
+
+fn log_hex_digit(nibble: u8) u8 {
+  if nibble < 10 { return '0' + nibble }
+  return 'a' + (nibble - 10)
+}
+
+fn write_json_str(w: io.Writer, text: str) !io.IoErr {
+  try io.write_str(w, "\"")
+  start: usize = 0
+  for i in 0..text.len {
+    ch := text[i]
+    if ch == '"' || ch == '\\' || ch < 0x20 {
+      if i > start {
+        try io.write_str(w, text[start..i])
+      }
+      if ch == '"' {
+        try io.write_str(w, "\\\"")
+      } else if ch == '\\' {
+        try io.write_str(w, "\\\\")
+      } else if ch == 8 {
+        try io.write_str(w, "\\b")
+      } else if ch == 12 {
+        try io.write_str(w, "\\f")
+      } else if ch == 10 {
+        try io.write_str(w, "\\n")
+      } else if ch == 13 {
+        try io.write_str(w, "\\r")
+      } else if ch == 9 {
+        try io.write_str(w, "\\t")
+      } else {
+        esc: [6]u8 = ['\\', 'u', '0', '0', log_hex_digit((ch >> 4) & 0x0f), log_hex_digit(ch & 0x0f)]
+        try io.write(w, esc[..])
+      }
+      start = i + 1
+    }
+  }
+  if start < text.len {
+    try io.write_str(w, text[start..])
+  }
+  try io.write_str(w, "\"")
+}
+
+fn write_u64_dec(w: io.Writer, v: u64) !io.IoErr {
+  buf: [32]u8
+  try io.write(w, fmt.u64_decimal_to(buf[..], v))
+}
+
+fn write_i64_dec(w: io.Writer, v: i64) !io.IoErr {
+  buf: [32]u8
+  try io.write(w, fmt.i64_decimal_to(buf[..], v))
+}
+
+fn is_non_finite(v: f64) bool {
+  bits := #bitcast(u64, v)
+  return ((bits >> 52) & 0x7ff) == 0x7ff
+}
+
+fn write_json_f64(w: io.Writer, v: f64) !io.IoErr {
+  if is_non_finite(v) {
+    try io.write_str(w, "null")
+    return
+  }
+  storage: [64]u8
+  b := fmt.buffer(storage[..])
+  fmt.write_f64_shortest(&b, v)
+  try io.write(w, fmt.bytes(&b))
+}
+
+fn write_logfmt_f64(w: io.Writer, v: f64) !io.IoErr {
+  bits := #bitcast(u64, v)
+  exp := (bits >> 52) & 0x7ff
+  frac := bits & 0x000fffffffffffff
+  if exp == 0x7ff {
+    if frac != 0 {
+      try io.write_str(w, "NaN")
+    } else if (bits >> 63) != 0 {
+      try io.write_str(w, "-Inf")
+    } else {
+      try io.write_str(w, "+Inf")
+    }
+    return
+  }
+  storage: [64]u8
+  b := fmt.buffer(storage[..])
+  fmt.write_f64_shortest(&b, v)
+  try io.write(w, fmt.bytes(&b))
+}
+
+fn write_json_attr_value(w: io.Writer, val: AttrValue) !io.IoErr {
+  case val {
+    .Text(s) => { try write_json_str(w, s) }
+    .Int(v) => { try write_i64_dec(w, v) }
+    .Uint(v) => { try write_u64_dec(w, v) }
+    .Float(v) => { try write_json_f64(w, v) }
+    .Bool(v) => {
+      if v {
+        try io.write_str(w, "true")
+      } else {
+        try io.write_str(w, "false")
+      }
+    }
+  }
+}
+
+fn format_json_line(w: io.Writer, level: Level, timestamp_ns: u64, message: str, attrs: []const Attr) !io.IoErr {
+  try io.write_str(w, "{\"ts\":")
+  try write_u64_dec(w, timestamp_ns)
+  try io.write_str(w, ",\"level\":\"")
+  try io.write_str(w, name(level))
+  try io.write_str(w, "\",\"msg\":")
+  try write_json_str(w, message)
+  for attr in attrs {
+    try io.write_str(w, ",")
+    try write_json_str(w, attr.key)
+    try io.write_str(w, ":")
+    try write_json_attr_value(w, attr.value)
+  }
+  try io.write_str(w, "}\n")
+}
+
+// Writes one JSON-encoded log line (NDJSON) when level >= logger.minimum.
+// Strings and attribute keys are properly JSON-escaped.
+pub fn write_json(logger: *Logger, level: Level, timestamp_ns: u64, message: str, attrs: []const Attr) !io.IoErr {
+  if logger == nil || !enabled(level, logger.minimum) { return }
+  storage: [1024]u8
+  buf := fmt.buffer(storage[..])
+  ok := true
+  format_json_line(io.buffer_writer(&buf), level, timestamp_ns, message, attrs) catch {
+    ok = false
+  }
+  if ok && !fmt.overflowed(&buf) {
+    try io.write(logger.output, fmt.bytes(&buf))
+    return
+  }
+  try format_json_line(logger.output, level, timestamp_ns, message, attrs)
+}
+
+fn logfmt_needs_quotes(text: str) bool {
+  if text.len == 0 { return true }
+  for i in 0..text.len {
+    ch := text[i]
+    if ch <= ' ' || ch == '=' || ch == '"' || ch == '\\' || ch >= 0x7f { return true }
+  }
+  return false
+}
+
+fn write_logfmt_str(w: io.Writer, text: str) !io.IoErr {
+  if !logfmt_needs_quotes(text) {
+    try io.write_str(w, text)
+    return
+  }
+  try write_json_str(w, text)
+}
+
+fn write_logfmt_attr_value(w: io.Writer, val: AttrValue) !io.IoErr {
+  case val {
+    .Text(s) => { try write_logfmt_str(w, s) }
+    .Int(v) => { try write_i64_dec(w, v) }
+    .Uint(v) => { try write_u64_dec(w, v) }
+    .Float(v) => { try write_logfmt_f64(w, v) }
+    .Bool(v) => {
+      if v {
+        try io.write_str(w, "true")
+      } else {
+        try io.write_str(w, "false")
+      }
+    }
+  }
+}
+
+fn format_logfmt_line(w: io.Writer, level: Level, message: str, attrs: []const Attr) !io.IoErr {
+  try io.write_str(w, "level=")
+  try io.write_str(w, name(level))
+  try io.write_str(w, " msg=")
+  try write_logfmt_str(w, message)
+  for attr in attrs {
+    try io.write_str(w, " ")
+    try io.write_str(w, attr.key)
+    try io.write_str(w, "=")
+    try write_logfmt_attr_value(w, attr.value)
+  }
+  try io.write_str(w, "\n")
+}
+
+// Writes one logfmt line (`level=... msg=... key=value ...`) when level >= logger.minimum.
+// Values containing spaces, quotes, newlines, `=`, or control characters are quoted and escaped.
+pub fn write_logfmt(logger: *Logger, level: Level, message: str, attrs: []const Attr) !io.IoErr {
+  if logger == nil || !enabled(level, logger.minimum) { return }
+  storage: [1024]u8
+  buf := fmt.buffer(storage[..])
+  ok := true
+  format_logfmt_line(io.buffer_writer(&buf), level, message, attrs) catch {
+    ok = false
+  }
+  if ok && !fmt.overflowed(&buf) {
+    try io.write(logger.output, fmt.bytes(&buf))
+    return
+  }
+  try format_logfmt_line(logger.output, level, message, attrs)
+}

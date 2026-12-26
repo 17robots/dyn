@@ -42,6 +42,8 @@ f32 transcendental wrappers round an f64 approximation, without a general
 correct-rounding guarantee. NaN payloads/exception flags are not tested.
 The library uses no external dependency or runtime libm; only this test does.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shlex
@@ -212,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-float-') as tmp:
     # Copy only the owned implementation; use the existing std integer helper.
     (source / 'float.dyn').write_text((ROOT / 'core/math/float.dyn').read_text())
     driver = ['use integer "core/math"', 'fn leading_zeros(x:u64) u32 { return integer.leading_zeros(x) }',
-              'extern fn run_oracle(f:fn(u64,u64,u64,u64) u64,count:u64,seed:u64) i32',
+              '#raw\nextern fn run_oracle(f:fn(u64,u64,u64,u64) u64,count:u64,seed:u64) i32',
               'fn dispatch(op:u64,a:u64,b:u64,c:u64) u64 { case op {']
     for wide in (False, True):
         width = 64 if wide else 32
@@ -224,7 +226,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-float-') as tmp:
             expr = f'{name}({",".join(operand(v) for v in "abc"[:arity])})'
             driver.append(f'{21*wide+op} => {{ return #cast(u64,#bitcast(u{width},{expr})) }}')
     driver += ['_ => { return 0 }','} }',f'fn main() {{ if run_oracle(dispatch,{COUNT},{SEED}) != 0 {{ #panic("math float oracle failed") }} }}']
-    (source / 'main.dyn').write_text('\n'.join(driver))
+    (source / 'main.dyn').write_text(_with_raw('\n'.join(driver)))
     (work / 'oracle.c').write_text(C)
     subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=c11','-O2','-fno-fast-math','-frounding-math','-ffp-contract=off','-fno-builtin','-shared','-fPIC',str(work/'oracle.c'),'-lm','-o',str(work/'oracle.so')],check=True)
     failed = False

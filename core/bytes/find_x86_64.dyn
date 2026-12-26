@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64, float: hard)
 
 // find_byte runs the runtime's SSE2 routine, sixteen bytes at a time.

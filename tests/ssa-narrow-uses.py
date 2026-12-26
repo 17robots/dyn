@@ -10,8 +10,7 @@ pointer's alignment check and a flag test are, is one `test x, mask`
 
 Checked: digits, a narrow value that is also compared, sign-extended and
 shifted (those extensions stay), u16 masks and flag tests give the same
-output in O2, O3, the tree emitter (DYN_NO_SSA=1) and debug; on x86-64 the
-digit loop's byte store follows the `add` of '0' directly, and
+output in O2, O3 and debug; on x86-64 the digit loop's byte store follows the `add` of '0' directly, and
 `count_set` tests its pointer's alignment and its flag with `test`."""
 import os
 from pathlib import Path
@@ -28,7 +27,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 DEBUG = str(Path(os.environ.get('DYN_DEBUG', ROOT / 'build/dyn')).resolve())
-SOURCE = '''use "std/console"
+SOURCE = '''#raw
+use "std/console"
 
 struct Flags {
   bits: u64,
@@ -71,9 +71,9 @@ fn flagged(f: *const Flags, mask: u64) bool {
   return (f.bits & mask) != 0
 }
 
-// A pointer parameter: its alignment check and the flag test are each one
-// test of a constant mask.
-fn count_set(f: *const Flags, depth: u64) u64 {
+// An exported pointer parameter: its alignment check and the flag test are each
+// one test of a constant mask.
+export fn count_set "count_set"(f: *const Flags, depth: u64) u64 {
   if depth == 0 { return 0 }
   hit: u64 = 0
   if (f.bits & 16) != 0 { hit = 1 }
@@ -115,10 +115,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-ssa-narrow-uses-') as temporary:
     source = work / 'main.dyn'
     source.write_text(SOURCE)
     outputs = {}
-    for label, compiler, flags, extra in (('o2', DYN, ['--release'], {}), ('o3', DYN, ['--release', '--opt-level', '3'], {}),
-                                          ('tree', DYN, ['--release'], {'DYN_NO_SSA': '1'}), ('debug', DEBUG, [], {})):
+    for label, compiler, flags in (('o2', DYN, ['--release']), ('o3', DYN, ['--release', '--opt-level', '3']),
+                                   ('debug', DEBUG, [])):
         built = subprocess.run([compiler, 'build', '--no-check-overflow', str(source), *flags, '--no-cache', '--quiet', '--output', str(work / label)],
-                               capture_output=True, text=True, env=dict(os.environ, **extra))
+                               capture_output=True, text=True)
         assert built.returncode == 0, (label, built.stdout, built.stderr)
         run = subprocess.run([str(work / label)], capture_output=True, text=True, timeout=30)
         assert run.returncode == 0, (label, run.returncode, run.stderr)

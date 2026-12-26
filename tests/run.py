@@ -19,12 +19,12 @@ os.environ.setdefault('DYN_DEBUG', str(BUILD / 'dyn'))
 TIMES=os.environ.get('DYN_TEST_TIMES')
 JOBS=max(1,int(os.environ.get('DYN_TEST_JOBS',max(1,(os.cpu_count() or 2)//2))))
 ONLY={Path(name.strip()).stem for name in os.environ.get('DYN_TEST_ONLY','').split(',') if name.strip()}
-# Run alone: timing budgets, desktop sessions, and tests that rebuild or
-# rewrite shared files under BUILD.
+# Run alone: timing budgets, desktop sessions, multi-worker compiler tests,
+# and tests that rebuild or rewrite shared files under BUILD.
 SERIAL_PREFIXES=('window-','vulkan-','ui-','native-ui','scale-benchmark','performance-','compile-budget',
-                 'inlining-hot-budget','inlining-expressions','ssa-byte-count','kernels',
-                 'bare-ssa-cases','bare-ssa-panic','no-llvm','vendor-','release-bundle','release-cache',
-                 'benchmark','optimization-benchmark','crypto-ct')
+                 'inlining-hot-budget','inlining-expressions','ssa-byte-count','ssa-shard-emission',
+                 'sema-parallel','kernels','bare-ssa-cases','bare-ssa-panic','no-llvm','vendor-',
+                 'release-bundle','release-cache','benchmark','optimization-benchmark','crypto-ct')
 queue=[]
 def run(*command, timeout=300):
     queue.append(([str(c) for c in command], timeout))
@@ -33,11 +33,11 @@ def label(command):
 def serial(command):
     name=Path(command[1] if command[0]==sys.executable else command[0]).name
     return name.startswith(SERIAL_PREFIXES)
-def execute(item):
+def execute(item, env=None):
     command, timeout=item
     started=time.monotonic()
     try:
-        result=subprocess.run(command,cwd=ROOT,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
+        result=subprocess.run(command,cwd=ROOT,env=env,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=timeout)
         status, output=result.returncode, result.stdout
     except subprocess.TimeoutExpired as error:
         status, output=f'timeout after {timeout}s', error.stdout or b''
@@ -59,8 +59,14 @@ def drain(pending):
     pending.clear()
     parallel=[item for item in items if JOBS>1 and not serial(item[0])]
     alone=[item for item in items if JOBS<=1 or serial(item[0])]
+    # Avoid nested parallelism (JOBS test workers x compiler worker pools).
+    parallel_env=None
+    if parallel:
+        parallel_env=dict(os.environ)
+        parallel_env.setdefault('DYN_BACKEND_JOBS', '1')
+        parallel_env.setdefault('DYN_SEMA_PARALLEL', '0')
     with concurrent.futures.ThreadPoolExecutor(max_workers=JOBS) as pool:
-        for future in concurrent.futures.as_completed([pool.submit(execute,item) for item in parallel]):
+        for future in concurrent.futures.as_completed([pool.submit(execute,item,parallel_env) for item in parallel]):
             report(*future.result())
     for item in alone:
         report(*execute(item))
@@ -179,6 +185,11 @@ run(sys.executable, ROOT/"tests/ssa-fallible-results.py")
 run(sys.executable, ROOT/'tests/ssa-struct-in-registers.py')
 run(sys.executable, ROOT/'tests/ssa-bounds-patterns.py')
 run(sys.executable, ROOT/'tests/ssa-simd-promote.py')
+run(sys.executable, ROOT/'tests/ssa-sroa.py')
+run(sys.executable, ROOT/'tests/stage7-opt.py')
+run(sys.executable, ROOT/'tests/stage8-opt.py')
+run(sys.executable, ROOT/'tests/stage9-opt.py')
+run(sys.executable, ROOT/'tests/stage10-opt.py')
 run(sys.executable, ROOT/'tests/ssa-loop-invariant-loads.py')
 run(sys.executable, ROOT/'tests/ssa-divide-narrow.py')
 run(sys.executable, ROOT/'tests/ssa-divide-wide.py')
@@ -452,7 +463,7 @@ run(sys.executable, ROOT/'tests/array-extents.py')
 run(sys.executable, ROOT/'tests/owner-warnings.py')
 run(sys.executable, ROOT/'tests/documentation-examples.py')
 run(sys.executable, ROOT/'tests/docs-sdk-paths.py')
-for name in ('regions-stage1.py','regions-stage2.py','regions-stage3.py','regions-vet.py','audit-improvements.py','performance-contracts.py','phase3-errors.py','fallible-reg-return.py','phase4-safety-tooling.py','phase5-concurrency.py','backend-regressions.py','frontend-audit.py','regex-regressions.py','deflate-regressions.py','library-audit.py','runtime-audit.py','http-fragments.py','run-cache.py','chunk-cache.py','pointer-facts.py','generics.py','release-cache.py','net-contracts.py','net-shared-helpers.py','concurrency-net-host.py','sync-host.py','sync-timeout.py','dns-host.py','watch-contracts.py','windows-sockets.py','parser-contracts.py','vendor-bindings.py','selfhost-readiness.py','aggregate-copy.py','shared-host.py','process-directory.py','process-pty.py','process-control.py','process-signal-mask.py','panic-lifetime.py','compiler-contracts.py','lsp-contracts.py','local-address.py','semantic-combinations.py','compiler-regressions.py','syntax-diagnostics.py','batch-without-tree-sitter.py','builtin-linker.py','native-zero-fill.py','native-constant-data.py','native-ssa.py','native-differential-harness.py','native-fast-return.py','native-leaf-inline.py','native-narrow-hoist.py','bare-block.py','hpack.py','fiber-stack-memory.py','native-fold.py','sqlite-helpers.py','str-helpers.py','inline-hoist-load.py','sha256-hardware.py','json-writer-text.py','html-escape-long.py','native-combine.py','web-batteries.py','library-paths.py','reflection-names.py','reflection-shape.py','reflection-static.py','reflection-memory-facts.py','typed-views.py','threads-shared.py','fs-root.py','std-casts.py','debug-frames.py','address-literal.py','narrow-by-range.py','prelude-fresh.py','guide-fresh.py','std-layers.py','diagnostic-fixes.py','import-suggestions.py','endless-loop.py','parameter-copies.py','http-idle-memory.py','http-large-body-linked.py','http-h2-linked.py','zero-locals.py','agent-eval-reference.py','math-builtins.py','math-f32-hardware.py','math-riscv-rounding.py','diagnostic-hints.py','removed-api-installed.py','moved-modules.py','fix-rows.py','fix-all-targets.py','check-test-files.py','ergonomics-orm.py','harness-check-memory.py','program-arena-check-memory.py','harness-warnings.py','testing-expect-equal.py','testing-alloc-helpers.py','test-isolation.py','http-route-table.py','http-router-features.py','ergonomic-defaults.py','std-ergonomics-pass.py','ergonomics-builders.py','std-index-fresh.py','fs-entry-kind.py','text-algorithms.py','fs-portable.py','linux-syscalls.py','asm-call-inline.py','tools-check.py','release-parity.py','http-job-size.py','init-fresh.py','std-cache.py','optional-passes.py','fuzz-parity-smoke.py','print-structs.py','print-values.py','struct-equality.py','vet-copied-handles.py','vet-unread-state.py','http-client-dns-tls.py','thread-libc-auto.py','json-codec.py','inferred-array-length.py','ssa-simd-promote.py','backend-linker-matrix.py','install-script.py','init-command.py','inline-nested-args.py','crypto-tls-fuzz.py','lazy-library-check.py','native-uniform-params.py','windows-arm64-ssa.py','riscv-ssa-abi.py','native-load-reuse.py','compile-budget.py','compile-budget-generics.py','compile-budget-incremental.py','native-reachability.py','native-cache.py','macho-relocations.py','macho-stabs.py','elf-pie.py','stack-hardening.py','dwarf-loclists.py','native-optimization.py','native-machine-optimization.py','native-assembly.py','native-decode.py','text-output.py','cross-runtime.py','native-memory.py','runtime-support.py','wasm-browser.py','wasm-browser-app.py','wasm-memory.py','wasm-semantics.py','wasm-assembly.py','wasi.py','wasm-runtime.py','wasm-linker.py','standard-streams.py','stdlib-host.py','readiness-native.py','aggregate-abi.py','native-debugger.py','release-bundle.py'):
+for name in ('regions-stage1.py','regions-stage2.py','regions-stage3.py','regions-vet.py','language-polish.py','audit-improvements.py','performance-contracts.py','phase3-errors.py','fallible-reg-return.py','phase4-safety-tooling.py','phase5-concurrency.py','backend-regressions.py','frontend-audit.py','regex-regressions.py','deflate-regressions.py','library-audit.py','runtime-audit.py','http-fragments.py','run-cache.py','chunk-cache.py','pointer-facts.py','generics.py','release-cache.py','net-contracts.py','net-shared-helpers.py','concurrency-net-host.py','sync-host.py','sync-timeout.py','dns-host.py','watch-contracts.py','windows-sockets.py','parser-contracts.py','vendor-bindings.py','selfhost-readiness.py','aggregate-copy.py','shared-host.py','process-directory.py','process-pty.py','process-control.py','process-signal-mask.py','panic-lifetime.py','compiler-contracts.py','lsp-contracts.py','local-address.py','semantic-combinations.py','compiler-regressions.py','syntax-diagnostics.py','batch-without-tree-sitter.py','builtin-linker.py','native-zero-fill.py','native-constant-data.py','native-ssa.py','native-differential-harness.py','native-fast-return.py','native-leaf-inline.py','native-narrow-hoist.py','bare-block.py','hpack.py','fiber-stack-memory.py','native-fold.py','sqlite-helpers.py','str-helpers.py','inline-hoist-load.py','sha256-hardware.py','json-writer-text.py','html-escape-long.py','native-combine.py','web-batteries.py','library-paths.py','reflection-names.py','reflection-shape.py','reflection-static.py','reflection-memory-facts.py','type-narrowing-meta-concurrency.py','metaprogramming-diag-lsp.py','fn-literals.py','map-custom-keys.py','ctfe-const.py','dwarf-comptime-for.py','error-context.py','encoding-comptime-codecs.py','cloud-runtime-observe.py','scientific-ml.py','embedded-robotics.py','safety-guarantees.py','supply-chain-security.py','sandbox-deno.py','fuzz-coverage-structured.py','deterministic-sim.py','io-uring-event.py','ssa-codegen-gaps.py','bitops-builtins.py','math-domains.py','db-comptime-decode.py','engine-runtime.py','all-domains-stress.py','real-world-apps.py','simd-builtins-swap-delete.py','smart-comptime.py','emit-c-and-linking.py','hot-reload.py','typed-views.py','threads-shared.py','fs-root.py','std-casts.py','debug-frames.py','address-literal.py','narrow-by-range.py','prelude-fresh.py','guide-fresh.py','std-layers.py','diagnostic-fixes.py','import-suggestions.py','endless-loop.py','parameter-copies.py','http-idle-memory.py','http-large-body-linked.py','http-h2-linked.py','zero-locals.py','agent-eval-reference.py','math-builtins.py','math-f32-hardware.py','math-riscv-rounding.py','diagnostic-hints.py','removed-api-installed.py','moved-modules.py','fix-rows.py','fix-all-targets.py','check-test-files.py','ergonomics-orm.py','harness-check-memory.py','program-arena-check-memory.py','harness-warnings.py','testing-expect-equal.py','testing-alloc-helpers.py','test-isolation.py','http-route-table.py','http-router-features.py','ergonomic-defaults.py','std-ergonomics-pass.py','ergonomics-builders.py','std-index-fresh.py','fs-entry-kind.py','text-algorithms.py','fs-portable.py','linux-syscalls.py','asm-call-inline.py','tools-check.py','release-parity.py','http-job-size.py','init-fresh.py','std-cache.py','optional-passes.py','fuzz-parity-smoke.py','print-structs.py','print-values.py','struct-equality.py','vet-copied-handles.py','vet-unread-state.py','http-client-dns-tls.py','thread-libc-auto.py','json-codec.py','inferred-array-length.py','ssa-simd-promote.py','ssa-sroa.py','stage7-opt.py','stage8-opt.py','stage9-opt.py','stage10-opt.py','backend-linker-matrix.py','install-script.py','init-command.py','inline-nested-args.py','crypto-tls-fuzz.py','lazy-library-check.py','native-uniform-params.py','windows-arm64-ssa.py','riscv-ssa-abi.py','native-load-reuse.py','compile-budget.py','compile-budget-generics.py','compile-budget-incremental.py','native-reachability.py','native-cache.py','macho-relocations.py','macho-stabs.py','elf-pie.py','stack-hardening.py','dwarf-loclists.py','native-optimization.py','native-machine-optimization.py','native-assembly.py','native-decode.py','text-output.py','cross-runtime.py','native-memory.py','runtime-support.py','wasm-browser.py','wasm-browser-app.py','wasm-memory.py','wasm-semantics.py','wasm-assembly.py','wasm-ssa.py','wasi.py','wasm-runtime.py','wasm-linker.py','standard-streams.py','stdlib-host.py','readiness-native.py','aggregate-abi.py','native-debugger.py','release-bundle.py'):
     run(sys.executable,ROOT/'tests'/name)
 drain(queue)
 # Exercise real frontend/cache failure seams retained with the compiler.

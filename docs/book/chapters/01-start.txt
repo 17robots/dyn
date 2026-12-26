@@ -47,7 +47,7 @@ Every import path starts with one of three prefixes that tell you immediately wh
 | Layer | Needs OS? | Examples |
 | --- | --- | --- |
 | `core/` | No | `core/bytes`, `core/fmt`, `core/strings`, `core/path`, `core/container/pool`, `core/encoding/json`, `core/parse`, `core/simd`, `core/sync/atomic`, `core/io` |
-| `std/` | Yes | `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/{http,tls13}`, `std/db/{postgres,redis}` |
+| `std/` | Yes | `std/console`, `std/fs`, `std/process`, `std/thread`, `std/fiber`, `std/net/{http,tls}`, `std/db/{postgres,redis}` |
 | `vendor/` | Optional C lib | `vendor/sqlite`, `vendor/window`, `vendor/opengl`, `vendor/vulkan`, `vendor/tree_sitter`, `vendor/sdl3` |
 
 `core/` is OS-free and works on bare metal and embedded (functions that allocate declare `in region`), while `std/` needs an operating system or browser. Pure-Dyn code using `core/` and `std/` builds with **zero external C libraries**. Importing a `vendor/` package links only the C library you asked for.

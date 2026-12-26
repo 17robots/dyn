@@ -90,7 +90,7 @@ Integer overflow panics in every build, debug and release alike: `+`, `-`, `*`, 
 negation that overflow, in any module, panic with `overflow.ok` and a stack trace (release
 builds name the function). Write `#wrapping(a + b)` where your code wraps on purpose, such as a
 hash or a random number generator. `--no-check-overflow` turns the checks off, and the
-arithmetic wraps; `--check-overflow` is still accepted and changes nothing.
+arithmetic wraps.
 
 ## Memory faults
 

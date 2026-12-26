@@ -1,3 +1,4 @@
+#raw
 // Lock-free atomics for every native target, bare metal included: load,
 // store, exchange, compare-exchange and fetch-add on u32 and u64 cells, each
 // with an explicit memory ordering, plus a spin lock.
@@ -30,12 +31,12 @@ pub const AcqRel := Ordering{ kind: 3 }
 // One total order of every SeqCst operation, plus AcqRel.
 pub const SeqCst := Ordering{ kind: 4 }
 
-pub struct AtomicU8 { value: u8 }
-pub struct AtomicU16 { value: u16 }
-pub struct AtomicU32 { value: u32 }
-pub struct AtomicU64 { value: u64 }
-pub struct AtomicUsize { value: usize }
-pub struct AtomicPtr<T> { value: usize }
+pub nocopy struct AtomicU8 { value: u8 }
+pub nocopy struct AtomicU16 { value: u16 }
+pub nocopy struct AtomicU32 { value: u32 }
+pub nocopy struct AtomicU64 { value: u64 }
+pub nocopy struct AtomicUsize { value: usize }
+pub nocopy struct AtomicPtr<T> { value: usize }
 
 // Cells holding initial values, for struct literals or global initializers.
 pub fn atomic_u8(value: u8) AtomicU8 {
@@ -63,100 +64,100 @@ pub fn atomic_ptr<T>(value: *T) AtomicPtr<T> {
 }
 
 // Bitwise and subtraction read-modify-writes on u32 and u64.
-pub fn fetch_sub_u32(cell: *AtomicU32, amount: u32, order: Ordering) u32 {
+pub fn fetch_sub_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32 {
   return fetch_add_u32(cell, #wrapping(0 - amount), order)
 }
 
-pub fn fetch_and_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32 {
+pub fn fetch_and_u32(cell: *const AtomicU32, mask: u32, order: Ordering) u32 {
   for {
     old := load_u32(cell, Relaxed)
     if compare_exchange_u32(cell, old, old & mask, order) { return old }
   }
 }
 
-pub fn fetch_or_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32 {
+pub fn fetch_or_u32(cell: *const AtomicU32, mask: u32, order: Ordering) u32 {
   for {
     old := load_u32(cell, Relaxed)
     if compare_exchange_u32(cell, old, old | mask, order) { return old }
   }
 }
 
-pub fn fetch_xor_u32(cell: *AtomicU32, mask: u32, order: Ordering) u32 {
+pub fn fetch_xor_u32(cell: *const AtomicU32, mask: u32, order: Ordering) u32 {
   for {
     old := load_u32(cell, Relaxed)
     if compare_exchange_u32(cell, old, old ^ mask, order) { return old }
   }
 }
 
-pub fn fetch_sub_u64(cell: *AtomicU64, amount: u64, order: Ordering) u64 {
+pub fn fetch_sub_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64 {
   return fetch_add_u64(cell, #wrapping(0 - amount), order)
 }
 
-pub fn fetch_and_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64 {
+pub fn fetch_and_u64(cell: *const AtomicU64, mask: u64, order: Ordering) u64 {
   for {
     old := load_u64(cell, Relaxed)
     if compare_exchange_u64(cell, old, old & mask, order) { return old }
   }
 }
 
-pub fn fetch_or_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64 {
+pub fn fetch_or_u64(cell: *const AtomicU64, mask: u64, order: Ordering) u64 {
   for {
     old := load_u64(cell, Relaxed)
     if compare_exchange_u64(cell, old, old | mask, order) { return old }
   }
 }
 
-pub fn fetch_xor_u64(cell: *AtomicU64, mask: u64, order: Ordering) u64 {
+pub fn fetch_xor_u64(cell: *const AtomicU64, mask: u64, order: Ordering) u64 {
   for {
     old := load_u64(cell, Relaxed)
     if compare_exchange_u64(cell, old, old ^ mask, order) { return old }
   }
 }
 
-pub fn fetch_sub_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 {
+pub fn fetch_sub_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8 {
   return fetch_add_u8(cell, #wrapping(0 - amount), order)
 }
 
-pub fn fetch_and_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8 {
+pub fn fetch_and_u8(cell: *const AtomicU8, mask: u8, order: Ordering) u8 {
   for {
     old := load_u8(cell, Relaxed)
     if compare_exchange_u8(cell, old, old & mask, order) { return old }
   }
 }
 
-pub fn fetch_or_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8 {
+pub fn fetch_or_u8(cell: *const AtomicU8, mask: u8, order: Ordering) u8 {
   for {
     old := load_u8(cell, Relaxed)
     if compare_exchange_u8(cell, old, old | mask, order) { return old }
   }
 }
 
-pub fn fetch_xor_u8(cell: *AtomicU8, mask: u8, order: Ordering) u8 {
+pub fn fetch_xor_u8(cell: *const AtomicU8, mask: u8, order: Ordering) u8 {
   for {
     old := load_u8(cell, Relaxed)
     if compare_exchange_u8(cell, old, old ^ mask, order) { return old }
   }
 }
 
-pub fn fetch_sub_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
+pub fn fetch_sub_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16 {
   return fetch_add_u16(cell, #wrapping(0 - amount), order)
 }
 
-pub fn fetch_and_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16 {
+pub fn fetch_and_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16 {
   for {
     old := load_u16(cell, Relaxed)
     if compare_exchange_u16(cell, old, old & mask, order) { return old }
   }
 }
 
-pub fn fetch_or_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16 {
+pub fn fetch_or_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16 {
   for {
     old := load_u16(cell, Relaxed)
     if compare_exchange_u16(cell, old, old | mask, order) { return old }
   }
 }
 
-pub fn fetch_xor_u16(cell: *AtomicU16, mask: u16, order: Ordering) u16 {
+pub fn fetch_xor_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16 {
   for {
     old := load_u16(cell, Relaxed)
     if compare_exchange_u16(cell, old, old ^ mask, order) { return old }
@@ -169,56 +170,56 @@ pub fn load_usize(cell: *const AtomicUsize, order: Ordering) usize {
   return load_u32(#cast(*const AtomicU32, cell), order)
 }
 
-pub fn store_usize(cell: *AtomicUsize, desired: usize, order: Ordering) {
+pub fn store_usize(cell: *const AtomicUsize, desired: usize, order: Ordering) {
   if #sizeof(usize) == 8 {
-    store_u64(#cast(*AtomicU64, cell), desired, order)
+    store_u64(#cast(*const AtomicU64, cell), desired, order)
   } else {
-    store_u32(#cast(*AtomicU32, cell), #cast(u32, desired), order)
+    store_u32(#cast(*const AtomicU32, cell), #cast(u32, desired), order)
   }
 }
 
-pub fn exchange_usize(cell: *AtomicUsize, desired: usize, order: Ordering) usize {
+pub fn exchange_usize(cell: *const AtomicUsize, desired: usize, order: Ordering) usize {
   if #sizeof(usize) == 8 {
-    return #cast(usize, exchange_u64(#cast(*AtomicU64, cell), desired, order))
+    return #cast(usize, exchange_u64(#cast(*const AtomicU64, cell), desired, order))
   }
-  return exchange_u32(#cast(*AtomicU32, cell), #cast(u32, desired), order)
+  return exchange_u32(#cast(*const AtomicU32, cell), #cast(u32, desired), order)
 }
 
-pub fn compare_exchange_usize(cell: *AtomicUsize, expected: usize, desired: usize, order: Ordering) bool {
+pub fn compare_exchange_usize(cell: *const AtomicUsize, expected: usize, desired: usize, order: Ordering) bool {
   if #sizeof(usize) == 8 {
-    return compare_exchange_u64(#cast(*AtomicU64, cell), expected, desired, order)
+    return compare_exchange_u64(#cast(*const AtomicU64, cell), expected, desired, order)
   }
-  return compare_exchange_u32(#cast(*AtomicU32, cell), #cast(u32, expected), #cast(u32, desired), order)
+  return compare_exchange_u32(#cast(*const AtomicU32, cell), #cast(u32, expected), #cast(u32, desired), order)
 }
 
-pub fn fetch_add_usize(cell: *AtomicUsize, amount: usize, order: Ordering) usize {
+pub fn fetch_add_usize(cell: *const AtomicUsize, amount: usize, order: Ordering) usize {
   if #sizeof(usize) == 8 {
-    return #cast(usize, fetch_add_u64(#cast(*AtomicU64, cell), amount, order))
+    return #cast(usize, fetch_add_u64(#cast(*const AtomicU64, cell), amount, order))
   }
-  return fetch_add_u32(#cast(*AtomicU32, cell), #cast(u32, amount), order)
+  return fetch_add_u32(#cast(*const AtomicU32, cell), #cast(u32, amount), order)
 }
 
-pub fn fetch_sub_usize(cell: *AtomicUsize, amount: usize, order: Ordering) usize {
+pub fn fetch_sub_usize(cell: *const AtomicUsize, amount: usize, order: Ordering) usize {
   return fetch_add_usize(cell, #wrapping(0 - amount), order)
 }
 
-pub fn fetch_and_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize {
+pub fn fetch_and_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize {
   if #sizeof(usize) == 8 {
-    return #cast(usize, fetch_and_u64(#cast(*AtomicU64, cell), mask, order))
+    return #cast(usize, fetch_and_u64(#cast(*const AtomicU64, cell), mask, order))
   }
-  return fetch_and_u32(#cast(*AtomicU32, cell), #cast(u32, mask), order)
+  return fetch_and_u32(#cast(*const AtomicU32, cell), #cast(u32, mask), order)
 }
 
-pub fn fetch_or_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize {
-  if #sizeof(usize) == 8 { return #cast(usize, fetch_or_u64(#cast(*AtomicU64, cell), mask, order)) }
-  return fetch_or_u32(#cast(*AtomicU32, cell), #cast(u32, mask), order)
+pub fn fetch_or_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize {
+  if #sizeof(usize) == 8 { return #cast(usize, fetch_or_u64(#cast(*const AtomicU64, cell), mask, order)) }
+  return fetch_or_u32(#cast(*const AtomicU32, cell), #cast(u32, mask), order)
 }
 
-pub fn fetch_xor_usize(cell: *AtomicUsize, mask: usize, order: Ordering) usize {
+pub fn fetch_xor_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize {
   if #sizeof(usize) == 8 {
-    return #cast(usize, fetch_xor_u64(#cast(*AtomicU64, cell), mask, order))
+    return #cast(usize, fetch_xor_u64(#cast(*const AtomicU64, cell), mask, order))
   }
-  return fetch_xor_u32(#cast(*AtomicU32, cell), #cast(u32, mask), order)
+  return fetch_xor_u32(#cast(*const AtomicU32, cell), #cast(u32, mask), order)
 }
 
 // Typed atomic pointers.
@@ -226,16 +227,16 @@ pub fn load_ptr<T>(cell: *const AtomicPtr<T>, order: Ordering) *T {
   return #cast(*T, load_usize(#cast(*const AtomicUsize, cell), order))
 }
 
-pub fn store_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering) {
-  store_usize(#cast(*AtomicUsize, cell), #cast(usize, desired), order)
+pub fn store_ptr<T>(cell: *const AtomicPtr<T>, desired: *T, order: Ordering) {
+  store_usize(#cast(*const AtomicUsize, cell), #cast(usize, desired), order)
 }
 
-pub fn exchange_ptr<T>(cell: *AtomicPtr<T>, desired: *T, order: Ordering) *T {
-  return #cast(*T, exchange_usize(#cast(*AtomicUsize, cell), #cast(usize, desired), order))
+pub fn exchange_ptr<T>(cell: *const AtomicPtr<T>, desired: *T, order: Ordering) *T {
+  return #cast(*T, exchange_usize(#cast(*const AtomicUsize, cell), #cast(usize, desired), order))
 }
 
-pub fn compare_exchange_ptr<T>(cell: *AtomicPtr<T>, expected: *T, desired: *T, order: Ordering) bool {
-  return compare_exchange_usize(#cast(*AtomicUsize, cell), #cast(usize, expected), #cast(usize, desired), order)
+pub fn compare_exchange_ptr<T>(cell: *const AtomicPtr<T>, expected: *T, desired: *T, order: Ordering) bool {
+  return compare_exchange_usize(#cast(*const AtomicUsize, cell), #cast(usize, expected), #cast(usize, desired), order)
 }
 
 // Word-aligned 32-bit CAS fallbacks for architectures without subword atomics (RISC-V, Thumb).
@@ -246,11 +247,11 @@ fn word_load_u8(cell: *const AtomicU8, order: Ordering) u8 {
   return (load_u32(word, order) >> shift) & 0xff
 }
 
-fn word_store_u8(cell: *AtomicU8, desired: u8, order: Ordering) {
+fn word_store_u8(cell: *const AtomicU8, desired: u8, order: Ordering) {
   _ = word_exchange_u8(cell, desired, order)
 }
 
-fn word_exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 {
+fn word_exchange_u8(cell: *const AtomicU8, desired: u8, order: Ordering) u8 {
   address := #cast(usize, cell)
   word := #cast(*AtomicU32, address & ~#cast(usize, 3))
   shift := #cast(u32, (address & 3) * 8)
@@ -263,7 +264,7 @@ fn word_exchange_u8(cell: *AtomicU8, desired: u8, order: Ordering) u8 {
   }
 }
 
-fn word_compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
+fn word_compare_exchange_u8(cell: *const AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
   address := #cast(usize, cell)
   word := #cast(*AtomicU32, address & ~#cast(usize, 3))
   shift := #cast(u32, (address & 3) * 8)
@@ -277,7 +278,7 @@ fn word_compare_exchange_u8(cell: *AtomicU8, expected: u8, desired: u8, order: O
   }
 }
 
-fn word_fetch_add_u8(cell: *AtomicU8, amount: u8, order: Ordering) u8 {
+fn word_fetch_add_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8 {
   for {
     old := word_load_u8(cell, Relaxed)
     if word_compare_exchange_u8(cell, old, #wrapping(old + amount), order) { return old }
@@ -291,11 +292,11 @@ fn word_load_u16(cell: *const AtomicU16, order: Ordering) u16 {
   return (load_u32(word, order) >> shift) & 0xffff
 }
 
-fn word_store_u16(cell: *AtomicU16, desired: u16, order: Ordering) {
+fn word_store_u16(cell: *const AtomicU16, desired: u16, order: Ordering) {
   _ = word_exchange_u16(cell, desired, order)
 }
 
-fn word_exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 {
+fn word_exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16 {
   address := #cast(usize, cell)
   word := #cast(*AtomicU32, address & ~#cast(usize, 3))
   shift := #cast(u32, (address & 3) * 8)
@@ -308,7 +309,7 @@ fn word_exchange_u16(cell: *AtomicU16, desired: u16, order: Ordering) u16 {
   }
 }
 
-fn word_compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
+fn word_compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
   address := #cast(usize, cell)
   word := #cast(*AtomicU32, address & ~#cast(usize, 3))
   shift := #cast(u32, (address & 3) * 8)
@@ -322,7 +323,7 @@ fn word_compare_exchange_u16(cell: *AtomicU16, expected: u16, desired: u16, orde
   }
 }
 
-fn word_fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
+fn word_fetch_add_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16 {
   for {
     old := word_load_u16(cell, Relaxed)
     if word_compare_exchange_u16(cell, old, #wrapping(old + amount), order) { return old }
@@ -342,17 +343,17 @@ fn word_fetch_add_u16(cell: *AtomicU16, amount: u16, order: Ordering) u16 {
 // interrupt handler takes the same lock.
 pub nocopy struct SpinLock { held: AtomicU32 }
 
-pub fn try_lock(lock: *SpinLock) bool {
+pub fn try_lock(lock: *const SpinLock) bool {
   return compare_exchange_u32(&lock.held, 0, 1, Acquire)
 }
 
-pub fn lock(lock: *SpinLock) {
+pub fn lock(lock: *const SpinLock) {
   for !try_lock(lock) {
     for load_u32(&lock.held, Relaxed) != 0 {
     }
   }
 }
 
-pub fn unlock(lock: *SpinLock) {
+pub fn unlock(lock: *const SpinLock) {
   store_u32(&lock.held, 0, Release)
 }

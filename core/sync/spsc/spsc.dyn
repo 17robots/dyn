@@ -1,0 +1,89 @@
+// Lock-free wait-free single-producer single-consumer (SPSC) ring buffer over
+// caller-owned storage []T. Safe for ISR-to-main-loop or cross-core streaming
+// with Acquire/Release memory ordering and zero heap allocation.
+//
+// Uses mirrored cursors in [0, 2 * cap) so the full backing capacity is usable
+// for any slice length (power-of-two or arbitrary) without modulo division.
+
+use atomic "core/sync/atomic"
+
+pub nocopy struct Spsc<T> {
+  data: []T,
+  head: atomic.AtomicUsize,
+  tail: atomic.AtomicUsize,
+}
+
+// Creates an empty SPSC queue over caller-owned backing storage.
+pub fn make<T>(backing: []T) Spsc<T> {
+  q := Spsc<T>{
+    data: backing,
+    head: atomic.atomic_usize(0),
+    tail: atomic.atomic_usize(0),
+  }
+  return #take(&q)
+}
+
+pub fn capacity<T>(q: *const Spsc<T>) usize {
+  return q.data.len
+}
+
+fn used_count(head, tail, cap: usize) usize {
+  if cap == 0 { return 0 }
+  if tail >= head { return tail - head }
+  return cap * 2 - head + tail
+}
+
+fn advance_cursor(idx, cap: usize) usize {
+  next := idx + 1
+  if next == cap * 2 { return 0 }
+  return next
+}
+
+fn slot_index(idx, cap: usize) usize {
+  if idx >= cap { return idx - cap }
+  return idx
+}
+
+pub fn len<T>(q: *const Spsc<T>) usize {
+  head := atomic.load_usize(&q.head, atomic.Acquire)
+  tail := atomic.load_usize(&q.tail, atomic.Acquire)
+  return used_count(head, tail, q.data.len)
+}
+
+pub fn is_empty<T>(q: *const Spsc<T>) bool {
+  head := atomic.load_usize(&q.head, atomic.Acquire)
+  tail := atomic.load_usize(&q.tail, atomic.Acquire)
+  return head == tail
+}
+
+pub fn is_full<T>(q: *const Spsc<T>) bool {
+  cap := q.data.len
+  if cap == 0 { return true }
+  head := atomic.load_usize(&q.head, atomic.Acquire)
+  tail := atomic.load_usize(&q.tail, atomic.Acquire)
+  return used_count(head, tail, cap) == cap
+}
+
+// Producer-side non-blocking push. Returns true if stored, false if full.
+pub fn try_push<T>(q: *Spsc<T>, value: T) bool {
+  cap := q.data.len
+  if cap == 0 { return false }
+  tail := atomic.load_usize(&q.tail, atomic.Relaxed)
+  head := atomic.load_usize(&q.head, atomic.Acquire)
+  if used_count(head, tail, cap) == cap { return false }
+  q.data[slot_index(tail, cap)] = #take(&value)
+  atomic.store_usize(&q.tail, advance_cursor(tail, cap), atomic.Release)
+  return true
+}
+
+// Consumer-side non-blocking pop. Returns the oldest value, or fails if empty.
+pub fn try_pop<T>(q: *Spsc<T>) T! {
+  cap := q.data.len
+  if cap == 0 { fail }
+  head := atomic.load_usize(&q.head, atomic.Relaxed)
+  tail := atomic.load_usize(&q.tail, atomic.Acquire)
+  if head == tail { fail }
+  result := #take(&q.data[slot_index(head, cap)])
+  atomic.store_usize(&q.head, advance_cursor(head, cap), atomic.Release)
+  return #take(&result)
+}

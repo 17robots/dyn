@@ -19,7 +19,7 @@ BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve()
 BACKEND = BUILD / 'scalar-backend'
 CC = shlex.split(os.environ.get('CC', 'cc'))
-SOURCE = '''
+SOURCE = '''#raw
 pub fn constant() u64 { return 18446744073709551615 }
 pub fn minimum() i64 { return -9223372036854775808 }
 pub fn identity(a: u64) u64 { return a }
@@ -329,9 +329,14 @@ for ty in ('i64','u64'):
     for reverse in (False,True):
         for inclusive in (False,True):
             name = f'range_{ty}_{int(reverse)}_{int(inclusive)}'
-            interval = 'a' + ('..=' if inclusive else '..') + 'b'
-            if reverse: interval = f'#reverse({interval})'
-            SOURCE += f'pub fn {name}(a:{ty},b:{ty}) {ty} {{ total:{ty} = 0\nfor i in {interval} {{ total = (total*17+i) }}\nreturn total }}\n'
+            if not reverse:
+                interval = 'a' + ('..=' if inclusive else '..') + 'b'
+                body = f'for i in {interval} {{ total = (total*17+i) }}'
+            elif inclusive:
+                body = 'if a <= b {\ni := b\nfor {\ntotal = (total*17+i)\nif i == a { break }\ni = (i - 1)\n}\n}'
+            else:
+                body = 'if a < b {\ni := b\nfor i > a {\ni = (i - 1)\ntotal = (total*17+i)\n}\n}'
+            SOURCE += f'pub fn {name}(a:{ty},b:{ty}) {ty} {{ total:{ty} = 0\n{body}\nreturn total }}\n'
 
 NARROW_TYPES = {f'{sign}{bits}': (bits,sign=='i',getattr(ctypes,f'c_{"int" if sign=="i" else "uint"}{bits}')) for sign in ('i','u') for bits in (8,16,32)}
 for ty,(bits,sign,ctype) in NARROW_TYPES.items():
@@ -519,10 +524,9 @@ def inspect(path, debug):
         b'dyn_region_init', b'dyn_region_init_buffer', b'dyn_region_leave',
         b'dyn_region_new', b'dyn_region_ensure', b'dyn_region_destroy',
         b'dyn_region_pin', b'dyn_region_unpin', b'dyn_region_alloc',
-        b'dyn_region_try_alloc', b'dyn_region_set_small_pages',
-        b'dyn_region_set_huge_pages', b'dyn_region_set_zero_on_exit',
+        b'dyn_region_try_alloc', b'dyn_region_set_zero_on_exit',
         b'dyn_region_alloc_buf', b'dyn_region_realloc_buf', b'dyn_region_free_buf',
-        b'dyn_region_clear', b'dyn_region_adopt', b'dyn_region_clone_bytes',
+        b'dyn_region_clear', b'dyn_region_clone_bytes',
         b'dyn_region_memmove', b'dyn_region_map_seed', b'dyn_region_hash_bytes',
         b'dyn_region_bytes_eq', b'dyn_region_set_stats', b'dyn_region_report_stats',
         b'dyn_region_used', b'dyn_region_allocs', b'dyn_region_total_allocs',
@@ -807,8 +811,11 @@ return total }
 pub fn each_pointer(a:u64) u64 { x:[3]u64=[1,2,3]
 for *item in x { item.*+=a }
 return x[0]+x[1]+x[2] }
-pub fn each_reverse(a:u64) u64 { total:u64=0
-for item in #reverse([1,2,3]) { total=total*10+#cast(u64,item) }
+pub fn each_reverse(a:u64) u64 { items:[3]u64=[1,2,3]
+total:u64=0
+i:=items.len
+for i>0 { i-=1
+total=total*10+items[i] }
 return total }
 pub fn each_nested(a:u64) u64 { x:[2][2]u64=[[1,2],[3,4]]
 total:u64=0
@@ -1134,7 +1141,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-scalar-backend-') as directory:
                 assert configure(lib,name,u64,1)(arg)==want,(mode,name);count+=1
         foreign_root=root/'foreign-abi';foreign_root.mkdir(exist_ok=True)
         foreign_source=foreign_root/'main.dyn'
-        foreign_source.write_text("""
+        foreign_source.write_text("""#raw
 struct Pair { value:i64,real:f64 }
 struct Big { a:u64,b:u64,c:u64 }
 packed struct Packed { tag:u8,value:i64 }
@@ -1560,7 +1567,7 @@ raise AssertionError('overflow returned normally')
         'indirect-aggregate-limit': 'pub fn fail(f:fn([513]u8) u64,x:[513]u8) u64 { return f(x) }',
         # The globals are used: an unused internal global is dropped before emission.
         'global-aggregate-limit': 'stored:[536870912]u64 pub fn fail() u64 { return stored[0] }',
-        'global-symbol-collision': 'stored:u64 extern fn alias "stored"() u64 pub fn fail() u64 { stored = 1\nreturn alias() }',
+        'global-symbol-collision': '#raw\nstored:u64 extern fn alias "stored"() u64 pub fn fail() u64 { stored = 1\nreturn alias() }',
         'parameter-limit': 'pub fn fail('+','.join(f'a{i}:u64' for i in range(513))+') u64 { return a512 }',
         'reserved-runtime': 'pub fn dyn_panic(a: u64) u64 { return a }',
         'signed-count': 'pub fn fail(a: i64, b: i64) i64 { return a << b }',

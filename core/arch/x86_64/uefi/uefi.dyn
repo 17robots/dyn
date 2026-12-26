@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64, kernel: none)
 // Calls from an EFI application (a board with image.format = "efi") to the
 // UEFI firmware: the console, the memory map and system reset. Under Dyn's

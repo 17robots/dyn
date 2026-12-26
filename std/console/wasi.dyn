@@ -1,3 +1,4 @@
+#raw
 #target(kernel: wasi)
 use "core/io"
 

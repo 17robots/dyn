@@ -1,0 +1,21 @@
+#raw
+// Region-handle stashing bridge for strings.Builder's io.Writer adapter.
+use io "core/io"
+
+fn builder_write(data: rawptr, source: []const u8) usize!io.IoErr {
+  b := #cast(*Builder, data)
+  if b.out == nil {
+    #panic("strings.Builder writer has no bound region")
+  }
+  reg := #cast(*region, &b.out)
+  in reg {
+    push_bytes(b, source)
+  }
+  return source.len
+}
+
+// An io.Writer that appends written bytes into state, growing in the active region.
+pub fn writer(state: *Builder) io.Writer in region out {
+  state.out = #cast(*const rawptr, &out).*
+  return io.Writer{ data: state, write: builder_write }
+}

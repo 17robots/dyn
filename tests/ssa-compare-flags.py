@@ -78,10 +78,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix='dyn-range-tests-') as temp:
         work = Path(temp)
         (work/'main.dyn').write_text(SOURCE)
-        for mode in ('ssa','tree'):
-            env = dict(os.environ,DYN_SDK=str(ROOT),DYN_NO_SSA='1' if mode=='tree' else '0')
+        env = dict(os.environ,DYN_SDK=str(ROOT))
+        for mode,flags in (('release',['--release','--opt-level','3','--opt-remarks']),('debug',['--debug'])):
             lib = work/(mode+'.so')
-            p = subprocess.run([DYN,'build',str(work),'--shared','--release','--opt-level','3','--cpu','generic','--no-cache','--quiet','--opt-remarks','--output',str(lib)],env=env,capture_output=True,text=True,timeout=120)
+            p = subprocess.run([DYN,'build',str(work),'--shared',*flags,'--cpu','generic','--no-cache','--quiet','--output',str(lib)],env=env,capture_output=True,text=True,timeout=120)
             assert p.returncode==0,p.stderr
             selected = set(re.findall(r'remark: (\w+): combined unsigned range test',p.stderr))
             assert selected == set(),p.stderr
@@ -114,7 +114,7 @@ def main():
                     for choose in (False,True):
                         expected=True if choose and a>9 else False if not choose and b>11 else a==9 and b>5
                         assert dll.joined(a,b,choose)==expected,(mode,a,b,choose)
-            if mode=='ssa' and platform.machine().lower() in ('x86_64','amd64') and shutil.which('objdump'):
+            if mode=='release' and platform.machine().lower() in ('x86_64','amd64') and shutil.which('objdump'):
                 asm=subprocess.check_output(['objdump','-d','-Mintel',str(lib)],text=True,timeout=20)
                 for name in ('threshold','small_threshold','reversed_threshold','signed_threshold'):
                     body=re.search(r'<'+name+r'>:\n(.*?)(?=\n\n|\Z)',asm,re.S)

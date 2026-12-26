@@ -1,3 +1,4 @@
+#raw
 #target(arch: x86_64)
 
 // sum + a * b, modulo 2^128, with no branch and no secret address.

@@ -72,3 +72,72 @@ pub fn pop<T>(state: *Ring<T>) T! {
   state.length -= 1
   return #take(&result)
 }
+
+// Appends value, overwriting the oldest element if the ring is already full.
+// Does nothing if the ring has zero capacity.
+pub fn push_overwrite<T>(state: *Ring<T>, value: T) {
+  if state.data.len == 0 { return }
+  if state.length == state.data.len {
+    state.data[state.read] = #take(&value)
+    next := state.read + 1
+    if next == state.data.len { next = 0 }
+    state.read = next
+    return
+  }
+  tail := state.data.len - state.read
+  idx: usize = 0
+  if state.length < tail {
+    idx = state.read + state.length
+  } else {
+    idx = state.length - tail
+  }
+  state.data[idx] = #take(&value)
+  state.length += 1
+}
+
+// Returns a copy of the element at logical offset index (0 = oldest),
+// or fails if index >= len(state).
+pub fn peek_at<T>(state: *const Ring<T>, index: usize) T! {
+  if index >= state.length { fail }
+  tail := state.data.len - state.read
+  idx: usize = 0
+  if index < tail {
+    idx = state.read + index
+  } else {
+    idx = index - tail
+  }
+  return state.data[idx]
+}
+
+// Pushes as many elements from src as fit without overwriting; returns count pushed.
+pub fn push_slice<T>(state: *Ring<T>, src: []const T) usize {
+  room := state.data.len - state.length
+  n := src.len
+  if n > room { n = room }
+  for i in 0..n {
+    tail := state.data.len - state.read
+    idx: usize = 0
+    if state.length < tail {
+      idx = state.read + state.length
+    } else {
+      idx = state.length - tail
+    }
+    state.data[idx] = src[i]
+    state.length += 1
+  }
+  return n
+}
+
+// Pops up to dst.len elements into dst in FIFO order; returns count popped.
+pub fn pop_slice<T>(state: *Ring<T>, dst: []T) usize {
+  n := state.length
+  if n > dst.len { n = dst.len }
+  for i in 0..n {
+    dst[i] = #take(&state.data[state.read])
+    next := state.read + 1
+    if next == state.data.len { next = 0 }
+    state.read = next
+    state.length -= 1
+  }
+  return n
+}

@@ -6,6 +6,8 @@ wrapper; use TMPDIR on a path mounted at the same location in its container.
 Container wrappers must bound the guest themselves (e.g. timeout 50).
 Only missing tools skip; compilation, linking, decoding and guest failures fail.
 """
+
+def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
 import os
 from pathlib import Path
 import shlex
@@ -87,12 +89,12 @@ D += ['fn conversions(x:i64, y:u64, a:f32, b:f64) i32 {',
       'if #cast(f32,x) != -7.0 || #cast(f64,x) != -7.0 || #cast(f32,y) != 9.0 || #cast(f64,y) != 9.0 { return 1 }',
       'if #cast(i64,a) != -7 || #cast(i32,b) != 9 || #cast(u64,b) != 9 || #cast(u32,b) != 9 { return 2 }',
       'if #cast(f64,a) != -7.5 || #cast(f32,b) != 9.5 { return 3 }\nreturn 0 }',
-      'extern fn conversion_check(f:fn(i64,u64,f32,f64) i32) i32']
+      '#raw\nextern fn conversion_check(f:fn(i64,u64,f32,f64) i32) i32']
 C += ['int conversion_check(int (*fn)(int64_t,uint64_t,float,double)) { return fn(-7,9,(Fbits){.u=0xc0f00000}.f,(Dbits){.u=UINT64_C(0x4023000000000000)}.f); }']
 B += ['if conversion_check(conversions) != 0 { #panic("conversions") }']
 D += ['fn widen(x:u32) u64 { return #bitcast(u64,#cast(f64,#bitcast(f32,x))) }',
       'fn narrow(x:u64) u32 { return #bitcast(u32,#cast(f32,#bitcast(f64,x))) }',
-      'extern fn width_check(w:fn(u32) u64,n:fn(u64) u32) i32']
+      '#raw\nextern fn width_check(w:fn(u32) u64,n:fn(u64) u32) i32']
 C += ['int width_check(uint64_t (*w)(uint32_t),uint32_t (*n)(uint64_t)) {',
       'return w(1)==UINT64_C(0x36a0000000000000) && w(0x80000000)==UINT64_C(0x8000000000000000)',
       '&& n(UINT64_C(0x36a0000000000000))==1 && n(UINT64_C(0x3690000000000000))==0',
@@ -132,17 +134,17 @@ for name, ct, dt, ci, di, checks in (
             B += [f'if #bitcast(u{width},r_{key}{field}) != {bits} {{ #panic("outgoing {key}") }}']
 C += ['int variadic(int tag, ...) { va_list ap; va_start(ap,tag); int a=va_arg(ap,int); double b=va_arg(ap,double); int c=va_arg(ap,int); va_end(ap); return tag==17 && a==23 && (Dbits){.f=b}.u==UINT64_C(0x4004000000000000) && c==29; }']
 C += ['Pair named_variadic(Pair x, ...) { va_list ap; va_start(ap,x); int a=va_arg(ap,int); double b=va_arg(ap,double); va_end(ap); if(a!=23 || (Dbits){.f=b}.u!=UINT64_C(0x4004000000000000)) return (Pair){0}; return x; }']
-D += ['extern fn named_variadic(x:Pair, ...) Pair']
+D += ['#raw\nextern fn named_variadic(x:Pair, ...) Pair']
 B += ['v := named_variadic(Pair{a:1.5,b:2.5},23,#cast(f64,2.5))',
       'if v.a != 1.5 || v.b != 2.5 { #panic("named aggregate variadic") }']
-D += ['extern fn variadic(tag:i32, ...) i32']
+D += ['#raw\nextern fn variadic(tag:i32, ...) i32']
 B += ['if variadic(17,23,#cast(f64,2.5),29) != 1 { #panic("variadic") }']
 
 with tempfile.TemporaryDirectory(prefix='dyn-rv32-soft-') as tmp:
     work = Path(tmp)
     source = work / 'source'
     source.mkdir()
-    (source / 'main.dyn').write_text('\n'.join(D) + '\nfn main() {\n' + '\n'.join(B) + '\nconsole.print("RV32 SOFT PASS\\n")\n}\n')
+    (source / 'main.dyn').write_text(_with_raw('\n'.join(D) + '\nfn main() {\n' + '\n'.join(B) + '\nconsole.print("RV32 SOFT PASS\\n")\n}\n'))
     (work / 'oracle.c').write_text('\n'.join(C))
     common = [*CLANG, '--target=riscv32-unknown-elf', '-mno-relax', '-mcmodel=medany', '-ffreestanding', '-fno-stack-protector']
     (work / 'hard.c').write_text('int hard_marker(void) { return 1; }\n')

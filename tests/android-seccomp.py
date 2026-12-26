@@ -98,16 +98,15 @@ for arch, (policy, column, start, pattern, support) in ARCHES.items():
 
 with tempfile.TemporaryDirectory(prefix='dyn-android-seccomp-') as directory:
     work = Path(directory)
-    # openat2 is outside the filter: std/fs/capability is not for Android.
-    (work / 'capability').mkdir()
-    (work / 'capability' / 'main.dyn').write_text(
-        'use capability "std/fs/capability"\n\nfn main() {\n  d := capability.Directory{}\n'
-        '  buffer: [4]u8\n  _ = capability.read(&d, "x", buffer[..]) catch { return }\n}\n')
+    # fs.Root uses portable checks on Android (openat2 is excluded via #target(os: linux)).
+    (work / 'fs_root').mkdir()
+    (work / 'fs_root' / 'main.dyn').write_text(
+        'use fs "std/fs"\n\nfn main() {\n  region {\n    r := fs.Root{ path: "." }\n'
+        '    _ = fs.read_in(r, "x", 64) catch { return }\n  }\n}\n')
     for target in ('aarch64-android', 'x86_64-android'):
-        result = subprocess.run([DYN, 'build', str(work / 'capability'), '--target', target, '--output', str(work / 'x')],
+        result = subprocess.run([DYN, 'check', str(work / 'fs_root'), '--target', target],
                                 capture_output=True, text=True, env=ENV, timeout=120)
-        expect(result.returncode != 0 and 'std/fs/capability is for x86_64-linux, aarch64-linux, riscv64-linux' in
-               result.stderr + result.stdout, f'{target}: std/fs/capability {result.stderr!r}')
+        expect(result.returncode == 0, f'{target}: fs.Root check {result.stderr!r}')
 
     cc = shutil.which(os.environ.get('CC', 'cc'))
     if platform.machine() != 'x86_64' or sys.platform != 'linux' or not cc:
@@ -143,4 +142,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-android-seccomp-') as directory:
 if failures:
     sys.exit(1)
 print('PASS android seccomp: the runtime\'s and std\'s system calls on aarch64 and x86_64 are inside bionic\'s app '
-      'filter; std/fs/capability is not for Android; the x86_64 program runs under the filter')
+      'filter; fs.Root skips openat2 on Android; the x86_64 program runs under the filter')

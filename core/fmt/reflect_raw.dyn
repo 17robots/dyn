@@ -1,0 +1,34 @@
+#raw
+// Reflection memory-read helpers for core/fmt.
+
+struct ReflectedSliceHeader {
+  data: usize,
+  length: usize,
+}
+
+struct ReflectedWideHalves {
+  low: u64,
+  high: u64,
+}
+
+fn read_enum_tag(at: usize, tag_size: usize) u64! {
+  if tag_size == 1 { return #cast(*const u8, at).* }
+  if tag_size == 2 { return #cast(*const u16, at).* }
+  if tag_size == 4 { return #cast(*const u32, at).* }
+  if tag_size == 8 { return #cast(*const u64, at).* }
+  fail
+}
+
+fn read_slice_header(at: usize) ReflectedSliceHeader {
+  return ReflectedSliceHeader{
+    data: #cast(*const usize, at).*,
+    length: #cast(*const usize, at + #sizeof(usize)).*,
+  }
+}
+
+fn read_wide_halves(at: usize) ReflectedWideHalves {
+  return ReflectedWideHalves{
+    low: #cast(*const u64, at).*,
+    high: #cast(*const u64, at + 8).*,
+  }
+}

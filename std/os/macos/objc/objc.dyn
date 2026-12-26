@@ -1,3 +1,4 @@
+#raw
 #target(kernel: darwin)
 // Objective-C runtime bridge for macOS and iOS (AppKit, UIKit, Metal, CoreAudio, Foundation).
 // Zero C wrapper required: calls libobjc (`objc_getClass`, `sel_registerName`, `objc_msgSend`)

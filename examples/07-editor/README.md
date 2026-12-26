@@ -30,8 +30,9 @@ Commands: `add TEXT`, `insert N TEXT`, `delete N`, `change N TEXT`, `undo`,
 - **Missing values.** `stack.pop` returns a `T`; when the stack is empty it
   is T's zero value, safe to read. Check `stack.count` first when the
   difference matters, as `undo` does.
-- **Reverse loops.** `for i in #reverse(a..b)` walks a range backwards, to
-  open a gap in the line array without overwriting anything.
+- **Condition loops in reverse.** `i := b; for i > a { i -= 1; ... }` walks a
+  range backwards without underflowing `usize`, to open a gap in the line array
+  without overwriting anything.
 
 ## Exercises
 

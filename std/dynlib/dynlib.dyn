@@ -1,3 +1,4 @@
+#raw
 use cabi "core/c"
 use io "core/io"
 // Dynamic-loader adapter for Linux, macOS and Windows. Handles own loader
@@ -31,6 +32,14 @@ pub fn symbol(handle: Handle, name: str) rawptr!io.IoErr {
   if name.len >= storage.len { fail .InvalidInput }
   native_name := try cabi.string_into(storage[..], #cast([]const u8, name))
   return try platform_symbol(handle, native_name)
+}
+
+// Looks up a symbol and casts it to a typed function or data pointer F.
+// Fails with NotFound when the symbol is absent or nil.
+pub fn bind<F>(handle: Handle, name: str) F!io.IoErr {
+  ptr := try symbol(handle, name)
+  if ptr == nil { fail .NotFound }
+  return #cast(F, ptr)
 }
 
 // Unloads the library and clears the handle. Cleanup cannot fail, so it

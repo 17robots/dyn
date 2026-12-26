@@ -1,3 +1,4 @@
+#raw
 use io "core/io"
 use c "core/c"
 #link("ggml")
@@ -33,10 +34,23 @@ extern fn native_free "ggml_free"(context: rawptr)
 extern fn native_cpu_init "ggml_cpu_init"()
 extern fn native_new_1d "ggml_new_tensor_1d"(context: rawptr, kind: i32, ne0: i64) rawptr
 extern fn native_new_2d "ggml_new_tensor_2d"(context: rawptr, kind: i32, ne0: i64, ne1: i64) rawptr
+extern fn native_new_3d "ggml_new_tensor_3d"(context: rawptr, kind: i32, ne0: i64, ne1: i64, ne2: i64) rawptr
+extern fn native_new_4d "ggml_new_tensor_4d"(context: rawptr, kind: i32, ne0: i64, ne1: i64, ne2: i64, ne3: i64) rawptr
 extern fn native_mul_mat "ggml_mul_mat"(context: rawptr, a: rawptr, b: rawptr) rawptr
 extern fn native_add "ggml_add"(context: rawptr, a: rawptr, b: rawptr) rawptr
+extern fn native_mul "ggml_mul"(context: rawptr, a: rawptr, b: rawptr) rawptr
+extern fn native_scale "ggml_scale"(context: rawptr, a: rawptr, s: f32) rawptr
 extern fn native_relu "ggml_relu"(context: rawptr, a: rawptr) rawptr
+extern fn native_silu "ggml_silu"(context: rawptr, a: rawptr) rawptr
+extern fn native_gelu "ggml_gelu"(context: rawptr, a: rawptr) rawptr
+extern fn native_rms_norm "ggml_rms_norm"(context: rawptr, a: rawptr, eps: f32) rawptr
+extern fn native_norm "ggml_norm"(context: rawptr, a: rawptr, eps: f32) rawptr
 extern fn native_soft_max "ggml_soft_max"(context: rawptr, a: rawptr) rawptr
+extern fn native_get_rows "ggml_get_rows"(context: rawptr, a: rawptr, b: rawptr) rawptr
+extern fn native_reshape_2d "ggml_reshape_2d"(context: rawptr, a: rawptr, ne0: i64, ne1: i64) rawptr
+extern fn native_transpose "ggml_transpose"(context: rawptr, a: rawptr) rawptr
+extern fn native_cont "ggml_cont"(context: rawptr, a: rawptr) rawptr
+extern fn native_concat "ggml_concat"(context: rawptr, a: rawptr, b: rawptr, dim: i32) rawptr
 extern fn native_new_graph "ggml_new_graph"(context: rawptr) rawptr
 extern fn native_build "ggml_build_forward_expand"(graph: rawptr, tensor: rawptr)
 extern fn native_compute "ggml_graph_compute_with_ctx"(context: rawptr, graph: rawptr, threads: i32) i32
@@ -48,13 +62,21 @@ extern fn native_gguf_free "gguf_free"(gguf: rawptr)
 extern fn native_gguf_find "gguf_find_key"(gguf: rawptr, key: *const u8) i64
 extern fn native_gguf_type "gguf_get_kv_type"(gguf: rawptr, key: i64) i32
 extern fn native_gguf_u32 "gguf_get_val_u32"(gguf: rawptr, key: i64) u32
+extern fn native_gguf_i32 "gguf_get_val_i32"(gguf: rawptr, key: i64) i32
+extern fn native_gguf_f32 "gguf_get_val_f32"(gguf: rawptr, key: i64) f32
+extern fn native_gguf_bool "gguf_get_val_bool"(gguf: rawptr, key: i64) bool
+extern fn native_gguf_u64 "gguf_get_val_u64"(gguf: rawptr, key: i64) u64
 extern fn native_gguf_text "gguf_get_val_str"(gguf: rawptr, key: i64) *const u8
 extern fn native_gguf_tensors "gguf_get_n_tensors"(gguf: rawptr) i64
 
 // GGML_TYPE_F32, and the GGUF value types read here.
 const TypeF32: i32 = 0
 const GgufU32: i32 = 4
+const GgufI32: i32 = 5
+const GgufF32: i32 = 6
+const GgufBool: i32 = 7
 const GgufString: i32 = 8
+const GgufU64: i32 = 10
 
 // A ggml context: tensors and graphs live in its memory.
 pub struct Context {
@@ -105,6 +127,14 @@ pub fn matrix(context: Context, ne0: usize, ne1: usize) Tensor!io.IoErr {
   return try tensor(native_new_2d(context.handle, TypeF32, #cast(i64, ne0), #cast(i64, ne1)))
 }
 
+pub fn tensor_3d(context: Context, ne0: usize, ne1: usize, ne2: usize) Tensor!io.IoErr {
+  return try tensor(native_new_3d(context.handle, TypeF32, #cast(i64, ne0), #cast(i64, ne1), #cast(i64, ne2)))
+}
+
+pub fn tensor_4d(context: Context, ne0: usize, ne1: usize, ne2: usize, ne3: usize) Tensor!io.IoErr {
+  return try tensor(native_new_4d(context.handle, TypeF32, #cast(i64, ne0), #cast(i64, ne1), #cast(i64, ne2), #cast(i64, ne3)))
+}
+
 // ggml_mul_mat: a (k columns, m rows) times b (k, n) is (m, n): each output
 // element is a row of a dotted with a row of b.
 pub fn mul_mat(context: Context, a: Tensor, b: Tensor) Tensor!io.IoErr {
@@ -115,13 +145,62 @@ pub fn add(context: Context, a: Tensor, b: Tensor) Tensor!io.IoErr {
   return try tensor(native_add(context.handle, a.handle, b.handle))
 }
 
+pub fn mul(context: Context, a: Tensor, b: Tensor) Tensor!io.IoErr {
+  return try tensor(native_mul(context.handle, a.handle, b.handle))
+}
+
+pub fn scale(context: Context, a: Tensor, s: f32) Tensor!io.IoErr {
+  return try tensor(native_scale(context.handle, a.handle, s))
+}
+
 pub fn relu(context: Context, a: Tensor) Tensor!io.IoErr {
   return try tensor(native_relu(context.handle, a.handle))
+}
+
+pub fn silu(context: Context, a: Tensor) Tensor!io.IoErr {
+  return try tensor(native_silu(context.handle, a.handle))
+}
+
+pub fn gelu(context: Context, a: Tensor) Tensor!io.IoErr {
+  return try tensor(native_gelu(context.handle, a.handle))
+}
+
+// Root-mean-square normalization along ne0.
+pub fn rms_norm(context: Context, a: Tensor, eps: f32) Tensor!io.IoErr {
+  return try tensor(native_rms_norm(context.handle, a.handle, eps))
+}
+
+// Layer normalization along ne0.
+pub fn norm(context: Context, a: Tensor, eps: f32) Tensor!io.IoErr {
+  return try tensor(native_norm(context.handle, a.handle, eps))
 }
 
 // Softmax along ne0.
 pub fn soft_max(context: Context, a: Tensor) Tensor!io.IoErr {
   return try tensor(native_soft_max(context.handle, a.handle))
+}
+
+// Embedding row lookup: rows of a indexed by integer tensor b.
+pub fn get_rows(context: Context, a: Tensor, b: Tensor) Tensor!io.IoErr {
+  return try tensor(native_get_rows(context.handle, a.handle, b.handle))
+}
+
+pub fn reshape_2d(context: Context, a: Tensor, ne0: usize, ne1: usize) Tensor!io.IoErr {
+  return try tensor(native_reshape_2d(context.handle, a.handle, #cast(i64, ne0), #cast(i64, ne1)))
+}
+
+pub fn transpose(context: Context, a: Tensor) Tensor!io.IoErr {
+  return try tensor(native_transpose(context.handle, a.handle))
+}
+
+// Makes a view (such as a transposed tensor) contiguous in memory.
+pub fn cont(context: Context, a: Tensor) Tensor!io.IoErr {
+  return try tensor(native_cont(context.handle, a.handle))
+}
+
+// Concatenates a and b along dimension dim (0..3).
+pub fn concat(context: Context, a: Tensor, b: Tensor, dim: i32) Tensor!io.IoErr {
+  return try tensor(native_concat(context.handle, a.handle, b.handle, dim))
 }
 
 // The tensor's f32 values, in the context's memory.
@@ -189,6 +268,26 @@ fn key(model: *const Model, name: []const u8, kind: i32) i64!io.IoErr {
 // A u32 metadata value.
 pub fn metadata_u32(model: *const Model, name: []const u8) u32!io.IoErr {
   return native_gguf_u32(model.gguf, try key(model, name, GgufU32))
+}
+
+// An i32 metadata value.
+pub fn metadata_i32(model: *const Model, name: []const u8) i32!io.IoErr {
+  return native_gguf_i32(model.gguf, try key(model, name, GgufI32))
+}
+
+// An f32 metadata value.
+pub fn metadata_f32(model: *const Model, name: []const u8) f32!io.IoErr {
+  return native_gguf_f32(model.gguf, try key(model, name, GgufF32))
+}
+
+// A u64 metadata value.
+pub fn metadata_u64(model: *const Model, name: []const u8) u64!io.IoErr {
+  return native_gguf_u64(model.gguf, try key(model, name, GgufU64))
+}
+
+// A boolean metadata value.
+pub fn metadata_bool(model: *const Model, name: []const u8) bool!io.IoErr {
+  return native_gguf_bool(model.gguf, try key(model, name, GgufBool))
 }
 
 // A string metadata value, borrowed from the model.

@@ -167,17 +167,15 @@ def main():
         print('SKIP hot budget: C compiler unavailable');return
     with tempfile.TemporaryDirectory(prefix='dyn-inline-hot-') as directory:
         work=Path(directory);(work/'harness.c').write_text(HARNESS)
-        built=run([*cc,'-std=c11','-O1','-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),work/'harness.c',ROOT/'src/ast.c','-Wl,--gc-sections','-o',work/'harness'])
+        built=run([*cc,'-std=c11','-O1','-D_POSIX_C_SOURCE=200809L','-ffunction-sections','-fdata-sections','-I'+str(ROOT/'src'),work/'harness.c',ROOT/'src/ast.c',ROOT/'src/ast_compact.c',ROOT/'src/ast_compact_declarations.c','-Wl,--gc-sections','-o',work/'harness'])
         assert built.returncode==0,built.stderr
         result=run([work/'harness'],timeout=30);assert result.returncode==0,(result.returncode,result.stderr);print(result.stdout.strip(),flush=True)
         if platform.system()!='Linux' or platform.machine().lower() not in ('x86_64','amd64') or not shutil.which('objdump'):
             print('SKIP hot budget executable proof: Linux x86-64/objdump required');return
         module=work/'module';module.mkdir();(module/'main.dyn').write_text(SOURCE)
-        env=dict(os.environ,DYN_SDK=str(ROOT));env.pop('DYN_NO_SSA',None)
-        for mode in ('ssa','tree'):
-            current=dict(env)
-            if mode=='tree':current['DYN_NO_SSA']='1'
-            binary=work/(mode+'.so');built=run([DYN,'build','--no-check-overflow',module,'--release','--shared','--opt-level','3','--no-cache','--quiet','--output',binary],current)
+        env=dict(os.environ,DYN_SDK=str(ROOT))
+        for mode,level in (('o3','3'),('o1','1')):
+            binary=work/(mode+'.so');built=run([DYN,'build','--no-check-overflow',module,'--release','--shared','--opt-level',level,'--no-cache','--quiet','--output',binary],env)
             assert built.returncode==0,built.stderr
             lib=ctypes.CDLL(str(binary));lib.hot.restype=lib.cold_only.restype=lib.conditional.restype=ctypes.c_uint64
             lib.hot.argtypes=[ctypes.c_uint64,ctypes.c_size_t];lib.cold_only.argtypes=[ctypes.c_uint64];lib.conditional.argtypes=[ctypes.c_uint64,ctypes.c_size_t]
@@ -188,14 +186,14 @@ def main():
                     assert lib.hot(seed,n)==expected
                     assert lib.conditional(seed,n)==seed
                 assert lib.cold_only(seed)==(((seed+80)*3+1)&((1<<64)-1))
-            if mode=='ssa':
+            if mode=='o3':
                 asm=run(['objdump','-d',binary]).stdout
                 body=re.search(r'<hot>:\n(.*?)(?=\n\n|\Z)',asm,re.S)
                 assert body and not re.search(r'call.*<tiny_hot(?:@plt)?>',body[1]),body[1] if body else asm
             import sys
             failure=run([sys.executable,'-c',f'import ctypes;lib=ctypes.CDLL({str(binary)!r});lib.fail(255)'],timeout=10)
             assert failure.returncode==101 and failure.stdout=='',failure
-            if mode=='ssa':expected_failure=failure.stderr
+            if mode=='o3':expected_failure=failure.stderr
             else:assert failure.stderr==expected_failure,(failure.stderr,expected_failure)
             print('PASS hot reservation',mode,'late-helper values, wraps, conditional exclusion, overflow cleanup/origin',flush=True)
 

@@ -1,3 +1,4 @@
+#raw
 #target(kernel: browser)
 // WebGL2 bindings over std/browser handles: context creation, shaders, programs,
 // vertex buffers, uniforms, clear/viewport, and drawArrays.
