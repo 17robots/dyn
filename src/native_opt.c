@@ -3669,6 +3669,7 @@ typedef struct {
   unsigned budget;
   bool *rebuilt;
   atomic_size_t next;
+  atomic_size_t prefix_next;
 } InlineParTask;
 static void inline_expand_worker(void *raw, unsigned id, unsigned total) {
   (void)id; (void)total;
@@ -3809,6 +3810,18 @@ static void inline_merge_worker(void *raw, unsigned id, unsigned total) {
   uint32_t bi = (uint32_t)b->in->item_count, bc = (uint32_t)b->in->child_count;
   uint32_t bl = (uint32_t)b->in->local_count, ba = (uint32_t)b->in->case_arm_count;
   uint32_t bloop = b->loop_stride;
+  for (;;) {
+    size_t pi = atomic_fetch_add_explicit(&t->prefix_next, 1, memory_order_relaxed);
+    if (pi >= 4) break;
+    if (pi == 0 && b->in->item_count)
+      memcpy(b->out.items, b->in->items, b->in->item_count * sizeof(*b->out.items));
+    else if (pi == 1 && b->in->child_count)
+      memcpy(b->out.children, b->in->children, b->in->child_count * sizeof(*b->out.children));
+    else if (pi == 2 && b->in->local_count)
+      memcpy(b->out.locals, b->in->locals, b->in->local_count * sizeof(*b->out.locals));
+    else if (pi == 3 && b->in->case_arm_count)
+      memcpy(b->out.case_arms, b->in->case_arms, b->in->case_arm_count * sizeof(*b->out.case_arms));
+  }
   for (;;) {
     size_t ci = atomic_fetch_add(&t->next, 1);
     if (ci >= t->chunk_count) break;
@@ -4024,9 +4037,10 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
         if (s->loop_id == UINT32_MAX) { b.failed = true; break; }
         b.loop_stride = s->loop_id + 1;
       }
-      if (!s->for_pointer) continue;
-    } else if (s->kind != DYN_STMT_ASSIGN && s->kind != DYN_STMT_CASE) {
-      continue;
+      if (!s->for_pointer || (b.in->live.statements && !b.in->live.statements[i])) continue;
+    } else {
+      if (b.in->live.statements && !b.in->live.statements[i]) continue;
+      if (s->kind != DYN_STMT_ASSIGN && s->kind != DYN_STMT_CASE) continue;
     }
     DynExprId root = DYN_NO_EXPR;
     bool for_ptr = false;
@@ -4076,23 +4090,21 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
     b.call_sites = calloc(b.in->function_count, sizeof(*b.call_sites));
   }
   for (size_t i = 0; i < b.in->expression_count && !b.failed; ++i) {
+    if (b.in->live.expressions && !b.in->live.expressions[i]) continue;
     const DynIrExpr *e = &b.in->expressions[i];
     if (e->kind == DYN_EXPR_CALL) {
       /* Only live calls decide a uniform argument: an unreachable caller, such
          as one in an imported module the program never calls, must not
          change how a live function compiles. */
-      if (!b.in->live.expressions || b.in->live.expressions[i]) {
-        if (b.uniform_params) inline_uniform_call(&b, e);
-        if (b.call_sites && e->integer < b.in->function_count && b.call_sites[e->integer] < 255)
-          ++b.call_sites[e->integer];
-      }
+      if (b.uniform_params) inline_uniform_call(&b, e);
+      if (b.call_sites && e->integer < b.in->function_count && b.call_sites[e->integer] < 255)
+        ++b.call_sites[e->integer];
       continue;
     }
     if (e->kind == DYN_EXPR_FUNCTION) {
       /* A guarded call adds a reference to its predicted function. Dead
          callbacks have no rebuilt locals, so they cannot be predictions. */
-      if ((b.in->live.expressions && !b.in->live.expressions[i]) ||
-          (b.in->live.functions && !b.in->live.functions[e->integer])) continue;
+      if (b.in->live.functions && !b.in->live.functions[e->integer]) continue;
       if (b.call_sites && e->integer < b.in->function_count) b.call_sites[e->integer] = 255;
       if (b.uniform_params && e->integer < b.in->function_count && !b.escaped[e->integer]) {
         b.escaped[e->integer] = true;
@@ -4218,15 +4230,12 @@ static bool inline_program_profiled(DynNativeOptimization *o, bool leaf_only, bo
               b.failed = true;
             } else {
               b.items_cap = tot_i; b.children_cap = tot_c; b.locals_cap = tot_l; b.arms_cap = tot_a;
-              if (b.in->item_count) memcpy(b.out.items, b.in->items, b.in->item_count * sizeof(*b.out.items));
-              if (b.in->child_count) memcpy(b.out.children, b.in->children, b.in->child_count * sizeof(*b.out.children));
-              if (b.in->local_count) memcpy(b.out.locals, b.in->locals, b.in->local_count * sizeof(*b.out.locals));
-              if (b.in->case_arm_count) memcpy(b.out.case_arms, b.in->case_arms, b.in->case_arm_count * sizeof(*b.out.case_arms));
               b.out.expression_count = tot_e; b.out.statement_count = tot_s;
               b.out.item_count = tot_i; b.out.child_count = tot_c;
               b.out.local_count = tot_l; b.out.case_arm_count = tot_a;
               b.next_loop = b.loop_stride + (uint32_t)add_loop;
               atomic_init(&task.next, 0);
+              atomic_init(&task.prefix_next, 0);
               dyn_pool_run(inline_merge_worker, &task, par_workers);
             }
           }

@@ -55,22 +55,55 @@ static bool ssa_fits32_value(Ssa *s, const bool *fits, uint32_t id) {
   }
 }
 static bool *ssa_fits32_all(Ssa *s, const uint32_t *order, uint32_t n) {
-  bool *fits = ssa_temp(s, (s->value_count + 1) * sizeof(bool));
-  if (!fits) return NULL;
-  for (uint32_t i = 0; i < s->value_count; ++i) fits[i] = false;
+  bool *fits = ssa_temp_zero(s, (s->value_count + 1) * sizeof(bool));
+  uint32_t *dep = ssa_temp(s, (s->value_count + 1) * sizeof(uint32_t));
+  if (!fits || !dep) return NULL;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
     SSA_FOR_VAL(s, block, id)
       fits[id] = s->values[id].cls == SC_INT;
   }
-  for (bool changed = true; changed;) {
-    changed = false;
-    for (uint32_t i = 0; i < n; ++i) {
-      SsaBlock *block = &s->blocks[order[i]];
-      SSA_FOR_VAL(s, block, id) {
-        if (fits[id] && !ssa_fits32_value(s, fits, (uint32_t)id)) { fits[id] = false; changed = true; }
+  uint32_t dep_n = 0;
+  bool has_phi = false;
+  for (uint32_t i = 0; i < n; ++i) {
+    SsaBlock *block = &s->blocks[order[i]];
+    SSA_FOR_VAL(s, block, id) {
+      if (!fits[id]) continue;
+      if (!ssa_fits32_value(s, fits, (uint32_t)id)) {
+        fits[id] = false;
+        continue;
+      }
+      const SsaValue *v = &s->values[id];
+      if (v->w32) continue;
+      switch (v->op) {
+      case SO_PHI:
+        has_phi = true;
+        dep[dep_n++] = (uint32_t)id;
+        break;
+      case SO_AND: case SO_OR: case SO_XOR: case SO_SHR: case SO_COPY:
+      case SO_SELECT: case SO_ADD: case SO_ADDO:
+        dep[dep_n++] = (uint32_t)id;
+        break;
+      default:
+        break;
       }
     }
+  }
+  /* Without a surviving SO_PHI, RPO order already saw every operand before its use. */
+  if (!has_phi) return fits;
+  for (bool changed = true; changed && dep_n;) {
+    changed = false;
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < dep_n; ++i) {
+      uint32_t id = dep[i];
+      if (!ssa_fits32_value(s, fits, id)) {
+        fits[id] = false;
+        changed = true;
+      } else {
+        dep[kept++] = id;
+      }
+    }
+    dep_n = kept;
   }
   return fits;
 }

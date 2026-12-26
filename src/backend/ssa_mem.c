@@ -1302,40 +1302,59 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
     }
   }
   if (track_count) {
-  int32_t *owner = ssa_temp(s, (size_t)track_count * (2 * SSA_TRACKED * sizeof(int32_t) + 3 * sizeof(uint32_t)));
-  int32_t *saved = owner ? owner + (size_t)track_count * SSA_TRACKED : NULL;
-  uint32_t *touched = owner ? (uint32_t *)(saved + (size_t)track_count * SSA_TRACKED) : NULL, touched_count = 0;
-  uint32_t *saved_regions = touched ? touched + track_count : NULL, saved_count = 0;
-  uint32_t *writer = saved_regions ? saved_regions + track_count : NULL;
-  if (!owner || !saved || !touched || !saved_regions || !writer) { ssa_out_of_memory(s); goto done; }
-  memset(owner, 0xff, (size_t)track_count * SSA_TRACKED * sizeof(int32_t));
-  for (uint32_t t = 0; t < track_count; ++t) writer[t] = UINT32_MAX;
+  uint32_t *writer = ssa_temp(s, (size_t)track_count * 4 * sizeof(uint32_t) + (size_t)n * sizeof(uint8_t));
+  uint32_t *reg_size = writer ? writer + track_count : NULL;
+  uint32_t *touched_stamp = reg_size ? reg_size + track_count : NULL;
+  uint32_t *saved_regions = touched_stamp ? touched_stamp + track_count : NULL, saved_count = 0;
+  uint8_t *block_has_mem = saved_regions ? (uint8_t *)(saved_regions + track_count) : NULL;
+  if (!writer) { ssa_out_of_memory(s); goto done; }
+  for (uint32_t r = 0; r < regions; ++r)
+    if (track_id[r] >= 0) reg_size[track_id[r]] = (uint32_t)s->regions[r].size;
+  for (uint32_t t = 0; t < track_count; ++t) { writer[t] = UINT32_MAX; touched_stamp[t] = 0; }
+  bool any_writer = false;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
+    uint8_t has_mem = 0;
     SSA_FOR_VAL(s, block, id) {
       SsaValue *v = &s->values[id];
-      if ((v->op != SO_STORE || v->b >= 0) && v->op != SO_COPYMEM && v->op != SO_ZEROMEM) continue;
+      uint8_t op = v->op;
+      if (op != SO_LOAD && op != SO_STORE && op != SO_COPYMEM && op != SO_ZEROMEM) continue;
+      has_mem = 1;
+      if ((op != SO_STORE || v->b >= 0) && op != SO_COPYMEM && op != SO_ZEROMEM) continue;
       bool inside;
       uint32_t at;
-      int32_t r = ssa_region_access(s, v->a, v->op == SO_STORE ? ssa_aux(s, v) : 0, ssa_access_size(s, v), &at, &inside);
+      int32_t r = ssa_region_access(s, v->a, op == SO_STORE ? ssa_aux(s, v) : 0, ssa_access_size(s, v), &at, &inside);
       if (r >= 0 && track_id[r] >= 0) {
         uint32_t tr = (uint32_t)track_id[r];
         writer[tr] = writer[tr] == UINT32_MAX || writer[tr] == order[i] ? order[i] : UINT32_MAX - 1;
+        any_writer = true;
       }
     }
+    block_has_mem[i] = has_mem;
   }
+  if (any_writer) {
+  int32_t *owner = ssa_temp(s, (size_t)track_count * (2 * SSA_TRACKED * sizeof(int32_t) + sizeof(uint32_t)));
+  int32_t *saved = owner ? owner + (size_t)track_count * SSA_TRACKED : NULL;
+  uint32_t *touched = owner ? (uint32_t *)(saved + (size_t)track_count * SSA_TRACKED) : NULL, touched_count = 0;
+  if (!owner || !saved || !touched) { ssa_out_of_memory(s); goto done; }
+  memset(owner, 0xff, (size_t)track_count * SSA_TRACKED * sizeof(int32_t));
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
+    if (!block_has_mem[i]) continue;
     uint32_t b = order[i];
+    uint32_t stamp = i + 1;
     for (uint32_t t = 0; t < touched_count; ++t) {
       uint32_t tr = touched[t];
-      memset(owner + (size_t)tr * SSA_TRACKED, 0xff, SSA_TRACKED * sizeof(int32_t));
+      uint32_t sz = reg_size[tr];
+      if (sz) memset(owner + (size_t)tr * SSA_TRACKED, 0xff, (size_t)sz * sizeof(int32_t));
     }
     touched_count = 0;
     uint32_t local = known_count; /* entries from here on belong to this block */
     for (uint32_t si = 0; si < saved_count; ++si) {
       uint32_t tr = saved_regions[si];
       if (!ssa_dominates(s, writer[tr], b)) continue;
-      memcpy(owner + (size_t)tr * SSA_TRACKED, saved + (size_t)tr * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
+      uint32_t sz = reg_size[tr];
+      if (sz) memcpy(owner + (size_t)tr * SSA_TRACKED, saved + (size_t)tr * SSA_TRACKED, (size_t)sz * sizeof(int32_t));
+      touched_stamp[tr] = stamp;
       touched[touched_count++] = tr;
     }
     for (int32_t id = s->blocks[b].first_val, next_id; id >= 0 && !s->failed; id = next_id) {
@@ -1377,9 +1396,10 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       if (r < 0 || !inside || track_id[r] < 0) continue;
       uint32_t tr = (uint32_t)track_id[r];
       int32_t *bytes = owner + (size_t)tr * SSA_TRACKED + at;
-      bool seen = false;
-      for (uint32_t t = 0; t < touched_count && !seen; ++t) seen = touched[t] == tr;
-      if (!seen) touched[touched_count++] = tr;
+      if (touched_stamp[tr] != stamp) {
+        touched_stamp[tr] = stamp;
+        touched[touched_count++] = tr;
+      }
       if (v->op == SO_LOAD) {
         unsigned bits = (unsigned)(ssa_aux2(s, v) & 0xff);
         bool sign = ssa_aux2(s, v) >> 8 & 1, floating = ssa_aux2(s, v) >> 9 & 1;
@@ -1448,15 +1468,17 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     for (uint32_t t = 0; t < touched_count; ++t) {
       uint32_t tr = touched[t];
-      if (writer[tr] == b && owner[(size_t)tr * SSA_TRACKED] != SSA_UNKNOWN) {
-        memcpy(saved + (size_t)tr * SSA_TRACKED, owner + (size_t)tr * SSA_TRACKED, SSA_TRACKED * sizeof(int32_t));
+      uint32_t sz = reg_size[tr];
+      if (writer[tr] == b && sz && owner[(size_t)tr * SSA_TRACKED] != SSA_UNKNOWN) {
+        memcpy(saved + (size_t)tr * SSA_TRACKED, owner + (size_t)tr * SSA_TRACKED, (size_t)sz * sizeof(int32_t));
         saved_regions[saved_count++] = tr;
       }
     }
   }
   }
+  }
   if (s->failed) goto done;
-  if (ssa_elide_large_copies(s, order, n, state)) changed = true;
+  if (any_copymem && ssa_elide_large_copies(s, order, n, state)) changed = true;
   if (s->failed) goto done;
   /* Stores to regions nothing reads any more. Without a forwarded load the
      classification from the start still holds. */

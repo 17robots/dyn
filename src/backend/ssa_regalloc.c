@@ -384,12 +384,14 @@ static inline bool ssa_clobber_reg_hit(const SsaAlloc *a, uint32_t i, unsigned r
   return false;
 }
 /* Whether clobber i takes reg from value id. */
-static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to);
+static bool ssa_dead_over_at(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to, uint32_t hint_block);
 static bool ssa_dead_at_clobber(SsaAlloc *a, uint32_t id, uint32_t clobber_idx) {
   if (!a->dead_call_cache && a->clobber_count) {
     a->dead_call_cache = ssa_keep_zero(a->s, (size_t)a->clobber_count);
     a->dead_call_id = UINT32_MAX;
   }
+  uint32_t cpos = a->clobbers[clobber_idx].position;
+  uint32_t cblk = a->clobbers[clobber_idx].block;
   if (a->dead_call_cache) {
     if (a->dead_call_id != id) {
       memset(a->dead_call_cache, 0, (size_t)a->clobber_count);
@@ -397,11 +399,11 @@ static bool ssa_dead_at_clobber(SsaAlloc *a, uint32_t id, uint32_t clobber_idx) 
     }
     uint8_t cached = a->dead_call_cache[clobber_idx];
     if (cached) return cached == 1;
-    bool dead = ssa_dead_over(a, id, a->clobbers[clobber_idx].position, a->clobbers[clobber_idx].position);
+    bool dead = ssa_dead_over_at(a, id, cpos, cpos, cblk);
     a->dead_call_cache[clobber_idx] = dead ? 1u : 2u;
     return dead;
   }
-  return ssa_dead_over(a, id, a->clobbers[clobber_idx].position, a->clobbers[clobber_idx].position);
+  return ssa_dead_over_at(a, id, cpos, cpos, cblk);
 }
 static bool ssa_clobber_hits(SsaAlloc *a, uint32_t i, unsigned reg, uint32_t id) {
   if (!ssa_clobber_reg_hit(a, i, reg, id)) return false;
@@ -1082,7 +1084,7 @@ static bool ssa_dead_index(SsaAlloc *a) {
   a->dead_stamp = 0;
   return true;
 }
-static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
+static bool ssa_dead_over_at(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to, uint32_t hint_block) {
   Ssa *s = a->s;
   if (s->block_count > 4096) return false;
   if (!a->dead_indexed) ssa_dead_index(a);
@@ -1096,38 +1098,72 @@ static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
   }
   uint32_t *used = a->dead_used, *seen = a->dead_seen, *work = a->dead_work;
   const SsaDeadUse *uses = a->dead_uses;
+  bool has_other_block = false;
+  bool acyclic = !s->has_loops;
+  uint32_t max_ord = 0;
   for (uint32_t k = a->dead_use_off[w], kend = a->dead_use_off[w + 1]; k < kend; ++k) {
     uint32_t user = uses[k].block, position = uses[k].pos;
     /* The value itself may read w at its start, before it writes. */
     if (position > from && position <= to) return false;
-    used[user] = stamp;
     /* A use after the range, in a block the range covers, still reads w. */
     if (position > to && a->block_start[user] <= to) return false;
+    if (user != home) {
+      used[user] = stamp;
+      has_other_block = true;
+      if (acyclic) {
+        uint32_t uo = s->blocks[user].order;
+        if (uo > max_ord) max_ord = uo;
+      }
+    }
   }
-  uint32_t lo = 0, hi = a->n;
-  while (lo < hi) {
-    uint32_t mid = lo + (hi - lo) / 2;
-    if (a->block_end[a->order[mid]] < from) lo = mid + 1; else hi = mid;
-  }
+  /* If all uses of w live in home, DFS skips home and can never reach a use. */
+  if (!has_other_block) return true;
   uint32_t top = 0;
-  for (uint32_t i = lo; i < a->n; ++i) {
-    uint32_t b = a->order[i];
-    if (a->block_start[b] > to) break;
-    for (uint32_t j = 0; j < ssa_successors(s, &s->blocks[b]); ++j) {
-      uint32_t next = ssa_successor(s, &s->blocks[b], j);
+  if (hint_block != UINT32_MAX) {
+    if (acyclic && s->blocks[hint_block].order >= max_ord) return true;
+    SsaBlock *sb = &s->blocks[hint_block];
+    uint32_t sc = ssa_successors(s, sb);
+    for (uint32_t j = 0; j < sc; ++j) {
+      uint32_t next = ssa_successor(s, sb, j);
+      if (acyclic && s->blocks[next].order > max_ord) continue;
       if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
+    }
+  } else {
+    uint32_t lo = 0, hi = a->n;
+    while (lo < hi) {
+      uint32_t mid = lo + (hi - lo) / 2;
+      if (a->block_end[a->order[mid]] < from) lo = mid + 1; else hi = mid;
+    }
+    if (acyclic && lo < a->n && s->blocks[a->order[lo]].order >= max_ord) return true;
+    for (uint32_t i = lo; i < a->n; ++i) {
+      uint32_t b = a->order[i];
+      if (a->block_start[b] > to) break;
+      if (acyclic && s->blocks[b].order >= max_ord) break;
+      SsaBlock *sb = &s->blocks[b];
+      uint32_t sc = ssa_successors(s, sb);
+      for (uint32_t j = 0; j < sc; ++j) {
+        uint32_t next = ssa_successor(s, sb, j);
+        if (acyclic && s->blocks[next].order > max_ord) continue;
+        if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
+      }
     }
   }
   while (top) {
     uint32_t b = work[--top];
     if (b == home) continue; /* w is defined again before any read */
     if (used[b] == stamp) return false;
-    for (uint32_t j = 0; j < ssa_successors(s, &s->blocks[b]); ++j) {
-      uint32_t next = ssa_successor(s, &s->blocks[b], j);
+    SsaBlock *sb = &s->blocks[b];
+    uint32_t sc = ssa_successors(s, sb);
+    for (uint32_t j = 0; j < sc; ++j) {
+      uint32_t next = ssa_successor(s, sb, j);
+      if (acyclic && s->blocks[next].order > max_ord) continue;
       if (seen[next] != stamp) { seen[next] = stamp; work[top++] = next; }
     }
   }
   return true;
+}
+static bool ssa_dead_over(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to) {
+  return ssa_dead_over_at(a, w, from, to, UINT32_MAX);
 }
 typedef struct {
   uint32_t lo, hi, index;

@@ -100,70 +100,70 @@ pub fn u64_base_to(destination: []u8, value: u64, base: u8, uppercase: bool) []u
 }
 
 // Decimal digits in value, by comparison: no division and no loop.
+const Pow10: [20]u64 = [
+  0,
+  10,
+  100,
+  1000,
+  10000,
+  100000,
+  1000000,
+  10000000,
+  100000000,
+  1000000000,
+  10000000000,
+  100000000000,
+  1000000000000,
+  10000000000000,
+  100000000000000,
+  1000000000000000,
+  10000000000000000,
+  100000000000000000,
+  1000000000000000000,
+  10000000000000000000,
+]
+
+const Digits200: [200]u8 = [
+  '0', '0', '0', '1', '0', '2', '0', '3', '0', '4', '0', '5', '0', '6', '0', '7', '0', '8', '0', '9',
+  '1', '0', '1', '1', '1', '2', '1', '3', '1', '4', '1', '5', '1', '6', '1', '7', '1', '8', '1', '9',
+  '2', '0', '2', '1', '2', '2', '2', '3', '2', '4', '2', '5', '2', '6', '2', '7', '2', '8', '2', '9',
+  '3', '0', '3', '1', '3', '2', '3', '3', '3', '4', '3', '5', '3', '6', '3', '7', '3', '8', '3', '9',
+  '4', '0', '4', '1', '4', '2', '4', '3', '4', '4', '4', '5', '4', '6', '4', '7', '4', '8', '4', '9',
+  '5', '0', '5', '1', '5', '2', '5', '3', '5', '4', '5', '5', '5', '6', '5', '7', '5', '8', '5', '9',
+  '6', '0', '6', '1', '6', '2', '6', '3', '6', '4', '6', '5', '6', '6', '6', '7', '6', '8', '6', '9',
+  '7', '0', '7', '1', '7', '2', '7', '3', '7', '4', '7', '5', '7', '6', '7', '7', '7', '8', '7', '9',
+  '8', '0', '8', '1', '8', '2', '8', '3', '8', '4', '8', '5', '8', '6', '8', '7', '8', '8', '8', '9',
+  '9', '0', '9', '1', '9', '2', '9', '3', '9', '4', '9', '5', '9', '6', '9', '7', '9', '8', '9', '9',
+]
+
 fn decimal_count(value: u64) usize {
-  if value < 100000000 {
-    if value < 10000 {
-      if value < 100 {
-        if value < 10 { return 1 }
-        return 2
-      }
-      if value < 1000 { return 3 }
-      return 4
-    }
-    if value < 1000000 {
-      if value < 100000 { return 5 }
-      return 6
-    }
-    if value < 10000000 { return 7 }
-    return 8
-  }
-  if value < 10000000000000000 {
-    if value < 1000000000000 {
-      if value < 10000000000 {
-        if value < 1000000000 { return 9 }
-        return 10
-      }
-      if value < 100000000000 { return 11 }
-      return 12
-    }
-    if value < 100000000000000 {
-      if value < 10000000000000 { return 13 }
-      return 14
-    }
-    if value < 1000000000000000 { return 15 }
-    return 16
-  }
-  if value < 1000000000000000000 {
-    if value < 100000000000000000 { return 17 }
-    return 18
-  }
-  if value < 10000000000000000000 { return 19 }
-  return 20
+  bits := #wrapping(64 - #clz(value | 1))
+  est := #cast(usize, #wrapping(bits * 1233) >> 12)
+  if value < Pow10[est] { return est }
+  return #wrapping(est + 1)
 }
 
 pub fn u64_decimal_to(destination: []u8, value: u64) []u8 {
   digit_count := decimal_count(value)
   if destination.len < digit_count { return destination[..0] }
   digits := destination[..digit_count]
-  // Two digits a step from the end: one division by 100 for each pair,
-  // and tens = pair * 103 >> 10, which is pair / 10 below 100.
+  // Two digits a step from the end using a 200-byte pair table.
   at := digit_count
-  remaining_value := value
-  for remaining_value >= 100 {
-    quotient := remaining_value / 100
-    pair := remaining_value - quotient * 100
-    tens := (pair * 103) >> 10
+  remaining := value
+  for remaining >= 100 && at >= 2 {
+    quotient := remaining / 100
+    pair := #cast(usize, remaining % 100)
     at -= 2
-    digits[at] = #cast(u8, tens) + '0'
-    digits[at + 1] = #cast(u8, pair - tens * 10) + '0'
-    remaining_value = quotient
+    digits[at] = Digits200[pair * 2]
+    digits[at + 1] = Digits200[pair * 2 + 1]
+    remaining = quotient
   }
-  if remaining_value >= 10 {
-    tens := (remaining_value * 103) >> 10
-    digits[0] = #cast(u8, tens) + '0'
-    digits[1] = #cast(u8, remaining_value - tens * 10) + '0'
+  if remaining >= 10 && remaining < 100 && digits.len >= 2 {
+    pair := #cast(usize, remaining)
+    digits[0] = Digits200[pair * 2]
+    digits[1] = Digits200[pair * 2 + 1]
   } else {
-    digits[0] = #cast(u8, remaining_value) + '0'
+    digits[0] = #wrapping(#cast(u8, remaining & 15) + '0')
   }
   return digits
 }

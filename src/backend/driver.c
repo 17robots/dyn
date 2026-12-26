@@ -1406,7 +1406,7 @@ static bool static_scalar(const DynIrProgram *ir, DynExprId id, uint64_t *value,
   const DynIrExpr *e=&ir->expressions[id];
   if (!scalar(ir, e->type)) return false;
   if (e->kind==DYN_EXPR_ENUM && e->integer<ir->variant_count && !payload_enum(ir,e->type)) *value=ir->variants[e->integer].tag;
-  else if (e->kind==DYN_EXPR_INT) *value=e->integer;
+  else if (e->kind==DYN_EXPR_INT || e->kind==DYN_EXPR_CHAR) *value=e->integer;
   else if (e->kind==DYN_EXPR_BOOL) *value=e->boolean;
   else if (e->kind==DYN_EXPR_NIL && (dyn_type_is_pointer(e->type)||e->type==DYN_TYPE_RAWPTR||e->type==DYN_TYPE_CSTR)) *value=0;
   else if (e->kind==DYN_EXPR_FLOAT) {

@@ -363,7 +363,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   }
   unsigned rounds = opt_o1 ? 1 : SSA_ROUNDS;
   uint8_t needed = (s->region_count ? 1u : 0u) | 0x1eu;
-  s->cfg_dirty = true;
+  if (!order) s->cfg_dirty = true;
   for (unsigned step = 0; step < SSA_PASSES * rounds && needed && !s->failed; ++step) {
     unsigned pass = step % SSA_PASSES;
     if (!(needed & (1u << pass))) continue;
@@ -372,6 +372,8 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     if (s->cfg_dirty) {
       order = ssa_order(s, &n);
       if (!order) goto done;
+      ssa_dominators(s, order, n);
+    } else if (!s->dom_valid) {
       ssa_dominators(s, order, n);
     }
     bool changed = false;
@@ -409,7 +411,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
       ssa_resolve_all(s);
       sroa_ran = true;
     }
-    ssa_dominators(s, order, n);
+    if (!s->dom_valid) ssa_dominators(s, order, n);
     if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
     if (s->cfg_dirty) {
       order = ssa_order(s, &n);
@@ -418,7 +420,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     }
   }
   if (sroa_ran && !s->failed) {
-    ssa_dominators(s, order, n);
+    if (!s->dom_valid) ssa_dominators(s, order, n);
     if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
     if (ssa_pass_on("cse") && ssa_cse(s, order, n)) ssa_resolve_all(s);
     if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
@@ -823,7 +825,7 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
   }
   unsigned rounds = opt_o1 ? 1 : SSA_ROUNDS;
   uint8_t needed = (s->region_count ? 1u : 0u) | 0x1eu;
-  s->cfg_dirty = true;
+  if (!order) s->cfg_dirty = true;
   for (unsigned step = 0; step < SSA_PASSES * rounds && needed && !s->failed; ++step) {
     unsigned pass = step % SSA_PASSES;
     if (!(needed & (1u << pass))) continue;
@@ -832,6 +834,8 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
     if (s->cfg_dirty) {
       order = ssa_order(s, &n);
       if (!order) return false;
+      ssa_dominators(s, order, n);
+    } else if (!s->dom_valid) {
       ssa_dominators(s, order, n);
     }
     bool changed = false;
@@ -2277,6 +2281,8 @@ void ssa_pipeline_stop(BackendContext *ctx) {
 /* Prepares the pipeline structure without starting threads yet. Returns the
    worker count if ready for pooled or dedicated threads, or 0 for serial. */
 static unsigned ssa_pipeline_start(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir) {
+  if (!ctx->debug_mode && !ctx->region_queries_live)
+    ctx->region_queries_live = ssa_compute_region_queries_live(ir);
   /* The emitting thread's pool, for functions it prepares itself. */
   ctx->ssa_pool = calloc(1, sizeof(SsaPool));
   unsigned workers = ssa_parallel_workers(ctx, source, ir);

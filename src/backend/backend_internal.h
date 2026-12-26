@@ -171,6 +171,7 @@ typedef struct BackendContext_t {
   struct StoredString { size_t offset; uint32_t length, hash; } *strings;
   size_t string_capacity, string_count;
   bool debug_mode, relocation_failed;
+  uint8_t region_queries_live; /* 0=unchecked, bit0=checked, bit1=stats, bit2=used, bit3=allocs */
   bool report; /* false: the caller selects another backend silently */
   bool vectorize, optimization_remarks;
   bool byte_fill; /* constant fills of global byte arrays become one fill */

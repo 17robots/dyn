@@ -2231,28 +2231,40 @@ static int32_t ssa_callee_slice_len_param(const DynIrProgram *ir, const DynIrFun
     if (final & (1u << i)) return (int32_t)i;
   return -1;
 }
-static uint8_t ssa_region_queries_live(Ssa *s) {
-  if (s->stats_live) return s->stats_live;
-  const DynIrProgram *ir = s->ir;
+uint8_t ssa_compute_region_queries_live(const DynIrProgram *ir) {
   uint8_t mask = 1;
   uint32_t stats_fn = UINT32_MAX, used_fn = UINT32_MAX, allocs_fn = UINT32_MAX;
   for (size_t i = 0; i < ir->function_count; ++i) {
     const char *nm = ir->functions[i].link_name ? ir->functions[i].link_name : ir->functions[i].name;
-    if (!nm) continue;
+    if (!nm || nm[0] != 'd' || nm[1] != 'y' || nm[2] != 'n' || nm[3] != '_') continue;
     if (!strcmp(nm, "dyn_region_set_stats")) stats_fn = (uint32_t)i;
     else if (!strcmp(nm, "dyn_region_used")) used_fn = (uint32_t)i;
     else if (!strcmp(nm, "dyn_region_allocs")) allocs_fn = (uint32_t)i;
   }
   if (stats_fn != UINT32_MAX || used_fn != UINT32_MAX || allocs_fn != UINT32_MAX) {
-    for (size_t i = 0; i < ir->expression_count; ++i) {
-      const DynIrExpr *e = &ir->expressions[i];
-      if (e->kind != DYN_EXPR_CALL && e->kind != DYN_EXPR_FUNCTION) continue;
-      if (e->integer == stats_fn) mask |= 2;
-      else if (e->integer == used_fn) mask |= 4;
-      else if (e->integer == allocs_fn) mask |= 8;
+    const DynIrExpr *exprs = ir->expressions;
+    size_t n = ir->expression_count;
+    for (size_t i = 0; i < n; ++i) {
+      uint8_t kind = exprs[i].kind;
+      if (kind != DYN_EXPR_CALL && kind != DYN_EXPR_FUNCTION) continue;
+      uint64_t fn = exprs[i].integer;
+      if (fn == stats_fn) mask |= 2;
+      else if (fn == used_fn) mask |= 4;
+      else if (fn == allocs_fn) mask |= 8;
+      if (mask == 15) break;
     }
   }
+  return mask;
+}
+static uint8_t ssa_region_queries_live(Ssa *s) {
+  if (s->stats_live) return s->stats_live;
+  if (s->ctx && s->ctx->region_queries_live) {
+    s->stats_live = s->ctx->region_queries_live;
+    return s->stats_live;
+  }
+  uint8_t mask = ssa_compute_region_queries_live(s->ir);
   s->stats_live = mask;
+  if (s->ctx && !s->ctx->shard) s->ctx->region_queries_live = mask;
   return mask;
 }
 static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned depth, int32_t destination) {

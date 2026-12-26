@@ -17,13 +17,16 @@ pub fn equal(left: []const u8, right: []const u8) bool {
     }
     return length == 0 || left[0] == right[0]
   }
-  // Eight bytes at a time; the last word may overlap the one before it.
+  // Eight bytes at a time; the final word may overlap the previous one.
+  last := length - 8
   at: usize = 0
-  for length - at > 8 {
+  for at <= last {
     if binary.load_u64_le(left[at..at + 8]) != binary.load_u64_le(right[at..at + 8]) { return false }
+    if at == last { return true }
     at += 8
+    if at > last { at = last }
   }
-  return binary.load_u64_le(left[length - 8..]) == binary.load_u64_le(right[length - 8..])
+  return true
 }
 
 // -1, 0 or 1 as left sorts before, with or after right, byte by byte; a

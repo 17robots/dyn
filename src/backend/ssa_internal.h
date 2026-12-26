@@ -616,6 +616,7 @@ void fn_cache_flush(FnCache *fc);
 FnCache *fn_cache_open(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const size_t *functions, size_t count, SsaEmitted **emitted, atomic_bool *ready);
 
 /* ssa_build.c */
+uint8_t ssa_compute_region_queries_live(const DynIrProgram *ir);
 uint64_t asm_named_registers(const BackendContext *ctx, const AsmBlock *block, uint64_t *written);
 void asm_operands(BackendContext *ctx, const DynIrProgram *ir, const DynIrExpr *e, AsmHoleInfo *infos, uint32_t *symbols, AsmHoleValue *values);
 size_t asm_pool(const BackendContext *ctx, uint8_t *pool);

@@ -186,25 +186,49 @@ static uint32_t *ssa_order_into(Ssa *s, uint32_t *order, uint32_t *count) {
   while (top) {
     uint32_t b = stack[top - 2], next = stack[top - 1];
     SsaBlock *block = &s->blocks[b];
-    if (next < ssa_successors(s, block)) {
-      stack[top - 1] = next + 1;
-      /* Visit a loop's exit before its body, so the body precedes the exit
-         and the join after it in reverse postorder. Live intervals then end
-         before the join instead of spanning it. */
-      uint32_t pick = next;
-      if (ssa_successors(s, block) == 2 && block->kind == SB_IF) {
-        uint32_t first = ssa_successor(s, block, 0), second = ssa_successor(s, block, 1);
-        if (first != UINT32_MAX && second != UINT32_MAX &&
-            s->blocks[first].loop_depth > s->blocks[second].loop_depth) pick = 1 - next;
+    uint8_t kind = block->kind;
+    if (kind == SB_PLAIN) {
+      if (next == 0) {
+        stack[top - 1] = 1;
+        uint32_t succ = block->succ[0];
+        if (succ != UINT32_MAX && !s->blocks[succ].reachable) {
+          s->blocks[succ].reachable = true;
+          stack[top++] = succ; stack[top++] = 0;
+        }
+        continue;
       }
-      uint32_t succ = ssa_successor(s, block, pick);
-      if (succ != UINT32_MAX && !s->blocks[succ].reachable) { s->blocks[succ].reachable = true; stack[top++] = succ; stack[top++] = 0; }
-      continue;
+    } else if (kind == SB_IF) {
+      if (next < 2) {
+        stack[top - 1] = next + 1;
+        uint32_t pick = next;
+        uint32_t first = block->succ[0], second = block->succ[1];
+        if (first != UINT32_MAX && second != UINT32_MAX &&
+            s->blocks[first].loop_depth > s->blocks[second].loop_depth)
+          pick = 1 - next;
+        uint32_t succ = pick ? second : first;
+        if (succ != UINT32_MAX && !s->blocks[succ].reachable) {
+          s->blocks[succ].reachable = true;
+          stack[top++] = succ; stack[top++] = 0;
+        }
+        continue;
+      }
+    } else if (kind == SB_SWITCH) {
+      uint32_t sc = ssa_successors(s, block);
+      if (next < sc) {
+        stack[top - 1] = next + 1;
+        uint32_t succ = ssa_successor(s, block, next);
+        if (succ != UINT32_MAX && !s->blocks[succ].reachable) {
+          s->blocks[succ].reachable = true;
+          stack[top++] = succ; stack[top++] = 0;
+        }
+        continue;
+      }
     }
     post[posts++] = b;
     top -= 2;
   }
   for (uint32_t i = 0; i < posts; ++i) { order[n] = post[posts - 1 - i]; s->blocks[order[n]].order = n; ++n; }
+  bool has_loops = false;
   if (n < s->block_count) {
     for (uint32_t b = 0; b < s->block_count; ++b) {
       if (!s->blocks[b].reachable) {
@@ -213,33 +237,40 @@ static uint32_t *ssa_order_into(Ssa *s, uint32_t *order, uint32_t *count) {
         s->blocks[b].kind = SB_EXIT;
       }
     }
-  }
-  /* Remove unreachable predecessors together with their phi operands, and detect back-edges. */
-  bool has_loops = false;
-  for (uint32_t i = 0; i < n; ++i) {
-    SsaBlock *block = &s->blocks[order[i]];
-    uint32_t kept = 0;
-    for (uint32_t p = 0; p < block->preds.count; ++p) {
-      uint32_t pred = block->preds.items[p];
-      if (!s->blocks[pred].reachable) continue;
-      if (s->blocks[pred].order >= i) has_loops = true;
-      if (kept != p) {
+    /* Remove unreachable predecessors together with their phi operands, and detect back-edges. */
+    for (uint32_t i = 0; i < n; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      uint32_t kept = 0;
+      for (uint32_t p = 0; p < block->preds.count; ++p) {
+        uint32_t pred = block->preds.items[p];
+        if (!s->blocks[pred].reachable) continue;
+        if (s->blocks[pred].order >= i) has_loops = true;
+        if (kept != p) {
+          SSA_FOR_VAL(s, block, vid) {
+            SsaValue *v = &s->values[vid];
+            if (v->op != SO_PHI) break;
+            s->lists[ssa_val_list(s, v) + kept] = s->lists[ssa_val_list(s, v) + p];
+          }
+          block->preds.items[kept] = pred;
+        }
+        ++kept;
+      }
+      if (kept != block->preds.count) {
         SSA_FOR_VAL(s, block, vid) {
           SsaValue *v = &s->values[vid];
           if (v->op != SO_PHI) break;
-          s->lists[ssa_val_list(s, v) + kept] = s->lists[ssa_val_list(s, v) + p];
+          ssa_set_val_count(s, v, kept);
         }
-        block->preds.items[kept] = pred;
+        block->preds.count = kept;
       }
-      ++kept;
     }
-    if (kept != block->preds.count) {
-      SSA_FOR_VAL(s, block, vid) {
-        SsaValue *v = &s->values[vid];
-        if (v->op != SO_PHI) break;
-        ssa_set_val_count(s, v, kept);
+  } else {
+    /* All blocks reachable: only scan for back-edges and stop as soon as one is found. */
+    for (uint32_t i = 0; i < n && !has_loops; ++i) {
+      SsaBlock *block = &s->blocks[order[i]];
+      for (uint32_t p = 0; p < block->preds.count; ++p) {
+        if (s->blocks[block->preds.items[p]].order >= i) { has_loops = true; break; }
       }
-      block->preds.count = kept;
     }
   }
   s->has_loops = has_loops;
@@ -2432,19 +2463,26 @@ void ssa_dominators(Ssa *s, const uint32_t *order, uint32_t n) {
     for (uint32_t i = 1; i < n; ++i) {
       SsaBlock *block = &s->blocks[order[i]];
       uint32_t idom = UINT32_MAX;
-      for (uint32_t p = 0; p < block->preds.count; ++p) {
-        uint32_t pred = block->preds.items[p];
-        if (s->blocks[pred].idom == UINT32_MAX) continue;
-        if (idom == UINT32_MAX) { idom = pred; continue; }
-        uint32_t x = pred, y = idom;
-        while (x != y) {
-          while (s->blocks[x].order > s->blocks[y].order) x = s->blocks[x].idom;
-          while (s->blocks[y].order > s->blocks[x].order) y = s->blocks[y].idom;
+      uint32_t pc = block->preds.count;
+      if (pc == 1) {
+        uint32_t pred = block->preds.items[0];
+        if (s->blocks[pred].idom != UINT32_MAX) idom = pred;
+      } else {
+        for (uint32_t p = 0; p < pc; ++p) {
+          uint32_t pred = block->preds.items[p];
+          if (s->blocks[pred].idom == UINT32_MAX) continue;
+          if (idom == UINT32_MAX) { idom = pred; continue; }
+          uint32_t x = pred, y = idom;
+          while (x != y) {
+            while (s->blocks[x].order > s->blocks[y].order) x = s->blocks[x].idom;
+            while (s->blocks[y].order > s->blocks[x].order) y = s->blocks[y].idom;
+          }
+          idom = x;
         }
-        idom = x;
       }
       if (idom != block->idom) { block->idom = idom; changed = true; }
     }
+    if (!s->has_loops) break;
   }
   for (uint32_t i = 0; i < n; ++i) {
     uint32_t b = order[i];
