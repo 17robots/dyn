@@ -377,6 +377,76 @@ DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
     }
     return ast_intern_slice(a, element, ast_compact_flag(n, EXP_CONST));
   }
+  if (kind == EXP_TYPE_FROM_ID) {
+    CompactNode arg = compact_first(n);
+    if (compact_null(arg)) return DYN_TYPE_ERROR;
+    if (a->eval_type_id) {
+      unsigned errs = 0;
+      DynExprId id_expr = ast_compact_expr(arg, s, a, &errs);
+      if (errs || id_expr == DYN_NO_EXPR) {
+        a->instance_errors += errs;
+        return DYN_TYPE_ERROR;
+      }
+      DynType resolved = a->eval_type_id(a->eval_type_id_ctx, a, id_expr, s, &errs);
+      if (errs) a->instance_errors += errs;
+      return resolved;
+    }
+    /* Initial compaction outside deferred comptime blocks: resolve
+       #typeof(T).element_id / .key_id / .id and local `const info := #typeof(T)`. */
+    CompactNode u = compact_unwrap(arg);
+    if (compact_kind(u) == EXP_FIELD) {
+      CompactNode base = compact_unwrap(compact_child(u, 0));
+      DynSpan field = compact_span(compact_child(u, 1));
+      DynType subj = DYN_TYPE_ERROR;
+      if (compact_kind(base) == EXP_TYPEOF) {
+        DynSpan bsp = compact_span(base);
+        if (!(bsp.end_byte - bsp.start_byte >= 9 && !memcmp(s->text + bsp.start_byte, "#variants", 9)))
+          subj = ast_compact_type(compact_first(base), s, a);
+      } else if (compact_kind(base) == EXP_NAME) {
+        DynSpan bnm = compact_span(base);
+        for (uint32_t i = a->local_typeof_count; i > 0; --i) {
+          if (dyn_span_text_equal(a->local_typeof_names[i - 1], bnm, s)) {
+            subj = a->local_typeof_types[i - 1];
+            break;
+          }
+        }
+      }
+      if (subj != DYN_TYPE_ERROR && !dyn_type_is_param(subj)) {
+        size_t flen = field.end_byte - field.start_byte;
+        const char *ftxt = s->text + field.start_byte;
+        if (flen == 2 && !memcmp(ftxt, "id", 2)) return subj;
+        if (flen == 6 && !memcmp(ftxt, "key_id", 6)) {
+          if (dyn_type_is_struct(subj) && a->structs[subj - DYN_TYPE_STRUCT_BASE].is_map)
+            return a->structs[subj - DYN_TYPE_STRUCT_BASE].key_type;
+          a->type_param_error = "#type(...) received invalid or absent type_id (key_id is 0 for non-map types)";
+          return DYN_TYPE_ERROR;
+        }
+        if (flen == 10 && !memcmp(ftxt, "element_id", 10)) {
+          if (dyn_type_is_pointer(subj)) {
+            DynType pt = a->pointers[subj - DYN_TYPE_POINTER_BASE].pointee;
+            if (dyn_type_is_function(pt)) return a->fn_types[pt - DYN_TYPE_FN_BASE].return_type;
+            return pt;
+          }
+          if (dyn_type_is_slice(subj)) return a->slices[subj - DYN_TYPE_SLICE_BASE].element;
+          if (dyn_type_is_array(subj)) return a->arrays[subj - DYN_TYPE_ARRAY_BASE].element;
+          if (dyn_type_is_simd(subj)) return dyn_simd_elem(subj);
+          if (subj == DYN_TYPE_STRING) return DYN_TYPE_U8;
+          if (dyn_type_is_function(subj)) return a->fn_types[subj - DYN_TYPE_FN_BASE].return_type;
+          if (dyn_type_is_enum(subj) && subj - DYN_TYPE_ENUM_BASE < a->enum_count)
+            return a->enums[subj - DYN_TYPE_ENUM_BASE].tag_type;
+          if (dyn_type_is_struct(subj)) {
+            const DynAstStruct *st = &a->structs[subj - DYN_TYPE_STRUCT_BASE];
+            if (st->is_dyn_array) return st->elem_type;
+            if (st->is_map) return st->val_type;
+          }
+          a->type_param_error = "#type(...) received invalid or absent type_id (element_id is 0)";
+          return DYN_TYPE_ERROR;
+        }
+      }
+    }
+    a->type_param_error = "#type(...) requires a compile-time constant type_id";
+    return DYN_TYPE_ERROR;
+  }
   if (kind == EXP_MAP_TYPE) {
     uint32_t cnt = compact_count(n);
     DynType kt = ast_compact_type(compact_first(n), s, a);
@@ -463,6 +533,15 @@ DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
 /* Slot<i32> before a variant name is the enum instance, not a call. */
 static DynExprId compact_enum_owner(CompactNode n, const DynSource *s, DynAstProgram *a, unsigned *errors) {
   CompactNode owner = compact_unwrap(n);
+  if (compact_kind(owner) == EXP_TYPE || compact_kind(owner) == EXP_TYPE_FROM_ID) {
+    DynType type = ast_compact_type(owner, s, a);
+    if (type != DYN_TYPE_ERROR) {
+      if (!ast_reserve_expr(a)) { compact_diagnostic(n, s, errors, "out of memory"); return DYN_NO_EXPR; }
+      a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_TYPE, .type = type,
+        .span = compact_span(n), .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
+      return (DynExprId)a->expression_count++;
+    }
+  }
   bool enumeration = false;
   if (compact_kind(owner) == EXP_GENERIC_TYPE &&
       compact_template(a, compact_span(compact_first(owner)), s, NULL, &enumeration) && enumeration) {
@@ -488,6 +567,8 @@ static DynExprId compact_enum_owner(CompactNode n, const DynSource *s, DynAstPro
 /* A case pattern spelled as a name or Box<i32> is a type when it resolves to one. */
 static DynType compact_case_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
   uint16_t kind = compact_kind(n);
+  if (kind == EXP_TYPE_FROM_ID)
+    return ast_compact_type(n, s, a);
   if (kind == EXP_MAP_TYPE) {
     uint32_t cnt = compact_count(n);
     DynType kt = ast_compact_type(compact_first(n), s, a);
@@ -1511,8 +1592,10 @@ static void compact_case(CompactNode n, const DynSource *s, DynAstProgram *a,
     }
     bool has_bind = arm.binding.end_byte > arm.binding.start_byte;
     bool has_vbind = arm.variant_binding.end_byte > arm.variant_binding.start_byte;
-    if (st->is_comptime && (has_vbind || (has_bind && (arm.wildcard || arm.pattern_count > 1)))) {
-      arm.comptime_expand = true;
+    if (st->is_comptime) {
+      arm.deferred_body = true;
+      arm.comptime_expand =
+          has_vbind || (has_bind && (arm.wildcard || arm.pattern_count > 1));
       arm.body_start = ast_add_comptime_node(a, blocks[arm_index]);
       arm.body_count = 0;
       blocks[arm_index] = compact_none();
@@ -1591,6 +1674,20 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     if (st.is_const && st.expression == DYN_NO_EXPR)
       compact_diagnostic(n, s, errors, "local constant requires initializer");
+    if (st.is_const && has_init && a->local_typeof_count < 16) {
+      CompactNode iu = compact_unwrap(init_node);
+      if (compact_kind(iu) == EXP_TYPEOF) {
+        DynSpan isp = compact_span(iu);
+        if (!(isp.end_byte - isp.start_byte >= 9 && !memcmp(s->text + isp.start_byte, "#variants", 9))) {
+          DynType tt = ast_compact_type(compact_first(iu), s, a);
+          if (tt != DYN_TYPE_ERROR) {
+            a->local_typeof_names[a->local_typeof_count] = st.name;
+            a->local_typeof_types[a->local_typeof_count] = tt;
+            ++a->local_typeof_count;
+          }
+        }
+      }
+    }
   } else if (!(k != SRC_ASSIGNMENT)) {
     st.kind = DYN_STMT_ASSIGN;
     CompactNode target = compact_unwrap(compact_child(n, 0));
@@ -1859,14 +1956,16 @@ bool ast_compact_block(CompactNode block, const DynSource *s, DynAstProgram *a,
     return false;
   }
   uint32_t prev_loop_depth = a->current_loop_depth;
+  uint32_t prev_local_typeof = a->local_typeof_count;
   a->current_loop_depth = loop_depth;
   for (CompactNode c = compact_first(block); !compact_null(c); c = compact_next(c)) {
-    if (!dyn_work_step(&s->context, 1)) { a->current_loop_depth = prev_loop_depth; if (ids != local) free(ids); *count = 0; return false; }
+    if (!dyn_work_step(&s->context, 1)) { a->current_loop_depth = prev_loop_depth; a->local_typeof_count = prev_local_typeof; if (ids != local) free(ids); *count = 0; return false; }
     uint32_t id = compact_stmt(c, s, a, errors, loop_depth);
-    if (id == UINT32_MAX) { a->current_loop_depth = prev_loop_depth; if (ids != local) free(ids); *count = 0; return false; }
+    if (id == UINT32_MAX) { a->current_loop_depth = prev_loop_depth; a->local_typeof_count = prev_local_typeof; if (ids != local) free(ids); *count = 0; return false; }
     ids[(*count)++] = id;
   }
   a->current_loop_depth = prev_loop_depth;
+  a->local_typeof_count = prev_local_typeof;
   *start = (uint32_t)a->child_count;
   for (uint32_t i = 0; i < *count; ++i) {
     if (!ast_reserve_child(a)) {

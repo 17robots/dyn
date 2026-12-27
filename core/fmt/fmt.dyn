@@ -776,22 +776,63 @@ pub fn union_member(value: any, member: *any) bool {
   return true
 }
 
+fn align_up(offset: usize, alignment: usize) usize {
+  if alignment <= 1 { return offset }
+  return (offset + alignment - 1) / alignment * alignment
+}
+
+fn put_map(state: *Buffer, key_id: u64, val_id: u64, at: usize, depth: usize) bool {
+  if key_id == 0 || val_id == 0 { return false }
+  header := read_map_header(at)
+  if !put_byte(state, '{') { return false }
+  if header.capacity > 0 && header.length > 0 {
+    if header.tags == 0 || header.entries == 0 { return false }
+    key_info := type_info_for(key_id)
+    val_info := type_info_for(val_id)
+    key_align := key_info.alignment
+    val_align := val_info.alignment
+    if key_align == 0 { key_align = 1 }
+    if val_align == 0 { val_align = 1 }
+    val_offset := align_up(key_info.size, val_align)
+    entry_align := key_align
+    if val_align > entry_align { entry_align = val_align }
+    stride := align_up(val_offset + val_info.size, entry_align)
+    if stride == 0 { return false }
+    written: usize = 0
+    for slot in 0..header.capacity {
+      if read_u8_at(header.tags + slot) == 0 { continue }
+      if written > 0 && !put(state, ", ") { return false }
+      entry_at := header.entries + slot * stride
+      k_any: any
+      v_any: any
+      reflect.point(&k_any, key_id, entry_at)
+      reflect.point(&v_any, val_id, entry_at + val_offset)
+      if !put_value_depth(state, k_any, depth) || !put(state, ": ") || !put_value_depth(state, v_any, depth) {
+        return false
+      }
+      written += 1
+    }
+  }
+  return put_byte(state, '}')
+}
+
 // A struct prints as Name{field: value, ...}, a plain enum as its variant's
 // name, an enum with a payload as Variant(payload), an error union as the
-// member it holds, and an array or a slice as [first, second, ...], read
-// through the value's TypeInfo. Anything else has no text form here.
+// member it holds, an array / slice / dynarray as [first, second, ...], and
+// a map as {key: value, ...}, read through the value's TypeInfo.
 fn put_reflected(state: *Buffer, value: any, depth: usize) bool {
   if depth >= MaxReflectDepth { return false }
   info := #typeof(value)
   at := reflect.address(value)
   if info.kind == .Integer && info.size == 16 { return put_wide(state, at, info.signed) }
   if info.kind == .Array { return put_elements(state, info.element_id, at, info.length, depth + 1) }
-  if info.kind == .Slice {
-    // A slice is its data pointer and then its length.
+  if info.kind == .Slice || info.kind == .DynArray {
+    // Both []T and [..]T begin with { data_ptr, length }.
     header := read_slice_header(at)
     if header.data == 0 && header.length > 0 { return false }
     return put_elements(state, info.element_id, header.data, header.length, depth + 1)
   }
+  if info.kind == .Map { return put_map(state, info.key_id, info.element_id, at, depth + 1) }
   if info.kind == .Struct {
     if !put(state, info.name) || !put(state, "{") { return false }
     for i in 0..info.fields.len {

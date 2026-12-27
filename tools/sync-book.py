@@ -92,7 +92,7 @@ def sync_examples_and_site(dyn_bin, env):
         run_cmd([dyn_bin, 'fix', '--quiet', str(directory)], env)
         run_cmd([dyn_bin, 'fmt', str(directory)], env)
     # Refresh recorded example transcripts against the debug build.
-    debug_bin = ROOT / 'build/dyn'
+    debug_bin = Path(env.get('BUILD', str(ROOT / 'build'))) / 'dyn'
     ex_env = dict(env)
     if debug_bin.is_file():
         ex_env['DYN'] = str(debug_bin)

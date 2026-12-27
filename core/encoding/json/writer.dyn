@@ -595,7 +595,7 @@ fn write_struct_at<T: struct>(target: *Writer, value: *const T, depth: usize) {
     #if !#meta(f, Skip) {
       should_write := true
       #if #meta(f, OmitEmpty) {
-        should_write = !is_json_empty(&value.(f))
+        should_write = !is_json_empty(&#field(value, f))
       }
       if should_write {
         field_key: str
@@ -605,7 +605,7 @@ fn write_struct_at<T: struct>(target: *Writer, value: *const T, depth: usize) {
           field_key = #cast(str, f.name)
         }
         key(target, field_key)
-        write_typed(target, &value.(f), depth + 1)
+        write_typed(target, &#field(value, f), depth + 1)
       }
     }
   }

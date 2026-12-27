@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end tests for smart non-interpreted comptime (#if, #for, #case,
-x.(f), E.(v), .(v), #meta query, #target expr, guardrails, formatter, LSP,
-and removed redundant SIMD builtin diagnostics)."""
+#field, #variant, #meta query, #target expr, guardrails, formatter, LSP,
+and removed legacy syntax / redundant SIMD builtin diagnostics)."""
 import json
 import os
 from pathlib import Path
@@ -59,13 +59,13 @@ fn format_field_val<T>(v: T) i32 {
 }
 
 // Generic serializer using #for over #typeof(T).fields, #if, short-circuit &&,
-// #meta / #metaof on fields (including transparent alias inheritance), and x.(f).
+// #meta / #metaof on fields (including transparent alias inheritance), and #field.
 fn sum_serialized<T: struct>(val: T) i32 {
   total: i32 = 0
   #for f, idx in #typeof(T).fields {
     #if !#meta(f, Skip) {
       // Untaken for `cached_mesh: *Mesh`, so format_field_val(*Mesh) is never checked!
-      v := format_field_val(val.(f))
+      v := format_field_val(#field(val, f))
       #if #meta(f, Range) && #metaof(f, Range).max <= 50 {
         // hp has overridden max=50; clamp bonus
         total += v * 10
@@ -81,18 +81,18 @@ fn sum_serialized<T: struct>(val: T) i32 {
   return total
 }
 
-// Generic field copy using lvalue dst.(f) = src.(f) and &dst.(f).
+// Generic field copy using lvalue #field(dst, f) = #field(src, f).
 fn copy_fields<T: struct>(dst: *T, src: T) {
   #for f in #typeof(T).fields {
-    dst.(f) = src.(f)
+    #field(dst, f) = #field(src, f)
   }
 }
 
-// Generic enum parser using #for v in #typeof(E).variants and E.(v).
+// Generic enum parser using #for v in #typeof(E).variants and #variant(E, v).
 fn parse_enum<E: enum>(name: str) E! {
   #for v in #typeof(E).variants {
     if #cast(str, v.name) == name {
-      return E.(v)
+      return #variant(E, v)
     }
   }
   fail
@@ -294,6 +294,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
             'fn f(a, b: u8x16) u8x16 { return #simd_shuffle_bytes(a, b) }\nfn main() {}\n',
             '#simd_shuffle_bytes was removed',
         ),
+        (
+            'removed_dot_paren_field',
+            'struct P { x: i32 }\nfn f(p: P) i32 {\n  #for fld in #typeof(P).fields {\n    return p.(fld)\n  }\n  return 0\n}\nfn main() {}\n',
+            "'.(f)' / '.(v)' syntax was removed; use #field(x, f) or #variant(E, v)",
+        ),
+        (
+            'removed_dot_paren_variant',
+            'enum C { Red }\nfn f() C {\n  #for v in #typeof(C).variants {\n    return C.(v)\n  }\n  return .Red\n}\nfn main() {}\n',
+            "'.(f)' / '.(v)' syntax was removed; use #field(x, f) or #variant(E, v)",
+        ),
+        (
+            'removed_prefix_dot_paren_variant',
+            'enum C { Red }\nfn f() C {\n  #for v in #typeof(C).variants {\n    return .(v)\n  }\n  return .Red\n}\nfn main() {}\n',
+            "'.(v)' syntax was removed; use #variant(v) or #variant(Enum, v)",
+        ),
     ]
     for name, src, needle in negatives:
         d = tmp / name
@@ -375,4 +390,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
     hover = json.dumps(resps[3]['result'])
     assert '#if condition' in hover, hover
 
-print('PASS smart comptime (#if, #for, #case, .(f), .(v), #meta, #target, guardrails, fmt, LSP, SIMD trim)')
+print('PASS smart comptime (#if, #for, #case, #field, #variant, #meta, #target, guardrails, fmt, LSP, removed diagnostics)')

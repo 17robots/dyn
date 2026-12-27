@@ -3,8 +3,9 @@
 // src/prelude.inc; no module may declare these names.
 
 // signed: an integer type that is signed. element_id: a pointer's pointee,
-// an array's or slice's element, a function's result (0 for void), an
-// enum's tag type.
+// an array's, slice's, or dynarray's element, a map's value, a simd's lane,
+// a function's result (0 for void), an enum's tag type. key_id: a map's key.
+// is_const: read-only view (*const T, []const T, str).
 // has_pointers: a value holds a pointer, slice, any or function at any depth
 // (fields, array elements, enum payloads). nocopy: values move, never copy.
 // unique_bytes: two values are equal exactly when their bytes are: integers,
@@ -12,10 +13,10 @@
 // with no padding.
 // has_region_ptr: a value holds a borrowed '*region' / '[]region' handle at
 // any depth (distinct from an owned 'mem: region' field movable with '#take').
-enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any, String }
+enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any, String, DynArray, Map, Region, Union, Simd }
 struct TypeMeta { field_index: i32, type_id: u64, ptr: rawptr }
 struct TypeMember { name: []const u8, type_id: u64, value: u64 }
-struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, signed: bool, element_id: u64, length: usize, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool, unique_bytes: bool, has_region_ptr: bool, meta: []const TypeMeta }
+struct TypeInfo { id: u64, kind: TypeKind, name: []const u8, size: usize, alignment: usize, signed: bool, element_id: u64, key_id: u64, length: usize, is_const: bool, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool, unique_bytes: bool, has_region_ptr: bool, meta: []const TypeMeta }
 
 // The TypeInfo of every type the program boxes into any, and of the types
 // inside them, sorted by id. The compiler fills it in after checking the

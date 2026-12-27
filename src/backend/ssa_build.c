@@ -1561,11 +1561,16 @@ static int32_t ssa_expr_value(Ssa *s, DynExprId id, int32_t *second, unsigned de
       return ssa_expr(s, e->left, second, depth + 1);
     }
     if (e->type == DYN_TYPE_ANY) {
-      /* any is {type id, pointer to a boxed copy}. */
+      /* any is {type id, pointer}; e->boolean borrows an addressable lvalue in place (zero copy). */
       if (e->left >= ir->expression_count) break;
       DynType source = ir->expressions[e->left].type;
-      int32_t box = ssa_temporary(s, source);
-      ssa_initialize(s, box, source, e->left, depth + 1);
+      int32_t box;
+      if (e->boolean) {
+        box = ssa_address(s, e->left, depth + 1);
+      } else {
+        box = ssa_temporary(s, source);
+        ssa_initialize(s, box, source, e->left, depth + 1);
+      }
       if (second) *second = box;
       return ssa_const(s, source, SC_INT);
     }
@@ -2808,7 +2813,9 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       for (unsigned k = 0; k < extra && !s->unsupported && !s->failed; ++k) {
         DynExprId arg_id = ir->items[e->item_start + fixed + k].expression;
         DynType at = ir->expressions[arg_id].type;
-        if (pack_type == DYN_TYPE_ANY) {
+        bool borrowed_any = ir->expressions[arg_id].kind == DYN_EXPR_CONVERT &&
+                            at == DYN_TYPE_ANY && ir->expressions[arg_id].boolean;
+        if (pack_type == DYN_TYPE_ANY && !borrowed_any) {
           uint32_t sz, al;
           if (!layout(ir, at, &sz, &al, 0)) { SSA_GIVE_UP(s); break; }
           int32_t box = ssa_aligned_frame(s, sz, al);
@@ -2945,7 +2952,9 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       for (unsigned k = 0; k < extra && !s->unsupported; ++k) {
         DynExprId argument = ir->items[e->item_start + fixed + k].expression;
         DynType argument_type = ir->expressions[argument].type;
-        if (pack_type == DYN_TYPE_ANY) {
+        bool borrowed_any = ir->expressions[argument].kind == DYN_EXPR_CONVERT &&
+                            argument_type == DYN_TYPE_ANY && ir->expressions[argument].boolean;
+        if (pack_type == DYN_TYPE_ANY && !borrowed_any) {
           uint32_t size, alignment;
           if (!layout(ir, argument_type, &size, &alignment, 0)) { SSA_GIVE_UP(s); break; }
           int32_t box = ssa_aligned_frame(s, size, alignment);

@@ -545,6 +545,8 @@ int dyn_sandbox_command(int argc, char **argv) {
   const char *runtimes_arg = NULL;
   BindStrList reads = {0}, writes = {0}, envs = {0}, runs = {0};
   bool allow_net = false;
+  bool check_only = false;
+  bool fmt_only = false;
   uint64_t max_mem_mb = 256;
   int max_time_sec = 3;
   int exit_code = 2;
@@ -573,6 +575,10 @@ int dyn_sandbox_command(int argc, char **argv) {
       bind_strlist_push(&writes, argv[i]);
     } else if (!strcmp(a, "--net")) {
       allow_net = true;
+    } else if (!strcmp(a, "--check")) {
+      check_only = true;
+    } else if (!strcmp(a, "--fmt")) {
+      fmt_only = true;
     } else if (!strcmp(a, "--env")) {
       if (++i >= argc) { fprintf(stderr, "dyn sandbox: --env requires a variable name\n"); goto done; }
       bind_strlist_push(&envs, argv[i]);
@@ -602,6 +608,10 @@ int dyn_sandbox_command(int argc, char **argv) {
   if (!source_path) {
     fprintf(stderr, "dyn sandbox: missing source file\n");
     dyn_cli_help("sandbox");
+    goto done;
+  }
+  if (check_only && fmt_only) {
+    fprintf(stderr, "dyn sandbox: --check and --fmt cannot be combined\n");
     goto done;
   }
 
@@ -780,12 +790,27 @@ int dyn_sandbox_command(int argc, char **argv) {
   bind_strlist_push(&comp_base, "--setenv"); bind_strlist_push(&comp_base, "DYN_SDK"); bind_strlist_push(&comp_base, "/sdk");
   bind_strlist_push(&comp_base, "--setenv"); bind_strlist_push(&comp_base, "DYN_CACHE_DIR"); bind_strlist_push(&comp_base, "/tmp/cache");
 
-  static const char *const build_args[] = {
-      "/tool/dyn", "build", "/work/input", "--jobs", "1", "--no-cache",
-      "--quiet", "--diagnostics", "json", "--output", "/work/program",
-  };
-  for (size_t i = 0; i < sizeof(build_args) / sizeof(*build_args); ++i)
-    bind_strlist_push(&comp_tail, build_args[i]);
+  if (fmt_only) {
+    static const char *const fmt_args[] = {
+        "/tool/dyn", "fmt", "/work/input/main.dyn",
+    };
+    for (size_t i = 0; i < sizeof(fmt_args) / sizeof(*fmt_args); ++i)
+      bind_strlist_push(&comp_tail, fmt_args[i]);
+  } else if (check_only) {
+    static const char *const check_args[] = {
+        "/tool/dyn", "check", "/work/input", "--jobs", "1", "--no-cache",
+        "--quiet", "--diagnostics", "json",
+    };
+    for (size_t i = 0; i < sizeof(check_args) / sizeof(*check_args); ++i)
+      bind_strlist_push(&comp_tail, check_args[i]);
+  } else {
+    static const char *const build_args[] = {
+        "/tool/dyn", "build", "/work/input", "--jobs", "1", "--no-cache",
+        "--quiet", "--diagnostics", "json", "--output", "/work/program",
+    };
+    for (size_t i = 0; i < sizeof(build_args) / sizeof(*build_args); ++i)
+      bind_strlist_push(&comp_tail, build_args[i]);
+  }
 
   SbRunResult comp_res = {0}, run_res = {0};
   bool has_run = false;
@@ -795,7 +820,13 @@ int dyn_sandbox_command(int argc, char **argv) {
     goto cleanup_work;
   }
 
-  if (comp_res.exit_code == 0 && !comp_res.limit) {
+  char *formatted_text = NULL;
+  if (fmt_only && comp_res.exit_code == 0 && !comp_res.limit) {
+    size_t fmt_len = 0;
+    formatted_text = bind_read_file(in_main.data, &fmt_len);
+  }
+
+  if (!check_only && !fmt_only && comp_res.exit_code == 0 && !comp_res.limit) {
     BindStrList run_base = {0}, run_tail = {0};
     if (!sb_build_base(&run_base, bwrap, work, &reads, &writes, &envs, &runs, allow_net, false, &err_msg)) {
       fprintf(stderr, "error: %s\n", err_msg ? err_msg : "sandbox run setup failed");
@@ -830,11 +861,20 @@ int dyn_sandbox_command(int argc, char **argv) {
   bind_buf_puts(&report, ",\n  \"run\": ");
   if (has_run) sb_append_result_json(&report, &run_res);
   else bind_buf_puts(&report, "null");
+  if (fmt_only) {
+    bind_buf_puts(&report, ",\n  \"formatted\": ");
+    if (formatted_text) bind_json_escape(&report, formatted_text);
+    else bind_buf_puts(&report, "null");
+  }
   bind_buf_puts(&report, "\n}\n");
   fwrite(report.data, 1, report.len, stdout);
   bind_buf_free(&report);
+  free(formatted_text);
 
-  exit_code = (has_run && run_res.exit_code == 0 && !run_res.limit) ? 0 : 1;
+  if (check_only || fmt_only)
+    exit_code = (comp_res.exit_code == 0 && !comp_res.limit) ? 0 : 1;
+  else
+    exit_code = (has_run && run_res.exit_code == 0 && !run_res.limit) ? 0 : 1;
   sb_run_result_free(&comp_res);
   sb_run_result_free(&run_res);
 

@@ -86,6 +86,37 @@ CASES = (
     ('fn main() {\n  a := true\n  b := false\n  if a and not b {\n  }\n}\n',
      "Dyn has no 'and', 'or' or 'not': write &&, || and !\n 4 |   if a and not b {\n   |        ^~~\n"
      " fix: replace 'and not ' with '&& !'"),
+    # Newcomer container method-to-builtin hints on [..]T and map[K]V.
+    ('fn main() {\n  region {\n    items: [..]i32\n    items.push(1)\n  }\n}\n',
+     "dynamic array '[..]T' has no method 'push'; help: use '#push(&items, value)'\n"
+     " 4 |     items.push(1)\n   |           ^~~~\n"
+     " fix: replace 'items.push(' with '#push(&items, '"),
+    ('fn main() {\n  region {\n    items: [..]i32\n    items.append(1)\n  }\n}\n',
+     "dynamic array '[..]T' has no method 'append'; help: use '#push(&items, value)'\n"
+     " 4 |     items.append(1)\n   |           ^~~~~~\n"
+     " fix: replace 'items.append(' with '#push(&items, '"),
+    ('fn main() {\n  region {\n    items: [..]i32\n    _ = items.pop()\n  }\n}\n',
+     "dynamic array '[..]T' has no method 'pop'; help: use '#pop(&items)'\n"
+     " 4 |     _ = items.pop()\n   |               ^~~\n"
+     " fix: replace 'items.pop(' with '#pop(&items'"),
+    ('fn main() {\n  region {\n    items: [..]i32\n    items.clear()\n  }\n}\n',
+     "dynamic array '[..]T' has no method 'clear'; help: use '#clear(&items)'\n"
+     " 4 |     items.clear()\n   |           ^~~~~\n"
+     " fix: replace 'items.clear(' with '#clear(&items'"),
+    ('fn main() {\n  region {\n    items: [..]i32\n    items.reserve(8)\n  }\n}\n',
+     "dynamic array '[..]T' has no method 'reserve'; help: use '#reserve(&items, cap)'\n"
+     " 4 |     items.reserve(8)\n   |           ^~~~~~~\n"
+     " fix: replace 'items.reserve(' with '#reserve(&items, '"),
+    ('fn main() {\n  region {\n    m: map[str]i32\n    _ = m.get("a")\n  }\n}\n',
+     "map 'map[K]V' has no method 'get'; help: index with 'm[key]' (or 'm[key] catch default')"),
+    ('fn main() {\n  region {\n    m: map[str]i32\n    m.insert("a", 1)\n  }\n}\n',
+     "map 'map[K]V' has no method 'insert'; help: assign with 'm[key] = value' (or '#upsert(&m, key, default)')"),
+    ('fn main() {\n  region {\n    m: map[str]i32\n    _ = m.remove("a")\n  }\n}\n',
+     "map 'map[K]V' has no method 'remove'; help: use '#delete(&m, key)'\n"
+     " 4 |     _ = m.remove(\"a\")\n   |           ^~~~~~\n"
+     " fix: replace 'm.remove(' with '#delete(&m, '"),
+    ('fn main() {\n  region {\n    m: map[str]i32\n    _ = m.contains("a")\n  }\n}\n',
+     "map 'map[K]V' has no method 'contains'; help: check membership with 'key in m'"),
 )
 with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     for index, (source, message) in enumerate(CASES):
@@ -137,4 +168,29 @@ with tempfile.TemporaryDirectory(prefix='dyn-diagnostic-hints-') as temporary:
     assert checked.stderr.count('error:') == 1, checked.stderr
     assert "main.dyn:2:12: error: unclosed '{': no '}' closes this block\n 2 |   if x > 0 {\n" in checked.stderr, checked.stderr
     assert "main.dyn:7:1: note: this declaration is still inside that block" in checked.stderr, checked.stderr
-print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, unclosed blocks, a missing main, a misspelled command')
+    # ANSI colors: off on non-TTY by default, on with CLICOLOR_FORCE=1, never in JSON diagnostics.
+    cproj = Path(temporary) / 'color'
+    cproj.mkdir()
+    (cproj / 'main.dyn').write_text('fn main() {\n  region {\n    items: [..]i32\n    items.push(1)\n  }\n}\n')
+    env_plain = dict(os.environ)
+    env_plain.pop('CLICOLOR_FORCE', None)
+    env_plain.pop('NO_COLOR', None)
+    plain = subprocess.run([DYN, 'check', str(cproj)], capture_output=True, text=True, env=env_plain, timeout=60)
+    assert plain.returncode != 0 and '\x1b[' not in plain.stderr, repr(plain.stderr)
+    env_force = dict(env_plain, CLICOLOR_FORCE='1')
+    forced = subprocess.run([DYN, 'check', str(cproj)], capture_output=True, text=True, env=env_force, timeout=60)
+    assert forced.returncode != 0
+    assert '\x1b[1;31merror:\x1b[0m' in forced.stderr, repr(forced.stderr)
+    assert '\x1b[1;36mhelp:\x1b[0m' in forced.stderr, repr(forced.stderr)
+    assert '\x1b[1;34m4 |\x1b[0m' in forced.stderr, repr(forced.stderr)
+    assert '\x1b[1;32mfix:\x1b[0m' in forced.stderr, repr(forced.stderr)
+    forced_json = subprocess.run([DYN, 'check', '--diagnostics', 'json', str(cproj)],
+                                 capture_output=True, text=True, env=env_force, timeout=60)
+    assert forced_json.returncode != 0 and '\x1b[' not in forced_json.stderr, repr(forced_json.stderr)
+    # Top-level --help organizes commands and flags into scannable sections.
+    helped = subprocess.run([DYN, '--help'], capture_output=True, text=True, timeout=30)
+    assert helped.returncode == 0
+    for section in ('Core Commands:', 'Testing & Quality:', 'Docs & Tooling:',
+                    'Common Build & Global Flags:', 'Advanced & Target Flags:'):
+        assert section in helped.stdout, helped.stdout
+print('PASS diagnostic hints: member suggestions, related members, moved functions, private members, use instead of import, array literals, swapped arguments, a struct for its field, a wrong argument count alone, other languages\' syntax, container method-to-builtin hints, ANSI color gating, organized --help, unclosed blocks, a missing main, a misspelled command')

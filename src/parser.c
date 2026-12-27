@@ -334,7 +334,7 @@ bool parser_optional_type_start(Parser *p) {
   for (size_t i = 0; i < sizeof(declarations) / sizeof(*declarations); ++i)
     if (is(p, declarations[i])) return false;
   if (parser_src_packed(p)) return false;
-  return p->token.kind == NAME || is(p, "*") || is(p, "[") || at(p, p->token.start, "$");
+  return p->token.kind == NAME || is(p, "*") || is(p, "[") || is(p, "#type") || at(p, p->token.start, "$");
 }
 static bool optional_return_type_start(Parser *p) {
   return !p->token.newline && (is(p, "!") || parser_optional_type_start(p));
@@ -404,6 +404,15 @@ static uint32_t type_body_inner(Parser *p) {
     uint32_t elem = inner == NONE ? NONE : parser_node(p, EXP_TYPE, p->tree->nodes[inner].start, p->tree->nodes[inner].end, inner, (Token){0});
     parser_append(p, &first, &last, elem);
     if (last != NONE) end = p->tree->nodes[last].end;
+  } else if (is(p, "#type")) {
+    kind = EXP_TYPE_FROM_ID;
+    parser_lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    first = parser_expression(p, 0);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    end = p->token.end; expect(p, ")");
   } else if (is(p, "map") && parser_src_next_is(p, "[")) {
     kind = EXP_MAP_TYPE;
     parser_lex(p); expect(p, "[");
@@ -541,6 +550,7 @@ static uint32_t type_or_expr(Parser *p) {
   if (is(p, "true") || is(p, "false") || is(p, "nil")) return parser_expression(p, 0);
   if (is(p, "[") && parser_src_next_is(p, "..")) return parser_type(p);
   if (is(p, "map") && parser_src_next_is(p, "[")) return parser_type(p);
+  if (is(p, "#type")) return parser_type(p);
   if (is(p, "[")) {
     uint32_t array = aggregate(p);
     if (array == NONE) return NONE;
@@ -710,6 +720,11 @@ static bool prescan_generic_args(const Parser *p, const Parser *at_lt, bool for_
       continue;
     }
     prev_name = prev_const = prev_in = false;
+    if (c == '#' && i + 5 <= len && !memcmp(text + i, "#type", 5) &&
+        (i + 5 == len || (!alpha((unsigned char)text[i + 5]) && !digit((unsigned char)text[i + 5])))) {
+      i += 5;
+      continue;
+    }
     if (c == '<') {
       if (i + 1 < len && (text[i + 1] == '<' || text[i + 1] == '=')) return false;
       ++angle; ++i; continue;
@@ -901,17 +916,8 @@ static uint32_t parse(Parser *p, int minimum) {
     left = aggregate(p);
   } else if (take(p, ".")) {
     if (is(p, "(") && p->token.start == token.end) {
-      parser_lex(p);
-      bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-      ++p->bracket_depth;
-      uint32_t field = parser_name(p);
-      --p->bracket_depth;
-      p->no_struct_literal = prev_no_struct;
-      uint32_t end = p->token.end; expect(p, ")");
-      if (field != NONE && !p->tree->error) {
-        left = mark(p, parser_node(p, EXP_DOT_NAME, token.start, end, field, (Token){0}), EXP_COMPTIME);
-        primary = true;
-      }
+      parser_fail(p, token.start, "'.(v)' syntax was removed; use #variant(v) or #variant(Enum, v)");
+      return NONE;
     } else {
       uint32_t field = parser_name(p);
       if (field != NONE) {
@@ -1008,6 +1014,45 @@ static uint32_t parse(Parser *p, int minimum) {
     if (!p->tree->error && subject != NONE) p->tree->nodes[subject].next = meta_type;
     left = parser_node(p, is_query ? EXP_META : EXP_METAOF, token.start, end, subject, (Token){0});
     primary = true;
+  } else if (is(p, "#field")) {
+    parser_lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t obj = parser_expression(p, 0);
+    expect(p, ",");
+    uint32_t member = parser_name(p);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end; expect(p, ")");
+    if (!p->tree->error && obj != NONE && member != NONE) {
+      p->tree->nodes[obj].next = member;
+      left = mark(p, parser_node(p, EXP_FIELD, token.start, end, obj, (Token){0}), EXP_COMPTIME);
+      primary = true;
+    }
+  } else if (is(p, "#variant")) {
+    parser_lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t first_arg = type_or_expr(p);
+    if (take(p, ",")) {
+      uint32_t member = parser_name(p);
+      --p->bracket_depth;
+      p->no_struct_literal = prev_no_struct;
+      uint32_t end = p->token.end; expect(p, ")");
+      if (!p->tree->error && first_arg != NONE && member != NONE) {
+        p->tree->nodes[first_arg].next = member;
+        left = mark(p, parser_node(p, EXP_FIELD, token.start, end, first_arg, (Token){0}), EXP_COMPTIME);
+        primary = true;
+      }
+    } else {
+      --p->bracket_depth;
+      p->no_struct_literal = prev_no_struct;
+      uint32_t end = p->token.end; expect(p, ")");
+      if (!p->tree->error && first_arg != NONE) {
+        left = mark(p, parser_node(p, EXP_DOT_NAME, token.start, end, first_arg, (Token){0}), EXP_COMPTIME);
+        primary = true;
+      }
+    }
   } else if (is(p, "#target")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
@@ -1306,17 +1351,8 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
       left = mark(p, parser_node(p, EXP_DEREF, start, token.end, left, token), EXP_PRIMARY); primary = true;
     } else if ((primary || p->tree->nodes[left].kind == EXP_STRING || p->tree->nodes[left].kind == EXP_ARRAY || p->tree->nodes[left].kind == EXP_STRUCT) && take(p, ".")) {
       if (is(p, "(") && p->token.start == token.end) {
-        parser_lex(p);
-        bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-        ++p->bracket_depth;
-        uint32_t name = parser_name(p);
-        --p->bracket_depth;
-        p->no_struct_literal = prev_no_struct;
-        uint32_t end = p->token.end; expect(p, ")");
-        if (name == NONE || p->tree->error) break;
-        p->tree->nodes[left].next = name;
-        left = mark(p, parser_node(p, EXP_FIELD, start, end, left, (Token){0}), EXP_PRIMARY | EXP_COMPTIME);
-        primary = true;
+        parser_fail(p, token.start, "'.(f)' / '.(v)' syntax was removed; use #field(x, f) or #variant(E, v)");
+        break;
       } else {
         if (p->token.kind != NAME) { parser_fail(p, p->token.start, "expected field name"); break; }
         /* The name follows the dot directly: `a.b`, never `a. b` or `a.` then a newline. */

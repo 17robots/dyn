@@ -192,7 +192,7 @@ fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr
             _ = f.name
             should_write := true
             #if #meta(f, OmitEmpty) {
-              should_write = !is_mp_empty(&value.(f))
+              should_write = !is_mp_empty(&#field(value, f))
             }
             if should_write { count += 1 }
           }
@@ -202,7 +202,7 @@ fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr
           #if !#meta(f, Skip) {
             should_write := true
             #if #meta(f, OmitEmpty) {
-              should_write = !is_mp_empty(&value.(f))
+              should_write = !is_mp_empty(&#field(value, f))
             }
             if should_write {
               field_key: str
@@ -212,7 +212,7 @@ fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr
                 field_key = #cast(str, f.name)
               }
               try mp_put_text(b, field_key)
-              try encode_typed(b, &value.(f), depth + 1)
+              try encode_typed(b, &#field(value, f), depth + 1)
             }
           }
         }
@@ -328,29 +328,6 @@ fn mp_decode_f64(tok: Token, at: usize) f64!parse.ParseErr {
   fail .Invalid(at)
 }
 
-fn decode_slice_elems<E>(r: *Reader, tok: Token, _sample: []const E, depth: usize) []E!parse.ParseErr in region {
-  if tok.kind != .Array { fail .Invalid(r.start) }
-  if tok.value == 0 {
-    empty: []E
-    return empty
-  }
-  if tok.value > #cast(u64, #max(usize)) { fail .TooLarge(r.start) }
-  n := #cast(usize, tok.value)
-  elems := #alloc([]E, n)
-  for i in 0..n {
-    #init(&elems[i])
-    item_tok := try mp_next(r)
-    try decode_typed(r, item_tok, &elems[i], depth + 1)
-  }
-  return elems
-}
-
-fn decode_ptr_elem<E>(r: *Reader, tok: Token, _sample: *const E, depth: usize) *E!parse.ParseErr in region {
-  ptr := #alloc(E)
-  try decode_typed(r, tok, ptr, depth + 1)
-  return ptr
-}
-
 fn decode_typed<T>(r: *Reader, tok: Token, dst: *T, depth: usize) !parse.ParseErr in region {
   if depth > MsgpackMaxDepth { fail .TooLarge(r.start) }
   at := r.start
@@ -416,92 +393,116 @@ fn decode_typed<T>(r: *Reader, tok: Token, dst: *T, depth: usize) !parse.ParseEr
       dst.* = mp_copy_bytes(tok.bytes)
     }
     _ => {
-      #if #typeof(T).kind == TypeKind.Struct {
-        if tok.kind != .Map { fail .Invalid(at) }
-        i: u64 = 0
-        for i < tok.value {
-          key_tok := try mp_next(r)
-          if key_tok.kind != .Text { fail .Invalid(r.start) }
-          val_tok := try mp_next(r)
-          matched := false
-          #for f in #typeof(T).fields {
-            #if !#meta(f, Skip) {
-              if !matched {
-                field_key: str
-                #if #meta(f, Name) {
-                  field_key = #metaof(f, Name).text
-                } else {
-                  field_key = #cast(str, f.name)
-                }
-                if bytes.equal(key_tok.bytes, #cast([]const u8, field_key)) {
-                  if val_tok.kind != .Nil {
-                    try decode_typed(r, val_tok, &dst.(f), depth + 1)
+      const info := #typeof(T)
+      #case info.kind {
+        .Struct => {
+          if tok.kind != .Map { fail .Invalid(at) }
+          i: u64 = 0
+          for i < tok.value {
+            key_tok := try mp_next(r)
+            if key_tok.kind != .Text { fail .Invalid(r.start) }
+            val_tok := try mp_next(r)
+            matched := false
+            #for f in info.fields {
+              #if !#meta(f, Skip) {
+                if !matched {
+                  field_key: str
+                  #if #meta(f, Name) {
+                    field_key = #metaof(f, Name).text
+                  } else {
+                    field_key = #cast(str, f.name)
                   }
+                  if bytes.equal(key_tok.bytes, #cast([]const u8, field_key)) {
+                    if val_tok.kind != .Nil {
+                      try decode_typed(r, val_tok, &#field(dst, f), depth + 1)
+                    }
+                    matched = true
+                  }
+                }
+              }
+            }
+            if !matched {
+              try mp_skip_value(r, val_tok, depth + 1)
+            }
+            i += 1
+          }
+        }
+        .Array => {
+          if tok.kind != .Array { fail .Invalid(at) }
+          if tok.value > #cast(u64, info.length) { fail .TooLarge(at) }
+          n := #cast(usize, tok.value)
+          for i in 0..n {
+            item_tok := try mp_next(r)
+            try decode_typed(r, item_tok, &(dst.*)[i], depth + 1)
+          }
+        }
+        .Slice => {
+          if tok.kind != .Array { fail .Invalid(at) }
+          if tok.value == 0 {
+            empty: T
+            dst.* = empty
+          } else {
+            if tok.value > #cast(u64, #max(usize)) { fail .TooLarge(at) }
+            n := #cast(usize, tok.value)
+            elems := #alloc([]#type(info.element_id), n)
+            for i in 0..n {
+              #init(&elems[i])
+              item_tok := try mp_next(r)
+              try decode_typed(r, item_tok, &elems[i], depth + 1)
+            }
+            dst.* = elems
+          }
+        }
+        .Pointer => {
+          if tok.kind == .Nil {
+            dst.* = nil
+          } else {
+            ptr := #alloc(#type(info.element_id))
+            try decode_typed(r, tok, ptr, depth + 1)
+            dst.* = ptr
+          }
+        }
+        .Enum => {
+          if tok.kind == .Text {
+            matched := false
+            #for v in info.variants {
+              #if v.type_id == 0 {
+                if !matched && bytes.equal(tok.bytes, #cast([]const u8, v.name)) {
+                  dst.* = #variant(T, v)
                   matched = true
                 }
               }
             }
-          }
-          if !matched {
-            try mp_skip_value(r, val_tok, depth + 1)
-          }
-          i += 1
-        }
-      } else #if #typeof(T).kind == TypeKind.Array {
-        if tok.kind != .Array { fail .Invalid(at) }
-        if tok.value > #cast(u64, #typeof(T).length) { fail .TooLarge(at) }
-        n := #cast(usize, tok.value)
-        for i in 0..n {
-          item_tok := try mp_next(r)
-          try decode_typed(r, item_tok, &(dst.*)[i], depth + 1)
-        }
-      } else #if #typeof(T).kind == TypeKind.Slice {
-        dst.* = try decode_slice_elems(r, tok, dst.*, depth)
-      } else #if #typeof(T).kind == TypeKind.Pointer {
-        if tok.kind == .Nil {
-          dst.* = nil
-        } else {
-          dst.* = try decode_ptr_elem(r, tok, dst.*, depth)
-        }
-      } else #if #typeof(T).kind == TypeKind.Enum {
-        if tok.kind == .Text {
-          matched := false
-          #for v in #typeof(T).variants {
-            #if v.type_id == 0 {
-              if !matched && bytes.equal(tok.bytes, #cast([]const u8, v.name)) {
-                dst.* = T.(v)
-                matched = true
+            if !matched { fail .Invalid(at) }
+          } else if tok.kind == .Map {
+            if tok.value != 1 { fail .Invalid(at) }
+            key_tok := try mp_next(r)
+            if key_tok.kind != .Text { fail .Invalid(r.start) }
+            val_tok := try mp_next(r)
+            matched := false
+            #for v in info.variants {
+              #if v.type_id != 0 {
+                if !matched && bytes.equal(key_tok.bytes, #cast([]const u8, v.name)) {
+                  dst.* = #variant(T, v)()
+                  matched = true
+                }
               }
             }
-          }
-          if !matched { fail .Invalid(at) }
-        } else if tok.kind == .Map {
-          if tok.value != 1 { fail .Invalid(at) }
-          key_tok := try mp_next(r)
-          if key_tok.kind != .Text { fail .Invalid(r.start) }
-          val_tok := try mp_next(r)
-          matched := false
-          #for v in #typeof(T).variants {
-            #if v.type_id != 0 {
-              if !matched && bytes.equal(key_tok.bytes, #cast([]const u8, v.name)) {
-                dst.* = T.(v)()
-                matched = true
+            if !matched { fail .Invalid(at) }
+            #case dst.* {
+              _(*p, cv) => {
+                #if cv.type_id != 0 {
+                  try decode_typed(r, val_tok, p, depth + 1)
+                }
               }
             }
+          } else {
+            fail .Invalid(at)
           }
-          if !matched { fail .Invalid(at) }
-          #case dst.* {
-            _(*p, cv) => {
-              #if cv.type_id != 0 {
-                try decode_typed(r, val_tok, p, depth + 1)
-              }
-            }
-          }
-        } else {
-          fail .Invalid(at)
         }
-      } else {
-        fail .Unsupported(at)
+        _ => {
+          fail .Unsupported(at)
+        }
       }
     }
   }

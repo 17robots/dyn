@@ -34,7 +34,7 @@ fn sum_single_stmt(seed: i32) i32 {
 fn sum_fields_local(v: Vec3) i32 {
   total: i32 = 0
   #for f in #typeof(Vec3).fields {
-    part := v.(f)
+    part := #field(v, f)
     total += part
   }
   return total

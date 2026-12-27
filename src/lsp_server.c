@@ -22,16 +22,17 @@ void lsp_send_oom(long id) {
 
 static bool lsp_is_keyword(const char *word, size_t length) {
   static const char *const keywords[] = {
-      "fn",      "pub",    "struct",  "enum",    "union",    "type",
-      "const",   "use",    "if",      "else",    "for",      "in",
-      "case",    "return", "break",   "continue","defer",    "try",
-      "catch",   "extern", "packed",  "nocopy",  "true",
-      "false",   "nil",    "and",     "or",      "not",      "as",
-      "comptime","inline", "align",   "asm",     "volatile", "any",
-      "void",    "bool",   "str",     "cstr",    "rawptr",  "i8",       "i16",
-      "i32",     "i64",    "i128",    "isize",   "u8",       "u16",
-      "u32",     "u64",    "u128",    "usize",   "f32",
-      "f64",     NULL};
+      "fn",      "pub",    "struct",   "enum",    "union",    "type",
+      "const",   "use",    "if",       "else",    "for",      "in",
+      "case",    "return", "break",    "continue","defer",    "errdefer",
+      "try",     "catch",  "fail",     "extern",  "export",   "packed",
+      "nocopy",  "align",  "region",   "map",     "thread_local",
+      "true",    "false",  "nil",      "any",     "void",     "bool",
+      "str",     "cstr",   "rawptr",   "i8",      "i16",      "i32",
+      "i64",     "i128",   "isize",    "u8",      "u16",      "u32",
+      "u64",     "u128",   "usize",    "f32",     "f64",      "u8x16",
+      "i8x16",   "u16x8",  "i16x8",    "u32x4",   "i32x4",    "u64x2",
+      "i64x2",   "f32x4",  "f64x2",    NULL};
   for (size_t i = 0; keywords[i]; ++i)
     if (strlen(keywords[i]) == length && !memcmp(keywords[i], word, length))
       return true;

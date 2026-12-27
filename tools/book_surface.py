@@ -85,10 +85,10 @@ def extract_cli(dyn_bin, root=ROOT):
     flags = []
     section = None
     for line in result.stdout.splitlines():
-        if line == 'Commands:':
+        if line in ('Commands:', 'Core Commands:', 'Testing & Quality:', 'Docs & Tooling:'):
             section = 'commands'
             continue
-        if line in ('Build options:', 'Global options:'):
+        if line in ('Build options:', 'Global options:', 'Common Build & Global Flags:', 'Testing & Command Flags:', 'Advanced & Target Flags:'):
             section = 'options'
             continue
         if not line.strip():

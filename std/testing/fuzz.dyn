@@ -257,7 +257,7 @@ pub fn decode_to<T>(state: *Source, dst: *T) {
     }
   } else #if #typeof(T).kind == TypeKind.Struct {
     #for f in #typeof(T).fields {
-      decode_to(state, &dst.*.(f))
+      decode_to(state, &#field(dst, f))
     }
   } else {
     _ = state

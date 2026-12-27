@@ -1072,10 +1072,11 @@ static unsigned call(WG *g, const DynIrExpr *e) {
     unsigned p = wasm_cg_slot(g, wsize(g, et) * count, wa(g, et));
     for (unsigned i = 0; i < count; i++) {
       unsigned v = args[n + i];
-      DynType at =
-          g->ir->expressions[g->ir->items[e->item_start + n + i].expression]
-              .type;
-      if (et == DYN_TYPE_ANY) {
+      DynExprId aexpr = g->ir->items[e->item_start + n + i].expression;
+      DynType at = g->ir->expressions[aexpr].type;
+      bool borrowed_any = g->ir->expressions[aexpr].kind == DYN_EXPR_CONVERT &&
+                          at == DYN_TYPE_ANY && g->ir->expressions[aexpr].boolean;
+      if (et == DYN_TYPE_ANY && !borrowed_any) {
         unsigned item = wasm_cg_offset(g, p, i * wsize(g, et)),
                  box = wasm_cg_slot(g, wsize(g, at), wa(g, at));
         wasm_cg_store(g, box, v, at);
@@ -1280,15 +1281,21 @@ static unsigned expr(WG *g, DynExprId id) {
   case DYN_EXPR_CAST:
   case DYN_EXPR_BITCAST: {
     DynType from = g->ir->expressions[e->left].type;
-    v = expr(g, e->left);
     if (e->type == DYN_TYPE_ANY && from != DYN_TYPE_ANY) {
-      unsigned box = wasm_cg_slot(g, wsize(g, from), wa(g, from));
-      wasm_cg_store(g, box, v, from);
+      unsigned box;
+      if (e->boolean) {
+        box = address(g, e->left);
+      } else {
+        v = expr(g, e->left);
+        box = wasm_cg_slot(g, wsize(g, from), wa(g, from));
+        wasm_cg_store(g, box, v, from);
+      }
       p = wasm_cg_slot(g, 16, 8);
       wasm_cg_store(g, p, wasm_cg_constant(g, from, 0x7e), DYN_TYPE_U64);
       wasm_cg_store(g, wasm_cg_offset(g, p, 8), box, DYN_TYPE_RAWPTR);
       return p;
     }
+    v = expr(g, e->left);
     if (e->kind == DYN_EXPR_CAST && dyn_type_is_simd(e->type)) {
       if (from == e->type)
         return v;

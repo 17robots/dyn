@@ -37,7 +37,8 @@ typedef enum {
   EXP_CONSTRAINT_AND,
   EXP_META,
   EXP_METAOF,
-  EXP_FN_LITERAL
+  EXP_FN_LITERAL,
+  EXP_TYPE_FROM_ID
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK, SRC_NO_RACE_CHECK,
@@ -61,7 +62,7 @@ typedef enum {
 
 typedef enum {
   EXP_CONST = 1, EXP_PUBLIC = 2, EXP_DYN_ARRAY = 2 /* EXP_ARRAY_TYPE only; EXP_PUBLIC is top-level only */, EXP_PACKED = 4,
-  EXP_COMPTIME = 4, /* #if / #for / #case / x.(f) / .(v) (EXP_PACKED is SRC_STRUCT only) */
+  EXP_COMPTIME = 4, /* #if / #for / #case / #field / #variant (EXP_PACKED is SRC_STRUCT only) */
   EXP_UNION = 8, /* union declaration (SRC_STRUCT only) */
   EXP_POINTER_BINDING = 16, EXP_INCLUSIVE = 32, EXP_ITERATION = 64,
   EXP_PRIMARY = 128, EXP_BITCAST = 256, EXP_WILDCARD = 512,

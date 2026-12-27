@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.92",
+  "release": "0.1.0-preview.96",
   "keywords": [
     "align",
     "break",
@@ -80,6 +80,7 @@
     "#clz",
     "#ctz",
     "#delete",
+    "#field",
     "#floor",
     "#fma",
     "#for",
@@ -116,8 +117,10 @@
     "#tie",
     "#trunc",
     "#try_alloc",
+    "#type",
     "#typeof",
     "#upsert",
+    "#variant",
     "#variants",
     "#volatile_load",
     "#volatile_store",

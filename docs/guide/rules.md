@@ -122,7 +122,8 @@ behavior (std, vendor) is not language and is documented with each module.
 28. **No code is special.** The compiler treats every module the same, whatever its name or path.
     `core/` and `std/` are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
-    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, `#variants`,
+    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#type`, `#field`,
+    `#variant`, `#meta`, `#metaof`, `#variants`,
     `#if`, `#for`, `#case`, `#slice`, `#init`,
     `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,
     `#tie`, `#race_sync`, `#assert`, `#panic`, `#max`, `#min`, `#load`,
