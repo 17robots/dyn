@@ -22,12 +22,14 @@ enum {
   CPU_ARM64 = 0x0100000c, CPU_X86_64 = 0x01000007,
   MH_OBJECT = 1, MH_EXECUTE = 2, MH_DYLIB = 6,
   MH_NOUNDEFS = 1, MH_DYLDLINK = 4, MH_TWOLEVEL = 0x80, MH_PIE = 0x200000, MH_NO_REEXPORTED_DYLIBS = 0x100000,
+  MH_HAS_TLV_DESCRIPTORS = 0x800000,
   LC_SYMTAB = 0x2, LC_DYSYMTAB = 0xb, LC_LOAD_DYLIB = 0xc, LC_ID_DYLIB = 0xd, LC_LOAD_DYLINKER = 0xe,
   LC_SEGMENT_64 = 0x19, LC_UUID = 0x1b, LC_CODE_SIGNATURE = 0x1d, LC_DYLD_INFO = 0x22, LC_BUILD_VERSION = 0x32,
   N_STAB = 0xe0, N_PEXT = 0x10, N_TYPE = 0x0e, N_EXT = 0x01, N_UNDF = 0, N_ABS = 2, N_SECT = 0xe,
   N_GSYM = 0x20, N_FUN = 0x24, N_STSYM = 0x26, N_BNSYM = 0x2e, N_ENSYM = 0x4e, N_SO = 0x64, N_OSO = 0x66,
   N_WEAK_REF = 0x40, N_WEAK_DEF = 0x80, REFERENCED_DYNAMICALLY = 0x10,
   S_ZEROFILL = 1, S_NON_LAZY_SYMBOL_POINTERS = 6, S_SYMBOL_STUBS = 8, S_GB_ZEROFILL = 12,
+  S_THREAD_LOCAL_REGULAR = 0x11, S_THREAD_LOCAL_ZEROFILL = 0x12, S_THREAD_LOCAL_VARIABLES = 0x13,
   S_ATTR_DEBUG = 0x02000000, S_ATTR_SOME_INSTRUCTIONS = 0x400,
   ARM64_RELOC_UNSIGNED = 0, ARM64_RELOC_SUBTRACTOR = 1, ARM64_RELOC_BRANCH26 = 2, ARM64_RELOC_PAGE21 = 3,
   ARM64_RELOC_PAGEOFF12 = 4, ARM64_RELOC_GOT_LOAD_PAGE21 = 5, ARM64_RELOC_GOT_LOAD_PAGEOFF12 = 6,
@@ -664,7 +666,7 @@ static bool load_object(MLinker *linker, const char *path, char *oso_path, uint6
         section->flags = read32(h + 64);
         section->output = -1;
         uint8_t type = section->flags & 0xff;
-        if (type != S_ZEROFILL && type != S_GB_ZEROFILL && type != 0x12) {
+        if (type != S_ZEROFILL && type != S_GB_ZEROFILL && type != S_THREAD_LOCAL_ZEROFILL) {
           if (!in_bounds(size, read32(h + 48), section->size)) return fail(linker, "'%s' has a section outside the file%s", path, "");
           section->data = data + read32(h + 48);
         }
@@ -1118,12 +1120,20 @@ static bool load_input(MLinker *linker, const char *path) {
   return fail(linker, "'%s' is not a Mach-O object, archive, dylib or .tbd stub%s", path, "");
 }
 
+static bool is_tlv_template(uint32_t flags) {
+  uint8_t t = flags & 0xff;
+  return t == S_THREAD_LOCAL_REGULAR || t == S_THREAD_LOCAL_ZEROFILL;
+}
 /* Output sections, in segment order: __TEXT, __DATA_CONST, __DATA. */
 static bool dropped(const MSection *section) {
   if (section->flags & S_ATTR_DEBUG) return true;
   if (!strcmp(section->segment, "__DWARF") || !strcmp(section->segment, "__LD") || !strcmp(section->segment, "__LLVM")) return true;
   if (!strcmp(section->name, "__eh_frame") || !strcmp(section->name, "__compact_unwind") ||
       !strcmp(section->name, "__llvm_addrsig"))
+    return true;
+  uint8_t type = section->flags & 0xff;
+  if (!section->size &&
+      (type == S_THREAD_LOCAL_REGULAR || type == S_THREAD_LOCAL_ZEROFILL || type == S_THREAD_LOCAL_VARIABLES))
     return true;
   return false;
 }
@@ -1165,7 +1175,7 @@ static MSection *synthetic(MLinker *linker, const char *segment, const char *nam
 }
 static bool zerofill(const MSection *section) {
   uint8_t t = section->flags & 0xff;
-  return t == S_ZEROFILL || t == S_GB_ZEROFILL || t == 0x12;
+  return t == S_ZEROFILL || t == S_GB_ZEROFILL || t == S_THREAD_LOCAL_ZEROFILL;
 }
 static bool assign_outputs(MLinker *linker) {
   /* Fixed outputs first so the segment order is stable. */
@@ -1173,14 +1183,21 @@ static bool assign_outputs(MLinker *linker) {
   linker->stubs_output = output_for(linker, "__TEXT", "__stubs", S_SYMBOL_STUBS | S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS);
   linker->got_output = output_for(linker, "__DATA_CONST", "__got", S_NON_LAZY_SYMBOL_POINTERS);
   if (linker->text_output < 0 || linker->stubs_output < 0 || linker->got_output < 0) return fail(linker, "out of memory%s%s", "", "");
-  for (int pass = 0; pass < 3; ++pass) {
+  /* Order passes so __DATA,__thread_data is last among non-zerofill __DATA
+     sections and __DATA,__thread_bss is first among zerofill __DATA sections;
+     dyld expects the TLV template sections to be contiguous. */
+  for (int pass = 0; pass < 5; ++pass) {
     for (size_t o = 0; o < linker->object_count; ++o) {
       MObject *object = linker->objects[o];
       for (size_t s = 0; s < object->section_count; ++s) {
         MSection *section = &object->sections[s];
         if (dropped(section)) continue;
         bool text = !strcmp(section->segment, "__TEXT");
-        int wanted = text ? 0 : zerofill(section) ? 2 : 1;
+        uint8_t stype = section->flags & 0xff;
+        int wanted = text ? 0
+                   : stype == S_THREAD_LOCAL_REGULAR ? 2
+                   : stype == S_THREAD_LOCAL_ZEROFILL ? 3
+                   : zerofill(section) ? 4 : 1;
         if (wanted != pass) continue;
         /* Constant data that only needs fixups goes in __DATA_CONST, which
            dyld makes read-only once they are applied. */
@@ -1191,7 +1208,7 @@ static bool assign_outputs(MLinker *linker) {
         if (index < 0 || !add_section(linker, index, section)) return fail(linker, "out of memory%s%s", "", "");
       }
     }
-    if (pass == 2) {
+    if (pass == 4) {
       for (size_t i = 0; i < linker->table_capacity; ++i) {
         MSymbol *symbol = linker->table[i];
         if (!symbol || !symbol->common) continue;
@@ -1278,6 +1295,10 @@ static bool plan(MLinker *linker) {
           if (imported(symbol)) {
             if (!add_fixup(linker, section, reloc->offset, symbol, reloc->addend, true)) return false;
           } else if (symbol->defined && !symbol->absolute) {
+            /* TLV descriptor offset fields hold template-relative offsets, not pointers to rebase. */
+            if ((section->flags & 0xff) == S_THREAD_LOCAL_VARIABLES && symbol->section &&
+                is_tlv_template(symbol->section->flags))
+              break;
             if (!add_fixup(linker, section, reloc->offset, symbol, 0, false)) return false;
           }
           break;
@@ -1327,7 +1348,7 @@ static void place_outputs(MLinker *linker, MSegment *segment, uint64_t *address,
     MOutput *output = &linker->outputs[i];
     if (strcmp(output->segment, name) || !output->count) continue;
     bool zero = (output->flags & 0xff) == S_ZEROFILL || (output->flags & 0xff) == S_GB_ZEROFILL ||
-                (output->flags & 0xff) == 0x12;
+                (output->flags & 0xff) == S_THREAD_LOCAL_ZEROFILL;
     if (zero != zero_pass) continue;
     *address = align_up(*address, output->align);
     if (!zero) *offset = align_up(*offset, output->align);
@@ -1570,7 +1591,7 @@ static void set_lo12(uint8_t *at, uint64_t target) {
   }
   write32(at, (insn & ~(0xfffu << 10)) | (uint32_t)(((target & 0xfff) >> scale) & 0xfff) << 10);
 }
-static bool relocate(MLinker *linker, MSection *section, uint8_t *out, uint64_t stubs, uint64_t got) {
+static bool relocate(MLinker *linker, MSection *section, uint8_t *out, uint64_t stubs, uint64_t got, uint64_t tlv_base) {
   MObject *object = section->object;
   for (size_t r = 0; r < section->reloc_count; ++r) {
     MReloc *reloc = &section->relocs[r];
@@ -1603,6 +1624,9 @@ static bool relocate(MLinker *linker, MSection *section, uint8_t *out, uint64_t 
       if (reloc->has_subtrahend) {
         MSymbol *subtrahend = reloc_symbol(object, reloc->subtrahend);
         value -= symbol_address(subtrahend, stubs);
+      } else if ((section->flags & 0xff) == S_THREAD_LOCAL_VARIABLES && symbol->defined && !symbol->absolute &&
+                 symbol->section && is_tlv_template(symbol->section->flags)) {
+        value -= tlv_base;
       }
       if (imported(symbol) && !reloc->has_subtrahend) value = 0;
       if (length == 3) write64(at, value);
@@ -1737,6 +1761,18 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
   segments[1].address = base;
   place_outputs(linker, &segments[1], &address, &offset, "__TEXT", false);
   segments[1].file_size = segments[1].vm_size = align_up(offset, PAGE);
+  /* Keep __thread_data aligned to at least __thread_bss's alignment so the
+     contiguous TLV template matches per-section alignment expectations. */
+  MOutput *tdata_output = NULL, *tbss_output = NULL;
+  for (size_t i = 0; i < linker->output_count; ++i) {
+    MOutput *output = &linker->outputs[i];
+    if (!output->count) continue;
+    uint8_t stype = output->flags & 0xff;
+    if (stype == S_THREAD_LOCAL_REGULAR) tdata_output = output;
+    else if (stype == S_THREAD_LOCAL_ZEROFILL) tbss_output = output;
+  }
+  if (tdata_output && tbss_output && tbss_output->align > tdata_output->align)
+    tdata_output->align = tbss_output->align;
   for (int s = 2; s <= 3; ++s) {
     offset = segments[s - 1].file_offset + segments[s - 1].file_size;
     address = segments[s - 1].address + segments[s - 1].vm_size;
@@ -1748,6 +1784,7 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
     segments[s].file_size = align_up(file_end - segments[s].file_offset, PAGE);
     segments[s].vm_size = align_up(address - segments[s].address, PAGE);
   }
+  uint64_t tlv_base = tdata_output ? tdata_output->address : tbss_output ? tbss_output->address : 0;
   uint64_t stubs = linker->outputs[linker->stubs_output].address;
   uint64_t got = linker->outputs[linker->got_output].address;
   /* Indirect symbol table: stubs, then GOT slots. */
@@ -1984,7 +2021,16 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
     write32(image + 12, executable ? MH_EXECUTE : MH_DYLIB);
     write32(image + 16, command_count);
     write32(image + 20, (uint32_t)commands_size);
-    write32(image + 24, MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | (executable ? MH_PIE : MH_NO_REEXPORTED_DYLIBS));
+    bool has_tlv = false;
+    for (size_t i = 0; i < linker->output_count; ++i)
+      if (linker->outputs[i].count && linker->outputs[i].size &&
+          (linker->outputs[i].flags & 0xff) == S_THREAD_LOCAL_VARIABLES) {
+        has_tlv = true;
+        break;
+      }
+    write32(image + 24, MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL |
+                        (executable ? MH_PIE : MH_NO_REEXPORTED_DYLIBS) |
+                        (has_tlv ? MH_HAS_TLV_DESCRIPTORS : 0));
     memcpy(image + 32, commands.data, commands.size);
     for (size_t i = 0; ok && i < linker->output_count; ++i) {
       MOutput *output = &linker->outputs[i];
@@ -1993,7 +2039,7 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
         MSection *section = output->sections[s];
         uint8_t *at = image + output->file_offset + section->offset;
         if (section->data) memcpy(at, section->data, section->size);
-        if (section->object) ok = relocate(linker, section, at, stubs, got);
+        if (section->object) ok = relocate(linker, section, at, stubs, got, tlv_base);
       }
     }
     /* Stubs: adrp x16, slot@PAGE; ldr x16, [x16, slot@PAGEOFF]; br x16. */
