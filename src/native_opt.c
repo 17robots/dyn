@@ -4405,7 +4405,15 @@ static bool optimize(const DynSource *source, const DynIrProgram *input, DynIrPr
    Computed after inlining on the final IR so SSA can skip redundant entry
    null/alignment checks on internal *T parameters and keep loads alive across
    calls to proven read-only helpers (e.g. token_is, struct_start, at). */
-static uint32_t summary_type_align(const DynIrProgram *ir, DynType t, uint32_t ptr_align, unsigned depth) {
+typedef struct {
+  uint32_t *struct_align; /* 0 = unknown, else align + 1 */
+  uint32_t *enum_align;   /* 0 = unknown, else align + 1 */
+  uint8_t *struct_region; /* 0 = unknown, 1 = false, 2 = true */
+  uint8_t *enum_region;   /* 0 = unknown, 1 = false, 2 = true */
+} SummaryTypeCache;
+
+static uint32_t summary_type_align(const DynIrProgram *ir, SummaryTypeCache *tc, DynType t,
+                                   uint32_t ptr_align, unsigned depth) {
   if (depth > 32) return 0;
   switch (t) {
   case DYN_TYPE_BOOL: case DYN_TYPE_I8: case DYN_TYPE_U8: return 1;
@@ -4424,70 +4432,81 @@ static uint32_t summary_type_align(const DynIrProgram *ir, DynType t, uint32_t p
   if (dyn_type_is_struct(t)) {
     size_t idx = t - DYN_TYPE_STRUCT_BASE;
     if (idx >= ir->struct_count) return 0;
+    if (tc && tc->struct_align && tc->struct_align[idx]) return tc->struct_align[idx] - 1u;
     const DynIrStruct *st = &ir->structs[idx];
     uint32_t align = st->alignment ? (uint32_t)st->alignment : 1u;
     if (!st->packed) {
       for (uint32_t i = 0; i < st->field_count && st->field_start + i < ir->field_count; ++i) {
-        uint32_t fa = summary_type_align(ir, ir->fields[st->field_start + i].type, ptr_align, depth + 1);
+        uint32_t fa = summary_type_align(ir, tc, ir->fields[st->field_start + i].type, ptr_align, depth + 1);
         if (!fa) return 0;
         if (fa > align) align = fa;
       }
     }
+    if (tc && tc->struct_align) tc->struct_align[idx] = align + 1u;
     return align;
   }
   if (dyn_type_is_enum(t)) {
     size_t idx = t - DYN_TYPE_ENUM_BASE;
     if (idx >= ir->enum_count) return 0;
+    if (tc && tc->enum_align && tc->enum_align[idx]) return tc->enum_align[idx] - 1u;
     const DynIrEnum *en = &ir->enums[idx];
     uint32_t align = en->alignment ? (uint32_t)en->alignment : 1u;
-    uint32_t ta = summary_type_align(ir, en->tag_type, ptr_align, depth + 1);
+    uint32_t ta = summary_type_align(ir, tc, en->tag_type, ptr_align, depth + 1);
     if (!ta) return 0;
     if (ta > align) align = ta;
     if (en->has_payload) {
       for (uint32_t i = 0; i < en->variant_count && en->variant_start + i < ir->variant_count; ++i) {
         DynType pt = ir->variants[en->variant_start + i].payload_type;
         if (pt == DYN_TYPE_VOID) continue;
-        uint32_t pa = summary_type_align(ir, pt, ptr_align, depth + 1);
+        uint32_t pa = summary_type_align(ir, tc, pt, ptr_align, depth + 1);
         if (!pa) return 0;
         if (pa > align) align = pa;
       }
     }
+    if (tc && tc->enum_align) tc->enum_align[idx] = align + 1u;
     return align;
   }
   if (dyn_type_is_array(t)) {
     size_t idx = t - DYN_TYPE_ARRAY_BASE;
     if (idx >= ir->array_count) return 0;
-    return summary_type_align(ir, ir->arrays[idx].element, ptr_align, depth + 1);
+    return summary_type_align(ir, tc, ir->arrays[idx].element, ptr_align, depth + 1);
   }
   return 0;
 }
 
-static bool summary_type_has_region(const DynIrProgram *ir, DynType t, unsigned depth) {
+static bool summary_type_has_region(const DynIrProgram *ir, SummaryTypeCache *tc, DynType t, unsigned depth) {
   if (depth > 32) return true;
   if (t == DYN_TYPE_REGION) return true;
   if (dyn_type_is_struct(t)) {
     size_t idx = t - DYN_TYPE_STRUCT_BASE;
     if (idx >= ir->struct_count) return true;
+    if (tc && tc->struct_region && tc->struct_region[idx]) return tc->struct_region[idx] == 2u;
     const DynIrStruct *st = &ir->structs[idx];
+    bool res = false;
     for (uint32_t i = 0; i < st->field_count && st->field_start + i < ir->field_count; ++i)
-      if (summary_type_has_region(ir, ir->fields[st->field_start + i].type, depth + 1)) return true;
-    return false;
+      if (summary_type_has_region(ir, tc, ir->fields[st->field_start + i].type, depth + 1)) { res = true; break; }
+    if (tc && tc->struct_region) tc->struct_region[idx] = res ? 2u : 1u;
+    return res;
   }
   if (dyn_type_is_enum(t)) {
     size_t idx = t - DYN_TYPE_ENUM_BASE;
     if (idx >= ir->enum_count) return true;
+    if (tc && tc->enum_region && tc->enum_region[idx]) return tc->enum_region[idx] == 2u;
     const DynIrEnum *en = &ir->enums[idx];
-    if (!en->has_payload) return false;
-    for (uint32_t i = 0; i < en->variant_count && en->variant_start + i < ir->variant_count; ++i) {
-      DynType pt = ir->variants[en->variant_start + i].payload_type;
-      if (pt != DYN_TYPE_VOID && summary_type_has_region(ir, pt, depth + 1)) return true;
+    bool res = false;
+    if (en->has_payload) {
+      for (uint32_t i = 0; i < en->variant_count && en->variant_start + i < ir->variant_count; ++i) {
+        DynType pt = ir->variants[en->variant_start + i].payload_type;
+        if (pt != DYN_TYPE_VOID && summary_type_has_region(ir, tc, pt, depth + 1)) { res = true; break; }
+      }
     }
-    return false;
+    if (tc && tc->enum_region) tc->enum_region[idx] = res ? 2u : 1u;
+    return res;
   }
   if (dyn_type_is_array(t)) {
     size_t idx = t - DYN_TYPE_ARRAY_BASE;
     if (idx >= ir->array_count) return true;
-    return summary_type_has_region(ir, ir->arrays[idx].element, depth + 1);
+    return summary_type_has_region(ir, tc, ir->arrays[idx].element, depth + 1);
   }
   return false;
 }
@@ -4845,8 +4864,8 @@ static void summary_struct_walk_stmt(SummaryStructWalk *sw, uint32_t fn_idx, uin
   }
 }
 
-static bool summary_arg_nonnull(const DynIrProgram *ir, uint32_t caller_idx, DynExprId arg_id,
-                                uint32_t need_align, uint32_t ptr_align,
+static bool summary_arg_nonnull(const DynIrProgram *ir, SummaryTypeCache *tc, uint32_t caller_idx,
+                                DynExprId arg_id, uint32_t need_align, uint32_t ptr_align,
                                 const uint64_t *nonnull, const uint64_t *nonnull_fields,
                                 const bool *local_mut, const DynExprId *local_init,
                                 const uint32_t *local_init_count, unsigned depth) {
@@ -4868,7 +4887,7 @@ static bool summary_arg_nonnull(const DynIrProgram *ir, uint32_t caller_idx, Dyn
         if (sidx < ir->struct_count && (nonnull_fields[sidx] >> e->integer & 1)) {
           size_t pidx = e->type - DYN_TYPE_POINTER_BASE;
           if (pidx < ir->pointer_count) {
-            uint32_t falign = summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0);
+            uint32_t falign = summary_type_align(ir, tc, ir->pointers[pidx].pointee, ptr_align, 0);
             if (falign >= need_align) return true;
           }
         }
@@ -4877,7 +4896,7 @@ static bool summary_arg_nonnull(const DynIrProgram *ir, uint32_t caller_idx, Dyn
     }
     if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS && e->left < ir->expression_count) {
       DynExprId cur = e->left;
-      uint32_t align = summary_type_align(ir, ir->expressions[cur].type, ptr_align, 0);
+      uint32_t align = summary_type_align(ir, tc, ir->expressions[cur].type, ptr_align, 0);
       if (align < need_align) return false;
       for (unsigned hops = 0; hops < 16 && cur < ir->expression_count; ++hops) {
         const DynIrExpr *in = &ir->expressions[cur];
@@ -4893,8 +4912,8 @@ static bool summary_arg_nonnull(const DynIrProgram *ir, uint32_t caller_idx, Dyn
             if (!dyn_type_is_struct(pt)) return false;
             size_t sidx = pt - DYN_TYPE_STRUCT_BASE;
             if (sidx >= ir->struct_count || ir->structs[sidx].packed) return false;
-            uint32_t balign = summary_type_align(ir, pt, ptr_align, 0);
-            return summary_arg_nonnull(ir, caller_idx, in->left, balign, ptr_align,
+            uint32_t balign = summary_type_align(ir, tc, pt, ptr_align, 0);
+            return summary_arg_nonnull(ir, tc, caller_idx, in->left, balign, ptr_align,
                                        nonnull, nonnull_fields, local_mut, local_init, local_init_count, depth + 1);
           }
           if (!dyn_type_is_struct(bt)) return false;
@@ -4918,7 +4937,7 @@ static bool summary_arg_nonnull(const DynIrProgram *ir, uint32_t caller_idx, Dyn
           if (!dyn_type_is_pointer(qt)) return false;
           size_t pidx = qt - DYN_TYPE_POINTER_BASE;
           if (pidx >= ir->pointer_count) return false;
-          uint32_t qalign = summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0);
+          uint32_t qalign = summary_type_align(ir, tc, ir->pointers[pidx].pointee, ptr_align, 0);
           return qalign >= need_align;
         }
       }
@@ -4938,6 +4957,12 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
   uint32_t ptr_align = (!strcmp(arch, "riscv32") || !strcmp(arch, "thumbv7m") || !strcmp(arch, "wasm32")) ? 4u : 8u;
   size_t fc = ir->function_count;
   size_t lc = ir->local_count ? ir->local_count : 1;
+  SummaryTypeCache tc = {
+      .struct_align = ir->struct_count ? calloc(ir->struct_count, sizeof(uint32_t)) : NULL,
+      .enum_align = ir->enum_count ? calloc(ir->enum_count, sizeof(uint32_t)) : NULL,
+      .struct_region = ir->struct_count ? calloc(ir->struct_count, 1) : NULL,
+      .enum_region = ir->enum_count ? calloc(ir->enum_count, 1) : NULL,
+  };
   bool *ro = calloc(fc, sizeof(bool));
   bool *escaped = calloc(fc, sizeof(bool));
   bool *local_mut = calloc(lc, sizeof(bool));
@@ -4945,7 +4970,10 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
   uint32_t *local_init_count = calloc(lc, sizeof(uint32_t));
   uint32_t *call_counts = calloc(fc, sizeof(uint32_t));
   uint64_t *nonnull = calloc(fc, sizeof(uint64_t));
-  if (!ro || !escaped || !local_mut || !local_init || !local_init_count || !call_counts || !nonnull) {
+  if ((ir->struct_count && (!tc.struct_align || !tc.struct_region)) ||
+      (ir->enum_count && (!tc.enum_align || !tc.enum_region)) ||
+      !ro || !escaped || !local_mut || !local_init || !local_init_count || !call_counts || !nonnull) {
+    free(tc.struct_align); free(tc.enum_align); free(tc.struct_region); free(tc.enum_region);
     free(ro); free(escaped); free(local_mut); free(local_init); free(local_init_count); free(call_counts); free(nonnull);
     return;
   }
@@ -4958,7 +4986,7 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
                   f->math_intrinsic != DYN_MATH_INTRINSIC_VOLATILE_LOAD &&
                   f->math_intrinsic != DYN_MATH_INTRINSIC_VOLATILE_STORE;
     for (uint32_t l = 0; can_ro && l < f->local_count && f->local_start + l < ir->local_count; ++l)
-      if (summary_type_has_region(ir, ir->locals[f->local_start + l].type, 0)) can_ro = false;
+      if (summary_type_has_region(ir, &tc, ir->locals[f->local_start + l].type, 0)) can_ro = false;
     ro[i] = can_ro;
   }
   SummaryWalk w = {.ir = ir, .ro_local = ro, .escaped = escaped, .local_mut = local_mut,
@@ -5078,7 +5106,7 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
             DynType ft = ir->fields[st->field_start + fi].type;
             if (!dyn_type_is_pointer(ft)) continue;
             size_t pidx = ft - DYN_TYPE_POINTER_BASE;
-            if (pidx < ir->pointer_count && summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0) > 0)
+            if (pidx < ir->pointer_count && summary_type_align(ir, &tc, ir->pointers[pidx].pointee, ptr_align, 0) > 0)
               mask |= UINT64_C(1) << fi;
           }
           nonnull_fields[si] = mask;
@@ -5094,7 +5122,7 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
         DynType pt = ir->params[f->param_start + p].type;
         if (!dyn_type_is_pointer(pt)) continue;
         size_t pidx = pt - DYN_TYPE_POINTER_BASE;
-        if (pidx < ir->pointer_count && summary_type_align(ir, ir->pointers[pidx].pointee, ptr_align, 0) > 0)
+        if (pidx < ir->pointer_count && summary_type_align(ir, &tc, ir->pointers[pidx].pointee, ptr_align, 0) > 0)
           mask |= UINT64_C(1) << p;
       }
       nonnull[i] = mask;
@@ -5114,8 +5142,8 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
           bool ok = false;
           if (p < ce->item_count && ce->item_start + p < ir->item_count) {
             DynType pt = ir->params[cf->param_start + p].type;
-            uint32_t need = summary_type_align(ir, ir->pointers[pt - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
-            ok = summary_arg_nonnull(ir, caller, ir->items[ce->item_start + p].expression,
+            uint32_t need = summary_type_align(ir, &tc, ir->pointers[pt - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
+            ok = summary_arg_nonnull(ir, &tc, caller, ir->items[ce->item_start + p].expression,
                                      need, ptr_align, nonnull, nonnull_fields,
                                      local_mut, local_init, local_init_count, 0);
           }
@@ -5141,8 +5169,8 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
             present |= UINT64_C(1) << fi;
             if (!(mask >> fi & 1)) continue;
             DynType ft = ir->fields[st->field_start + fi].type;
-            uint32_t need = summary_type_align(ir, ir->pointers[ft - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
-            if (!summary_arg_nonnull(ir, sw.lits[li].caller, ir->items[le->item_start + k].expression,
+            uint32_t need = summary_type_align(ir, &tc, ir->pointers[ft - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
+            if (!summary_arg_nonnull(ir, &tc, sw.lits[li].caller, ir->items[le->item_start + k].expression,
                                      need, ptr_align, nonnull, nonnull_fields,
                                      local_mut, local_init, local_init_count, 0)) {
               mask &= ~(UINT64_C(1) << fi);
@@ -5160,8 +5188,8 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
           if (sidx >= sc || fi >= 64 || !(nonnull_fields[sidx] >> fi & 1)) continue;
           const DynIrStruct *st = &ir->structs[sidx];
           DynType ft = ir->fields[st->field_start + fi].type;
-          uint32_t need = summary_type_align(ir, ir->pointers[ft - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
-          if (!summary_arg_nonnull(ir, sw.writes[wi].caller, sw.writes[wi].rhs,
+          uint32_t need = summary_type_align(ir, &tc, ir->pointers[ft - DYN_TYPE_POINTER_BASE].pointee, ptr_align, 0);
+          if (!summary_arg_nonnull(ir, &tc, sw.writes[wi].caller, sw.writes[wi].rhs,
                                    need, ptr_align, nonnull, nonnull_fields,
                                    local_mut, local_init, local_init_count, 0)) {
             nonnull_fields[sidx] &= ~(UINT64_C(1) << fi);
@@ -5182,6 +5210,7 @@ static void analyze_program_summaries(const DynSource *source, DynIrProgram *ir)
     free(struct_ok); free(field_bad); free(lit_counts); free(nonnull_fields);
   }
   free(w.calls);
+  free(tc.struct_align); free(tc.enum_align); free(tc.struct_region); free(tc.enum_region);
   free(ro); free(escaped); free(local_mut); free(local_init); free(local_init_count); free(call_counts); free(nonnull);
 }
 

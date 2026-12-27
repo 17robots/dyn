@@ -98,6 +98,7 @@ pub nocopy struct RwLock {
   writers_ok: Condition,
   active_readers: usize,
   waiting_writers: usize,
+  writer_owner: u64,
   writer_active: bool,
 }
 
@@ -108,7 +109,12 @@ pub fn rwlock() RwLock {
 pub fn rlock(rw: *const RwLock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
+  tid := owner_thread_id()
   lock(&cell.lock)
+  if cell.writer_active && tid != 0 && cell.writer_owner == tid {
+    unlock(&cell.lock)
+    #panic("deadlock: RwLock write lock already held by current thread")
+  }
   for cell.writer_active || cell.waiting_writers > 0 {
     condition_wait(&cell.readers_ok, &cell.lock)
   }
@@ -147,25 +153,33 @@ pub fn runlock(rw: *const RwLock) {
 pub fn wlock(rw: *const RwLock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
+  tid := owner_thread_id()
   lock(&cell.lock)
+  if cell.writer_active && tid != 0 && cell.writer_owner == tid {
+    unlock(&cell.lock)
+    #panic("deadlock: RwLock write lock already held by current thread")
+  }
   cell.waiting_writers += 1
   for cell.writer_active || cell.active_readers > 0 {
     condition_wait(&cell.writers_ok, &cell.lock)
   }
   cell.waiting_writers -= 1
   cell.writer_active = true
+  cell.writer_owner = tid
   unlock(&cell.lock)
 }
 
 pub fn try_wlock(rw: *const RwLock) bool {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
+  tid := owner_thread_id()
   lock(&cell.lock)
   if cell.writer_active || cell.active_readers > 0 {
     unlock(&cell.lock)
     return false
   }
   cell.writer_active = true
+  cell.writer_owner = tid
   unlock(&cell.lock)
   return true
 }
@@ -179,6 +193,7 @@ pub fn wunlock(rw: *const RwLock) {
     #panic("sync.RwLock wunlock without wlock")
   }
   cell.writer_active = false
+  cell.writer_owner = 0
   if cell.waiting_writers > 0 {
     condition_signal(&cell.writers_ok)
   } else {

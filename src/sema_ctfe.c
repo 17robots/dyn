@@ -1016,20 +1016,29 @@ static bool ctfe_eval_stmt(Ctfe *c, CtfeFrame *fr, uint32_t stmt_id) {
       }
       return true;
     }
-    if (st.local_id != UINT32_MAX) {
-      /* Iteration over array, slice, or str. */
-      DynType bt = sema_underlying_type(c->a, c->a->expressions[st.expression].type);
+    if (st.target != DYN_NO_EXPR) {
+      /* Iteration over array, slice, or str (`st.target` holds the collection). */
+      DynType bt = sema_underlying_type(c->a, c->a->expressions[st.target].type);
       uint32_t base_ptr = 0;
       uint64_t len = 0;
       DynType elem_t = DYN_TYPE_U8;
       if (dyn_type_is_array(bt)) {
-        if (!ctfe_eval_lvalue(c, fr, st.expression, &base_ptr)) return false;
         DynAstArray ar = c->a->arrays[bt - DYN_TYPE_ARRAY_BASE];
         len = ar.length;
         elem_t = ar.element;
+        DynExprKind tk = c->a->expressions[st.target].kind;
+        bool is_lval = tk == DYN_EXPR_NAME || tk == DYN_EXPR_GLOBAL ||
+                       tk == DYN_EXPR_FIELD || tk == DYN_EXPR_INDEX ||
+                       (tk == DYN_EXPR_UNARY && c->a->expressions[st.target].op == DYN_OP_DEREF);
+        if (st.for_pointer || is_lval) {
+          if (!ctfe_eval_lvalue(c, fr, st.target, &base_ptr)) return false;
+        } else {
+          base_ptr = ctfe_alloc(c, ctfe_type_size(c, bt), ctfe_type_align(c, bt), st.span);
+          if (!base_ptr || !ctfe_eval_expr(c, fr, st.target, base_ptr)) return false;
+        }
       } else if (dyn_type_is_slice(bt) || bt == DYN_TYPE_STRING) {
         uint32_t sl_off = ctfe_alloc(c, c->ptr_size * 2, c->ptr_size, st.span);
-        if (!sl_off || !ctfe_eval_expr(c, fr, st.expression, sl_off)) return false;
+        if (!sl_off || !ctfe_eval_expr(c, fr, st.target, sl_off)) return false;
         ctfe_read_slice(c, sl_off, &base_ptr, &len);
         elem_t = bt == DYN_TYPE_STRING ? DYN_TYPE_U8 : c->a->slices[bt - DYN_TYPE_SLICE_BASE].element;
       } else {
@@ -1037,12 +1046,22 @@ static bool ctfe_eval_stmt(Ctfe *c, CtfeFrame *fr, uint32_t stmt_id) {
         return false;
       }
       uint64_t esz = ctfe_type_size(c, elem_t);
-      DynType vlt = c->a->locals[st.local_id].type;
-      uint32_t vo = ctfe_alloc(c, ctfe_type_size(c, vlt), ctfe_type_align(c, vlt), st.span);
-      if (!vo) return false;
-      fr->local_offs[st.local_id - fr->local_start] = vo;
+      if (len > 0 && esz > 0 && (!base_ptr || (uint64_t)base_ptr + len * esz > c->mem_used)) {
+        ctfe_fail(c, st.span, "out-of-bounds sequence in compile-time evaluation");
+        return false;
+      }
+      bool has_var = st.local_id != UINT32_MAX && fr &&
+                     st.local_id >= fr->local_start && st.local_id < fr->local_start + fr->local_count;
+      uint32_t vo = 0;
+      if (has_var) {
+        DynType vlt = c->a->locals[st.local_id].type;
+        vo = ctfe_alloc(c, ctfe_type_size(c, vlt), ctfe_type_align(c, vlt), st.span);
+        if (!vo) return false;
+        fr->local_offs[st.local_id - fr->local_start] = vo;
+      }
       uint32_t io = 0;
-      if (st.for_index) {
+      bool has_idx = st.for_index && has_var && st.local_id + 1 < fr->local_start + fr->local_count;
+      if (has_idx) {
         io = ctfe_alloc(c, c->ptr_size, c->ptr_size, st.span);
         if (!io) return false;
         fr->local_offs[st.local_id + 1 - fr->local_start] = io;
@@ -1050,9 +1069,11 @@ static bool ctfe_eval_stmt(Ctfe *c, CtfeFrame *fr, uint32_t stmt_id) {
       for (uint64_t idx = 0; idx < len; ++idx) {
         if (!ctfe_step(c, st.span)) return false;
         uint32_t elem_off = base_ptr + (uint32_t)(idx * esz);
-        if (st.for_pointer) ctfe_write_ptr(c, vo, elem_off);
-        else if (esz) memcpy(c->mem + vo, c->mem + elem_off, (size_t)esz);
-        if (st.for_index) ctfe_write_u64(c, io, DYN_TYPE_USIZE, idx);
+        if (has_var) {
+          if (st.for_pointer) ctfe_write_ptr(c, vo, elem_off);
+          else if (esz) memcpy(c->mem + vo, c->mem + elem_off, (size_t)esz);
+        }
+        if (has_idx) ctfe_write_u64(c, io, DYN_TYPE_USIZE, idx);
         if (!ctfe_eval_block(c, fr, st.body_start, st.body_count)) return false;
         if (c->flow == CTFE_FLOW_BREAK && c->target_loop == st.loop_id) { c->flow = CTFE_FLOW_NONE; break; }
         if (c->flow == CTFE_FLOW_CONTINUE && c->target_loop == st.loop_id) c->flow = CTFE_FLOW_NONE;

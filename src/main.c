@@ -1070,9 +1070,9 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   }
   if (is_fuzz) {
     ok = ok && strbuf_append(&code, &len, &cap,
-                             "__dyn_fuzz_cov_cur: [4096]u8\n"
-                             "__dyn_fuzz_cov_seen: [4096]u8\n"
-                             "__dyn_fuzz_cov_prev: u32 = 0\n"
+                             "thread_local __dyn_fuzz_cov_cur: [4096]u8\n"
+                             "thread_local __dyn_fuzz_cov_seen: [4096]u8\n"
+                             "thread_local __dyn_fuzz_cov_prev: u32 = 0\n"
                              "fn __dyn_fuzz_cov_hit(edge: u32) {\n"
                              "  idx := #cast(usize, (__dyn_fuzz_cov_prev ^ edge) & 4095)\n"
                              "  if __dyn_fuzz_cov_cur[idx] < 255 { __dyn_fuzz_cov_cur[idx] += 1 }\n"

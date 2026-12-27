@@ -2874,119 +2874,78 @@ static uint32_t excl_expr_root_global(const DynAstProgram *a, DynExprId id) {
 }
 
 static void excl_scan_globals_block(DynAstProgram *a, uint32_t start, uint32_t count,
-                                    ExclFnGlobals *fg, unsigned depth);
+                                    ExclFnGlobals *fg, const uint8_t *inv_global,
+                                    uint32_t caller_fn, TieEdgeBuf *edges, uint8_t *has_call,
+                                    unsigned depth);
 
 static void excl_scan_globals_expr(DynAstProgram *a, DynExprId id, ExclFnGlobals *fg,
+                                   const uint8_t *inv_global, uint32_t caller_fn,
+                                   TieEdgeBuf *edges, uint8_t *has_call,
                                    bool in_write, unsigned depth) {
   if (depth > 64 || id == DYN_NO_EXPR || id >= a->expression_count) return;
   const DynAstExpr *e = &a->expressions[id];
   if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count) {
     uint32_t gid = (uint32_t)e->integer;
-    const DynAstGlobal *g = &a->globals[gid];
-    if (!g->is_const && !g->foreign && excl_type_can_invalidate(a, g->type, 0))
+    if (inv_global && inv_global[gid])
       excl_fn_global_add(fg, gid, in_write ? 1 : 0);
     return;
   }
-  if (e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_CLEAR ||
-      e->kind == DYN_EXPR_DELETE || e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT ||
-      e->kind == DYN_EXPR_TAKE || e->kind == DYN_EXPR_INIT) {
+  if (e->kind == DYN_EXPR_CALL) {
+    if (has_call && e->item_count >= 1) *has_call = 1;
+    if (edges && e->integer < a->function_count && (uint32_t)e->integer != caller_fn)
+      tie_record_edge(edges, caller_fn, (uint32_t)e->integer, (uint32_t)a->function_count);
+  }
+  if (inv_global &&
+      (e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_CLEAR ||
+       e->kind == DYN_EXPR_DELETE || e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT ||
+       e->kind == DYN_EXPR_TAKE || e->kind == DYN_EXPR_INIT)) {
     uint32_t rg = excl_expr_root_global(a, e->left);
-    if (rg != UINT32_MAX && rg < a->global_count && !a->globals[rg].is_const &&
-        !a->globals[rg].foreign && excl_type_can_invalidate(a, a->globals[rg].type, 0))
+    if (rg != UINT32_MAX && rg < a->global_count && inv_global[rg])
       excl_fn_global_add(fg, rg, 1);
   }
   if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) {
     DynType et = sema_underlying_type(a, e->type);
     bool mut_addr = dyn_type_is_pointer(et) && !a->pointers[et - DYN_TYPE_POINTER_BASE].is_const;
-    excl_scan_globals_expr(a, e->left, fg, in_write || mut_addr, depth + 1);
+    excl_scan_globals_expr(a, e->left, fg, inv_global, caller_fn, edges, has_call, in_write || mut_addr, depth + 1);
     return;
   }
   if (dyn_expr_has_block(e)) {
-    excl_scan_globals_expr(a, e->left, fg, false, depth + 1);
-    excl_scan_globals_block(a, e->item_start, e->item_count, fg, depth + 1);
+    excl_scan_globals_expr(a, e->left, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
+    excl_scan_globals_block(a, e->item_start, e->item_count, fg, inv_global, caller_fn, edges, has_call, depth + 1);
     return;
   }
-  excl_scan_globals_expr(a, e->left, fg, in_write, depth + 1);
+  excl_scan_globals_expr(a, e->left, fg, inv_global, caller_fn, edges, has_call, in_write, depth + 1);
   if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    excl_scan_globals_expr(a, e->right, fg, false, depth + 1);
+    excl_scan_globals_expr(a, e->right, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
   if (e->kind != DYN_EXPR_OFFSET) {
     for (uint32_t i = 0; i < e->item_count; ++i)
-      excl_scan_globals_expr(a, a->items[e->item_start + i].expression, fg, false, depth + 1);
+      excl_scan_globals_expr(a, a->items[e->item_start + i].expression, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
   }
 }
 
 static void excl_scan_globals_block(DynAstProgram *a, uint32_t start, uint32_t count,
-                                    ExclFnGlobals *fg, unsigned depth) {
-  if (depth > 96) return;
-  for (uint32_t i = 0; i < count; ++i) {
-    const DynAstStmt *st = &a->statements[a->children[start + i]];
-    if (st->kind == DYN_STMT_ASSIGN && st->target != DYN_NO_EXPR) {
-      excl_scan_globals_expr(a, st->target, fg, true, depth + 1);
-      excl_scan_globals_expr(a, st->expression, fg, false, depth + 1);
-    } else {
-      excl_scan_globals_expr(a, st->target, fg, false, depth + 1);
-      excl_scan_globals_expr(a, st->expression, fg, false, depth + 1);
-    }
-    if (st->body_count)
-      excl_scan_globals_block(a, st->body_start, st->body_count, fg, depth + 1);
-    if (st->else_count)
-      excl_scan_globals_block(a, st->else_start, st->else_count, fg, depth + 1);
-    if (st->kind == DYN_STMT_CASE) {
-      for (uint32_t j = 0; j < st->case_arm_count; ++j)
-        excl_scan_globals_block(a, a->case_arms[st->case_arm_start + j].body_start,
-                                a->case_arms[st->case_arm_start + j].body_count, fg, depth + 1);
-    }
-  }
-}
-
-static void excl_prop_globals_block(DynAstProgram *a, uint32_t start, uint32_t count,
-                                    ExclFnGlobals *all_fg, uint32_t cur_fn, bool *changed,
-                                    unsigned depth);
-
-static void excl_prop_globals_expr(DynAstProgram *a, DynExprId id, ExclFnGlobals *all_fg,
-                                   uint32_t cur_fn, bool *changed, unsigned depth) {
-  if (depth > 64 || id == DYN_NO_EXPR || id >= a->expression_count) return;
-  const DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count) {
-    uint32_t callee = (uint32_t)e->integer;
-    if (callee != cur_fn) {
-      const ExclFnGlobals *cg = &all_fg[callee];
-      for (uint8_t k = 0; k < cg->count; ++k) {
-        if (excl_fn_global_add(&all_fg[cur_fn], cg->ids[k], cg->writes[k]))
-          *changed = true;
-      }
-    }
-  }
-  if (dyn_expr_has_block(e)) {
-    excl_prop_globals_expr(a, e->left, all_fg, cur_fn, changed, depth + 1);
-    excl_prop_globals_block(a, e->item_start, e->item_count, all_fg, cur_fn, changed, depth + 1);
-    return;
-  }
-  excl_prop_globals_expr(a, e->left, all_fg, cur_fn, changed, depth + 1);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    excl_prop_globals_expr(a, e->right, all_fg, cur_fn, changed, depth + 1);
-  if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      excl_prop_globals_expr(a, a->items[e->item_start + i].expression, all_fg, cur_fn, changed, depth + 1);
-  }
-}
-
-static void excl_prop_globals_block(DynAstProgram *a, uint32_t start, uint32_t count,
-                                    ExclFnGlobals *all_fg, uint32_t cur_fn, bool *changed,
+                                    ExclFnGlobals *fg, const uint8_t *inv_global,
+                                    uint32_t caller_fn, TieEdgeBuf *edges, uint8_t *has_call,
                                     unsigned depth) {
   if (depth > 96) return;
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
-    excl_prop_globals_expr(a, st->target, all_fg, cur_fn, changed, depth + 1);
-    excl_prop_globals_expr(a, st->expression, all_fg, cur_fn, changed, depth + 1);
+    if (st->kind == DYN_STMT_ASSIGN && st->target != DYN_NO_EXPR) {
+      excl_scan_globals_expr(a, st->target, fg, inv_global, caller_fn, edges, has_call, true, depth + 1);
+      excl_scan_globals_expr(a, st->expression, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
+    } else {
+      excl_scan_globals_expr(a, st->target, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
+      excl_scan_globals_expr(a, st->expression, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
+    }
     if (st->body_count)
-      excl_prop_globals_block(a, st->body_start, st->body_count, all_fg, cur_fn, changed, depth + 1);
+      excl_scan_globals_block(a, st->body_start, st->body_count, fg, inv_global, caller_fn, edges, has_call, depth + 1);
     if (st->else_count)
-      excl_prop_globals_block(a, st->else_start, st->else_count, all_fg, cur_fn, changed, depth + 1);
+      excl_scan_globals_block(a, st->else_start, st->else_count, fg, inv_global, caller_fn, edges, has_call, depth + 1);
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j)
-        excl_prop_globals_block(a, a->case_arms[st->case_arm_start + j].body_start,
-                                a->case_arms[st->case_arm_start + j].body_count, all_fg, cur_fn, changed, depth + 1);
+        excl_scan_globals_block(a, a->case_arms[st->case_arm_start + j].body_start,
+                                a->case_arms[st->case_arm_start + j].body_count,
+                                fg, inv_global, caller_fn, edges, has_call, depth + 1);
     }
   }
 }
@@ -3127,9 +3086,91 @@ static void excl_check_block(DynAstProgram *a, ExclLocalBorrows *local_borrows,
   }
 }
 
+#ifndef _WIN32
+typedef struct {
+  DynAstProgram *a;
+  ExclFnGlobals *fn_globals;
+  const uint8_t *inv_global;
+  uint8_t *fn_has_call;
+  TieEdgeBuf worker_edges[16];
+  uint32_t fn_count;
+  atomic_uint next;
+} ExclScanWave;
+
+static void excl_scan_worker(void *raw, unsigned id, unsigned total) {
+  (void)total;
+  ExclScanWave *w = raw;
+  DynAstProgram *a = w->a;
+  TieEdgeBuf *eb = &w->worker_edges[id];
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= w->fn_count) break;
+    uint32_t end = f + 32 < w->fn_count ? f + 32 : w->fn_count;
+    for (; f < end; ++f) {
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
+        continue;
+      excl_scan_globals_block(a, fn->body_start, fn->body_count, &w->fn_globals[f],
+                              w->inv_global, f, eb, &w->fn_has_call[f], 0);
+      if (eb->oom) break;
+    }
+    if (eb->oom) break;
+  }
+}
+
+typedef struct {
+  DynAstProgram *a;
+  const DynSource *quiet_source;
+  const ExclFnGlobals *fn_globals;
+  const uint8_t *fn_has_call;
+  uint8_t *failed;
+  uint32_t fn_count;
+  uint32_t max_locals;
+  atomic_uint next;
+  atomic_bool oom;
+} ExclCheckWave;
+
+static void excl_check_worker(void *raw, unsigned id, unsigned total) {
+  (void)id; (void)total;
+  ExclCheckWave *w = raw;
+  ExclLocalBorrows stack_borrows[64];
+  ExclLocalBorrows *heap_borrows = NULL;
+  ExclLocalBorrows *local_borrows = NULL;
+  if (w->max_locals > 64) {
+    heap_borrows = malloc(w->max_locals * sizeof(*heap_borrows));
+    if (!heap_borrows) { atomic_store(&w->oom, true); return; }
+    local_borrows = heap_borrows;
+  } else if (w->max_locals > 0) {
+    local_borrows = stack_borrows;
+  }
+  DynAstProgram *a = w->a;
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= w->fn_count) break;
+    uint32_t end = f + 32 < w->fn_count ? f + 32 : w->fn_count;
+    for (; f < end; ++f) {
+      if (w->fn_has_call && !w->fn_has_call[f]) continue;
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
+        continue;
+      if (dyn_source_span_is_raw(w->quiet_source, fn->name.start_byte, fn->name.end_byte)) continue;
+      if (local_borrows)
+        memset(local_borrows, 0, fn->local_count * sizeof(*local_borrows));
+      unsigned local_errors = 0;
+      excl_check_block(a, local_borrows, fn->local_start, fn->local_count, w->fn_globals,
+                       fn->body_start, fn->body_count, w->quiet_source, &local_errors, 0);
+      if (local_errors) w->failed[f] = 1;
+    }
+  }
+  free(heap_borrows);
+}
+#endif
+
 void sema_check_call_exclusivity(DynAstProgram *a, const DynSource *s, unsigned *errors) {
+  uint32_t fn_count = (uint32_t)a->function_count;
+  if (fn_count == 0) return;
   uint32_t max_locals = 0;
-  for (uint32_t f = 0; f < a->function_count; ++f) {
+  for (uint32_t f = 0; f < fn_count; ++f) {
     const DynAstFn *fn = &a->functions[f];
     if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
       continue;
@@ -3137,61 +3178,201 @@ void sema_check_call_exclusivity(DynAstProgram *a, const DynSource *s, unsigned 
     if (fn->local_count > max_locals) max_locals = fn->local_count;
   }
   ExclFnGlobals *fn_globals = NULL;
-  if (a->function_count > 0 && a->global_count > 0) {
+  uint8_t *fn_has_call = NULL;
+  if (a->global_count > 0) {
+    uint8_t *inv_global = calloc(a->global_count, 1);
+    if (!inv_global) { ++*errors; return; }
     bool any_inv_global = false;
     for (uint32_t g = 0; g < a->global_count; ++g) {
       if (!a->globals[g].is_const && !a->globals[g].foreign &&
           excl_type_can_invalidate(a, a->globals[g].type, 0)) {
+        inv_global[g] = 1;
         any_inv_global = true;
-        break;
       }
     }
     if (any_inv_global) {
-      fn_globals = calloc(a->function_count, sizeof(*fn_globals));
-      if (!fn_globals) { ++*errors; return; }
-      for (uint32_t f = 0; f < a->function_count; ++f) {
-        const DynAstFn *fn = &a->functions[f];
-        if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
-          continue;
-        excl_scan_globals_block(a, fn->body_start, fn->body_count, &fn_globals[f], 0);
+      fn_globals = calloc(fn_count, sizeof(*fn_globals));
+      fn_has_call = calloc(fn_count, 1);
+      if (!fn_globals || !fn_has_call) {
+        free(inv_global); free(fn_has_call); free(fn_globals);
+        ++*errors;
+        return;
       }
-      for (unsigned iter = 0; iter < 8; ++iter) {
-        bool changed = false;
-        for (uint32_t f = 0; f < a->function_count; ++f) {
+      TieEdgeBuf edges = {0};
+#ifndef _WIN32
+      unsigned excl_workers = (!s || !s->context.work) && fn_count >= 128 ? dyn_pool_online() : 1;
+      if (excl_workers > 16) excl_workers = 16;
+      if (excl_workers > 1) {
+        ExclScanWave wave = {
+            .a = a, .fn_globals = fn_globals, .inv_global = inv_global,
+            .fn_has_call = fn_has_call, .fn_count = fn_count,
+        };
+        atomic_init(&wave.next, 0);
+        dyn_pool_run(excl_scan_worker, &wave, excl_workers);
+        uint32_t total_edges = 0;
+        for (unsigned wi = 0; wi < excl_workers; ++wi) {
+          if (wave.worker_edges[wi].oom) edges.oom = true;
+          total_edges += wave.worker_edges[wi].count;
+        }
+        if (!edges.oom && total_edges) {
+          edges.callee = malloc(total_edges * sizeof(*edges.callee));
+          edges.caller = malloc(total_edges * sizeof(*edges.caller));
+          if (!edges.callee || !edges.caller) {
+            edges.oom = true;
+          } else {
+            uint32_t off = 0;
+            for (unsigned wi = 0; wi < excl_workers; ++wi) {
+              uint32_t cnt = wave.worker_edges[wi].count;
+              if (!cnt) continue;
+              memcpy(edges.callee + off, wave.worker_edges[wi].callee, cnt * sizeof(*edges.callee));
+              memcpy(edges.caller + off, wave.worker_edges[wi].caller, cnt * sizeof(*edges.caller));
+              off += cnt;
+            }
+            edges.count = edges.cap = total_edges;
+          }
+        }
+        for (unsigned wi = 0; wi < excl_workers; ++wi) {
+          free(wave.worker_edges[wi].callee);
+          free(wave.worker_edges[wi].caller);
+        }
+      } else
+#endif
+      {
+        for (uint32_t f = 0; f < fn_count && !edges.oom; ++f) {
           const DynAstFn *fn = &a->functions[f];
           if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
             continue;
-          excl_prop_globals_block(a, fn->body_start, fn->body_count, fn_globals, f, &changed, 0);
+          excl_scan_globals_block(a, fn->body_start, fn->body_count, &fn_globals[f],
+                                  inv_global, f, &edges, &fn_has_call[f], 0);
         }
-        if (!changed) break;
+      }
+      /* Propagate global access summaries along CSR reverse call graph (callee -> callers). */
+      if (!edges.oom && edges.count) {
+        uint32_t *rev_off = calloc((size_t)fn_count + 1, sizeof(*rev_off));
+        uint32_t *rev_callers = malloc(edges.count * sizeof(*rev_callers));
+        uint8_t *cur_dirty = calloc(fn_count, 1);
+        uint8_t *next_dirty = calloc(fn_count, 1);
+        if (!rev_off || !rev_callers || !cur_dirty || !next_dirty) {
+          edges.oom = true;
+        } else {
+          for (uint32_t i = 0; i < edges.count; ++i) ++rev_off[edges.callee[i] + 1];
+          for (uint32_t f = 0; f < fn_count; ++f) rev_off[f + 1] += rev_off[f];
+          for (uint32_t i = 0; i < edges.count; ++i)
+            rev_callers[rev_off[edges.callee[i]]++] = edges.caller[i];
+          for (uint32_t f = fn_count; f > 0; --f) rev_off[f] = rev_off[f - 1];
+          rev_off[0] = 0;
+          bool any_dirty = false;
+          for (uint32_t f = 0; f < fn_count; ++f) {
+            if (fn_globals[f].count > 0) { cur_dirty[f] = 1; any_dirty = true; }
+          }
+          for (unsigned iter = 0; iter < 8 && any_dirty; ++iter) {
+            any_dirty = false;
+            memset(next_dirty, 0, fn_count);
+            for (uint32_t callee = 0; callee < fn_count; ++callee) {
+              if (!cur_dirty[callee]) continue;
+              const ExclFnGlobals *cg = &fn_globals[callee];
+              for (uint32_t ei = rev_off[callee]; ei < rev_off[callee + 1]; ++ei) {
+                uint32_t caller = rev_callers[ei];
+                bool c_changed = false;
+                for (uint8_t k = 0; k < cg->count; ++k) {
+                  if (excl_fn_global_add(&fn_globals[caller], cg->ids[k], cg->writes[k]))
+                    c_changed = true;
+                }
+                if (c_changed) { next_dirty[caller] = 1; any_dirty = true; }
+              }
+            }
+            uint8_t *tmp = cur_dirty; cur_dirty = next_dirty; next_dirty = tmp;
+          }
+        }
+        free(next_dirty); free(cur_dirty); free(rev_callers); free(rev_off);
+      }
+      free(edges.callee); free(edges.caller);
+      if (edges.oom) {
+        free(inv_global); free(fn_has_call); free(fn_globals);
+        ++*errors;
+        return;
       }
     }
+    free(inv_global);
   }
-  ExclLocalBorrows stack_borrows[64];
-  ExclLocalBorrows *heap_borrows = NULL;
-  ExclLocalBorrows *local_borrows = NULL;
-  if (max_locals > 64) {
-    heap_borrows = malloc(max_locals * sizeof(*heap_borrows));
-    if (!heap_borrows) {
+  const uint8_t *check_mask = fn_has_call;
+#ifndef _WIN32
+  uint8_t *excl_failed = NULL;
+  unsigned check_workers = (!s || !s->context.work) && fn_count >= 128 ? dyn_pool_online() : 1;
+  if (check_workers > 16) check_workers = 16;
+  if (check_workers > 1 && s) {
+    excl_failed = calloc(fn_count, 1);
+    if (!excl_failed) {
+      free(fn_has_call);
       free(fn_globals);
+      a->allocation_failed = true;
       ++*errors;
       return;
     }
-    local_borrows = heap_borrows;
-  } else if (max_locals > 0) {
-    local_borrows = stack_borrows;
-  }
-  for (uint32_t f = 0; f < a->function_count; ++f) {
-    const DynAstFn *fn = &a->functions[f];
-    if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
-      continue;
-    if (dyn_source_span_is_raw(s, fn->name.start_byte, fn->name.end_byte)) continue;
-    if (local_borrows) {
-      memset(local_borrows, 0, fn->local_count * sizeof(*local_borrows));
+    DynSource quiet = *s;
+    quiet.context.diagnostic = tie_ignore_diag;
+    quiet.context.diagnostic_data = NULL;
+    ExclCheckWave cw = {
+        .a = a, .quiet_source = &quiet, .fn_globals = fn_globals,
+        .fn_has_call = fn_has_call, .failed = excl_failed,
+        .fn_count = fn_count, .max_locals = max_locals,
+    };
+    atomic_init(&cw.next, 0);
+    atomic_init(&cw.oom, false);
+    dyn_pool_run(excl_check_worker, &cw, check_workers);
+    if (atomic_load(&cw.oom)) {
+      free(excl_failed);
+      free(fn_has_call);
+      free(fn_globals);
+      a->allocation_failed = true;
+      ++*errors;
+      return;
     }
-    excl_check_block(a, local_borrows, fn->local_start, fn->local_count, fn_globals,
-                     fn->body_start, fn->body_count, s, errors, 0);
+    check_mask = excl_failed;
   }
-  free(heap_borrows);
+#endif
+  bool any_serial = (check_mask == NULL);
+  if (!any_serial) {
+    for (uint32_t f = 0; f < fn_count; ++f) {
+      if (check_mask[f]) { any_serial = true; break; }
+    }
+  }
+  if (any_serial) {
+    ExclLocalBorrows stack_borrows[64];
+    ExclLocalBorrows *heap_borrows = NULL;
+    ExclLocalBorrows *local_borrows = NULL;
+    if (max_locals > 64) {
+      heap_borrows = malloc(max_locals * sizeof(*heap_borrows));
+      if (!heap_borrows) {
+#ifndef _WIN32
+        free(excl_failed);
+#endif
+        free(fn_has_call);
+        free(fn_globals);
+        ++*errors;
+        return;
+      }
+      local_borrows = heap_borrows;
+    } else if (max_locals > 0) {
+      local_borrows = stack_borrows;
+    }
+    for (uint32_t f = 0; f < fn_count; ++f) {
+      if (check_mask && !check_mask[f]) continue;
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->asm_only || fn->body_count == 0)
+        continue;
+      if (dyn_source_span_is_raw(s, fn->name.start_byte, fn->name.end_byte)) continue;
+      if (local_borrows) {
+        memset(local_borrows, 0, fn->local_count * sizeof(*local_borrows));
+      }
+      excl_check_block(a, local_borrows, fn->local_start, fn->local_count, fn_globals,
+                       fn->body_start, fn->body_count, s, errors, 0);
+    }
+    free(heap_borrows);
+  }
+#ifndef _WIN32
+  free(excl_failed);
+#endif
+  free(fn_has_call);
   free(fn_globals);
 }

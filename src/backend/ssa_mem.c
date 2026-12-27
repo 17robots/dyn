@@ -626,10 +626,18 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
     bool address_ = (is_addr_), source_ = (is_src_);                                                       \
     bool memory_ = ((op == SO_LOAD || op == SO_STORE) && address_ && v->b < 0) ||                          \
                    ((op == SO_COPYMEM || op == SO_ZEROMEM) && address_) || (op == SO_COPYMEM && source_);  \
-    uint32_t at_;                                                                                          \
     bool inside_ = false;                                                                                  \
-    if (memory_) ssa_region_access(s, opnd_, source_ || op == SO_COPYMEM || op == SO_ZEROMEM ? 0 : ssa_aux(s, v), \
-                                   ssa_access_size(s, v), &at_, &inside_);                                    \
+    if (memory_) {                                                                                         \
+      int64_t disp_ = (source_ || op == SO_COPYMEM || op == SO_ZEROMEM) ? 0 : ssa_aux(s, v);               \
+      uint64_t size_ = ssa_access_size(s, v);                                                              \
+      int32_t mr_ = r_;                                                                                    \
+      int64_t rel_ = offset_ + disp_ - (int32_t)s->regions[mr_].offset;                                    \
+      if (disp_ != 0 && (rel_ < 0 || (uint64_t)rel_ >= s->regions[mr_].size)) {                            \
+        int32_t alt_ = ssa_region(s, offset_ + disp_);                                                     \
+        if (alt_ >= 0) { mr_ = alt_; rel_ = offset_ + disp_ - (int32_t)s->regions[mr_].offset; }           \
+      }                                                                                                    \
+      inside_ = rel_ >= 0 && (uint64_t)rel_ + size_ <= s->regions[mr_].size;                               \
+    }                                                                                                      \
     if (!memory_ || !inside_) {                                                                            \
       state[r_] |= REGION_ESCAPED;                                                                         \
       if (((op == SO_BYTE_COUNT || op == SO_SUM || op == SO_AXPY || op == SO_SVECTOR || op == SO_VLOAD_VEC) && address_) || \
@@ -1302,15 +1310,15 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
     }
   }
   if (track_count) {
-  uint32_t *writer = ssa_temp(s, (size_t)track_count * 4 * sizeof(uint32_t) + (size_t)n * sizeof(uint8_t));
+  uint32_t *writer = ssa_temp(s, (size_t)track_count * 3 * sizeof(uint32_t) + (size_t)track_count + (size_t)n);
   uint32_t *reg_size = writer ? writer + track_count : NULL;
   uint32_t *touched_stamp = reg_size ? reg_size + track_count : NULL;
-  uint32_t *saved_regions = touched_stamp ? touched_stamp + track_count : NULL, saved_count = 0;
-  uint8_t *block_has_mem = saved_regions ? (uint8_t *)(saved_regions + track_count) : NULL;
+  uint8_t *has_saved = touched_stamp ? (uint8_t *)(touched_stamp + track_count) : NULL;
+  uint8_t *block_has_mem = has_saved ? has_saved + track_count : NULL;
   if (!writer) { ssa_out_of_memory(s); goto done; }
   for (uint32_t r = 0; r < regions; ++r)
     if (track_id[r] >= 0) reg_size[track_id[r]] = (uint32_t)s->regions[r].size;
-  for (uint32_t t = 0; t < track_count; ++t) { writer[t] = UINT32_MAX; touched_stamp[t] = 0; }
+  for (uint32_t t = 0; t < track_count; ++t) { writer[t] = UINT32_MAX; touched_stamp[t] = 0; has_saved[t] = 0; }
   bool any_writer = false;
   for (uint32_t i = 0; i < n; ++i) {
     SsaBlock *block = &s->blocks[order[i]];
@@ -1337,26 +1345,26 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
   int32_t *saved = owner ? owner + (size_t)track_count * SSA_TRACKED : NULL;
   uint32_t *touched = owner ? (uint32_t *)(saved + (size_t)track_count * SSA_TRACKED) : NULL, touched_count = 0;
   if (!owner || !saved || !touched) { ssa_out_of_memory(s); goto done; }
-  memset(owner, 0xff, (size_t)track_count * SSA_TRACKED * sizeof(int32_t));
+#define SSA_FWD_ENSURE(tr_) do {                                                                             \
+  uint32_t _tr = (tr_);                                                                                      \
+  if (touched_stamp[_tr] != stamp) {                                                                         \
+    touched_stamp[_tr] = stamp;                                                                              \
+    touched[touched_count++] = _tr;                                                                          \
+    uint32_t _sz = reg_size[_tr];                                                                            \
+    if (_sz) {                                                                                               \
+      if (has_saved[_tr] && ssa_dominates(s, writer[_tr], b))                                                \
+        memcpy(owner + (size_t)_tr * SSA_TRACKED, saved + (size_t)_tr * SSA_TRACKED, (size_t)_sz * sizeof(int32_t)); \
+      else                                                                                                   \
+        memset(owner + (size_t)_tr * SSA_TRACKED, 0xff, (size_t)_sz * sizeof(int32_t));                      \
+    }                                                                                                        \
+  }                                                                                                          \
+} while (0)
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     if (!block_has_mem[i]) continue;
     uint32_t b = order[i];
     uint32_t stamp = i + 1;
-    for (uint32_t t = 0; t < touched_count; ++t) {
-      uint32_t tr = touched[t];
-      uint32_t sz = reg_size[tr];
-      if (sz) memset(owner + (size_t)tr * SSA_TRACKED, 0xff, (size_t)sz * sizeof(int32_t));
-    }
     touched_count = 0;
     uint32_t local = known_count; /* entries from here on belong to this block */
-    for (uint32_t si = 0; si < saved_count; ++si) {
-      uint32_t tr = saved_regions[si];
-      if (!ssa_dominates(s, writer[tr], b)) continue;
-      uint32_t sz = reg_size[tr];
-      if (sz) memcpy(owner + (size_t)tr * SSA_TRACKED, saved + (size_t)tr * SSA_TRACKED, (size_t)sz * sizeof(int32_t));
-      touched_stamp[tr] = stamp;
-      touched[touched_count++] = tr;
-    }
     for (int32_t id = s->blocks[b].first_val, next_id; id >= 0 && !s->failed; id = next_id) {
       next_id = s->val_links[id].next;
       SsaValue *v = &s->values[id];
@@ -1373,10 +1381,13 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
         target = ssa_region_access(s, v->a, 0, size, &to, &target_inside);
         int32_t repl = id;
         if (source >= 0 && inside && track_id[source] >= 0 && !(state[source] & REGION_SIMD) &&
-            target != source && ssa_copy_known(s, b, id, owner + (size_t)track_id[source] * SSA_TRACKED + from, known, &repl)) {
-          changed = true;
-          next_id = repl; /* the new stores update what the destination holds */
-          continue;
+            target != source) {
+          SSA_FWD_ENSURE((uint32_t)track_id[source]);
+          if (ssa_copy_known(s, b, id, owner + (size_t)track_id[source] * SSA_TRACKED + from, known, &repl)) {
+            changed = true;
+            next_id = repl; /* the new stores update what the destination holds */
+            continue;
+          }
         }
         if (target >= 0 && target_inside && track_id[target] >= 0 && !(state[target] & REGION_SIMD) &&
             ssa_snapshot_copy(s, order, n, target, to, b, id, &repl)) {
@@ -1395,11 +1406,8 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       int32_t r = ssa_region_access(s, v->a, v->op == SO_LOAD || v->op == SO_STORE ? ssa_aux(s, v) : 0, size, &at, &inside);
       if (r < 0 || !inside || track_id[r] < 0) continue;
       uint32_t tr = (uint32_t)track_id[r];
+      SSA_FWD_ENSURE(tr);
       int32_t *bytes = owner + (size_t)tr * SSA_TRACKED + at;
-      if (touched_stamp[tr] != stamp) {
-        touched_stamp[tr] = stamp;
-        touched[touched_count++] = tr;
-      }
       if (v->op == SO_LOAD) {
         unsigned bits = (unsigned)(ssa_aux2(s, v) & 0xff);
         bool sign = ssa_aux2(s, v) >> 8 & 1, floating = ssa_aux2(s, v) >> 9 & 1;
@@ -1471,10 +1479,11 @@ bool ssa_forward(Ssa *s, const uint32_t *order, uint32_t n) {
       uint32_t sz = reg_size[tr];
       if (writer[tr] == b && sz && owner[(size_t)tr * SSA_TRACKED] != SSA_UNKNOWN) {
         memcpy(saved + (size_t)tr * SSA_TRACKED, owner + (size_t)tr * SSA_TRACKED, (size_t)sz * sizeof(int32_t));
-        saved_regions[saved_count++] = tr;
+        has_saved[tr] = 1;
       }
     }
   }
+#undef SSA_FWD_ENSURE
   }
   }
   if (s->failed) goto done;

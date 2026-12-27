@@ -38,3 +38,8 @@ fn native_sync_failure(code: isize) io.IoErr {
 fn native_wait_interrupted(code: isize) bool {
   return code == -4
 }
+
+extern fn pthread_self "pthread_self"() rawptr
+fn native_thread_id() u64 {
+  return #cast(usize, pthread_self())
+}

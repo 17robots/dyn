@@ -43,6 +43,8 @@ typedef struct {
   uint32_t race_read_fn;
   uint32_t race_write_fn;
   uint32_t race_sync_fn;
+  uint8_t *scan_memo;
+  uint32_t scan_len;
   bool oom;
 } ErrLower;
 
@@ -388,6 +390,66 @@ static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefe
   return needs;
 }
 
+static bool el_expr_scan_memo(const DynAstProgram *a, DynExprId id, uint8_t *memo,
+                              uint32_t memo_len, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 512) return false;
+  if (memo && id < memo_len && memo[id]) return memo[id] == 2u;
+  const DynAstExpr *e = &a->expressions[id];
+  bool needs = false;
+  switch (e->kind) {
+  case DYN_EXPR_TRY:
+  case DYN_EXPR_CATCH:
+  case DYN_EXPR_TAKE:
+  case DYN_EXPR_IF:
+  case DYN_EXPR_CASE:
+  case DYN_EXPR_TIE:
+  case DYN_EXPR_RACE_SYNC:
+    needs = true;
+    break;
+  case DYN_EXPR_BINARY:
+    if (e->enum_match ||
+        ((e->op == DYN_OP_EQ || e->op == DYN_OP_NE) &&
+         e->left != DYN_NO_EXPR && a->expressions[e->left].type == DYN_TYPE_STRING) ||
+        el_is_mixed_sign_cmp(a, e))
+      needs = true;
+    break;
+  case DYN_EXPR_CONVERT:
+    if (sema_type_is_error_union(a, e->type)) needs = true;
+    break;
+  default:
+    break;
+  }
+  if (!needs && e->left != DYN_NO_EXPR &&
+      el_expr_scan_memo(a, e->left, memo, memo_len, depth + 1))
+    needs = true;
+  if (!needs && e->right != DYN_NO_EXPR &&
+      el_expr_scan_memo(a, e->right, memo, memo_len, depth + 1))
+    needs = true;
+  if (!needs && e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR &&
+      el_expr_scan_memo(a, (DynExprId)e->integer, memo, memo_len, depth + 1))
+    needs = true;
+  if (!needs) {
+    if (dyn_expr_has_block(e)) {
+      if (e->item_count && el_block_scan(a, e->item_start, e->item_count, NULL, false, depth + 1))
+        needs = true;
+    } else if (e->kind != DYN_EXPR_OFFSET) {
+      for (uint32_t i = 0; i < e->item_count; ++i)
+        if (el_expr_scan_memo(a, a->items[e->item_start + i].expression, memo, memo_len, depth + 1)) {
+          needs = true;
+          break;
+        }
+    }
+  }
+  if (memo && id < memo_len) memo[id] = needs ? 2u : 1u;
+  return needs;
+}
+static inline bool el_needs_expr(const ErrLower *el, DynExprId id) {
+  if (id == DYN_NO_EXPR) return false;
+  if (!el->instrument_race && el->scan_memo)
+    return el_expr_scan_memo(el->a, id, el->scan_memo, el->scan_len, 0);
+  return el_expr_scan(el->a, id, NULL, el->instrument_race, 0);
+}
+
 static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint32_t loop_depth);
 static void el_lower_block(ErrLower *el, uint32_t *start, uint32_t *count, uint32_t loop_depth);
 
@@ -453,6 +515,8 @@ static DynExprId el_widen_error(ErrLower *el, DynExprId expr, DynType from, DynT
 
 static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint32_t loop_depth) {
   if (id == DYN_NO_EXPR || el->oom) return id;
+  if (!el->instrument_race && el->scan_memo && !el_expr_scan_memo(el->a, id, el->scan_memo, el->scan_len, 0))
+    return id;
   DynAstProgram *a = el->a;
   DynAstExpr copy = a->expressions[id];
   if (copy.kind == DYN_EXPR_BINARY && (copy.op == DYN_OP_EQ || copy.op == DYN_OP_NE) &&
@@ -569,7 +633,7 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
       (copy.op == DYN_OP_LOGICAL_AND || copy.op == DYN_OP_LOGICAL_OR)) {
     DynExprId lhs = el_lower_expr(el, copy.left, pre, loop_depth);
     a->expressions[id].left = lhs;
-    if (!el_expr_scan(a, copy.right, NULL, el->instrument_race, 0)) return id;
+    if (!el_needs_expr(el, copy.right)) return id;
     /* Preserve short-circuiting when RHS has try/catch/error-widening. */
     uint32_t res = el_new_local(el, DYN_TYPE_BOOL);
     if (res == UINT32_MAX) return id;
@@ -908,15 +972,15 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
   bool saved_addr = el->in_addr;
   el->in_addr = false;
   bool right_needs = copy.left != DYN_NO_EXPR && copy.right != DYN_NO_EXPR &&
-                     el_expr_scan(a, copy.right, NULL, el->instrument_race, 0);
+                     el_needs_expr(el, copy.right);
   bool slice_hi_needs = copy.kind == DYN_EXPR_SLICE &&
                         (copy.left != DYN_NO_EXPR || copy.right != DYN_NO_EXPR) &&
                         (DynExprId)copy.integer != DYN_NO_EXPR &&
-                        el_expr_scan(a, (DynExprId)copy.integer, NULL, el->instrument_race, 0);
+                        el_needs_expr(el, (DynExprId)copy.integer);
   uint32_t last_item_need = 0;
   if (copy.kind != DYN_EXPR_OFFSET && copy.item_count) {
     for (uint32_t i = copy.item_count; i-- > 0;)
-      if (el_expr_scan(a, a->items[copy.item_start + i].expression, NULL, el->instrument_race, 0)) {
+      if (el_needs_expr(el, a->items[copy.item_start + i].expression)) {
         last_item_need = i + 1; break;
       }
   }
@@ -1526,7 +1590,7 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
       return;
     }
     bool cond_needs = !st.for_range && st.target == DYN_NO_EXPR &&
-                      st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, NULL, el->instrument_race, 0);
+                      st.expression != DYN_NO_EXPR && el_needs_expr(el, st.expression);
     if (!cond_needs) {
       if (st.target != DYN_NO_EXPR) {
         DynExprId t = el_lower_expr(el, st.target, out, loop_depth);
@@ -1666,7 +1730,7 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
         a->statements[stmt_id].target = t;
       }
     } else {
-      bool rhs_needs = st.expression != DYN_NO_EXPR && el_expr_scan(a, st.expression, NULL, el->instrument_race, 0);
+      bool rhs_needs = st.expression != DYN_NO_EXPR && el_needs_expr(el, st.expression);
       bool prev_addr = el->in_addr;
       el->in_addr = true;
       DynExprId t = el_lower_expr(el, st.target, out, loop_depth);
@@ -2001,7 +2065,8 @@ static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn
                                        uint32_t race_write_fn, uint32_t race_sync_fn,
                                        uint32_t set_memory_checks_fn,
                                        uint32_t memory_exit_fn, uint32_t set_region_stats_fn,
-                                       uint32_t report_region_stats_fn, const uint32_t *frame_fns) {
+                                       uint32_t report_region_stats_fn, const uint32_t *frame_fns,
+                                       uint8_t *scan_memo, uint32_t scan_len) {
   DynAstFn *fn = &a->functions[fn_id];
   bool is_fall = sema_type_is_fallible(a, fn->return_type);
   bool is_fall_main = fn->is_main && is_fall;
@@ -2014,7 +2079,9 @@ static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn
       .instrument_race = instrument_race,
       .race_read_fn = race_read_fn,
       .race_write_fn = race_write_fn,
-      .race_sync_fn = race_sync_fn};
+      .race_sync_fn = race_sync_fn,
+      .scan_memo = scan_memo,
+      .scan_len = scan_len};
   if (has_errdefer) {
     el.failed_local = el_new_local(&el, DYN_TYPE_BOOL);
     if (el.oom) return;
@@ -2438,6 +2505,8 @@ void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
     dyn_pool_run(el_scan_worker, &wave, el_workers);
   }
 #endif
+  uint32_t scan_len = (!race && !frames) ? (uint32_t)a->expression_count : 0;
+  uint8_t *scan_memo = NULL;
   for (uint32_t f = 0; f < a->function_count && !a->allocation_failed; ++f) {
     DynAstFn *fn = &a->functions[f];
     if (fn->foreign || fn->interface_only || fn->is_generic) continue;
@@ -2455,13 +2524,18 @@ void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
       needs_err = sema_fn_needs_error_lowering(a, fn, &has_errdefer);
     }
     if (!needs_err && !fn_race && !fn_memory_checks && !fn_region_stats && !fn_frame) continue;
-    if (!el_relocate_fn_locals(a, f)) { free(err_flags); return; }
+    if (scan_len && !scan_memo && !fn_frame && !fn_race) {
+      scan_memo = calloc(scan_len, 1);
+      if (!scan_memo) { free(err_flags); a->allocation_failed = true; return; }
+    }
+    if (!el_relocate_fn_locals(a, f)) { free(scan_memo); free(err_flags); return; }
     sema_lower_errors_function(sema, a, f, has_errdefer, fn_race, race_read_fn, race_write_fn, race_sync_fn,
                                fn_memory_checks ? set_memory_checks_fn : UINT32_MAX,
                                fn_memory_checks ? memory_exit_fn : UINT32_MAX,
                                fn_region_stats ? set_region_stats_fn : UINT32_MAX,
                                fn_region_stats ? report_region_stats_fn : UINT32_MAX,
-                               fn_frame ? frame_fns : NULL);
+                               fn_frame ? frame_fns : NULL,
+                               fn_frame || fn_race ? NULL : scan_memo, scan_len);
     fn = &a->functions[f];
     fn->local_count = (uint32_t)a->local_count - fn->local_start;
     if (fn->is_main) {
@@ -2469,6 +2543,7 @@ void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
       a->body_count = fn->body_count;
     }
   }
+  free(scan_memo);
   free(err_flags);
   el_instrument_fuzz_cov(a, s);
   /* Lowering gave every reachable `break value` its loop. One left over is

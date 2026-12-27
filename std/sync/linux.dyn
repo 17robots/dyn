@@ -32,3 +32,9 @@ fn native_sync_failure(code: isize) io.IoErr {
 fn native_wait_interrupted(code: isize) bool {
   return code == -4
 }
+
+fn native_thread_id() u64 {
+  tid := sys.syscall0(sys.Gettid)
+  if tid <= 0 { return 0 }
+  return #cast(u64, tid)
+}

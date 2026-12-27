@@ -151,6 +151,7 @@ fn main() {
     windows=windows.replace('extern fn wake_single "dyn_sync_single"(address: *u32)','fn wake_single(address: *u32) { _ = address }')
     windows=windows.replace('extern fn wake_all "dyn_sync_all"(address: *u32)','fn wake_all(address: *u32) { _ = address }')
     windows=windows.replace('extern fn wait_error "dyn_sync_error"() u32','fn wait_error() u32 { return 4 }')
+    windows=windows.replace('extern fn current_thread_id "GetCurrentThreadId"() u32','fn current_thread_id() u32 { return 1 }')
     backend.write_text(windows)
     # Windows error 4 is no interrupt there: it reaches the caller as System.
     source=(work/'main.dyn').read_text().replace('.InvalidInput => { return true }','.System(_) => { return true }').replace('1000000000','10000000')

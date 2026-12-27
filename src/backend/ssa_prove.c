@@ -55,6 +55,13 @@ static bool ssa_fact(Ssa *s, uint32_t block, int32_t *compare, bool *holds, uint
    ssa_prove indexes facts by the values they compare, so a query visits
    only those; elsewhere it walks the dominator chain. Facts can vanish
    while proving, never appear, so callers still check ssa_fact. */
+static inline void ssa_bump_range_stamp(Ssa *s) {
+  if (!s->range_memo) return;
+  if (++s->range_stamp == 0) {
+    memset(s->range_memo, 0, SSA_RANGE_MEMO * sizeof(SsaRangeMemo));
+    s->range_stamp = 1;
+  }
+}
 static uint32_t ssa_fact_blocks(Ssa *s, int32_t id, uint32_t block, uint32_t out[64]) {
   uint32_t count = 0;
   if (!s->fact_start || id < 0 || (uint32_t)id >= s->fact_value_count) {
@@ -67,11 +74,36 @@ static uint32_t ssa_fact_blocks(Ssa *s, int32_t id, uint32_t block, uint32_t out
     }
     return count;
   }
+  uint32_t start = s->fact_start[id], end = s->fact_start[id + 1];
+  uint32_t len = end - start;
+  if (!len) return 0;
   uint32_t depth = s->blocks[block].depth;
-  for (uint32_t i = s->fact_start[id]; i < s->fact_start[id + 1]; ++i) {
-    uint32_t f = s->fact_blocks[i], fd = s->blocks[f].depth;
+  if (len > 48) {
+    /* When a value is compared in many blocks, walking at most 64 dominators
+       (already nearest-first) beats scanning the entire fact list. */
+    uint32_t at = block;
+    for (unsigned steps = 0; steps < 64 && at != UINT32_MAX; ++steps) {
+      SsaBlock *ab = &s->blocks[at];
+      if (ab->preds.count == 1) {
+        SsaBlock *pb = &s->blocks[ab->preds.items[0]];
+        if (pb->kind == SB_IF && pb->control >= 0 && pb->succ[0] != pb->succ[1]) {
+          SsaValue *cmp = &s->values[pb->control];
+          if (cmp->op == SO_CMP && (cmp->a == id || cmp->b == id))
+            out[count++] = at;
+        }
+      }
+      if (at == ab->idom || !ab->depth) break;
+      at = ab->idom;
+    }
+    return count;
+  }
+  uint32_t b_enter = s->dom_enter[block], b_leave = s->dom_leave[block];
+  const SsaFactEntry *fe = s->fact_blocks;
+  for (uint32_t i = start; i < end; ++i) {
+    uint32_t fd = fe[i].depth;
     if (fd > depth || depth - fd >= 64) continue;
-    if (s->dom_enter[f] > s->dom_enter[block] || s->dom_leave[block] > s->dom_leave[f]) continue;
+    if (fe[i].dom_enter > b_enter || b_leave > fe[i].dom_leave) continue;
+    uint32_t f = fe[i].block;
     /* Distinct dominators have distinct depths: insert nearest first. */
     uint32_t j = count++;
     while (j && s->blocks[out[j - 1]].depth < fd) { out[j] = out[j - 1]; --j; }
@@ -102,21 +134,23 @@ static bool ssa_fact_index(Ssa *s, const uint32_t *order, uint32_t n) {
                           s->dom_enter + 3 * blocks, s->dom_enter + 4 * blocks);
   }
   for (int pass = 0; pass < 2; ++pass) {
-    for (uint32_t b = 0; b < s->block_count; ++b) {
+    for (uint32_t i = 0; i < n; ++i) {
+      uint32_t b = order[i];
       int32_t compare; bool holds; uint32_t next;
       if (!ssa_fact(s, b, &compare, &holds, &next)) continue;
       SsaValue *cmp = &s->values[compare];
       int32_t operands[2] = {cmp->a, cmp->b};
+      SsaFactEntry entry = {s->dom_enter[b], s->dom_leave[b], b, s->blocks[b].depth};
       for (int k = 0; k < 2; ++k) {
         int32_t v = operands[k];
         if (v < 0 || (k && v == operands[0])) continue;
         if (!pass) ++s->fact_start[v + 2];
-        else s->fact_blocks[s->fact_start[v + 1]++] = b;
+        else s->fact_blocks[s->fact_start[v + 1]++] = entry;
       }
     }
     if (!pass) {
       for (uint32_t v = 0; v < values; ++v) s->fact_start[v + 2] += s->fact_start[v + 1];
-      s->fact_blocks = ssa_temp(s, ((size_t)s->fact_start[values + 1] + 1) * sizeof(uint32_t));
+      s->fact_blocks = ssa_temp(s, ((size_t)s->fact_start[values + 1] + 1) * sizeof(SsaFactEntry));
       if (!s->fact_blocks) {
         s->fact_start = s->dom_enter = s->dom_leave = NULL;
         return false;
@@ -126,15 +160,77 @@ static bool ssa_fact_index(Ssa *s, const uint32_t *order, uint32_t n) {
   s->fact_value_count = values;
   return true;
 }
+void ssa_range_ctx_begin(Ssa *s, const uint32_t *order, uint32_t n) {
+  ssa_fact_index(s, order, n);
+  SsaPool *pool = s->pool;
+  if (pool && !pool->range_memo) pool->range_memo = calloc(SSA_RANGE_MEMO, sizeof(SsaRangeMemo));
+  s->range_memo = pool ? pool->range_memo : NULL;
+  if (pool) {
+    if (++pool->range_stamp == 0) {
+      if (pool->range_memo) memset(pool->range_memo, 0, SSA_RANGE_MEMO * sizeof(SsaRangeMemo));
+      pool->range_stamp = 1;
+    }
+    s->range_stamp = pool->range_stamp;
+  } else {
+    s->range_stamp = 0;
+  }
+}
+void ssa_range_ctx_end(Ssa *s) {
+  if (s->pool) s->pool->range_stamp = s->range_stamp;
+  s->range_memo = NULL;
+  s->fact_start = NULL;
+  s->fact_blocks = NULL;
+  s->dom_enter = NULL;
+  s->dom_leave = NULL;
+  s->fact_value_count = 0;
+}
 static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth);
 /* The result depends on the depth through the recursion limit, so the memo
    keys on it too and returns exactly what the computation would. */
 void ssa_range(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth) {
   *lo = 0; *hi = UINT64_MAX;
   if (id < 0 || depth > 8) return;
-  if (s->values[id].op == SO_CONST) {
-    *lo = *hi = (uint64_t)ssa_aux(s, &s->values[id]);
+  const SsaValue *v = &s->values[id];
+  if (v->op == SO_CONST) {
+    uint64_t type_max = v->w32 ? UINT32_MAX : UINT64_MAX;
+    if (v->cls == SC_INT) *lo = *hi = (uint64_t)ssa_aux(s, v) & type_max;
+    else *hi = type_max;
     return;
+  }
+  if (v->op == SO_CMP || v->op == SO_FCMP) { *hi = 1; return; }
+  /* Leaf values with no dominating comparison facts anywhere in the function
+     have a block-independent range: skip memo hashing and ssa_range_compute. */
+  if (s->fact_start && ((uint32_t)id >= s->fact_value_count ||
+                        s->fact_start[id] == s->fact_start[id + 1])) {
+    uint64_t type_max = v->w32 ? UINT32_MAX : UINT64_MAX;
+    switch (v->op) {
+    case SO_LOAD: {
+      int64_t a2 = ssa_aux2(s, v);
+      if (!(a2 >> 9 & 1) && !(a2 >> 8 & 1) && (a2 & 0xff) < 64) {
+        uint64_t m = (UINT64_C(1) << (a2 & 0xff)) - 1;
+        *hi = m < type_max ? m : type_max;
+      } else {
+        *hi = type_max;
+      }
+      return;
+    }
+    case SO_RESULT: {
+      int64_t a2 = ssa_aux2(s, v);
+      if (!s->ctx->rv32 && !s->ctx->t32 && a2 && !(a2 >> 8 & 1) && (a2 & 0xff) < 64) {
+        uint64_t m = (UINT64_C(1) << (a2 & 0xff)) - 1;
+        *hi = m < type_max ? m : type_max;
+      } else {
+        *hi = type_max;
+      }
+      return;
+    }
+    case SO_PARAM: case SO_CALL: case SO_FRAME: case SO_SYMBOL: case SO_LEA:
+    case SO_THREAD_PTR: case SO_BITS:
+      *hi = type_max;
+      return;
+    default:
+      break;
+    }
   }
   if (!s->range_memo) { ssa_range_compute(s, id, block, lo, hi, depth); return; }
   SsaRangeMemo *slot = &s->range_memo[((uint32_t)id * 9 + depth + block * 0x9e3779b1u) & (SSA_RANGE_MEMO - 1)];
@@ -381,6 +477,9 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
   if (*hi > type_max) *hi = type_max;
   if (*lo > *hi) { *lo = 0; *hi = type_max; }
   /* Dominating conditions on this value. */
+  if (s->fact_start && ((uint32_t)id >= s->fact_value_count ||
+                        s->fact_start[id] == s->fact_start[id + 1]))
+    return;
   bool nonnegative = *hi <= UINT64_C(0x7fffffffffffffff);
   uint32_t facts[64], fact_count = ssa_fact_blocks(s, id, block, facts);
   for (uint32_t f = 0; f < fact_count; ++f) {
@@ -394,8 +493,15 @@ static void ssa_range_compute(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, 
       else if (cmp->b == id) { other = cmp->a; cond = ssa_swap(cond); }
       if (other >= 0) {
         bool sign = cond == CC_L || cond == CC_LE || cond == CC_G || cond == CC_GE;
+        if ((cond == CC_L || cond == CC_LE) && !nonnegative) continue;
+        if (cond == CC_NE && *lo == *hi) continue;
         uint64_t olo, ohi;
-        ssa_range(s, other, block, &olo, &ohi, depth + 1);
+        if (s->values[other].op == SO_CONST) {
+          olo = ohi = (uint64_t)ssa_aux(s, &s->values[other]);
+        } else {
+          if (depth >= 8) continue;
+          ssa_range(s, other, block, &olo, &ohi, depth + 1);
+        }
         /* A signed >= or > against a non-negative value (or > -1) proves id >= 0
            and <= INT64_MAX even before `nonnegative` was known. */
         if (cond == CC_GE && ohi <= UINT64_C(0x7fffffffffffffff)) {
@@ -1600,75 +1706,160 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
   bool changed = false;
   /* Proving replaces branch controls with constants but never adds a
      comparison, so this index stays a superset of what ssa_fact returns. */
-  ssa_fact_index(s, order, n);
-  /* Each prove starts a new stamp, and so does rewriting an overflow test or
-     a branch control, which changes ranges. Stamp 0 marks unused slots. */
-  /* Without a pool, or if the memo cannot be made, ranges are computed
-     directly; the memo returns exactly what the computation would. */
-  SsaPool *pool = s->pool;
-  if (pool && !pool->range_memo) pool->range_memo = calloc(SSA_RANGE_MEMO, sizeof(SsaRangeMemo));
-  s->range_memo = pool ? pool->range_memo : NULL;
-  s->range_stamp = pool ? ++pool->range_stamp : 0;
+  ssa_range_ctx_begin(s, order, n);
   /* Dominator-scoped equality propagation: when a single-predecessor block `b`
      is entered on an `a == b_val` branch edge (`if x != y { return }`), replace
      the later/non-constant operand with the canonical one in every block
-     dominated by `b`. Eliminates duplicate length checks (`left.len == right.len`
-     in two-slice loops) and constant-folds guarded lengths. */
+     dominated by `b`. Done in a single O(N + V) dominator-tree DFS with a
+     LIFO undo stack. */
   if (!s->cfg_dirty && s->dom_valid && s->dom_enter && s->dom_leave) {
+    bool any_eq_edge = false;
     for (uint32_t i = 0; i < n; ++i) {
       uint32_t b = order[i];
       SsaBlock *blk = &s->blocks[b];
       if (blk->preds.count != 1) continue;
       uint32_t p = blk->preds.items[0];
       if (p >= s->block_count || p == b || blk->idom != p) continue;
-      uint32_t b_in = s->dom_enter[b], b_out = s->dom_leave[b];
-      if (b_in >= b_out || s->dom_enter[p] >= b_in || b_out > s->dom_leave[p]) continue;
       SsaBlock *pb = &s->blocks[p];
       if (pb->kind != SB_IF || pb->control < 0 || pb->succ[0] == pb->succ[1]) continue;
       SsaValue *cmp = &s->values[pb->control];
       if (cmp->dead || cmp->op != SO_CMP || cmp->a < 0 || cmp->b < 0) continue;
-      bool eq_edge = (cmp->cond == CC_E && pb->succ[0] == b) || (cmp->cond == CC_NE && pb->succ[1] == b);
-      if (!eq_edge) continue;
-      int32_t x = ssa_resolve(s, cmp->a), y = ssa_resolve(s, cmp->b);
-      if (x < 0 || y < 0 || x == y) continue;
-      SsaValue *vx = &s->values[x], *vy = &s->values[y];
-      if (vx->cls != SC_INT || vy->cls != SC_INT) continue;
-      int32_t from = -1, to = -1;
-      if (vx->op == SO_CONST && vy->op != SO_CONST) { from = y; to = x; }
-      else if (vy->op == SO_CONST && vx->op != SO_CONST) { from = x; to = y; }
-      else if (vx->op != SO_CONST && vy->op != SO_CONST) {
-        if (vx->block == vy->block) { to = x < y ? x : y; from = x < y ? y : x; }
-        else if (vx->block < s->block_count && vy->block < s->block_count &&
-                 s->dom_enter[vx->block] <= s->dom_enter[vy->block] &&
-                 s->dom_leave[vy->block] <= s->dom_leave[vx->block]) { to = x; from = y; }
-        else { to = y; from = x; }
+      if ((cmp->cond == CC_E && pb->succ[0] == b) || (cmp->cond == CC_NE && pb->succ[1] == b)) {
+        any_eq_edge = true;
+        break;
       }
-      if (from < 0 || to < 0) continue;
-      uint8_t top = s->values[to].op, fop = s->values[from].op;
-      if (top == SO_FRAME || top == SO_SYMBOL || fop == SO_FRAME || fop == SO_SYMBOL) continue;
-      uint32_t to_blk = s->values[to].block;
-      if (to_blk >= s->block_count || s->dom_enter[to_blk] > s->dom_enter[p] || s->dom_leave[p] > s->dom_leave[to_blk])
-        continue;
-      bool sub = false;
-      for (uint32_t j = i; j < n; ++j) {
-        uint32_t u = order[j];
-        if (s->dom_enter[u] < b_in || s->dom_leave[u] > b_out) continue;
-        SsaBlock *ub = &s->blocks[u];
-        if (ub->kind == SB_IF || ub->kind == SB_RETURN || ub->kind == SB_SWITCH) {
-          if (ub->control == from) { ub->control = to; sub = true; }
-          if (ub->control2 == from) { ub->control2 = to; sub = true; }
-          if (ub->control3 == from) { ub->control3 = to; sub = true; }
-          if (ub->control4 == from) { ub->control4 = to; sub = true; }
+    }
+    if (any_eq_edge) {
+      typedef struct { uint32_t block; uint32_t next_child; int32_t undo_from; } EqFrame;
+      SsaMark eq_mark = ssa_mark(s);
+      uint32_t *child = ssa_temp(s, (size_t)s->block_count * sizeof(uint32_t));
+      uint32_t *sibling = ssa_temp(s, (size_t)s->block_count * sizeof(uint32_t));
+      int32_t *eq_map = ssa_temp(s, ((size_t)s->value_count + 1) * sizeof(int32_t));
+      EqFrame *stack = ssa_temp(s, ((size_t)n + 1) * sizeof(*stack));
+      if (child && sibling && eq_map && stack) {
+        for (uint32_t b = 0; b < s->block_count; ++b) child[b] = UINT32_MAX;
+        for (uint32_t i = n; i-- > 1;) {
+          uint32_t b = order[i], parent = s->blocks[b].idom;
+          if (parent >= s->block_count) continue;
+          sibling[b] = child[parent];
+          child[parent] = b;
         }
-        SSA_FOR_VAL(s, ub, vid) {
-          if (s->values[vid].dead) continue;
-          uint32_t oc = ssa_operands(s, (uint32_t)vid, ssa_slots, SSA_MAX_OPERANDS);
-          for (uint32_t o = 0; o < oc; ++o) {
-            if (*ssa_slots[o] == from) { *ssa_slots[o] = to; sub = true; }
+        memset(eq_map, 0xff, ((size_t)s->value_count + 1) * sizeof(int32_t));
+        uint32_t top = 0, eq_depth = 0;
+        bool any_sub = false;
+        SsaValue *values = s->values;
+        uint32_t *lists = s->lists;
+        stack[top++] = (EqFrame){order[0], child[order[0]], -1};
+        bool entering = true;
+        while (top) {
+          EqFrame *fr = &stack[top - 1];
+          if (entering) {
+            uint32_t b = fr->block;
+            SsaBlock *blk = &s->blocks[b];
+            /* Check if entering `b` establishes an equality fact `from == to`. */
+            if (blk->preds.count == 1) {
+              uint32_t p = blk->preds.items[0];
+              if (p < s->block_count && p != b && blk->idom == p) {
+                uint32_t b_in = s->dom_enter[b], b_out = s->dom_leave[b];
+                if (b_in < b_out && s->dom_enter[p] < b_in && b_out <= s->dom_leave[p]) {
+                  SsaBlock *pb = &s->blocks[p];
+                  if (pb->kind == SB_IF && pb->control >= 0 && pb->succ[0] != pb->succ[1]) {
+                    SsaValue *cmp = &values[pb->control];
+                    if (!cmp->dead && cmp->op == SO_CMP && cmp->a >= 0 && cmp->b >= 0 &&
+                        ((cmp->cond == CC_E && pb->succ[0] == b) ||
+                         (cmp->cond == CC_NE && pb->succ[1] == b))) {
+                      int32_t x = ssa_resolve(s, cmp->a), y = ssa_resolve(s, cmp->b);
+                      while (x >= 0 && (uint32_t)x < s->value_count && eq_map[x] >= 0) x = eq_map[x];
+                      while (y >= 0 && (uint32_t)y < s->value_count && eq_map[y] >= 0) y = eq_map[y];
+                      if (x >= 0 && y >= 0 && x != y &&
+                          values[x].cls == SC_INT && values[y].cls == SC_INT) {
+                        int32_t from = -1, to = -1;
+                        if (values[x].op == SO_CONST && values[y].op != SO_CONST) { from = y; to = x; }
+                        else if (values[y].op == SO_CONST && values[x].op != SO_CONST) { from = x; to = y; }
+                        else if (values[x].op != SO_CONST && values[y].op != SO_CONST) {
+                          if (values[x].block == values[y].block) { to = x < y ? x : y; from = x < y ? y : x; }
+                          else if (values[x].block < s->block_count && values[y].block < s->block_count &&
+                                   s->dom_enter[values[x].block] <= s->dom_enter[values[y].block] &&
+                                   s->dom_leave[values[y].block] <= s->dom_leave[values[x].block]) { to = x; from = y; }
+                          else { to = y; from = x; }
+                        }
+                        if (from >= 0 && to >= 0 && (uint32_t)from < s->value_count) {
+                          uint8_t top_op = values[to].op, fop = values[from].op;
+                          uint32_t to_blk = values[to].block;
+                          if (top_op != SO_FRAME && top_op != SO_SYMBOL &&
+                              fop != SO_FRAME && fop != SO_SYMBOL &&
+                              to_blk < s->block_count &&
+                              s->dom_enter[to_blk] <= s->dom_enter[p] &&
+                              s->dom_leave[p] <= s->dom_leave[to_blk]) {
+                            eq_map[from] = to;
+                            fr->undo_from = from;
+                            ++eq_depth;
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+            if (eq_depth) {
+#define EQ_REMAP(slot_) do { int32_t _v = (slot_); if (_v >= 0 && (uint32_t)_v < s->value_count && eq_map[_v] >= 0) { do { _v = eq_map[_v]; } while (eq_map[_v] >= 0); (slot_) = _v; any_sub = true; } } while (0)
+              if (blk->kind == SB_IF || blk->kind == SB_RETURN || blk->kind == SB_SWITCH) {
+                EQ_REMAP(blk->control);
+                EQ_REMAP(blk->control2);
+                EQ_REMAP(blk->control3);
+                EQ_REMAP(blk->control4);
+              }
+              SSA_FOR_VAL(s, blk, vid) {
+                SsaValue *v = &values[vid];
+                if (v->dead) continue;
+                uint8_t kind = ssa_op_info[v->op].arg_kind;
+                if (kind == SSA_OP_ARG_ABC) {
+                  EQ_REMAP(v->a);
+                  EQ_REMAP(v->b);
+                  EQ_REMAP(v->c);
+                } else if (kind == SSA_OP_ARG_LIST) {
+                  uint32_t *list = lists + ssa_val_list(s, v);
+                  for (uint32_t o = 0; o < ssa_val_count(s, v); ++o) {
+                    int32_t _v = (int32_t)list[o];
+                    if (_v >= 0 && (uint32_t)_v < s->value_count && eq_map[_v] >= 0) {
+                      do { _v = eq_map[_v]; } while (eq_map[_v] >= 0);
+                      list[o] = (uint32_t)_v;
+                      any_sub = true;
+                    }
+                  }
+                } else if (kind == SSA_OP_ARG_CALL) {
+                  uint32_t *list = lists + ssa_val_list(s, v);
+                  for (uint32_t o = 0; o < ssa_val_count(s, v); ++o) {
+                    int32_t _v = (int32_t)list[3 * o];
+                    if (_v >= 0 && (uint32_t)_v < s->value_count && eq_map[_v] >= 0) {
+                      do { _v = eq_map[_v]; } while (eq_map[_v] >= 0);
+                      list[3 * o] = (uint32_t)_v;
+                      any_sub = true;
+                    }
+                  }
+                }
+              }
+#undef EQ_REMAP
+            }
+            entering = false;
+          }
+          if (fr->next_child != UINT32_MAX) {
+            uint32_t next = fr->next_child;
+            fr->next_child = sibling[next];
+            stack[top++] = (EqFrame){next, child[next], -1};
+            entering = true;
+          } else {
+            if (fr->undo_from >= 0) {
+              eq_map[fr->undo_from] = -1;
+              --eq_depth;
+            }
+            --top;
           }
         }
+        if (any_sub) { changed = true; ssa_bump_range_stamp(s); }
       }
-      if (sub) { changed = true; ++s->range_stamp; }
+      ssa_rewind(s, eq_mark);
     }
   }
   for (uint32_t i = 0; i < n; ++i) {
@@ -1703,11 +1894,12 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         }
         if (kv >= 0) {
           int32_t c = ssa_value(s, pred_id, SO_CONST, SC_INT, -1, -1, -1, kv, 0);
-          if (s->failed) return changed;
+          if (s->failed) { ssa_range_ctx_end(s); return changed; }
           ssa_block_append(s, pred_id, (uint32_t)c);
           s->lists[ssa_val_list(s, &s->values[pid]) + pi] = (uint32_t)c;
           block = &s->blocks[b];
           pv = &s->values[pid];
+          ssa_bump_range_stamp(s);
           changed = true;
         }
       }
@@ -1903,7 +2095,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         if (fits) {
           v->op = v->op == SO_ADDO ? SO_ADD : v->op == SO_MULO ? SO_MUL : SO_SUB;
           v->effect = false; ssa_set_aux2(s, v, 0);
-          ++s->range_stamp;
+          ssa_bump_range_stamp(s);
           changed = true;
         }
       }
@@ -1941,6 +2133,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         if (!s->failed) {
           ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
+          ssa_bump_range_stamp(s);
           changed = true;
         }
       } else if (ssa_address_comparison(s, cmp, &address_holds)) {
@@ -1948,6 +2141,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
         if (!s->failed) {
           ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
+          ssa_bump_range_stamp(s);
           changed = true;
         }
       } else if (cmp->op == SO_CMP &&
@@ -1957,21 +2151,20 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
           int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, 1, 0);
           if (!s->failed) ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
+          ssa_bump_range_stamp(s);
           changed = true;
         } else if (ssa_unsigned_bound_fact(s, b, reversed ? cmp->b : cmp->a, reversed ? cmp->a : cmp->b)) {
           bool holds = cmp->cond == CC_B || cmp->cond == CC_A;
           int32_t constant = ssa_value(s, b, SO_CONST, SC_INT, -1, -1, -1, holds, 0);
           if (!s->failed) ssa_block_append(s, b, (uint32_t)constant);
           block->control = constant;
+          ssa_bump_range_stamp(s);
           changed = true; /* The next folding round repairs the CFG. */
         }
       }
     }
-    if (changed) ++s->range_stamp;
   }
-  if (pool) pool->range_stamp = s->range_stamp;
-  s->range_memo = NULL;
-  s->fact_start = s->fact_blocks = s->dom_enter = s->dom_leave = NULL; s->fact_value_count = 0;
+  ssa_range_ctx_end(s);
   return changed;
 }
 /* (high:0) / d for d > high, by shift and subtract; *remainder gets the rest. */
@@ -2021,7 +2214,7 @@ static int32_t ssa_index_root_offset(Ssa *s, uint32_t b, int32_t id, uint64_t *o
    overflow-free check `max_off <u (len - root)` once `root <= len` is known. */
 bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
   if (s->ctx->debug_mode || !ssa_pass_on("coalesce_checks")) return false;
-  ssa_fact_index(s, order, n);
+  ssa_range_ctx_begin(s, order, n);
   bool changed = false;
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b = order[i];
@@ -2127,7 +2320,7 @@ bool ssa_coalesce_checks(Ssa *s, const uint32_t *order, uint32_t n) {
       changed = true;
     }
   }
-  s->fact_start = s->fact_blocks = s->dom_enter = s->dom_leave = NULL; s->fact_value_count = 0;
+  ssa_range_ctx_end(s);
   return changed;
 }
 /* Reuse a dominating runtime quotient for remainder. The direct-mapped cache

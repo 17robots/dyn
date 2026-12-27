@@ -44,3 +44,8 @@ fn native_sync_failure(code: isize) io.IoErr {
 fn native_wait_interrupted(_code: isize) bool {
   return false
 }
+
+extern fn current_thread_id "GetCurrentThreadId"() u32
+fn native_thread_id() u64 {
+  return current_thread_id()
+}

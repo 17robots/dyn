@@ -4612,7 +4612,7 @@ needs an operating system.
 - `fn wg_done(wg: *const WaitGroup)`: Decrements the WaitGroup counter by one.
 - `fn wg_wait(wg: *const WaitGroup)`: Blocks until the WaitGroup counter reaches zero.
 - `fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool`: Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
-- `nocopy struct RwLock { lock: Mutex, readers_ok: Condition, writers_ok: Condition, active_readers: usize, waiting_writers: usize, writer_active: bool, }`: Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
+- `nocopy struct RwLock { lock: Mutex, readers_ok: Condition, writers_ok: Condition, active_readers: usize, waiting_writers: usize, writer_owner: u64, writer_active: bool, }`: Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
 - `fn rwlock() RwLock`
 - `fn rlock(rw: *const RwLock)`
 - `fn try_rlock(rw: *const RwLock) bool`
@@ -4628,7 +4628,7 @@ needs an operating system.
 - `fn receive_timeout<T: Send>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr`: Receives a value from `ch`, waiting up to `timeout_ns` nanoseconds if empty.
 - `fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr`: Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is closed.
 - `fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr`: Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is ...
-- `nocopy struct Mutex { state: atomic.AtomicU32 }`
+- `nocopy struct Mutex { state: atomic.AtomicU32, owner: atomic.AtomicU64 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *const Mutex) bool`
 - `fn lock(value: *const Mutex)`

@@ -5,26 +5,54 @@ use io "core/io"
 use time "std/time"
 use atomic "core/sync/atomic"
 
-pub nocopy struct Mutex { state: atomic.AtomicU32 }
+pub nocopy struct Mutex { state: atomic.AtomicU32, owner: atomic.AtomicU64 }
+
+// Lowered by the native SSA backend to a single hardware thread-pointer read
+// (%fs:0 on x86-64 Linux, tpidr_el0 on aarch64 Linux, tp on riscv64 Linux,
+// %gs:0x30 / x18 on Windows, tpidrro_el0>>3 on aarch64 macOS) with zero
+// syscalls and no TLS relocations (safe in --shared libraries). Non-SSA
+// backends execute the body returning 0 and fall back to native_thread_id().
+fn dyn_region_thread_token_internal() usize {
+  return 0
+}
+
+fn owner_thread_id() u64 {
+  tok := dyn_region_thread_token_internal()
+  if tok != 0 { return tok }
+  return native_thread_id()
+}
 
 pub fn mutex() Mutex {
-  return Mutex{ state: atomic.atomic_u32(0) }
+  return Mutex{ state: atomic.atomic_u32(0), owner: atomic.atomic_u64(0) }
 }
 
 fn wait_mutex_try_lock(value: *Mutex) bool {
-  return atomic.compare_exchange_u32(&value.state, 0, 1, atomic.SeqCst)
+  if !atomic.compare_exchange_u32(&value.state, 0, 1, atomic.SeqCst) { return false }
+  atomic.store_u64(&value.owner, owner_thread_id(), atomic.Release)
+  return true
 }
 
 fn wait_mutex_lock(value: *Mutex) {
-  if wait_mutex_try_lock(value) { return }
+  tid := owner_thread_id()
+  if atomic.compare_exchange_u32(&value.state, 0, 1, atomic.SeqCst) {
+    atomic.store_u64(&value.owner, tid, atomic.Release)
+    return
+  }
+  if tid != 0 && atomic.load_u64(&value.owner, atomic.Acquire) == tid {
+    #panic("deadlock: mutex already held by current thread")
+  }
   for true {
     previous := atomic.exchange_u32(&value.state, 2, atomic.SeqCst)
-    if previous == 0 { return }
+    if previous == 0 {
+      atomic.store_u64(&value.owner, tid, atomic.Release)
+      return
+    }
     _ = native_wait(&value.state, 2)
   }
 }
 
 fn wait_mutex_unlock(value: *Mutex) {
+  atomic.store_u64(&value.owner, 0, atomic.Release)
   previous := atomic.exchange_u32(&value.state, 0, atomic.SeqCst)
   if previous == 0 {
     #panic("unlock of unlocked mutex")

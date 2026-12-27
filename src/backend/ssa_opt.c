@@ -811,39 +811,62 @@ static inline bool ssa_cloneable_op(uint8_t op) {
    own phis updated via `map`) leaves no direct use of any value defined in `b`
    reachable from `to` without first re-entering `b`. */
 bool ssa_can_bypass_block(Ssa *s, uint32_t b, uint32_t to) {
+  const SsaValue *values = s->values;
+  const uint32_t *lists = s->lists;
+  bool has_live = false;
+  SSA_FOR_VAL(s, &s->blocks[b], v_it) {
+    if (!values[v_it].dead) { has_live = true; break; }
+  }
+  if (!has_live) return true;
   SsaMark mark = ssa_mark(s);
   uint8_t *seen = ssa_temp_zero(s, s->block_count + 1);
   uint32_t *work = ssa_temp(s, (s->block_count + 1) * sizeof(uint32_t));
   if (!seen || !work) { ssa_rewind(s, mark); return false; }
+  bool has_cp = s->has_copies;
   uint32_t top = 0;
   seen[to] = 1;
   work[top++] = to;
   bool ok = true;
+#define BYPASS_CHECK(op_) do {                                                        \
+  int32_t _o = has_cp ? ssa_resolve_fast(values, (op_)) : (op_);                      \
+  if (_o >= 0 && !values[_o].dead && values[_o].block == b) { ok = false; }           \
+} while (0)
   while (top && ok) {
     uint32_t x = work[--top];
     if (x == b) continue;
     SsaBlock *xb = &s->blocks[x];
-    int32_t controls[4] = {xb->control, xb->control2, xb->control3, xb->control4};
-    for (unsigned c = 0; c < 4 && ok; ++c) {
-      int32_t op = ssa_resolve(s, controls[c]);
-      if (op >= 0 && !s->values[op].dead && s->values[op].block == b) ok = false;
+    if (xb->kind == SB_IF || xb->kind == SB_RETURN || xb->kind == SB_SWITCH) {
+      BYPASS_CHECK(xb->control);
+      if (ok) BYPASS_CHECK(xb->control2);
+      if (ok) BYPASS_CHECK(xb->control3);
+      if (ok) BYPASS_CHECK(xb->control4);
     }
     SSA_FOR_VAL(s, xb, v_it) {
       if (!ok) break;
-      uint32_t uid = (uint32_t)v_it;
-      SsaValue *u = &s->values[uid];
+      const SsaValue *u = &values[v_it];
       if (u->dead) continue;
       if (u->op == SO_PHI) {
-        for (uint32_t p = 0; p < ssa_val_count(s, u) && p < xb->preds.count && ok; ++p) {
+        const uint32_t *list = lists + ssa_val_list(s, u);
+        uint32_t pc = ssa_val_count(s, u);
+        if (pc > xb->preds.count) pc = xb->preds.count;
+        for (uint32_t p = 0; p < pc && ok; ++p) {
           if (x == to && xb->preds.items[p] == b) continue;
-          int32_t op = ssa_resolve(s, (int32_t)s->lists[ssa_val_list(s, u) + p]);
-          if (op >= 0 && !s->values[op].dead && s->values[op].block == b) ok = false;
+          BYPASS_CHECK((int32_t)list[p]);
         }
       } else {
-        uint32_t c = ssa_operands(s, uid, ssa_slots, SSA_MAX_OPERANDS);
-        for (uint32_t q = 0; q < c && ok; ++q) {
-          int32_t op = ssa_resolve(s, *ssa_slots[q]);
-          if (op >= 0 && !s->values[op].dead && s->values[op].block == b) ok = false;
+        uint8_t kind = ssa_op_info[u->op].arg_kind;
+        if (kind == SSA_OP_ARG_ABC) {
+          BYPASS_CHECK(u->a);
+          if (ok) BYPASS_CHECK(u->b);
+          if (ok) BYPASS_CHECK(u->c);
+        } else if (kind == SSA_OP_ARG_LIST) {
+          const uint32_t *list = lists + ssa_val_list(s, u);
+          for (uint32_t q = 0; q < ssa_val_count(s, u) && ok; ++q)
+            BYPASS_CHECK((int32_t)list[q]);
+        } else if (kind == SSA_OP_ARG_CALL) {
+          const uint32_t *list = lists + ssa_val_list(s, u);
+          for (uint32_t q = 0; q < ssa_val_count(s, u) && ok; ++q)
+            BYPASS_CHECK((int32_t)list[3 * q]);
         }
       }
     }
@@ -856,8 +879,70 @@ bool ssa_can_bypass_block(Ssa *s, uint32_t b, uint32_t to) {
       }
     }
   }
+#undef BYPASS_CHECK
   ssa_rewind(s, mark);
   return ok;
+}
+static bool ssa_block_no_external_uses(Ssa *s, const uint32_t *uses, uint32_t b, uint32_t to) {
+  const SsaValue *values = s->values;
+  const uint32_t *lists = s->lists;
+  bool has_cp = s->has_copies;
+  uint32_t total = 0;
+  SSA_FOR_VAL(s, &s->blocks[b], v_it) {
+    if (!values[v_it].dead) total += uses[v_it];
+  }
+  if (!total) return true;
+  uint32_t accounted = 0;
+  SsaBlock *bb = &s->blocks[b];
+  if (bb->kind == SB_IF || bb->kind == SB_RETURN || bb->kind == SB_SWITCH) {
+    int32_t controls[4] = {bb->control, bb->control2, bb->control3, bb->control4};
+    for (unsigned c = 0; c < 4; ++c) {
+      int32_t o = has_cp ? ssa_resolve_fast(values, controls[c]) : controls[c];
+      if (o >= 0 && !values[o].dead && values[o].block == b) ++accounted;
+    }
+  }
+  SSA_FOR_VAL(s, bb, v_it) {
+    const SsaValue *u = &values[v_it];
+    if (u->dead) continue;
+    uint8_t kind = ssa_op_info[u->op].arg_kind;
+    if (kind == SSA_OP_ARG_ABC) {
+      int32_t ops[3] = {u->a, u->b, u->c};
+      for (unsigned k = 0; k < 3; ++k) {
+        int32_t o = has_cp ? ssa_resolve_fast(values, ops[k]) : ops[k];
+        if (o >= 0 && !values[o].dead && values[o].block == b) ++accounted;
+      }
+    } else if (kind == SSA_OP_ARG_LIST) {
+      const uint32_t *list = lists + ssa_val_list(s, u);
+      for (uint32_t q = 0; q < ssa_val_count(s, u); ++q) {
+        int32_t o = has_cp ? ssa_resolve_fast(values, (int32_t)list[q]) : (int32_t)list[q];
+        if (o >= 0 && !values[o].dead && values[o].block == b) ++accounted;
+      }
+    } else if (kind == SSA_OP_ARG_CALL) {
+      const uint32_t *list = lists + ssa_val_list(s, u);
+      for (uint32_t q = 0; q < ssa_val_count(s, u); ++q) {
+        int32_t o = has_cp ? ssa_resolve_fast(values, (int32_t)list[3 * q]) : (int32_t)list[3 * q];
+        if (o >= 0 && !values[o].dead && values[o].block == b) ++accounted;
+      }
+    }
+  }
+  if (accounted == total) return true;
+  if (to < s->block_count && to != b) {
+    SsaBlock *tb = &s->blocks[to];
+    SSA_FOR_VAL(s, tb, v_it) {
+      const SsaValue *u = &values[v_it];
+      if (u->op != SO_PHI) break;
+      if (u->dead) continue;
+      const uint32_t *list = lists + ssa_val_list(s, u);
+      uint32_t pc = ssa_val_count(s, u);
+      if (pc > tb->preds.count) pc = tb->preds.count;
+      for (uint32_t p = 0; p < pc; ++p) {
+        if (tb->preds.items[p] != b) continue;
+        int32_t o = has_cp ? ssa_resolve_fast(values, (int32_t)list[p]) : (int32_t)list[p];
+        if (o >= 0 && !values[o].dead && values[o].block == b) ++accounted;
+      }
+    }
+  }
+  return accounted == total;
 }
 /* A jump table on a phi of its own block, as `case kind(value)` has once
    `kind` expands to `if value == nil { .Missing } else { value.kind }`:
@@ -1342,8 +1427,8 @@ static bool ssa_thread_const_phis(Ssa *s, const uint32_t *initial_order, uint32_
           if (dup) continue;
         }
         bool bypass;
-        if (res) { if (!checked_yes) { can_yes = ssa_can_bypass_block(s, b, yes); checked_yes = true; } bypass = can_yes; }
-        else { if (!checked_no) { can_no = ssa_can_bypass_block(s, b, no); checked_no = true; } bypass = can_no; }
+        if (res) { if (!checked_yes) { can_yes = (!changed && ssa_block_no_external_uses(s, uses, b, yes)) || ssa_can_bypass_block(s, b, yes); checked_yes = true; } bypass = can_yes; }
+        else { if (!checked_no) { can_no = (!changed && ssa_block_no_external_uses(s, uses, b, no)) || ssa_can_bypass_block(s, b, no); checked_no = true; } bypass = can_no; }
         if (!bypass) continue;
         /* Check `to` has room in its phis. */
         SsaBlock *tb = &s->blocks[to];
