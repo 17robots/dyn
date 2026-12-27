@@ -110,12 +110,61 @@ int32_t ssa_resolve_fast(const SsaValue *values, int32_t v) {
   }
   return v;
 }
+static inline int32_t ssa_resolve_range(const SsaValue *values, int32_t v, uint32_t cmin, uint32_t crange) {
+  if (v >= 0 && (uint32_t)v - cmin <= crange && values[v].op == SO_COPY) {
+    do { v = values[v].a; } while (v >= 0 && values[v].op == SO_COPY);
+  }
+  return v;
+}
 void ssa_resolve_all(Ssa *s) {
   if (!s->has_copies) return;
   s->has_copies = false;
+  uint32_t cmin = s->copy_min, cmax = s->copy_max;
+  s->copy_min = UINT32_MAX;
+  s->copy_max = 0;
   SsaValue *values = s->values;
   uint32_t *lists = s->lists;
   bool has_reach = !s->cfg_dirty && s->block_count > 0 && s->blocks[0].reachable;
+  if (cmin == cmax && cmin < s->value_count && values[cmin].op == SO_COPY) {
+    int32_t target = (int32_t)cmin;
+    int32_t rep = ssa_resolve_fast(values, values[cmin].a);
+    for (uint32_t b = 0; b < s->block_count; ++b) {
+      SsaBlock *block = &s->blocks[b];
+      if (has_reach && !block->reachable) continue;
+      if (!block->val_count && block->kind == SB_EXIT) continue;
+      SSA_FOR_VAL_SAFE(s, block, vid, nxt) {
+        if (vid == target) {
+          values[vid].dead = true;
+          ssa_block_unlink(s, b, (uint32_t)vid);
+          continue;
+        }
+        SsaValue *v = &values[vid];
+        if (v->dead) continue;
+        uint8_t kind = ssa_op_info[v->op].arg_kind;
+        if (kind == SSA_OP_ARG_ABC) {
+          if (v->a == target) v->a = rep;
+          if (v->b == target) v->b = rep;
+          if (v->c == target) v->c = rep;
+        } else if (kind == SSA_OP_ARG_LIST) {
+          uint32_t *list = lists + ssa_val_list(s, v);
+          for (uint32_t k = 0, cnt = ssa_val_count(s, v); k < cnt; ++k)
+            if ((int32_t)list[k] == target) list[k] = (uint32_t)rep;
+        } else if (kind == SSA_OP_ARG_CALL) {
+          uint32_t *list = lists + ssa_val_list(s, v);
+          for (uint32_t k = 0, cnt = ssa_val_count(s, v); k < cnt; ++k)
+            if ((int32_t)list[3 * k] == target) list[3 * k] = (uint32_t)rep;
+        }
+      }
+      if (block->kind == SB_IF || block->kind == SB_RETURN || block->kind == SB_SWITCH) {
+        if (block->control == target) block->control = rep;
+        if (block->control2 == target) block->control2 = rep;
+        if (block->control3 == target) block->control3 = rep;
+        if (block->control4 == target) block->control4 = rep;
+      }
+    }
+    return;
+  }
+  uint32_t crange = cmax >= cmin ? cmax - cmin : 0;
   for (uint32_t b = 0; b < s->block_count; ++b) {
     SsaBlock *block = &s->blocks[b];
     if (has_reach && !block->reachable) continue;
@@ -130,23 +179,25 @@ void ssa_resolve_all(Ssa *s) {
       }
       if (v->dead) continue;
       uint8_t kind = ssa_op_info[op].arg_kind;
-      if (kind == SSA_OP_ARG_LIST) {
+      if (kind == SSA_OP_ARG_ABC) {
+        v->a = ssa_resolve_range(values, v->a, cmin, crange);
+        v->b = ssa_resolve_range(values, v->b, cmin, crange);
+        v->c = ssa_resolve_range(values, v->c, cmin, crange);
+      } else if (kind == SSA_OP_ARG_LIST) {
         uint32_t *list = lists + ssa_val_list(s, v);
-        for (uint32_t k = 0; k < ssa_val_count(s, v); ++k) list[k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[k]);
+        for (uint32_t k = 0, cnt = ssa_val_count(s, v); k < cnt; ++k)
+          list[k] = (uint32_t)ssa_resolve_range(values, (int32_t)list[k], cmin, crange);
       } else if (kind == SSA_OP_ARG_CALL) {
         uint32_t *list = lists + ssa_val_list(s, v);
-        for (uint32_t k = 0; k < ssa_val_count(s, v); ++k) list[3 * k] = (uint32_t)ssa_resolve_fast(values, (int32_t)list[3 * k]);
-      } else if (kind == SSA_OP_ARG_ABC) {
-        v->a = ssa_resolve_fast(values, v->a);
-        v->b = ssa_resolve_fast(values, v->b);
-        v->c = ssa_resolve_fast(values, v->c);
+        for (uint32_t k = 0, cnt = ssa_val_count(s, v); k < cnt; ++k)
+          list[3 * k] = (uint32_t)ssa_resolve_range(values, (int32_t)list[3 * k], cmin, crange);
       }
     }
     if (block->kind == SB_IF || block->kind == SB_RETURN || block->kind == SB_SWITCH) {
-      block->control = ssa_resolve_fast(values, block->control);
-      block->control2 = ssa_resolve_fast(values, block->control2);
-      block->control3 = ssa_resolve_fast(values, block->control3);
-      block->control4 = ssa_resolve_fast(values, block->control4);
+      block->control = ssa_resolve_range(values, block->control, cmin, crange);
+      block->control2 = ssa_resolve_range(values, block->control2, cmin, crange);
+      block->control3 = ssa_resolve_range(values, block->control3, cmin, crange);
+      block->control4 = ssa_resolve_range(values, block->control4, cmin, crange);
     }
   }
 }
@@ -2625,7 +2676,7 @@ void ssa_replace(Ssa *s, uint32_t id, int32_t with) {
         v->c == s->values[with].c)))
     s->values[with].retain_constant = true;
   v->op = SO_COPY; v->a = with; v->b = v->c = -1; v->effect = false; ssa_set_val_count(s, v, 0);
-  s->has_copies = true;
+  ssa_note_copy(s, id);
 }
 bool ssa_is_const(Ssa *s, int32_t id, uint64_t *value) {
   if (id < 0 || s->values[id].op != SO_CONST || s->values[id].cls != SC_INT) return false;

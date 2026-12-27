@@ -1339,25 +1339,100 @@ static bool ssa_le_bound(Ssa *s, uint32_t block, uint32_t before, int32_t base, 
          ssa_established(s, block, before, base, bound, CC_B) ||
          ssa_phi_bounded_le(s, base, bound);
 }
-/* Whether some bound B satisfies base <=u B and addend <=u B - base at `block`,
-   which proves base + addend cannot wrap unsigned (so base <=u base + addend). */
-static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32_t base, int32_t addend) {
-  if (base < 0 || addend < 0 || block >= s->block_count) return false;
+/* Whether `upper <=u B - base` and `base <=u B` at (block, before), directly
+   from `B - base` or transitively through `base <=u mid <=u B` (e.g. a checked
+   unsigned subtraction `mid - base` such as `distance := at - position`).
+   If `want_bound >= 0`, requires `B == want_bound`; otherwise writes `B` to
+   `*out_bound` when non-null. */
+static bool ssa_sub_upper_covers(Ssa *s, uint32_t block, uint32_t before, int32_t base, int32_t upper,
+                                 int32_t want_bound, int32_t *out_bound) {
+  if (base < 0 || upper < 0 || block >= s->block_count) return false;
   int32_t cands[2] = {-1, -1};
   int32_t ma = -1, mb = -1;
-  if (ssa_select_min_of(s, addend, &ma, &mb)) { cands[0] = ma; cands[1] = mb; }
-  else if (s->values[addend].op == SO_PHI && ssa_val_count(s, &s->values[addend]) == 2) {
-    cands[0] = (int32_t)s->lists[ssa_val_list(s, &s->values[addend])];
-    cands[1] = (int32_t)s->lists[ssa_val_list(s, &s->values[addend]) + 1];
-  } else cands[0] = addend;
+  if (ssa_select_min_of(s, upper, &ma, &mb)) { cands[0] = ma; cands[1] = mb; }
+  else if (s->values[upper].op == SO_PHI && ssa_val_count(s, &s->values[upper]) == 2) {
+    cands[0] = (int32_t)s->lists[ssa_val_list(s, &s->values[upper])];
+    cands[1] = (int32_t)s->lists[ssa_val_list(s, &s->values[upper]) + 1];
+  } else cands[0] = upper;
   for (unsigned i = 0; i < 2; ++i) {
     if (cands[i] < 0) continue;
     SsaValue *sv = &s->values[cands[i]];
     if (sv->op == SO_COPY && sv->a >= 0) sv = &s->values[sv->a];
-    if ((sv->op == SO_SUB || sv->op == SO_SUBO) && sv->cls == SC_INT && !ssa_aux2(s, sv) && sv->a >= 0 && sv->b == base &&
-        ssa_le_bound(s, block, before, base, sv->a) && ssa_sub_covers(s, block, base, addend, sv->a))
+    if ((sv->op == SO_SUB || sv->op == SO_SUBO) && sv->cls == SC_INT && !ssa_aux2(s, sv) && sv->a >= 0 && sv->b >= 0) {
+      int32_t bound = sv->a, mid = sv->b;
+      if (want_bound >= 0 && bound != want_bound) continue;
+      if (mid == base) {
+        if (ssa_le_bound(s, block, before, base, bound) && ssa_sub_covers(s, block, base, upper, bound)) {
+          if (out_bound) *out_bound = bound;
+          return true;
+        }
+      } else {
+        /* Transitive: base <=u mid <=u bound and upper <=u bound - mid implies
+           upper <=u bound - base and base <=u bound. */
+        if (ssa_le_bound(s, block, before, base, mid) && ssa_le_bound(s, block, before, mid, bound) &&
+            ssa_sub_covers(s, block, mid, upper, bound)) {
+          if (out_bound) *out_bound = bound;
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+/* Whether a dominating fact proves `addend <u limit` (or `<=u limit` when
+   `!strict`) for some `limit <=u B - base` with `base <=u B`. When `strict`
+   is true, this proves both no unsigned wrap for `base + addend` and
+   `base + addend <u B`. */
+static bool ssa_sub_limit_covers(Ssa *s, uint32_t block, uint32_t before, int32_t base, int32_t addend,
+                                 int32_t want_bound, bool strict) {
+  if (base < 0 || addend < 0 || block >= s->block_count) return false;
+  uint32_t fblocks[64];
+  uint32_t fc = ssa_fact_blocks(s, addend, block, fblocks);
+  for (uint32_t fi = 0; fi < fc; ++fi) {
+    int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
+    if (!ssa_fact(s, fblocks[fi], &cmp_id, &holds, &next)) continue;
+    SsaValue *c = &s->values[cmp_id];
+    Cond cond = holds ? (Cond)c->cond : ssa_negate((Cond)c->cond);
+    int32_t limit = -1;
+    if (c->a == addend && (cond == CC_B || (!strict && cond == CC_BE))) limit = c->b;
+    else if (c->b == addend && (cond == CC_A || (!strict && cond == CC_AE))) limit = c->a;
+    if (limit >= 0 && ssa_sub_upper_covers(s, block, before, base, limit, want_bound, NULL))
       return true;
   }
+  return false;
+}
+/* Whether some dominating fact `any <u limit` (so `limit >= 1`) with
+   `limit <=u bound - base` and `base <=u bound` proves `base <u bound`. */
+static bool ssa_below_via_sub_pos(Ssa *s, uint32_t block, uint32_t before, int32_t base, int32_t bound) {
+  if (base < 0 || bound < 0 || block >= s->block_count) return false;
+  uint32_t at = block;
+  for (unsigned depth = 0; depth < 16 && at < s->block_count; ++depth) {
+    int32_t cmp_id = -1; bool holds = false; uint32_t next = UINT32_MAX;
+    if (ssa_fact(s, at, &cmp_id, &holds, &next)) {
+      SsaValue *c = &s->values[cmp_id];
+      Cond cond = holds ? (Cond)c->cond : ssa_negate((Cond)c->cond);
+      int32_t limit = -1;
+      if (cond == CC_B) limit = c->b;
+      else if (cond == CC_A) limit = c->a;
+      else if (cond == CC_NE) {
+        uint64_t z = 0;
+        if (ssa_is_const(s, c->b, &z) && z == 0) limit = c->a;
+        else if (ssa_is_const(s, c->a, &z) && z == 0) limit = c->b;
+      }
+      if (limit >= 0 && ssa_sub_upper_covers(s, block, before, base, limit, bound, NULL))
+        return true;
+    }
+    if (next == UINT32_MAX || next == at || next >= s->block_count) break;
+    at = next;
+  }
+  return false;
+}
+/* Whether some bound B satisfies base <=u B and addend <=u B - base at `block`,
+   which proves base + addend cannot wrap unsigned (so base <=u base + addend). */
+static bool ssa_sub_proves_nowrap(Ssa *s, uint32_t block, uint32_t before, int32_t base, int32_t addend) {
+  if (base < 0 || addend < 0 || block >= s->block_count) return false;
+  if (ssa_sub_upper_covers(s, block, before, base, addend, -1, NULL)) return true;
+  if (ssa_sub_limit_covers(s, block, before, base, addend, -1, false)) return true;
   uint64_t need = 0;
   bool need_const = ssa_is_const(s, addend, &need);
   uint32_t at = block;
@@ -1925,7 +2000,16 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
                    ssa_phi_offset_below(s, b, v->a, v->b) ||
                    ssa_below_via_le_value(s, b, kept, v->a, v->b) ||
                    ssa_aligned_stride_below(s, b, kept, v->a, 0, v->b) ||
-                   ssa_reduced_by_cap(s, v->a, v->b, 0);
+                   ssa_reduced_by_cap(s, v->a, v->b, 0) ||
+                   ssa_below_via_sub_pos(s, b, kept, v->a, v->b);
+          if (!proven && v->a >= 0 && v->b >= 0) {
+            SsaValue *x = &s->values[v->a];
+            if ((x->op == SO_ADD || (x->op == SO_ADDO && !ssa_aux2(s, x))) && x->cls == SC_INT && x->a >= 0 && x->b >= 0) {
+              if ((s->values[x->a].op != SO_CONST && ssa_sub_limit_covers(s, b, kept, x->a, x->b, v->b, true)) ||
+                  (s->values[x->b].op != SO_CONST && ssa_sub_limit_covers(s, b, kept, x->b, x->a, v->b, true)))
+                proven = true;
+            }
+          }
           /* Exact equivalence for all uint64 x, cap: (x & (cap - 1)) <u cap
              iff cap != 0. Rewriting makes the check loop-invariant so CSE and
              guarded hoisting collapse every probe/ring-buffer check into one. */

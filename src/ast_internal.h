@@ -212,6 +212,7 @@ void ast_compact_type_constraint(CompactNode node, const DynSource *s, DynAstPro
 void ast_compact_meta_list(CompactNode node, const DynSource *s, DynAstProgram *a,
                            unsigned *errors, uint32_t *out_start, uint32_t *out_count);
 bool ast_compact_prepare_bodies(DynAstProgram *a, const DynSource *s);
+void ast_compact_build_const_index(DynAstProgram *a, const DynSource *s);
 
 /* ast_compact_declarations.c internal functions */
 bool ast_compact_add_enum_names(const DynSource *s, DynAstProgram *a, unsigned *errors);

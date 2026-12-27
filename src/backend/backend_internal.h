@@ -101,6 +101,8 @@ typedef struct BackendContext_t {
   size_t symbol_capacity;
   bool *global_static;
   bool *function_live;
+  uint8_t *fn_const_enum_state; /* 0 = unchecked, 1 = none, 2 = constant enum tag */
+  uint64_t *fn_const_enum_tag;
   bool *global_live;
   unsigned char *expression_live; /* reachability's expression marks; null keeps all */
   unsigned char *case_arm_live; /* reachability's case arm marks; null keeps all */
@@ -667,6 +669,7 @@ bool asm_place(BackendContext *ctx, const DynIrProgram *ir, DynExprId expression
 uint8_t asm_target_arch(const BackendContext *ctx);
 bool ssa_finalize_cold_text(BackendContext *ctx);
 int ssa_function(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, const DynIrFunction *f);
+void ssa_precompute_const_enum_tags(BackendContext *ctx, const DynIrProgram *ir);
 bool ssa_global_initializer(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir);
 void ssa_pipeline_done(BackendContext *ctx, size_t index);
 bool ssa_pipeline_run(BackendContext *ctx, const DynSource *source, const DynIrProgram *ir, SsaDriverLoopFn drive, void *arg);

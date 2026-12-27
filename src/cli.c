@@ -22,8 +22,8 @@ void dyn_cli_help(const char *command) {
     }
     if (!strcmp(command, "fix")) {
       puts("Usage: dyn fix [options] <directory|file.dyn>\n\n"
-           "Apply mechanical fixes reported by check, then re-check.\n"
-           "Options: --dry-run  --target <t>  --targets <a,b>  --all-targets  --quiet");
+           "Apply mechanical fixes reported by check (and vet with --vet), then re-check.\n"
+           "Options: --vet  --dry-run  --target <t>  --targets <a,b>  --all-targets  --quiet");
       return;
     }
     if (!strcmp(command, "vet")) {
@@ -112,7 +112,7 @@ void dyn_cli_help(const char *command) {
       "  FILE.dyn run a script directly (or via #!/usr/bin/env dyn)\n"
       "  build    compile an executable, object, or shared library\n"
       "  check    parse and type-check a module without building\n"
-      "  fix      apply mechanical fixes reported by check, then re-check\n\n"
+      "  fix      apply mechanical fixes reported by check (--vet for vet warnings), then re-check\n\n"
       "Testing & Quality:\n"
       "  test     discover and run test_* functions (including *_test.dyn)\n"
       "  bench    discover and run bench_* benchmarks in release mode\n"
@@ -145,7 +145,7 @@ void dyn_cli_help(const char *command) {
       "  --seed <u64>          deterministic seed for dyn test / dyn fuzz (sets DYN_SEED)\n"
       "  --budget <file>       enforce per-op alloc/byte regression budget in dyn bench\n"
       "  --update              update test snapshots (dyn test) or bench budgets (dyn bench)\n"
-      "  --check | --diff      verify or diff formatting (dyn fmt); --dry-run (dyn fix)\n"
+      "  --check | --diff      verify or diff formatting (dyn fmt); --vet / --dry-run (dyn fix)\n"
       "  --json | --search     docs output/search (dyn docs); --symbol/--callers/--file (dyn query)\n\n"
       "Advanced & Target Flags:\n"
       "  --target <name>       cross-compile (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
@@ -389,6 +389,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->input = "-";
     else if (strcmp(a, "--dry-run") == 0)
       o->fix_dry_run = true;
+    else if (strcmp(a, "--vet") == 0)
+      o->fix_vet = true;
     else if (strcmp(a, "--brief") == 0 && !strcmp(o->command, "guide"))
       o->guide_brief = true;
     else if (strcmp(a, "--runtime-support") == 0)
@@ -465,6 +467,10 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
   o->optimization.check_overflow = !o->no_check_overflow;
   if (o->optimization.fp_contract && !o->release) {
     fprintf(stderr, "error: --fp-contract=fast requires --release (use #fma(...) for explicit fused multiply-add in debug and release alike)\n");
+    return 2;
+  }
+  if (o->fix_vet && strcmp(o->command, "fix")) {
+    fprintf(stderr, "error: --vet is only supported by fix\n");
     return 2;
   }
   if (o->docs_json && strcmp(o->command, "docs")) {

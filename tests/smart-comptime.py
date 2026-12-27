@@ -309,6 +309,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
             'enum C { Red }\nfn f() C {\n  #for v in #typeof(C).variants {\n    return .(v)\n  }\n  return .Red\n}\nfn main() {}\n',
             "'.(v)' syntax was removed; use #variant(v) or #variant(Enum, v)",
         ),
+        (
+            'nonconst_typeof_in_for',
+            'struct P { x: i32 }\nfn f(p: P) i32 {\n  info := #typeof(P)\n  #for fld in info.fields {\n    return #field(p, fld)\n  }\n  return 0\n}\nfn main() {}\n',
+            "declare 'const info := #typeof(...)' to iterate at compile time",
+        ),
+        (
+            'nonconst_typeof_in_case',
+            'struct P { x: i32 }\nfn f() i32 {\n  info := #typeof(P)\n  #case info.kind {\n    .Struct => return 1\n    _ => return 0\n  }\n}\nfn main() {}\n',
+            "declare 'const info := #typeof(...)' so '#case' evaluates at compile time",
+        ),
+        (
+            'nonconst_typeof_in_if',
+            'struct P { x: i32 }\nfn f() i32 {\n  info := #typeof(P)\n  #if info.kind == .Struct {\n    return 1\n  }\n  return 0\n}\nfn main() {}\n',
+            "declare 'const info := #typeof(...)' to evaluate at compile time",
+        ),
     ]
     for name, src, needle in negatives:
         d = tmp / name
@@ -348,6 +363,154 @@ with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
     vout = vr.stdout + vr.stderr
     assert 'threshold 256' in vout, vout
     assert '#if condition does not depend' in vout, vout
+
+    # 4b. dyn vet recommendations & quick-fixes for case vs #case and const #typeof
+    vet_case_dir = tmp / 'vet_case'
+    vet_case_dir.mkdir()
+    (vet_case_dir / 'main.dyn').write_text(
+        'enum Status { Ok, Err }\n'
+        'struct Item { x: i32 }\n'
+        'fn runtime_hash_case(s: Status) i32 {\n'
+        '  #case s {\n'
+        '    .Ok => return 1\n'
+        '    .Err => return 2\n'
+        '  }\n'
+        '}\n'
+        'fn fixed_const_hash_case() i32 {\n'
+        '  #case Status.Ok {\n'
+        '    .Ok => return 1\n'
+        '    .Err => return 2\n'
+        '  }\n'
+        '}\n'
+        'fn runtime_case_on_reflect<T>() i32 {\n'
+        '  const info := #typeof(T)\n'
+        '  case info.kind {\n'
+        '    .Struct => return 1\n'
+        '    _ => return 0\n'
+        '  }\n'
+        '}\n'
+        'fn nonconst_typeof() usize {\n'
+        '  info := #typeof(Item)\n'
+        '  return info.size\n'
+        '}\n'
+        'fn runtime_any_is_fine(v: any) i32 {\n'
+        '  info := #typeof(v)\n'
+        '  case info.kind {\n'
+        '    .Struct => return 1\n'
+        '    _ => return 0\n'
+        '  }\n'
+        '}\n'
+        'fn main() {\n'
+        '  _ = runtime_hash_case(.Ok)\n'
+        '  _ = fixed_const_hash_case()\n'
+        '  _ = runtime_case_on_reflect<Item>()\n'
+        '  _ = runtime_case_on_reflect<i32>()\n'
+        '  _ = nonconst_typeof()\n'
+        '  x: i32 = 1\n'
+        '  _ = runtime_any_is_fine(x)\n'
+        '}\n'
+    )
+    vr2 = run_cmd([DYN, 'vet', str(vet_case_dir)], expect_ok=False)
+    vout2 = vr2.stdout + vr2.stderr
+    assert '#case on a runtime enum has no compile-time expanded arms' in vout2, vout2
+    assert "fix: replace '#case' with 'case'" in vout2, vout2
+    assert '#case subject does not depend on generics' in vout2, vout2
+    assert "suggestion: replace '#case' with 'case'" in vout2, vout2
+    assert 'case subject is a compile-time reflection value' in vout2, vout2
+    assert "fix: replace 'case' with '#case'" in vout2, vout2
+    assert 'local initialized from #typeof(...) is never mutated' in vout2, vout2
+    assert "fix: insert 'const ' at 23:3" in vout2, vout2
+    assert vout2.count('case subject is a compile-time reflection value') == 1, vout2
+    # runtime_any_is_fine must not trigger either reflection vet check
+    assert ':27:' not in vout2 and ':28:' not in vout2, vout2
+
+    # `dyn fix --vet` auto-applies certain comptime/reflection vet fixes across passes
+    # (including chaining `info := #typeof(T)` -> `const info` -> `#case info.kind`),
+    # while leaving suggestion-only `#case Status.Ok` untouched for human review.
+    fix_vet_dir = tmp / 'fix_vet_comptime'
+    fix_vet_dir.mkdir()
+    (fix_vet_dir / 'main.dyn').write_text(
+        'enum Status { Ok, Err }\n'
+        'struct Item { x: i32 }\n'
+        'const ITEM_INFO := #typeof(Item)\n'
+        'fn runtime_hash_case(s: Status) i32 {\n'
+        '  #case s {\n'
+        '    .Ok => return 1\n'
+        '    .Err => return 2\n'
+        '  }\n'
+        '}\n'
+        'fn chained_reflect<T>() i32 {\n'
+        '  info := #typeof(T)\n'
+        '  case info.kind {\n'
+        '    .Struct => return 1\n'
+        '    _ => return 0\n'
+        '  }\n'
+        '}\n'
+        'fn global_reflect() i32 {\n'
+        '  case ITEM_INFO.kind {\n'
+        '    .Struct => return 1\n'
+        '    _ => return 0\n'
+        '  }\n'
+        '}\n'
+        'fn fixed_const_hash_case() i32 {\n'
+        '  #case Status.Ok {\n'
+        '    .Ok => return 1\n'
+        '    .Err => return 2\n'
+        '  }\n'
+        '}\n'
+        'fn main() {\n'
+        '  _ = runtime_hash_case(.Ok)\n'
+        '  _ = chained_reflect<Item>()\n'
+        '  _ = chained_reflect<i32>()\n'
+        '  _ = global_reflect()\n'
+        '  _ = fixed_const_hash_case()\n'
+        '}\n'
+    )
+    fv = run_cmd([DYN, 'fix', '--vet', str(fix_vet_dir)], expect_ok=False)
+    fv_out = fv.stdout + fv.stderr
+    assert '4 fixes applied' in fv.stdout, fv_out
+    fixed_src = (fix_vet_dir / 'main.dyn').read_text()
+    assert '  case s {' in fixed_src, fixed_src
+    assert '  const info := #typeof(T)' in fixed_src, fixed_src
+    assert '  #case info.kind {' in fixed_src, fixed_src
+    assert '  #case ITEM_INFO.kind {' in fixed_src, fixed_src
+    # Suggestion-only `#case Status.Ok` stays untouched and is reported by the final vet pass.
+    assert '  #case Status.Ok {' in fixed_src, fixed_src
+    assert fv.stderr.count('warning:') == 1 and '#case subject does not depend on generics' in fv.stderr, fv.stderr
+    # Second run applies 0 fixes (no ping-pong on ITEM_INFO or info).
+    fv2 = run_cmd([DYN, 'fix', '--vet', str(fix_vet_dir)], expect_ok=False)
+    assert '0 fixes applied' in fv2.stdout, fv2.stdout
+
+    # Clean version applying all recommendations passes dyn vet with zero findings
+    clean_dir = tmp / 'vet_clean'
+    clean_dir.mkdir()
+    (clean_dir / 'main.dyn').write_text(
+        'enum Status { Ok, Err }\n'
+        'struct Item { x: i32 }\n'
+        'fn runtime_hash_case(s: Status) i32 {\n'
+        '  case s {\n'
+        '    .Ok => return 1\n'
+        '    .Err => return 2\n'
+        '  }\n'
+        '}\n'
+        'fn runtime_case_on_reflect<T>() i32 {\n'
+        '  const info := #typeof(T)\n'
+        '  #case info.kind {\n'
+        '    .Struct => return 1\n'
+        '    _ => return 0\n'
+        '  }\n'
+        '}\n'
+        'fn const_typeof() usize {\n'
+        '  const info := #typeof(Item)\n'
+        '  return info.size\n'
+        '}\n'
+        'fn main() {\n'
+        '  _ = runtime_hash_case(.Ok)\n'
+        '  _ = runtime_case_on_reflect<Item>()\n'
+        '  _ = const_typeof()\n'
+        '}\n'
+    )
+    run_cmd([DYN, 'vet', str(clean_dir)])
 
     # 5. LSP completion & hover for #if / #for / #case
     def frame(msg):

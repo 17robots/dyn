@@ -7,8 +7,19 @@ use bytes "core/bytes"
 pub fn zeroize(data: []u8) {
   if data.len == 0 { return }
   base := #cast(usize, &data[0])
-  for i in 0..data.len {
-    #volatile_store(u8, base + i, 0)
+  n := data.len
+  i: usize = 0
+  for i < n && (#wrapping(base + i) & 7) != 0 {
+    #volatile_store(u8, #wrapping(base + i), 0)
+    i += 1
+  }
+  for n - i >= 8 {
+    #volatile_store(u64, #wrapping(base + i), 0)
+    i += 8
+  }
+  for i < n {
+    #volatile_store(u8, #wrapping(base + i), 0)
+    i += 1
   }
 }
 

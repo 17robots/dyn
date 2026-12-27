@@ -8899,15 +8899,30 @@ static bool sema_expr_is_comptime_dependent(const Sema *sema, const DynAstProgra
     return true;
   if (e->kind == DYN_EXPR_NAME) {
     if (sema_find_comptime_var(sema, e->span, s)) return true;
-    if (e->integer < a->local_count && a->locals[e->integer].has_const_init &&
-        sema_expr_is_comptime_dependent(sema, a, a->locals[e->integer].const_init, s, depth + 1))
+    if (e->integer < a->local_count &&
+        (a->locals[e->integer].has_const_typeof ||
+         (a->locals[e->integer].has_const_init &&
+          sema_expr_is_comptime_dependent(sema, a, a->locals[e->integer].const_init, s, depth + 1))))
       return true;
   }
+  if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count && a->globals[e->integer].is_const &&
+      sema_expr_is_comptime_dependent(sema, a, a->globals[e->integer].initializer, s, depth + 1))
+    return true;
   if (e->left != DYN_NO_EXPR && sema_expr_is_comptime_dependent(sema, a, e->left, s, depth + 1))
     return true;
   if (e->right != DYN_NO_EXPR && sema_expr_is_comptime_dependent(sema, a, e->right, s, depth + 1))
     return true;
   return false;
+}
+static uint32_t sema_expr_nonconst_typeof_local(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return UINT32_MAX;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_NAME && e->integer < a->local_count &&
+      a->locals[e->integer].from_static_typeof && !a->locals[e->integer].is_const)
+    return (uint32_t)e->integer;
+  uint32_t r = sema_expr_nonconst_typeof_local(a, e->left, depth + 1);
+  if (r != UINT32_MAX) return r;
+  return sema_expr_nonconst_typeof_local(a, e->right, depth + 1);
 }
 static bool sema_eval_comptime_bool(Sema *sema, DynAstProgram *a, DynExprId id,
                                     const DynSource *s, unsigned *errors,
@@ -8943,7 +8958,18 @@ static bool sema_eval_comptime_bool(Sema *sema, DynAstProgram *a, DynExprId id,
   if (a->expressions[id].boolean_reflection) *out_dep = true;
   int v = assert_value(a, id, 0);
   if (v < 0) {
-    sema_error_span(a->expressions[id].span, s, errors, "#if condition must be a compile-time constant bool");
+    uint32_t ncl = sema_expr_nonconst_typeof_local(a, id, 0);
+    if (ncl != UINT32_MAX) {
+      DynSpan ln = a->locals[ncl].name;
+      char msg[256];
+      snprintf(msg, sizeof(msg),
+               "#if condition uses '%.*s' which holds #typeof(...) without 'const'; declare 'const %.*s := #typeof(...)' to evaluate at compile time",
+               (int)(ln.end_byte - ln.start_byte), s->text + ln.start_byte,
+               (int)(ln.end_byte - ln.start_byte), s->text + ln.start_byte);
+      sema_error_span(a->expressions[id].span, s, errors, msg);
+    } else {
+      sema_error_span(a->expressions[id].span, s, errors, "#if condition must be a compile-time constant bool");
+    }
     return false;
   }
   *out_val = v != 0;
@@ -9028,7 +9054,7 @@ static bool sema_expand_comptime_if(Sema *sema, DynAstProgram *a, uint32_t stmt_
   if (ok && !dep && s->context.vet) {
     ast_record_comptime_vet(a, (DynAstComptimeVet){
         .span = snap.span, .fn_id = sema->current_function,
-        .is_if_constant = true, .taken_branch = cond_val});
+        .kind = DYN_COMPTIME_VET_IF_CONSTANT, .taken_branch = cond_val});
   }
   uint32_t bstart = (uint32_t)a->child_count, bcount = 0;
   if (ok) {
@@ -9159,11 +9185,24 @@ static bool sema_expand_comptime_for(Sema *sema, DynAstProgram *a, uint32_t stmt
         if (reflected_subj == DYN_TYPE_ERROR) return false;
       } else if (base_e.kind == DYN_EXPR_NAME) {
         uint32_t loc = find_local(sema, a, base_e.span, s);
-        if (loc != UINT32_MAX && a->locals[loc].has_const_typeof)
+        if (loc != UINT32_MAX && a->locals[loc].has_const_typeof) {
           reflected_subj = a->locals[loc].const_typeof_type;
+        } else if (loc != UINT32_MAX && a->locals[loc].from_static_typeof && !a->locals[loc].is_const) {
+          DynSpan ln = a->locals[loc].name;
+          char msg[256];
+          snprintf(msg, sizeof(msg),
+                   "local '%.*s' holds #typeof(...) but is not 'const'; declare 'const %.*s := #typeof(...)' to iterate at compile time",
+                   (int)(ln.end_byte - ln.start_byte), s->text + ln.start_byte,
+                   (int)(ln.end_byte - ln.start_byte), s->text + ln.start_byte);
+          sema_error_span(base_e.span, s, errors, msg);
+          return false;
+        }
       }
     }
     if (is_fields_or_variants && reflected_subj != DYN_TYPE_ERROR) {
+      /* Ensure the iterable expression and its base are typed so IR validation
+         never sees an untyped orphan expression in a->expressions[]. */
+      (void)sema_check_expr(sema, a, snap.target, s, errors, DYN_TYPE_INFER);
       bool want_fields = sema_span_is(te.span, s, "fields");
       DynType subj = sema_underlying_type(a, reflected_subj);
       if (want_fields) {
@@ -9424,6 +9463,7 @@ static bool sema_expand_comptime_case(Sema *sema, DynAstProgram *a, uint32_t stm
   if (!expanded) { free(covered); error_out_of_memory(case_span, s, errors); return false; }
   uint32_t exp_count = 0;
   bool saw_wildcard = false;
+  bool any_comptime_expand = false;
   for (uint32_t i = 0; i < orig_count; ++i) {
     DynAstCaseArm arm = a->case_arms[orig_start + i];
     if (!arm.comptime_expand) {
@@ -9436,6 +9476,7 @@ static bool sema_expand_comptime_case(Sema *sema, DynAstProgram *a, uint32_t stm
       expanded[exp_count++] = arm;
       continue;
     }
+    any_comptime_expand = true;
     if (arm.wildcard) {
       if (saw_wildcard) {
         sema_error_span(arm.span, s, errors, "duplicate _ case arm");
@@ -9490,6 +9531,11 @@ static bool sema_expand_comptime_case(Sema *sema, DynAstProgram *a, uint32_t stm
     }
   }
   free(covered);
+  if (!any_comptime_expand && s->context.vet) {
+    ast_record_comptime_vet(a, (DynAstComptimeVet){
+        .span = case_span, .fn_id = sema->current_function,
+        .kind = DYN_COMPTIME_VET_CASE_NO_EXPAND});
+  }
   if (!sema_reserve_case_arms(a, exp_count)) {
     free(expanded);
     error_out_of_memory(case_span, s, errors);
@@ -9510,6 +9556,14 @@ static bool sema_prune_comptime_case(Sema *sema, DynAstProgram *a, uint32_t stmt
                                      const DynSource *s, unsigned *errors) {
   SEMA_SERIAL_ONLY(return false);
   DynAstStmt snap = a->statements[stmt_id];
+  bool dep = (sema->current_function < a->function_count && a->functions[sema->current_function].is_instance) ||
+             sema->comptime_var_count > 0 ||
+             sema_expr_is_comptime_dependent(sema, a, snap.expression, s, 0);
+  if (!dep && s->context.vet) {
+    ast_record_comptime_vet(a, (DynAstComptimeVet){
+        .span = snap.span, .fn_id = sema->current_function,
+        .kind = DYN_COMPTIME_VET_CASE_CONSTANT});
+  }
   uint32_t orig_start = snap.case_arm_start;
   uint32_t orig_count = snap.case_arm_count;
   uint32_t matched_arm = UINT32_MAX;
@@ -9637,6 +9691,19 @@ static bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       }
     }
     if (!any_arm_binds) {
+      uint32_t ncl = sema_expr_nonconst_typeof_local(a, st->expression, 0);
+      if (ncl != UINT32_MAX) {
+        DynSpan ln = a->locals[ncl].name;
+        char msg[256];
+        snprintf(msg, sizeof(msg),
+                 "local '%.*s' holds #typeof(...) but is not 'const'; declare 'const %.*s := #typeof(...)' so '#case' evaluates at compile time",
+                 (int)(ln.end_byte - ln.start_byte), s->text + ln.start_byte,
+                 (int)(ln.end_byte - ln.start_byte), s->text + ln.start_byte);
+        sema_error_span(st->expression < a->expression_count ? a->expressions[st->expression].span : st->span,
+                        s, errors, msg);
+        st->is_comptime = false;
+        return false;
+      }
       DynExprId csubj = assert_operand(a, st->expression);
       if (enum_case && !sema_type_is_error_union(a, subject) &&
           csubj != DYN_NO_EXPR && a->expressions[csubj].kind == DYN_EXPR_ENUM &&
@@ -9667,6 +9734,35 @@ static bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     if (!sema_expand_comptime_case(sema, a, stmt_id, subject, s, errors))
       return false;
     st = &a->statements[stmt_id];
+  } else if (s->context.vet && ((enum_case && !sema_type_is_error_union(a, subject)) || integer_case) &&
+             st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
+    const DynAstExpr *se = &a->expressions[st->expression];
+    bool reflect_subject = false;
+    if (se->kind == DYN_EXPR_FIELD && se->left != DYN_NO_EXPR && se->left < a->expression_count) {
+      const DynAstExpr *be = &a->expressions[se->left];
+      if (be->boolean_reflection ||
+          (be->kind == DYN_EXPR_NAME && be->integer < a->local_count && a->locals[be->integer].has_const_typeof) ||
+          (be->kind == DYN_EXPR_GLOBAL && be->integer < a->global_count && a->globals[be->integer].is_const &&
+           a->globals[be->integer].initializer < a->expression_count &&
+           a->expressions[a->globals[be->integer].initializer].boolean_reflection))
+        reflect_subject = true;
+    }
+    if (reflect_subject) {
+      bool any_arm_binds = false;
+      for (uint32_t i = 0; i < st->case_arm_count; ++i) {
+        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + i];
+        if (arm->binding.end_byte > arm->binding.start_byte ||
+            arm->variant_binding.end_byte > arm->variant_binding.start_byte) {
+          any_arm_binds = true;
+          break;
+        }
+      }
+      if (!any_arm_binds) {
+        ast_record_comptime_vet(a, (DynAstComptimeVet){
+            .span = st->span, .fn_id = sema->current_function,
+            .kind = DYN_COMPTIME_VET_CASE_REFLECT});
+      }
+    }
   }
   if (subject == DYN_TYPE_ANY) {
     bool wildcard = false, all_terminate = true;
@@ -11106,19 +11202,20 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     bool captures_tl = st->expression != DYN_NO_EXPR &&
                        sema_expr_captures_thread_local(a, st->expression, 0);
     bool has_cinit = st->is_const && st->expression != DYN_NO_EXPR;
-    bool has_ctof = false;
+    bool is_static_typeof = false;
     DynType ctof_type = DYN_TYPE_ERROR;
-    if (has_cinit && st->expression < a->expression_count) {
+    if (st->expression != DYN_NO_EXPR && st->expression < a->expression_count) {
       const DynAstExpr *ie = &a->expressions[st->expression];
       if (ie->kind == DYN_EXPR_STRUCT && ie->boolean_reflection &&
           ie->item_count == 18 && ie->item_start < a->item_count) {
         DynExprId id_e = a->items[ie->item_start].expression;
         if (id_e < a->expression_count && a->expressions[id_e].kind == DYN_EXPR_INT) {
-          has_ctof = true;
+          is_static_typeof = true;
           ctof_type = (DynType)a->expressions[id_e].integer;
         }
       }
     }
+    bool has_ctof = has_cinit && is_static_typeof;
     a->locals[a->local_count++] =
         (DynAstLocal){.name = st->name,
                       .type = type,
@@ -11126,6 +11223,7 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                       .is_const = st->is_const,
                       .has_const_init = has_cinit,
                       .has_const_typeof = has_ctof,
+                      .from_static_typeof = is_static_typeof,
                       .const_init = has_cinit ? st->expression : DYN_NO_EXPR,
                       .const_typeof_type = ctof_type,
                       .thread_local_capture = captures_tl,
@@ -11245,7 +11343,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
           for (unsigned d = 0; d < 32 && walk != DYN_NO_EXPR && walk < a->expression_count; ++d) {
             if (a->expressions[walk].kind == DYN_EXPR_NAME) { t_local = (uint32_t)a->expressions[walk].integer; break; }
             if (a->expressions[walk].kind == DYN_EXPR_FIELD || a->expressions[walk].kind == DYN_EXPR_INDEX ||
-                (a->expressions[walk].kind == DYN_EXPR_UNARY && a->expressions[walk].op == DYN_OP_DEREF)) {
+                (a->expressions[walk].kind == DYN_EXPR_UNARY &&
+                 (a->expressions[walk].op == DYN_OP_DEREF || a->expressions[walk].op == DYN_OP_ADDRESS))) {
               walk = a->expressions[walk].left;
               continue;
             }
@@ -12045,7 +12144,7 @@ void sema_check_function(Sema *sema, DynAstProgram *a, const DynSource *s, unsig
           .span = sema->comptime_first_unroll_span.end_byte ? sema->comptime_first_unroll_span : fn->span,
           .fn_id = f,
           .expanded_stmts = sema->comptime_expanded_stmts,
-          .is_if_constant = false});
+          .kind = DYN_COMPTIME_VET_EXPANSION});
     }
     if (!sema_work && fn->is_instance && *errors != errors_before)
       instance_trace(a, s, fn->instance);
@@ -14731,6 +14830,144 @@ static void vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *erro
   free(can_spawn);
   free(entry_arg);
 }
+static void strip_mark_block(const DynAstProgram *a, uint32_t start, uint32_t count,
+                             uint8_t *used, unsigned depth);
+static void strip_mark_expr(const DynAstProgram *a, DynExprId id, uint8_t *used, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128) return;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_NAME) {
+    if (e->integer < a->local_count) used[e->integer] = 1;
+    return;
+  }
+  strip_mark_expr(a, e->left, used, depth + 1);
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
+    strip_mark_expr(a, e->right, used, depth + 1);
+  if (e->kind == DYN_EXPR_SLICE)
+    strip_mark_expr(a, (DynExprId)e->integer, used, depth + 1);
+  if (dyn_expr_has_block(e)) {
+    strip_mark_block(a, e->item_start, e->item_count, used, depth + 1);
+    return;
+  }
+  if (e->kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      strip_mark_expr(a, a->items[e->item_start + i].expression, used, depth + 1);
+  }
+}
+static void strip_mark_block(const DynAstProgram *a, uint32_t start, uint32_t count,
+                             uint8_t *used, unsigned depth) {
+  if (depth > 128) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t sid = a->children[start + i];
+    if (sid >= a->statement_count) continue;
+    const DynAstStmt *st = &a->statements[sid];
+    if (st->kind == DYN_STMT_LOCAL && st->local_id < a->local_count &&
+        a->locals[st->local_id].has_const_typeof)
+      continue;
+    strip_mark_expr(a, st->expression, used, 0);
+    strip_mark_expr(a, st->target, used, 0);
+    strip_mark_block(a, st->body_start, st->body_count, used, depth + 1);
+    strip_mark_block(a, st->else_start, st->else_count, used, depth + 1);
+    if (st->kind == DYN_STMT_CASE) {
+      for (uint32_t j = 0; j < st->case_arm_count; ++j) {
+        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
+        for (uint32_t k = 0; k < arm->pattern_count; ++k) {
+          const DynAstPattern *pat = &a->patterns[arm->pattern_start + k];
+          strip_mark_expr(a, pat->first, used, 0);
+          strip_mark_expr(a, pat->last, used, 0);
+        }
+        strip_mark_block(a, arm->body_start, arm->body_count, used, depth + 1);
+      }
+    }
+  }
+}
+static void strip_rewrite_block(DynAstProgram *a, uint32_t start, uint32_t count,
+                                const uint8_t *used, DynExprId *noop_expr, unsigned depth);
+static void strip_rewrite_expr(DynAstProgram *a, DynExprId id, const uint8_t *used,
+                               DynExprId *noop_expr, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 128) return;
+  const DynAstExpr e = a->expressions[id];
+  strip_rewrite_expr(a, e.left, used, noop_expr, depth + 1);
+  if (e.kind != DYN_EXPR_IF && e.kind != DYN_EXPR_CASE)
+    strip_rewrite_expr(a, e.right, used, noop_expr, depth + 1);
+  if (e.kind == DYN_EXPR_SLICE)
+    strip_rewrite_expr(a, (DynExprId)e.integer, used, noop_expr, depth + 1);
+  if (dyn_expr_has_block(&e)) {
+    strip_rewrite_block(a, e.item_start, e.item_count, used, noop_expr, depth + 1);
+    return;
+  }
+  if (e.kind != DYN_EXPR_OFFSET) {
+    for (uint32_t i = 0; i < e.item_count; ++i)
+      strip_rewrite_expr(a, a->items[e.item_start + i].expression, used, noop_expr, depth + 1);
+  }
+}
+static void strip_rewrite_block(DynAstProgram *a, uint32_t start, uint32_t count,
+                                const uint8_t *used, DynExprId *noop_expr, unsigned depth) {
+  if (depth > 128) return;
+  for (uint32_t i = 0; i < count; ++i) {
+    uint32_t sid = a->children[start + i];
+    if (sid >= a->statement_count) continue;
+    DynAstStmt *st = &a->statements[sid];
+    if (st->kind == DYN_STMT_LOCAL && st->local_id < a->local_count &&
+        a->locals[st->local_id].has_const_typeof && !used[st->local_id]) {
+      if (*noop_expr == DYN_NO_EXPR) {
+        *noop_expr = sema_push_expr(a, (DynAstExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL,
+                                                    .boolean = false, .left = DYN_NO_EXPR,
+                                                    .right = DYN_NO_EXPR, .span = st->span});
+        st = &a->statements[sid];
+        if (*noop_expr == DYN_NO_EXPR) return;
+      }
+      uint32_t lid = st->local_id;
+      *st = (DynAstStmt){.kind = DYN_STMT_EXPR, .span = st->span, .expression = *noop_expr,
+                         .target = DYN_NO_EXPR, .assignment_op = DYN_OP_NONE};
+      a->locals[lid].type = DYN_TYPE_BOOL;
+      continue;
+    }
+    DynExprId expr = st->expression, target = st->target;
+    uint32_t bs = st->body_start, bc = st->body_count;
+    uint32_t es = st->else_start, ec = st->else_count;
+    uint8_t kind = st->kind;
+    uint32_t cs = st->case_arm_start, cc = st->case_arm_count;
+    strip_rewrite_expr(a, expr, used, noop_expr, 0);
+    strip_rewrite_expr(a, target, used, noop_expr, 0);
+    strip_rewrite_block(a, bs, bc, used, noop_expr, depth + 1);
+    strip_rewrite_block(a, es, ec, used, noop_expr, depth + 1);
+    if (kind == DYN_STMT_CASE) {
+      for (uint32_t j = 0; j < cc; ++j) {
+        uint32_t abs = a->case_arms[cs + j].body_start;
+        uint32_t abc = a->case_arms[cs + j].body_count;
+        strip_rewrite_block(a, abs, abc, used, noop_expr, depth + 1);
+      }
+    }
+  }
+}
+/* Drop `const info := #typeof(T)` locals that were consumed entirely at compile
+   time (#for, #case, #if, #type, or folded scalar fields) so their TypeInfo
+   struct and TypeMember tables emit zero runtime code, stack, and .data. */
+static void sema_strip_comptime_typeinfo(DynAstProgram *a) {
+  bool any = false;
+  for (size_t i = 0; i < a->local_count; ++i) {
+    if (a->locals[i].has_const_typeof) { any = true; break; }
+  }
+  if (!any) return;
+  uint8_t *used = calloc(a->local_count, 1);
+  if (!used) return;
+  DynExprId noop_expr = DYN_NO_EXPR;
+  for (size_t i = 0; i < a->function_count; ++i) {
+    const DynAstFn *f = &a->functions[i];
+    if (f->foreign || f->is_generic || !f->body_count || !f->local_count) continue;
+    bool fn_has = false;
+    for (uint32_t l = 0; l < f->local_count; ++l) {
+      if (f->local_start + l < a->local_count && a->locals[f->local_start + l].has_const_typeof) {
+        fn_has = true;
+        break;
+      }
+    }
+    if (!fn_has) continue;
+    strip_mark_block(a, f->body_start, f->body_count, used, 0);
+    strip_rewrite_block(a, f->body_start, f->body_count, used, &noop_expr, 0);
+  }
+  free(used);
+}
 /* main takes nothing: a program that wants its arguments calls
    process.start() itself, so nothing runs before main's first line. */
 static void sema_main_init(DynAstProgram *a, const DynSource *s, unsigned *errors) {
@@ -14844,12 +15081,92 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     vet_unread_state(a, s);
     vet_format_templates(a, s);
     vet_regions(&sema, a, s);
+    {
+      bool any_nonconst_typeof = false;
+      for (size_t i = 0; i < a->local_count; ++i) {
+        if (a->locals[i].from_static_typeof && !a->locals[i].is_const && a->locals[i].used && !a->locals[i].loop_variable) {
+          any_nonconst_typeof = true;
+          break;
+        }
+      }
+      if (any_nonconst_typeof) {
+        uint8_t *mutated = calloc(a->local_count, 1);
+        if (mutated) {
+          for (size_t i = 0; i < a->statement_count; ++i) {
+            const DynAstStmt *st = &a->statements[i];
+            if (st->kind != DYN_STMT_ASSIGN) continue;
+            if (st->target == DYN_NO_EXPR) {
+              if (st->local_id < a->local_count) mutated[st->local_id] = 1;
+            } else {
+              DynExprId root = st->target;
+              while (root != DYN_NO_EXPR && root < a->expression_count &&
+                     (a->expressions[root].kind == DYN_EXPR_FIELD ||
+                      a->expressions[root].kind == DYN_EXPR_INDEX ||
+                      a->expressions[root].kind == DYN_EXPR_SLICE))
+                root = a->expressions[root].left;
+              if (root != DYN_NO_EXPR && root < a->expression_count &&
+                  a->expressions[root].kind == DYN_EXPR_NAME && a->expressions[root].integer < a->local_count)
+                mutated[a->expressions[root].integer] = 1;
+            }
+          }
+          for (size_t i = 0; i < a->expression_count; ++i) {
+            const DynAstExpr *e = &a->expressions[i];
+            if (e->kind != DYN_EXPR_UNARY || e->op != DYN_OP_ADDRESS) continue;
+            DynExprId root = e->left;
+            while (root != DYN_NO_EXPR && root < a->expression_count &&
+                   (a->expressions[root].kind == DYN_EXPR_FIELD ||
+                    a->expressions[root].kind == DYN_EXPR_INDEX ||
+                    a->expressions[root].kind == DYN_EXPR_SLICE))
+              root = a->expressions[root].left;
+            if (root != DYN_NO_EXPR && root < a->expression_count &&
+                a->expressions[root].kind == DYN_EXPR_NAME && a->expressions[root].integer < a->local_count)
+              mutated[a->expressions[root].integer] = 1;
+          }
+          size_t reported[64];
+          size_t reported_count = 0;
+          for (size_t i = 0; i < a->statement_count; ++i) {
+            const DynAstStmt *st = &a->statements[i];
+            if (st->kind != DYN_STMT_LOCAL || st->local_id >= a->local_count) continue;
+            const DynAstLocal *loc = &a->locals[st->local_id];
+            if (!loc->from_static_typeof || loc->is_const || !loc->used || loc->loop_variable || mutated[st->local_id])
+              continue;
+            bool dup = false;
+            for (size_t r = 0; r < reported_count; ++r)
+              if (reported[r] == st->name.start_byte) { dup = true; break; }
+            if (dup) continue;
+            if (reported_count < 64) reported[reported_count++] = st->name.start_byte;
+            if (st->span.start_byte == st->name.start_byte)
+              dyn_diagnostic_fix(s, st->name.start_byte, st->name.start_byte, st->name.start_byte, "const ", true);
+            sema_vet_note(s, st->name, false,
+                          "local initialized from #typeof(...) is never mutated; declare it 'const' to enable compile-time reflection and zero-cost dead-stripping");
+          }
+          free(mutated);
+        }
+      }
+    }
     for (size_t vi = 0; vi < a->comptime_vet_count; ++vi) {
       const DynAstComptimeVet *cv = &a->comptime_vets[vi];
-      if (cv->is_if_constant) {
+      if (cv->kind == DYN_COMPTIME_VET_IF_CONSTANT) {
+        if (cv->span.start_byte + 3 <= s->length && !memcmp(s->text + cv->span.start_byte, "#if", 3))
+          dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 3, "if", false);
         sema_vet_note(s, cv->span, false,
                       "#if condition does not depend on generics, #for, #sizeof, #meta, or #target; use regular `if` so both branches stay typechecked");
-      } else if (cv->expanded_stmts > DYN_COMPTIME_VET_THRESHOLD) {
+      } else if (cv->kind == DYN_COMPTIME_VET_CASE_CONSTANT) {
+        if (cv->span.start_byte + 5 <= s->length && !memcmp(s->text + cv->span.start_byte, "#case", 5))
+          dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 5, "case", false);
+        sema_vet_note(s, cv->span, false,
+                      "#case subject does not depend on generics, #for, #typeof, #sizeof, #meta, or #target; use regular `case` so all arms stay typechecked");
+      } else if (cv->kind == DYN_COMPTIME_VET_CASE_NO_EXPAND) {
+        if (cv->span.start_byte + 5 <= s->length && !memcmp(s->text + cv->span.start_byte, "#case", 5))
+          dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 5, "case", true);
+        sema_vet_note(s, cv->span, false,
+                      "#case on a runtime enum has no compile-time expanded arms; use regular `case` instead");
+      } else if (cv->kind == DYN_COMPTIME_VET_CASE_REFLECT) {
+        if (cv->span.start_byte + 4 <= s->length && !memcmp(s->text + cv->span.start_byte, "case", 4))
+          dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 4, "#case", true);
+        sema_vet_note(s, cv->span, false,
+                      "case subject is a compile-time reflection value; use `#case` to prune unmatched arms at compile time");
+      } else if (cv->kind == DYN_COMPTIME_VET_EXPANSION && cv->expanded_stmts > DYN_COMPTIME_VET_THRESHOLD) {
         char msg[256];
         const char *fname = "function";
         char fbuf[96];
@@ -14888,6 +15205,7 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     }
   }
   if (ok && !a->skip_lowering) {
+    sema_strip_comptime_typeinfo(a);
     sema_lower_regions_all(&sema, a, s);
     if (a->allocation_failed) {
       sema_error_span((DynSpan){0}, s, errors, "out of memory lowering regions");

@@ -344,6 +344,7 @@ typedef struct {
      literal_uses lists their IR string indexes in encounter order. */
   bool defer_literals;
   bool has_copies; /* true if any value has op == SO_COPY since last ssa_resolve_all */
+  uint32_t copy_min, copy_max; /* inclusive ID bounds of SO_COPY values when has_copies is true */
   bool cfg_dirty;  /* true if blocks or branch edges changed since last ssa_order */
   bool dom_valid;  /* true if SsaBlock.dom_in/dom_out match the current dominator tree */
   bool has_loops;  /* true if the last ssa_order found any back-edge */
@@ -462,6 +463,8 @@ typedef struct {
   /* Lazy per-value use index and generation stamps for ssa_dead_over. */
   uint32_t *dead_use_off;
   SsaDeadUse *dead_uses;
+  uint32_t *dead_max_pos;
+  uint8_t *dead_has_other_blk;
   uint32_t *dead_used, *dead_seen, *dead_work;
   uint32_t dead_stamp;
   uint32_t dead_cached_w;
@@ -630,6 +633,17 @@ void ssa_align_locals(Ssa *s);
 uint32_t ssa_block(Ssa *s);
 void ssa_branch(Ssa *s, int32_t condition, uint32_t yes, uint32_t no);
 void ssa_build(Ssa *s);
+void ssa_precompute_const_enum_tags(BackendContext *ctx, const DynIrProgram *ir);
+static inline void ssa_note_copy(Ssa *s, uint32_t id) {
+  if (!s->has_copies) {
+    s->has_copies = true;
+    s->copy_min = id;
+    s->copy_max = id;
+  } else {
+    if (id < s->copy_min) s->copy_min = id;
+    if (id > s->copy_max) s->copy_max = id;
+  }
+}
 const SsaCallAbi *ssa_call_abi(const Ssa *s, uint32_t id);
 bool ssa_call_memory(Ssa *s, DynType type, bool base);
 bool ssa_call_parts(Ssa *s, DynType type, bool mode, unsigned *gp, unsigned *fp, AbiPart *parts, unsigned *count, unsigned capacity, bool *indirect);

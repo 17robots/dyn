@@ -178,4 +178,54 @@ with tempfile.TemporaryDirectory(prefix='dyn-reflection-ergonomics-') as td:
         r = subprocess.run([DYN, 'check', str(ndir), '--no-cache'], env=ENV, capture_output=True, text=True, timeout=60)
         assert r.returncode == 1 and needle in r.stderr, (idx, r.returncode, r.stderr)
 
-print('PASS reflection ergonomics (TypeKind/TypeInfo, nocopy any, DynArray/Map fmt, comptime #case, #type/#field/#variant, suggest_name)')
+    # Dead-stripping of comptime-only `const info := #typeof(T)` locals:
+    # unused field names must not be emitted into the binary, while runtime
+    # escapes of `const info := #typeof(T)` still preserve their TypeInfo table.
+    strip_dir = tmp / 'strip'
+    strip_dir.mkdir()
+    (strip_dir / 'main.dyn').write_text(
+        'use "std/console"\n'
+        'struct SecretCfg { used_flag: bool, secret_comptime_only_field_xyz: u64 }\n'
+        'fn sum_bools(c: *const SecretCfg) i32 {\n'
+        '  const info := #typeof(SecretCfg)\n'
+        '  n: i32 = 0\n'
+        '  #for f in info.fields {\n'
+        '    #if f.type_id == #typeof(bool).id {\n'
+        '      if #field(c, f) { n += 1 }\n'
+        '    }\n'
+        '  }\n'
+        '  return n\n'
+        '}\n'
+        'fn main() {\n'
+        '  c := SecretCfg{ used_flag: true, secret_comptime_only_field_xyz: 7 }\n'
+        '  console.println("{}", sum_bools(&c))\n'
+        '}\n'
+    )
+    strip_exe = tmp / 'strip_exe'
+    subprocess.run([DYN, 'build', str(strip_dir), '--release', '--no-cache', '--quiet', '--output', str(strip_exe)],
+                   env=ENV, check=True, timeout=180)
+    out = subprocess.run([str(strip_exe)], capture_output=True, text=True, check=True, timeout=60).stdout
+    assert out == '1\n', out
+    assert b'secret_comptime_only_field_xyz' not in strip_exe.read_bytes(), 'comptime-only TypeInfo leaked into binary'
+
+    keep_dir = tmp / 'keep'
+    keep_dir.mkdir()
+    (keep_dir / 'main.dyn').write_text(
+        'use "std/console"\n'
+        'struct KeptCfg { kept_runtime_field_xyz: u64 }\n'
+        'fn get_info() TypeInfo {\n'
+        '  const info := #typeof(KeptCfg)\n'
+        '  return info\n'
+        '}\n'
+        'fn main() {\n'
+        '  ti := get_info()\n'
+        '  console.println("{} {}", ti.fields.len, ti.fields[0].name)\n'
+        '}\n'
+    )
+    keep_exe = tmp / 'keep_exe'
+    subprocess.run([DYN, 'build', str(keep_dir), '--release', '--no-cache', '--quiet', '--output', str(keep_exe)],
+                   env=ENV, check=True, timeout=180)
+    out = subprocess.run([str(keep_exe)], capture_output=True, text=True, check=True, timeout=60).stdout
+    assert out == '1 kept_runtime_field_xyz\n', out
+
+print('PASS reflection ergonomics (TypeKind/TypeInfo, nocopy any, DynArray/Map fmt, comptime #case, #type/#field/#variant, TypeInfo dead-strip, suggest_name)')

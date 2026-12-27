@@ -1,4 +1,3 @@
-#raw
 // Enum helpers. Tags count 0, 1, 2 in order unless a variant sets one
 // (Ok = 0, NoEnt = 2); reflection reports each variant's tag. Dense enums
 // index directly; enums with set values search their variants.
@@ -27,20 +26,10 @@ fn index_of<E>(tag: u64) usize {
 // enums.from_int<Op>(byte) catch Op.Nop.
 pub fn from_int<E>(value: u64) E! {
   #assert(#typeof(E).kind == TypeKind.Enum, "enums.from_int: E must be an enum without payloads")
-  result: E
-  if index_of<E>(value) == count<E>() { fail }
-  // The tag is the enum's backing integer: write it at the enum's own width.
-  size := #sizeof(E)
-  if size == 1 {
-    #cast(*u8, &result).* = #cast(u8, value)
-  } else if size == 2 {
-    #cast(*u16, &result).* = #cast(u16, value)
-  } else if size == 4 {
-    #cast(*u32, &result).* = #cast(u32, value)
-  } else {
-    #cast(*u64, &result).* = value
-  }
-  return result
+  index := index_of<E>(value)
+  items := #variants(E)
+  if index == items.len { fail }
+  return items[index]
 }
 
 // The variant's source name, or "" for a tag that is not a variant.

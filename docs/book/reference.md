@@ -4,11 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.96
+## Release 0.1.0-preview.97
 
-- **Flat `TypeInfo` / `TypeKind` & `core/fmt` (`src/prelude.dyn`, `src/sema.c`, `core/fmt/`):** - Extend `TypeKind` with `DynArray`, `Map`, `Region`, `Union`, and `Simd`, and extend `TypeInfo` with `key_id: u64` and `is_const: bool`.
-- **Comptime reflection ergonomics (`src/parser.c`, `src/ast_compact.c`, `src/sema.c`, `core/`, `std/`, `vendor/sqlite/`):** - Propagate local `const info := #typeof(T)` bindings as compile-time values across `#if`, `#case`, `#for`, and `#type`, and prune dead branches in comptime `#case` over compile-time-known expressions (such as `#case info.kind`).
-- **Tooling & stability (`src/sema.c`, `src/lsp_server.c`, `src/package.c`, `src/cli.c`, `src/sandbox.c`):** - Fix a `dyn check` SIGSEGV in `name_distance` / `suggest_name`, sync `lsp_is_keyword` with current keywords and SIMD types, update `dyn init` starter templates to `str`, and polish CLI help, diagnostic hints, and `dyn sandbox --check` / `--fmt`.
+- **Comptime reflection & `dyn fix --vet` (`src/sema.c`, `src/ast_compact.c`, `src/main.c`, `src/cli.c`, `src/check.c`, `src/diagnostic.c`, `src/ir.c`):** - Dead-strip comptime-only `const info := #typeof(T)` locals so compile-time reflection pays zero runtime `TypeInfo` cost.
+- **Safer & faster SDK (`core/enums`, `core/flags`, `core/bytes/search`, `core/crypto/core`, `std/testing/fuzz`):** - Drop `#raw` from `core/enums` (using `#variants(E)`) and remove `core/flags/reflect_raw.dyn` by porting `core/flags` to safe compile-time reflection (`#for`, `#field`, `#type`).
+- **SSA backend & IR optimizations (`src/ir.c`, `src/native_opt.c`, `src/backend/`):** - Emit contiguous byte runs in string `case` leaves (`text_leaf`) so SSA collapses them into minimal 4/8-byte word compares.
 
 ## Language lexicon
 
@@ -28,7 +28,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn FILE.dyn` | run a script directly (or via #!/usr/bin/env dyn) |
 | `dyn build` | compile an executable, object, or shared library |
 | `dyn check` | parse and type-check a module without building |
-| `dyn fix` | apply mechanical fixes reported by check, then re-check |
+| `dyn fix` | apply mechanical fixes reported by check (--vet for vet warnings), then re-check |
 | `dyn test` | discover and run test_* functions (including *_test.dyn) |
 | `dyn bench` | discover and run bench_* benchmarks in release mode |
 | `dyn fuzz` | discover and run fuzz_* targets with mutation inputs |
@@ -45,7 +45,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show compiler version |
 
-**Build and global flags (54):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--watch`
+**Build and global flags (55):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
 
 ## Targets and boards
 

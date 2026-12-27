@@ -2137,28 +2137,55 @@ static void ssa_sum_emit(SsaEmit *e, SsaValue *v) {
   }
   ssa_parallel(e, moves, 3);
   unsigned bytes = (unsigned)ssa_aux(e->s, v), lanes = 16 / bytes, one = SSA_XS1 - X_XMM0, two = SSA_XS2 - X_XMM0, total = SSA_XS3 - X_XMM0;
+  unsigned total2 = 0, one2 = 1, two2 = 2; /* xmm0-xmm2: caller-saved on SysV and Win64, listed in SO_SUM clobbers */
   bool wide = bytes == 8, square = ssa_aux2(e->s, v) & 1, sign = ssa_aux2(e->s, v) & 2;
   unsigned char add = wide ? 0xd4 : 0xfe;
   x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xef), total, total, false);
+  x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xef), total2, total2, false);
+  CODE(0x49,0x83,0xfb); byte(ctx, (uint8_t)(2 * lanes));
+  size_t single_vec = isa_branch(ctx, CC_B), loop2 = ctx->text.n;
+  x86_mem_op(ctx, 0xf3, false, OP2(0x0f,0x6f), one, (SsaMemory){X_R10,-1,1,0}, false);
+  x86_mem_op(ctx, 0xf3, false, OP2(0x0f,0x6f), one2, (SsaMemory){X_R10,-1,1,16}, false);
+  if (square) {
+    /* pmuludq places low 32 bits of even/odd squares in lanes 0 and 2; add
+       directly with paddd (no carry across 32-bit lanes) and fold lanes 0+2
+       at exit, avoiding three shuffles per vector. */
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), two, one, false); byte(ctx, 0xf5);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), two2, one2, false); byte(ctx, 0xf5);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xf4), one, one, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xf4), two, two, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xf4), one2, one2, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xf4), two2, two2, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total2, two, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one2, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total2, two2, false);
+  } else {
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total2, one2, false);
+  }
+  CODE(0x49,0x83,0xc2,0x20,0x49,0x83,0xeb); byte(ctx, (uint8_t)(2 * lanes));
+  CODE(0x49,0x83,0xfb); byte(ctx, (uint8_t)(2 * lanes));
+  isa_patch(ctx, isa_branch(ctx, CC_AE), loop2);
+  isa_patch(ctx, single_vec, ctx->text.n);
+  x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, total2, false);
   CODE(0x49,0x83,0xfb); byte(ctx, lanes);
-  size_t short_input = isa_branch(ctx, CC_B), loop = ctx->text.n;
+  size_t short_input = isa_branch(ctx, CC_B);
   x86_mem_op(ctx, 0xf3, false, OP2(0x0f,0x6f), one, (SsaMemory){X_R10,-1,1,0}, false);
   if (square) {
     x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), two, one, false); byte(ctx, 0xf5);
     x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xf4), one, one, false);
     x86_reg_op(ctx, 0x66, false, OP2(0x0f,0xf4), two, two, false);
-    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), one, one, false); byte(ctx, 0x08);
-    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), two, two, false); byte(ctx, 0x08);
-    x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x62), one, two, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, two, false);
+  } else {
+    x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
   }
-  x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
   CODE(0x49,0x83,0xc2,0x10,0x49,0x83,0xeb); byte(ctx, lanes);
-  CODE(0x49,0x83,0xfb); byte(ctx, lanes);
-  isa_patch(ctx, isa_branch(ctx, CC_AE), loop);
   isa_patch(ctx, short_input, ctx->text.n);
   x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), one, total, false); byte(ctx, 0x4e);
   x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
-  if (!wide) {
+  if (!wide && !square) {
     x86_reg_op(ctx, 0x66, false, OP2(0x0f,0x70), one, total, false); byte(ctx, 0xb1);
     x86_reg_op(ctx, 0x66, false, OP2(0x0f,add), total, one, false);
   }

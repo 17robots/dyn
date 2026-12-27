@@ -661,7 +661,7 @@ bool ssa_combine_loads(Ssa *s, const uint32_t *order, uint32_t n) {
 /* Match a block ending in `SB_IF(load8(addr) == const_byte, next, fail)` (or
    `!=` with inverted edges) where `load8` is a single-use slice/array element
    load and `cmp` is single-use. */
-static bool ssa_match_byte_cmp(Ssa *s, uint32_t b, int32_t *out_ld, int32_t *out_cmp,
+static bool ssa_match_byte_cmp(Ssa *s, uint32_t b, bool allow_reused, int32_t *out_ld, int32_t *out_cmp,
                                uint8_t *out_byte, uint32_t *out_next, uint32_t *out_fail) {
   SsaBlock *blk = &s->blocks[b];
   if (blk->kind != SB_IF || blk->control < 0 || blk->succ[0] == blk->succ[1]) return false;
@@ -677,8 +677,11 @@ static bool ssa_match_byte_cmp(Ssa *s, uint32_t b, int32_t *out_ld, int32_t *out
   else return false;
   SsaValue *ld = &s->values[lid];
   if (ld->dead || ld->op != SO_LOAD || !ld->index_load || ld->cls != SC_INT ||
-      ssa_aux2(s, ld) != SSA_MEM(8, 0, 0) || ssa_uses(s, (uint32_t)lid) != 1 || ld->block != b)
+      ssa_aux2(s, ld) != SSA_MEM(8, 0, 0))
     return false;
+  if (ld->block != b || ssa_uses(s, (uint32_t)lid) != 1) {
+    if (!allow_reused) return false;
+  }
   *out_ld = lid;
   *out_cmp = cid;
   *out_byte = (uint8_t)imm;
@@ -709,11 +712,11 @@ bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n) {
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
     uint32_t b0 = order[i];
     if (done[b0]) continue;
-    uint32_t blks[8], fail_preds[8];
-    int32_t lds[8], cmps[8];
-    uint8_t bytes[8];
+    uint32_t blks[64], fail_preds[64];
+    int32_t lds[64], cmps[64];
+    uint8_t bytes[64];
     uint32_t next_b = UINT32_MAX, raw_fail0 = UINT32_MAX;
-    if (!ssa_match_byte_cmp(s, b0, &lds[0], &cmps[0], &bytes[0], &next_b, &raw_fail0)) continue;
+    if (!ssa_match_byte_cmp(s, b0, false, &lds[0], &cmps[0], &bytes[0], &next_b, &raw_fail0)) continue;
     uint32_t fail_b = ssa_peel_empty_plain(s, b0, raw_fail0, &fail_preds[0]);
     /* No memory write after ld[0] inside b0. */
     SsaBlock *blk0 = &s->blocks[b0];
@@ -735,24 +738,25 @@ bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n) {
     for (uint32_t p = 0; p < fb->preds.count; ++p)
       if (fb->preds.items[p] == fail_preds[0]) { fail_p0 = p; break; }
     if (fail_p0 == UINT32_MAX) continue;
-    while (len < 8 && next_b < s->block_count && !done[next_b] && next_b != b0 && next_b != fail_b) {
+    while (len < 64 && next_b < s->block_count && !done[next_b] && next_b != b0 && next_b != fail_b) {
       uint32_t bj = next_b;
       SsaBlock *blk = &s->blocks[bj];
       if (blk->preds.count != 1 || blk->preds.items[0] != blks[len - 1]) break;
       int32_t ldj = -1, cmpj = -1;
       uint8_t bytej = 0;
       uint32_t nxtj = UINT32_MAX, raw_flj = UINT32_MAX;
-      if (!ssa_match_byte_cmp(s, bj, &ldj, &cmpj, &bytej, &nxtj, &raw_flj)) break;
+      if (!ssa_match_byte_cmp(s, bj, true, &ldj, &cmpj, &bytej, &nxtj, &raw_flj)) break;
       uint32_t fpj = UINT32_MAX;
       uint32_t flj = ssa_peel_empty_plain(s, bj, raw_flj, &fpj);
       if (flj != fail_b) break;
-      /* Verify bj has no phis, no side effects/checks, and no value escaping bj. */
+      /* Verify bj has no phis, no side effects/checks, and no non-const value escaping bj. */
       bool bj_ok = true;
       for (int32_t vid = blk->first_val; vid >= 0 && bj_ok; vid = s->val_links[vid].next) {
         SsaValue *v = &s->values[vid];
         if (v->dead) continue;
         if (v->op == SO_PHI) { bj_ok = false; break; }
         if (vid == ldj || vid == cmpj) continue;
+        if (v->op == SO_CONST) continue; /* Hoistable to b0 if used later. */
         if (v->effect || !ssa_pure(s, v)) { bj_ok = false; break; }
         uint32_t vuses = ssa_uses(s, (uint32_t)vid);
         if (vuses > 0) {
@@ -800,32 +804,54 @@ bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n) {
       ++len;
     }
     if (len < 2 || next_b == fail_b || next_b >= s->block_count) continue;
-    /* Plan 1 or 2 word compares covering [0 .. len - 1] (4+4 overlap for 7). */
-    unsigned ch_off[2] = {0, 0}, ch_w[2] = {0, 0}, n_ch = 0;
-    if (len == 8) { ch_off[0] = 0; ch_w[0] = 8; n_ch = 1; }
-    else if (len == 7) { ch_off[0] = 0; ch_w[0] = 4; ch_off[1] = 3; ch_w[1] = 4; n_ch = 2; }
-    else if (len == 6) { ch_off[0] = 0; ch_w[0] = 4; ch_off[1] = 4; ch_w[1] = 2; n_ch = 2; }
-    else if (len == 5) { ch_off[0] = 0; ch_w[0] = 4; ch_off[1] = 4; ch_w[1] = 1; n_ch = 2; }
-    else if (len == 4) { ch_off[0] = 0; ch_w[0] = 4; n_ch = 1; }
-    else if (len == 3) { ch_off[0] = 0; ch_w[0] = 2; ch_off[1] = 2; ch_w[1] = 1; n_ch = 2; }
-    else { ch_off[0] = 0; ch_w[0] = 2; n_ch = 1; }
+    /* Plan minimal overlapping word compares covering [0 .. len - 1]:
+       - len >= 8: ceil(len / 8) 8-byte compares (last overlapping at len - 8)
+       - len == 6, 7: two overlapping 4-byte compares (avoids u16 movzx+cmp)
+       - len == 5: 4 + 1, len == 4: 4, len == 3: 2 + 1, len == 2: 2. */
+    unsigned ch_off[10], ch_w[10], n_ch = 0;
+    if (len >= 8) {
+      unsigned pos = 0;
+      while (pos + 8 <= len) { ch_off[n_ch] = pos; ch_w[n_ch++] = 8; pos += 8; }
+      if (pos < len) { ch_off[n_ch] = len - 8; ch_w[n_ch++] = 8; }
+    } else if (len == 7 || len == 6) {
+      ch_off[0] = 0; ch_w[0] = 4; ch_off[1] = len - 4; ch_w[1] = 4; n_ch = 2;
+    } else if (len == 5) {
+      ch_off[0] = 0; ch_w[0] = 4; ch_off[1] = 4; ch_w[1] = 1; n_ch = 2;
+    } else if (len == 4) {
+      ch_off[0] = 0; ch_w[0] = 4; n_ch = 1;
+    } else if (len == 3) {
+      ch_off[0] = 0; ch_w[0] = 2; ch_off[1] = 2; ch_w[1] = 1; n_ch = 2;
+    } else {
+      ch_off[0] = 0; ch_w[0] = 2; n_ch = 1;
+    }
     for (unsigned c = 0; c < n_ch; ++c) {
       uint64_t imm = 0;
       for (unsigned bi = 0; bi < ch_w[c]; ++bi)
         imm |= (uint64_t)bytes[ch_off[c] + bi] << (bi * 8);
-      SsaValue *ld = &s->values[lds[c]];
-      ld->a = addr0.base;
-      ld->b = addr0.index;
-      ld->scale = addr0.index >= 0 ? scale0 : 1;
-      ssa_set_aux(s, ld, addr0.offset + (int64_t)ch_off[c]);
-      ssa_set_aux2(s, ld, SSA_MEM(ch_w[c] * 8, 0, 0));
+      int32_t ld_id = lds[c];
+      SsaValue *ld = &s->values[ld_id];
+      if (ld->block != blks[c] || ssa_uses(s, (uint32_t)ld_id) != 1) {
+        ld_id = ssa_value(s, blks[c], SO_LOAD, SC_INT, addr0.base, addr0.index, -1,
+                          addr0.offset + (int64_t)ch_off[c], SSA_MEM(ch_w[c] * 8, 0, 0));
+        if (s->failed) return changed;
+        ld = &s->values[ld_id];
+        ld->scale = addr0.index >= 0 ? scale0 : 1;
+        ld->index_load = true;
+        ssa_block_insert_before(s, blks[c], cmps[c], (uint32_t)ld_id);
+      } else {
+        ld->a = addr0.base;
+        ld->b = addr0.index;
+        ld->scale = addr0.index >= 0 ? scale0 : 1;
+        ssa_set_aux(s, ld, addr0.offset + (int64_t)ch_off[c]);
+        ssa_set_aux2(s, ld, SSA_MEM(ch_w[c] * 8, 0, 0));
+      }
       int32_t cv = ssa_value(s, blks[c], SO_CONST, SC_INT, -1, -1, -1, (int64_t)imm, 0);
       if (s->failed) return changed;
       /* Insert cv right before cmps[c] in blks[c]. */
       ssa_block_insert_before(s, blks[c], cmps[c], (uint32_t)cv);
       SsaValue *cmp = &s->values[cmps[c]];
-      if (cmp->a == lds[c]) cmp->b = cv;
-      else cmp->a = cv;
+      if (cmp->a == lds[c]) { cmp->a = ld_id; cmp->b = cv; }
+      else { cmp->b = ld_id; cmp->a = cv; }
     }
     /* Rewire last chunk block's match edge to next_b and drop skipped blocks. */
     uint32_t last_blk = blks[n_ch - 1];
@@ -836,6 +862,17 @@ bool ssa_combine_byte_cmps(Ssa *s, const uint32_t *order, uint32_t n) {
     for (uint32_t p = 0; p < nb->preds.count; ++p)
       if (nb->preds.items[p] == blks[len - 1]) { nb->preds.items[p] = last_blk; break; }
     for (unsigned j = n_ch; j < len; ++j) {
+      /* Preserve any CSE-shared constants defined in dropped blocks by hoisting
+         them to b0 (which dominates all dropped blocks and their uses). */
+      SsaBlock *jb = &s->blocks[blks[j]];
+      SSA_FOR_VAL_SAFE(s, jb, vid, vnxt) {
+        SsaValue *v = &s->values[vid];
+        if (!v->dead && v->op == SO_CONST && ssa_uses(s, (uint32_t)vid) > 0) {
+          ssa_block_unlink(s, blks[j], (uint32_t)vid);
+          v->block = b0;
+          ssa_block_insert_before(s, b0, cmps[0], (uint32_t)vid);
+        }
+      }
       ssa_drop_pred(s, fail_b, fail_preds[j]);
       if (fail_preds[j] != blks[j]) {
         s->blocks[fail_preds[j]].preds.count = 0;

@@ -90,6 +90,8 @@ static uint64_t x64_op_clobbers(Ssa *s, const SsaValue *v) {
   case SO_FILLMEM:
     return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDI;
   case SO_SUM:
+    return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDX |
+           UINT64_C(1) << X_R10 | UINT64_C(1) << X_R11 | (UINT64_C(7) << SSA_FP_BASE);
   case SO_AXPY:
   case SO_BYTE_COUNT:
     return UINT64_C(1) << X_RAX | UINT64_C(1) << X_RCX | UINT64_C(1) << X_RDX |
@@ -1024,10 +1026,12 @@ static bool ssa_dead_index(SsaAlloc *a) {
   a->dead_indexed = true;
   uint32_t vc = s->value_count, bc = s->block_count;
   uint32_t *off = ssa_keep_zero(s, (size_t)(vc + 1) * sizeof(uint32_t));
+  uint32_t *max_pos = ssa_keep_zero(s, (size_t)(vc ? vc : 1) * sizeof(uint32_t));
+  uint8_t *has_other_blk = ssa_keep_zero(s, (size_t)(vc ? vc : 1));
   uint32_t *used = ssa_keep_zero(s, (size_t)(bc + 1) * sizeof(uint32_t));
   uint32_t *seen = ssa_keep_zero(s, (size_t)(bc + 1) * sizeof(uint32_t));
   uint32_t *work = ssa_keep(s, (size_t)(bc + 1) * sizeof(uint32_t));
-  if (!off || !used || !seen || !work) return false;
+  if (!off || !max_pos || !has_other_blk || !used || !seen || !work) return false;
   for (uint32_t i = 0; i < a->n; ++i) {
     uint32_t b = a->order[i];
     SsaBlock *block = &s->blocks[b];
@@ -1068,16 +1072,25 @@ static bool ssa_dead_index(SsaAlloc *a) {
         uint32_t user = phi ? block->preds.items[j] : b;
         uint32_t position = phi ? a->block_end[user] : at;
         uses[cur[op]++] = (SsaDeadUse){user, position};
+        if (position > max_pos[op]) max_pos[op] = position;
+        if (user != s->values[op].block) has_other_blk[op] = 1;
       }
     }
     int32_t controls[4] = {block->control, block->control2, block->control3, block->control4};
     uint32_t bend = a->block_end[b];
     for (unsigned j = 0; j < 4; ++j)
-      if (controls[j] >= 0) uses[cur[controls[j]]++] = (SsaDeadUse){b, bend};
+      if (controls[j] >= 0) {
+        int32_t op = controls[j];
+        uses[cur[op]++] = (SsaDeadUse){b, bend};
+        if (bend > max_pos[op]) max_pos[op] = bend;
+        if (b != s->values[op].block) has_other_blk[op] = 1;
+      }
   }
   ssa_rewind(s, cur_mark);
   a->dead_use_off = off;
   a->dead_uses = uses;
+  a->dead_max_pos = max_pos;
+  a->dead_has_other_blk = has_other_blk;
   a->dead_used = used;
   a->dead_seen = seen;
   a->dead_work = work;
@@ -1091,8 +1104,21 @@ static bool ssa_dead_over_at(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to
   if (s->block_count > 4096) return false;
   if (!a->dead_indexed) ssa_dead_index(a);
   if (!a->dead_use_off) return false;
-  uint32_t home = s->values[w].block;
   const SsaDeadUse *uses = a->dead_uses;
+  if (!a->dead_has_other_blk[w]) {
+    if (from >= a->dead_max_pos[w]) return true;
+    for (uint32_t k = a->dead_use_off[w], kend = a->dead_use_off[w + 1]; k < kend; ++k) {
+      uint32_t user = uses[k].block, position = uses[k].pos;
+      if (position > from && position <= to) return false;
+      if (position > to && a->block_start[user] <= to) return false;
+    }
+    return true;
+  }
+  uint32_t *live_out = a->dead_used;
+  uint32_t stamp = a->dead_stamp;
+  if (a->dead_cached_w == w && hint_block != UINT32_MAX && live_out[hint_block] == stamp)
+    return false;
+  uint32_t home = s->values[w].block;
   for (uint32_t k = a->dead_use_off[w], kend = a->dead_use_off[w + 1]; k < kend; ++k) {
     uint32_t user = uses[k].block, position = uses[k].pos;
     /* The value itself may read w at its start, before it writes. */
@@ -1102,8 +1128,6 @@ static bool ssa_dead_over_at(SsaAlloc *a, uint32_t w, uint32_t from, uint32_t to
   }
   /* Backward DFS from w's non-home use blocks stopping at home computes
      exact live-out blocks for w once and caches them across queries for w. */
-  uint32_t *live_out = a->dead_used;
-  uint32_t stamp = a->dead_stamp;
   if (a->dead_cached_w != w) {
     a->dead_cached_w = w;
     stamp = ++a->dead_stamp;
