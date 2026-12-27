@@ -13767,49 +13767,110 @@ static bool vet_fn_is_send_sync_spawner(DynAstProgram *a, const DynAstFn *fn, ui
   *entry_arg = fparam;
   return true;
 }
-static bool vet_block_calls_spawn(const DynAstProgram *a, uint32_t start, uint32_t count,
-                                  const uint8_t *can_spawn, unsigned depth);
-static bool vet_expr_calls_spawn(const DynAstProgram *a, DynExprId id,
-                                 const uint8_t *can_spawn, unsigned depth) {
-  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return false;
-  const DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count && can_spawn[e->integer])
-    return true;
-  if (dyn_expr_has_block(e)) {
-    if (vet_expr_calls_spawn(a, e->left, can_spawn, depth + 1)) return true;
-    return vet_block_calls_spawn(a, e->item_start, e->item_count, can_spawn, depth + 1);
+typedef struct {
+  uint32_t *callee;
+  uint32_t *caller;
+  uint32_t count;
+  uint32_t cap;
+  bool oom;
+} VetEdgeBuf;
+static void vet_edge_push(VetEdgeBuf *eb, uint32_t caller_fn, uint32_t callee_fn) {
+  if (!eb || eb->oom || caller_fn == callee_fn) return;
+  if (eb->count > 0 && eb->caller[eb->count - 1] == caller_fn &&
+      eb->callee[eb->count - 1] == callee_fn)
+    return;
+  if (eb->count >= eb->cap) {
+    uint32_t ncap = eb->cap ? eb->cap * 2 : 256;
+    uint32_t *nc = realloc(eb->callee, (size_t)ncap * sizeof(*nc));
+    if (!nc) { eb->oom = true; return; }
+    eb->callee = nc;
+    uint32_t *nr = realloc(eb->caller, (size_t)ncap * sizeof(*nr));
+    if (!nr) { eb->oom = true; return; }
+    eb->caller = nr;
+    eb->cap = ncap;
   }
-  if (vet_expr_calls_spawn(a, e->left, can_spawn, depth + 1)) return true;
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
-      vet_expr_calls_spawn(a, e->right, can_spawn, depth + 1))
-    return true;
+  eb->callee[eb->count] = callee_fn;
+  eb->caller[eb->count] = caller_fn;
+  ++eb->count;
+}
+static void vet_scan_fn_block(const DynAstProgram *a, uint32_t start, uint32_t count,
+                              uint32_t caller_fn, VetEdgeBuf *eb, const uint8_t *unsafe_global,
+                              uint8_t *has_unsafe, unsigned depth);
+static void vet_scan_fn_expr(const DynAstProgram *a, DynExprId id, uint32_t caller_fn,
+                             VetEdgeBuf *eb, const uint8_t *unsafe_global,
+                             uint8_t *has_unsafe, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
+  const DynAstExpr *e = &a->expressions[id];
+  if (eb && e->kind == DYN_EXPR_CALL && e->integer < a->function_count)
+    vet_edge_push(eb, caller_fn, (uint32_t)e->integer);
+  if (unsafe_global && has_unsafe && !*has_unsafe &&
+      e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count && unsafe_global[e->integer])
+    *has_unsafe = 1;
+  if (dyn_expr_has_block(e)) {
+    vet_scan_fn_expr(a, e->left, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
+    vet_scan_fn_block(a, e->item_start, e->item_count, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
+    return;
+  }
+  vet_scan_fn_expr(a, e->left, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
+  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
+    vet_scan_fn_expr(a, e->right, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
   if (e->kind != DYN_EXPR_OFFSET) {
     for (uint32_t i = 0; i < e->item_count; ++i)
-      if (vet_expr_calls_spawn(a, a->items[e->item_start + i].expression, can_spawn, depth + 1))
-        return true;
+      vet_scan_fn_expr(a, a->items[e->item_start + i].expression, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
   }
-  return false;
 }
-static bool vet_block_calls_spawn(const DynAstProgram *a, uint32_t start, uint32_t count,
-                                  const uint8_t *can_spawn, unsigned depth) {
-  if (depth > 96) return false;
+static void vet_scan_fn_block(const DynAstProgram *a, uint32_t start, uint32_t count,
+                              uint32_t caller_fn, VetEdgeBuf *eb, const uint8_t *unsafe_global,
+                              uint8_t *has_unsafe, unsigned depth) {
+  if (depth > 96) return;
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
-    if (vet_expr_calls_spawn(a, st->target, can_spawn, depth + 1)) return true;
-    if (vet_expr_calls_spawn(a, st->expression, can_spawn, depth + 1)) return true;
-    if (st->body_count && vet_block_calls_spawn(a, st->body_start, st->body_count, can_spawn, depth + 1))
-      return true;
-    if (st->else_count && vet_block_calls_spawn(a, st->else_start, st->else_count, can_spawn, depth + 1))
-      return true;
+    vet_scan_fn_expr(a, st->target, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
+    vet_scan_fn_expr(a, st->expression, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
+    if (st->body_count)
+      vet_scan_fn_block(a, st->body_start, st->body_count, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
+    if (st->else_count)
+      vet_scan_fn_block(a, st->else_start, st->else_count, caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j)
-        if (vet_block_calls_spawn(a, a->case_arms[st->case_arm_start + j].body_start,
-                                  a->case_arms[st->case_arm_start + j].body_count, can_spawn, depth + 1))
-          return true;
+        vet_scan_fn_block(a, a->case_arms[st->case_arm_start + j].body_start,
+                          a->case_arms[st->case_arm_start + j].body_count,
+                          caller_fn, eb, unsafe_global, has_unsafe, depth + 1);
     }
   }
-  return false;
 }
+#ifndef _WIN32
+typedef struct {
+  const DynAstProgram *a;
+  const uint8_t *can_spawn;
+  const uint8_t *unsafe_global;
+  uint8_t *fn_has_unsafe;
+  VetEdgeBuf worker_edges[16];
+  uint32_t fn_count;
+  atomic_uint next;
+} VetScanWave;
+static void vet_scan_worker(void *raw, unsigned id, unsigned total) {
+  (void)total;
+  VetScanWave *w = raw;
+  const DynAstProgram *a = w->a;
+  VetEdgeBuf *eb = &w->worker_edges[id];
+  for (;;) {
+    uint32_t f = atomic_fetch_add(&w->next, 32);
+    if (f >= w->fn_count) break;
+    uint32_t end = f + 32 < w->fn_count ? f + 32 : w->fn_count;
+    for (; f < end; ++f) {
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->body_count == 0) continue;
+      VetEdgeBuf *cur_eb = w->can_spawn[f] ? NULL : eb;
+      uint8_t *hu = (w->unsafe_global && !fn->is_instance) ? &w->fn_has_unsafe[f] : NULL;
+      if (!cur_eb && !hu) continue;
+      vet_scan_fn_block(a, fn->body_start, fn->body_count, f, cur_eb, w->unsafe_global, hu, 0);
+      if (eb->oom) break;
+    }
+    if (eb->oom) break;
+  }
+}
+#endif
 static uint32_t vet_expr_fn_target(const DynAstProgram *a, DynExprId id, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 16) return UINT32_MAX;
   const DynAstExpr *e = &a->expressions[id];
@@ -13817,33 +13878,6 @@ static uint32_t vet_expr_fn_target(const DynAstProgram *a, DynExprId id, unsigne
   if (e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_CONVERT)
     return vet_expr_fn_target(a, e->left, depth + 1);
   return UINT32_MAX;
-}
-static void vet_collect_thread_entries_expr(const DynAstProgram *a, const DynSource *s, DynExprId id,
-                                            const uint8_t *can_spawn, const uint32_t *entry_arg,
-                                            uint8_t *reach, bool *any_spawn, bool *changed, unsigned depth) {
-  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
-  const DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count && can_spawn[e->integer]) {
-    const char *cpath = NULL, *ctext = NULL; size_t clen = 0, cat = 0;
-    dyn_source_position(s, e->span.start_byte, &cpath, &ctext, &clen, &cat);
-    if (cpath && !vet_path_skipped(cpath))
-      *any_spawn = true;
-    uint32_t arg_idx = entry_arg[e->integer];
-    if (arg_idx < e->item_count) {
-      uint32_t target = vet_expr_fn_target(a, a->items[e->item_start + arg_idx].expression, 0);
-      if (target != UINT32_MAX && !(reach[target] & 1u)) {
-        reach[target] |= 1u;
-        *changed = true;
-      }
-    }
-  }
-  vet_collect_thread_entries_expr(a, s, e->left, can_spawn, entry_arg, reach, any_spawn, changed, depth + 1);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    vet_collect_thread_entries_expr(a, s, e->right, can_spawn, entry_arg, reach, any_spawn, changed, depth + 1);
-  if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      vet_collect_thread_entries_expr(a, s, a->items[e->item_start + i].expression, can_spawn, entry_arg, reach, any_spawn, changed, depth + 1);
-  }
 }
 static void vet_propagate_thread_calls_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
                                             bool lock_held, uint8_t *reach, bool *changed, unsigned depth);
@@ -13909,10 +13943,12 @@ static bool vet_call_is_sync_or_atomic(DynAstProgram *a, const DynSource *s, Dyn
   return fn->param_count > 0 && vet_type_is_sync_primitive(a, s, a->params[fn->param_start].type);
 }
 static void vet_check_thread_globals_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
-                                          DynSpan fallback_span, bool lock_held, uint32_t *warned,
+                                          DynSpan fallback_span, bool lock_held,
+                                          const uint8_t *unsafe_global, uint32_t *warned,
                                           size_t *warned_count, unsigned *errors, unsigned depth);
 static void vet_check_thread_globals_block(DynAstProgram *a, const DynSource *s, uint32_t start,
-                                           uint32_t count, bool lock_held, uint32_t *warned,
+                                           uint32_t count, bool lock_held,
+                                           const uint8_t *unsafe_global, uint32_t *warned,
                                            size_t *warned_count, unsigned *errors, unsigned depth) {
   if (depth > 96) return;
   for (uint32_t i = 0; i < count; ++i) {
@@ -13924,32 +13960,31 @@ static void vet_check_thread_globals_block(DynAstProgram *a, const DynSource *s,
     if (lk == 1) { lock_held = true; continue; }
     if (lk == -1) { lock_held = false; continue; }
     if (!lock_held) {
-      vet_check_thread_globals_expr(a, s, st->target, st->span, false, warned, warned_count, errors, depth + 1);
-      vet_check_thread_globals_expr(a, s, st->expression, st->span, false, warned, warned_count, errors, depth + 1);
+      vet_check_thread_globals_expr(a, s, st->target, st->span, false, unsafe_global, warned, warned_count, errors, depth + 1);
+      vet_check_thread_globals_expr(a, s, st->expression, st->span, false, unsafe_global, warned, warned_count, errors, depth + 1);
     }
     if (st->body_count)
-      vet_check_thread_globals_block(a, s, st->body_start, st->body_count, lock_held, warned, warned_count, errors, depth + 1);
+      vet_check_thread_globals_block(a, s, st->body_start, st->body_count, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
     if (st->else_count)
-      vet_check_thread_globals_block(a, s, st->else_start, st->else_count, lock_held, warned, warned_count, errors, depth + 1);
+      vet_check_thread_globals_block(a, s, st->else_start, st->else_count, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j)
         vet_check_thread_globals_block(a, s, a->case_arms[st->case_arm_start + j].body_start,
                                        a->case_arms[st->case_arm_start + j].body_count,
-                                       lock_held, warned, warned_count, errors, depth + 1);
+                                       lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
     }
   }
 }
 static void vet_check_thread_globals_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
-                                          DynSpan fallback_span, bool lock_held, uint32_t *warned,
+                                          DynSpan fallback_span, bool lock_held,
+                                          const uint8_t *unsafe_global, uint32_t *warned,
                                           size_t *warned_count, unsigned *errors, unsigned depth) {
   if (lock_held || id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
   const DynAstExpr *e = &a->expressions[id];
   if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count) {
     uint32_t gid = (uint32_t)e->integer;
-    const DynAstGlobal *g = &a->globals[gid];
-    if (!g->is_const && !g->is_thread_local && !g->foreign &&
-        !vet_type_is_sync_primitive(a, s, g->type) &&
-        !dyn_reflection_prelude_span(g->name, s)) {
+    if (unsafe_global && unsafe_global[gid]) {
+      const DynAstGlobal *g = &a->globals[gid];
       bool seen = false;
       for (size_t w = 0; w < *warned_count; ++w)
         if (warned[w] == gid) { seen = true; break; }
@@ -13974,56 +14009,57 @@ static void vet_check_thread_globals_expr(DynAstProgram *a, const DynSource *s, 
   if (e->kind == DYN_EXPR_CALL && (vet_mutex_call_kind(a, s, id) != 0 || vet_call_is_sync_or_atomic(a, s, id)))
     return;
   if (dyn_expr_has_block(e)) {
-    vet_check_thread_globals_expr(a, s, e->left, fallback_span, lock_held, warned, warned_count, errors, depth + 1);
-    vet_check_thread_globals_block(a, s, e->item_start, e->item_count, lock_held, warned, warned_count, errors, depth + 1);
+    vet_check_thread_globals_expr(a, s, e->left, fallback_span, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
+    vet_check_thread_globals_block(a, s, e->item_start, e->item_count, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
     return;
   }
-  vet_check_thread_globals_expr(a, s, e->left, fallback_span, lock_held, warned, warned_count, errors, depth + 1);
+  vet_check_thread_globals_expr(a, s, e->left, fallback_span, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
   if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    vet_check_thread_globals_expr(a, s, e->right, fallback_span, lock_held, warned, warned_count, errors, depth + 1);
+    vet_check_thread_globals_expr(a, s, e->right, fallback_span, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
   if (e->kind != DYN_EXPR_OFFSET) {
     for (uint32_t i = 0; i < e->item_count; ++i)
-      vet_check_thread_globals_expr(a, s, a->items[e->item_start + i].expression, fallback_span, lock_held, warned, warned_count, errors, depth + 1);
+      vet_check_thread_globals_expr(a, s, a->items[e->item_start + i].expression, fallback_span, lock_held, unsafe_global, warned, warned_count, errors, depth + 1);
   }
 }
 static void vet_check_safe_mt_globals_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
-                                           DynSpan fallback_span, uint32_t *warned,
-                                           size_t *warned_count, unsigned *errors, unsigned depth);
+                                           DynSpan fallback_span, const uint8_t *unsafe_global,
+                                           uint32_t *warned, size_t *warned_count,
+                                           unsigned *errors, unsigned depth);
 static void vet_check_safe_mt_globals_block(DynAstProgram *a, const DynSource *s, uint32_t start,
-                                            uint32_t count, uint32_t *warned,
-                                            size_t *warned_count, unsigned *errors, unsigned depth) {
+                                            uint32_t count, const uint8_t *unsafe_global,
+                                            uint32_t *warned, size_t *warned_count,
+                                            unsigned *errors, unsigned depth) {
   if (depth > 96) return;
   for (uint32_t i = 0; i < count; ++i) {
     const DynAstStmt *st = &a->statements[a->children[start + i]];
     if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) {
-      vet_check_safe_mt_globals_block(a, s, st->body_start, st->body_count, warned, warned_count, errors, depth + 1);
+      vet_check_safe_mt_globals_block(a, s, st->body_start, st->body_count, unsafe_global, warned, warned_count, errors, depth + 1);
       continue;
     }
-    vet_check_safe_mt_globals_expr(a, s, st->target, st->span, warned, warned_count, errors, depth + 1);
-    vet_check_safe_mt_globals_expr(a, s, st->expression, st->span, warned, warned_count, errors, depth + 1);
+    vet_check_safe_mt_globals_expr(a, s, st->target, st->span, unsafe_global, warned, warned_count, errors, depth + 1);
+    vet_check_safe_mt_globals_expr(a, s, st->expression, st->span, unsafe_global, warned, warned_count, errors, depth + 1);
     if (st->body_count)
-      vet_check_safe_mt_globals_block(a, s, st->body_start, st->body_count, warned, warned_count, errors, depth + 1);
+      vet_check_safe_mt_globals_block(a, s, st->body_start, st->body_count, unsafe_global, warned, warned_count, errors, depth + 1);
     if (st->else_count)
-      vet_check_safe_mt_globals_block(a, s, st->else_start, st->else_count, warned, warned_count, errors, depth + 1);
+      vet_check_safe_mt_globals_block(a, s, st->else_start, st->else_count, unsafe_global, warned, warned_count, errors, depth + 1);
     if (st->kind == DYN_STMT_CASE) {
       for (uint32_t j = 0; j < st->case_arm_count; ++j)
         vet_check_safe_mt_globals_block(a, s, a->case_arms[st->case_arm_start + j].body_start,
                                         a->case_arms[st->case_arm_start + j].body_count,
-                                        warned, warned_count, errors, depth + 1);
+                                        unsafe_global, warned, warned_count, errors, depth + 1);
     }
   }
 }
 static void vet_check_safe_mt_globals_expr(DynAstProgram *a, const DynSource *s, DynExprId id,
-                                           DynSpan fallback_span, uint32_t *warned,
-                                           size_t *warned_count, unsigned *errors, unsigned depth) {
+                                           DynSpan fallback_span, const uint8_t *unsafe_global,
+                                           uint32_t *warned, size_t *warned_count,
+                                           unsigned *errors, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return;
   const DynAstExpr *e = &a->expressions[id];
   if (e->kind == DYN_EXPR_GLOBAL && e->integer < a->global_count) {
     uint32_t gid = (uint32_t)e->integer;
-    const DynAstGlobal *g = &a->globals[gid];
-    if (!g->is_const && !g->is_thread_local && !g->foreign &&
-        !vet_type_is_sync_primitive(a, s, g->type) &&
-        !dyn_reflection_prelude_span(g->name, s)) {
+    if (unsafe_global && unsafe_global[gid]) {
+      const DynAstGlobal *g = &a->globals[gid];
       bool seen = false;
       for (size_t w = 0; w < *warned_count; ++w)
         if (warned[w] == gid) { seen = true; break; }
@@ -14044,76 +14080,188 @@ static void vet_check_safe_mt_globals_expr(DynAstProgram *a, const DynSource *s,
     return;
   }
   if (dyn_expr_has_block(e)) {
-    vet_check_safe_mt_globals_expr(a, s, e->left, fallback_span, warned, warned_count, errors, depth + 1);
-    vet_check_safe_mt_globals_block(a, s, e->item_start, e->item_count, warned, warned_count, errors, depth + 1);
+    vet_check_safe_mt_globals_expr(a, s, e->left, fallback_span, unsafe_global, warned, warned_count, errors, depth + 1);
+    vet_check_safe_mt_globals_block(a, s, e->item_start, e->item_count, unsafe_global, warned, warned_count, errors, depth + 1);
     return;
   }
-  vet_check_safe_mt_globals_expr(a, s, e->left, fallback_span, warned, warned_count, errors, depth + 1);
+  vet_check_safe_mt_globals_expr(a, s, e->left, fallback_span, unsafe_global, warned, warned_count, errors, depth + 1);
   if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    vet_check_safe_mt_globals_expr(a, s, e->right, fallback_span, warned, warned_count, errors, depth + 1);
+    vet_check_safe_mt_globals_expr(a, s, e->right, fallback_span, unsafe_global, warned, warned_count, errors, depth + 1);
   if (e->kind != DYN_EXPR_OFFSET) {
     for (uint32_t i = 0; i < e->item_count; ++i)
-      vet_check_safe_mt_globals_expr(a, s, a->items[e->item_start + i].expression, fallback_span, warned, warned_count, errors, depth + 1);
+      vet_check_safe_mt_globals_expr(a, s, a->items[e->item_start + i].expression, fallback_span, unsafe_global, warned, warned_count, errors, depth + 1);
   }
 }
 static void vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *errors) {
-  if (a->function_count == 0) return;
-  uint8_t *reach = calloc(a->function_count, sizeof(*reach));
-  uint8_t *can_spawn = calloc(a->function_count, sizeof(*can_spawn));
-  uint32_t *entry_arg = malloc(a->function_count * sizeof(*entry_arg));
-  if (!reach || !can_spawn || !entry_arg) { free(reach); free(can_spawn); free(entry_arg); ++*errors; return; }
-  for (uint32_t f = 0; f < a->function_count; ++f) {
+  uint32_t fn_count = (uint32_t)a->function_count;
+  if (fn_count == 0) return;
+  uint8_t *can_spawn = calloc(fn_count, sizeof(*can_spawn));
+  uint32_t *entry_arg = malloc(fn_count * sizeof(*entry_arg));
+  if (!can_spawn || !entry_arg) { free(can_spawn); free(entry_arg); ++*errors; return; }
+  bool any_seed = false;
+  for (uint32_t f = 0; f < fn_count; ++f) {
     entry_arg[f] = UINT32_MAX;
     const DynAstFn *fn = &a->functions[f];
     uint32_t arg = UINT32_MAX;
     if (vet_fn_is_os_thread_creator(s, fn)) {
       can_spawn[f] = 1;
+      any_seed = true;
       if (sema_span_is(fn->link_name, s, "pthread_create") && fn->param_count >= 3) entry_arg[f] = 2;
       else if (sema_span_is(fn->link_name, s, "thrd_create") && fn->param_count >= 2) entry_arg[f] = 1;
     } else if (vet_fn_is_send_sync_spawner(a, fn, &arg)) {
       can_spawn[f] = 1;
+      any_seed = true;
       entry_arg[f] = arg;
     }
   }
-  for (unsigned iter = 0; iter < 16; ++iter) {
-    bool changed = false;
-    for (uint32_t f = 0; f < a->function_count; ++f) {
-      if (can_spawn[f]) continue;
-      const DynAstFn *fn = &a->functions[f];
-      if (fn->foreign || fn->interface_only || fn->is_generic || fn->body_count == 0) continue;
-      if (vet_block_calls_spawn(a, fn->body_start, fn->body_count, can_spawn, 0)) {
-        can_spawn[f] = 1;
-        if (vet_span_no_race_check(s, fn->name))
-          entry_arg[f] = vet_first_fn_param_index(a, fn);
-        changed = true;
+  if (!any_seed) { free(can_spawn); free(entry_arg); return; }
+  uint8_t *unsafe_global = a->global_count ? calloc(a->global_count, 1) : NULL;
+  bool any_unsafe_global = false;
+  if (a->global_count && !unsafe_global) { free(can_spawn); free(entry_arg); ++*errors; return; }
+  for (uint32_t g = 0; g < a->global_count; ++g) {
+    const DynAstGlobal *gl = &a->globals[g];
+    if (!gl->is_const && !gl->is_thread_local && !gl->foreign &&
+        !vet_type_is_sync_primitive(a, s, gl->type) &&
+        !dyn_reflection_prelude_span(gl->name, s)) {
+      unsafe_global[g] = 1;
+      any_unsafe_global = true;
+    }
+  }
+  uint8_t *reach = calloc(fn_count, sizeof(*reach));
+  uint8_t *fn_has_unsafe = any_unsafe_global ? calloc(fn_count, 1) : NULL;
+  if (!reach || (any_unsafe_global && !fn_has_unsafe)) {
+    free(fn_has_unsafe); free(reach); free(unsafe_global); free(can_spawn); free(entry_arg);
+    ++*errors;
+    return;
+  }
+  /* Single-pass scan over all function bodies to collect direct call edges and unsafe global usage. */
+  VetEdgeBuf edges = {0};
+#ifndef _WIN32
+  unsigned vet_workers = (!s || !s->context.work) && fn_count >= 128 ? dyn_pool_online() : 1;
+  if (vet_workers > 16) vet_workers = 16;
+  if (vet_workers > 1) {
+    VetScanWave wave = {
+        .a = a, .can_spawn = can_spawn,
+        .unsafe_global = any_unsafe_global ? unsafe_global : NULL,
+        .fn_has_unsafe = fn_has_unsafe, .fn_count = fn_count,
+    };
+    atomic_init(&wave.next, 0);
+    dyn_pool_run(vet_scan_worker, &wave, vet_workers);
+    uint32_t total_edges = 0;
+    for (unsigned wi = 0; wi < vet_workers; ++wi) {
+      if (wave.worker_edges[wi].oom) edges.oom = true;
+      total_edges += wave.worker_edges[wi].count;
+    }
+    if (!edges.oom && total_edges) {
+      edges.callee = malloc(total_edges * sizeof(*edges.callee));
+      edges.caller = malloc(total_edges * sizeof(*edges.caller));
+      if (!edges.callee || !edges.caller) {
+        edges.oom = true;
+      } else {
+        uint32_t off = 0;
+        for (unsigned wi = 0; wi < vet_workers; ++wi) {
+          uint32_t cnt = wave.worker_edges[wi].count;
+          if (!cnt) continue;
+          memcpy(edges.callee + off, wave.worker_edges[wi].callee, cnt * sizeof(*edges.callee));
+          memcpy(edges.caller + off, wave.worker_edges[wi].caller, cnt * sizeof(*edges.caller));
+          off += cnt;
+        }
+        edges.count = edges.cap = total_edges;
       }
     }
-    if (!changed) break;
+    for (unsigned wi = 0; wi < vet_workers; ++wi) {
+      free(wave.worker_edges[wi].callee);
+      free(wave.worker_edges[wi].caller);
+    }
+  } else
+#endif
+  {
+    for (uint32_t f = 0; f < fn_count && !edges.oom; ++f) {
+      const DynAstFn *fn = &a->functions[f];
+      if (fn->foreign || fn->interface_only || fn->is_generic || fn->body_count == 0) continue;
+      VetEdgeBuf *cur_eb = can_spawn[f] ? NULL : &edges;
+      uint8_t *hu = (any_unsafe_global && !fn->is_instance) ? &fn_has_unsafe[f] : NULL;
+      if (!cur_eb && !hu) continue;
+      vet_scan_fn_block(a, fn->body_start, fn->body_count, f, cur_eb,
+                        any_unsafe_global ? unsafe_global : NULL, hu, 0);
+    }
+  }
+  /* Propagate can_spawn via BFS on the reverse call graph (callee -> callers). */
+  if (!edges.oom && edges.count) {
+    uint32_t *rev_off = calloc((size_t)fn_count + 1, sizeof(*rev_off));
+    uint32_t *rev_callers = malloc(edges.count * sizeof(*rev_callers));
+    uint32_t *queue = malloc(fn_count * sizeof(*queue));
+    if (!rev_off || !rev_callers || !queue) {
+      edges.oom = true;
+    } else {
+      for (uint32_t i = 0; i < edges.count; ++i) ++rev_off[edges.callee[i] + 1];
+      for (uint32_t f = 0; f < fn_count; ++f) rev_off[f + 1] += rev_off[f];
+      for (uint32_t i = 0; i < edges.count; ++i)
+        rev_callers[rev_off[edges.callee[i]]++] = edges.caller[i];
+      for (uint32_t f = fn_count; f > 0; --f) rev_off[f] = rev_off[f - 1];
+      rev_off[0] = 0;
+      uint32_t qh = 0, qt = 0;
+      for (uint32_t f = 0; f < fn_count; ++f)
+        if (can_spawn[f]) queue[qt++] = f;
+      while (qh < qt) {
+        uint32_t callee = queue[qh++];
+        for (uint32_t ei = rev_off[callee]; ei < rev_off[callee + 1]; ++ei) {
+          uint32_t caller = rev_callers[ei];
+          if (can_spawn[caller]) continue;
+          can_spawn[caller] = 1;
+          const DynAstFn *fn = &a->functions[caller];
+          if (vet_span_no_race_check(s, fn->name))
+            entry_arg[caller] = vet_first_fn_param_index(a, fn);
+          queue[qt++] = caller;
+        }
+      }
+    }
+    free(queue); free(rev_callers); free(rev_off);
+  }
+  free(edges.callee); free(edges.caller);
+  if (edges.oom) {
+    free(fn_has_unsafe); free(reach); free(unsafe_global); free(can_spawn); free(entry_arg);
+    ++*errors;
+    return;
   }
   bool any_entry = false;
   bool any_spawn = false;
   for (uint32_t i = 0; i < a->expression_count; ++i) {
     const DynAstExpr *e = &a->expressions[i];
-    if (e->kind == DYN_EXPR_CALL) {
-      vet_collect_thread_entries_expr(a, s, i, can_spawn, entry_arg, reach, &any_spawn, &any_entry, 0);
+    if (e->kind != DYN_EXPR_CALL || e->integer >= fn_count || !can_spawn[e->integer]) continue;
+    const char *cpath = NULL, *ctext = NULL; size_t clen = 0, cat = 0;
+    dyn_source_position(s, e->span.start_byte, &cpath, &ctext, &clen, &cat);
+    if (cpath && !vet_path_skipped(cpath))
+      any_spawn = true;
+    uint32_t arg_idx = entry_arg[e->integer];
+    if (arg_idx < e->item_count) {
+      uint32_t target = vet_expr_fn_target(a, a->items[e->item_start + arg_idx].expression, 0);
+      if (target != UINT32_MAX && !(reach[target] & 1u)) {
+        reach[target] |= 1u;
+        any_entry = true;
+      }
     }
   }
-  if (!any_spawn && !any_entry) { free(reach); free(can_spawn); free(entry_arg); return; }
-  if (any_spawn && errors) {
-    for (uint32_t f = 0; f < a->function_count; ++f) {
+  if (!any_spawn && !any_entry) {
+    free(fn_has_unsafe); free(reach); free(unsafe_global); free(can_spawn); free(entry_arg);
+    return;
+  }
+  if (any_spawn && any_unsafe_global && errors) {
+    for (uint32_t f = 0; f < fn_count; ++f) {
+      if (!fn_has_unsafe[f]) continue;
       const DynAstFn *fn = &a->functions[f];
       if (fn->foreign || fn->interface_only || fn->is_generic || fn->is_instance || fn->body_count == 0) continue;
       if (vet_span_no_race_check(s, fn->name)) continue;
       if (dyn_source_span_is_raw(s, fn->name.start_byte, fn->name.end_byte)) continue;
       uint32_t warned[16];
       size_t warned_count = 0;
-      vet_check_safe_mt_globals_block(a, s, fn->body_start, fn->body_count, warned, &warned_count, errors, 0);
+      vet_check_safe_mt_globals_block(a, s, fn->body_start, fn->body_count, unsafe_global, warned, &warned_count, errors, 0);
     }
   }
-  if (any_entry) {
+  if (any_entry && any_unsafe_global) {
     for (unsigned iter = 0; iter < 8; ++iter) {
       bool changed = false;
-      for (uint32_t f = 0; f < a->function_count; ++f) {
+      for (uint32_t f = 0; f < fn_count; ++f) {
         if (!(reach[f] & 1u)) continue;
         const DynAstFn *fn = &a->functions[f];
         if (fn->foreign || fn->interface_only || fn->is_generic || fn->body_count == 0) continue;
@@ -14121,7 +14269,7 @@ static void vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *erro
       }
       if (!changed) break;
     }
-    for (uint32_t f = 0; f < a->function_count; ++f) {
+    for (uint32_t f = 0; f < fn_count; ++f) {
       if (!(reach[f] & 1u)) continue;
       const DynAstFn *fn = &a->functions[f];
       if (fn->foreign || fn->interface_only || fn->is_generic || fn->is_instance || fn->body_count == 0) continue;
@@ -14129,9 +14277,11 @@ static void vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *erro
       if (!dyn_source_span_is_raw(s, fn->name.start_byte, fn->name.end_byte)) continue;
       uint32_t warned[16];
       size_t warned_count = 0;
-      vet_check_thread_globals_block(a, s, fn->body_start, fn->body_count, false, warned, &warned_count, errors, 0);
+      vet_check_thread_globals_block(a, s, fn->body_start, fn->body_count, false, unsafe_global, warned, &warned_count, errors, 0);
     }
   }
+  free(fn_has_unsafe);
+  free(unsafe_global);
   free(reach);
   free(can_spawn);
   free(entry_arg);

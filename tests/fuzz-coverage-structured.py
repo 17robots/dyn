@@ -87,4 +87,35 @@ fn test_decode_exact() {
                        capture_output=True, text=True, env=ENV, timeout=60)
     assert p.returncode == 0 and 'FUZZ fuzz_structured: OK (200 iterations)' in p.stdout, p.stdout + p.stderr
 
-print('PASS fuzz-coverage-structured: AFL-style edge coverage cracked 4-byte magic + decode_bytes<T>')
+    # 3. Multi-threaded module fuzzing (plain, --check-memory, and --race):
+    # generated coverage globals must be thread_local so they pass safe global checks
+    # and never race when a module imports std/thread or spawns workers.
+    mt_proj = w / 'multithreaded'
+    mt_proj.mkdir()
+    (mt_proj / 'main.dyn').write_text('''
+use "std/thread"
+
+fn worker(v: u64) {
+  _ = v + 1
+}
+
+fn helper_uses_thread() {
+  region {
+    t := thread.spawn(worker, #cast(u64, 42), .{}) catch { return }
+    thread.join(t) catch {}
+  }
+}
+
+fn fuzz_mt_parser(input: []const u8) {
+  acc: u64 = 0
+  for b in input { acc = #wrapping(acc + b) }
+  _ = acc
+}
+''')
+    for extra in ([], ['--check-memory'], ['--race']):
+        p = subprocess.run([DYN, 'fuzz', '--iterations', '100', '--no-cache', *extra, str(mt_proj)],
+                           capture_output=True, text=True, env=ENV, timeout=60)
+        assert p.returncode == 0 and 'FUZZ fuzz_mt_parser: OK (100 iterations)' in p.stdout, \
+            f'multithreaded fuzz failed ({extra}):\n{p.stdout}\n{p.stderr}'
+
+print('PASS fuzz-coverage-structured: AFL-style edge coverage cracked 4-byte magic + decode_bytes<T> + multithreaded fuzz')

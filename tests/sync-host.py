@@ -69,4 +69,55 @@ with tempfile.TemporaryDirectory(prefix='dyn-native-sync-') as temporary:
             if target: command+=['--target',target]
             subprocess.run(command,check=True,timeout=120)
             if target is None: subprocess.run([str(output)],check=True,timeout=20)
+    if '--cross' not in sys.argv:
+        deadlock_cases = [
+            ('mutex-reentry', r'''
+use "std/sync"
+fn main() {
+  m := sync.mutex()
+  sync.lock(&m)
+  sync.lock(&m)
+  sync.unlock(&m)
+}
+''', 'deadlock: mutex already held by current thread'),
+            ('locked-reentry', r'''
+use "std/sync"
+fn main() {
+  box := sync.locked<i64>(1)
+  _ = sync.acquire(&box)
+  _ = sync.acquire(&box)
+  sync.release(&box)
+}
+''', 'deadlock: mutex already held by current thread'),
+            ('rwlock-wlock-reentry', r'''
+use "std/sync"
+fn main() {
+  rw := sync.rwlock()
+  sync.wlock(&rw)
+  sync.wlock(&rw)
+  sync.wunlock(&rw)
+}
+''', 'deadlock: RwLock write lock already held by current thread'),
+            ('rwlock-wlock-to-rlock', r'''
+use "std/sync"
+fn main() {
+  rw := sync.rwlock()
+  sync.wlock(&rw)
+  sync.rlock(&rw)
+  sync.runlock(&rw)
+  sync.wunlock(&rw)
+}
+''', 'deadlock: RwLock write lock already held by current thread'),
+        ]
+        for name, src, expected in deadlock_cases:
+            case_dir = work / name
+            case_dir.mkdir()
+            (case_dir / 'main.dyn').write_text(src)
+            for mode in ['--debug', '--release']:
+                out = case_dir / f'probe{mode}'
+                subprocess.run([DYN, 'build', str(case_dir), mode, '--quiet', '--no-cache', '--output', str(out)], check=True, timeout=120)
+                run = subprocess.run([str(out)], capture_output=True, text=True, timeout=10)
+                assert run.returncode != 0, (name, mode, 'expected deadlock panic, exited 0')
+                if sys.platform != 'darwin' or name.startswith('rwlock-'):
+                    assert expected in run.stderr, (name, mode, expected, run.stderr)
 print('PASS contended native synchronization (debug/release)' if '--cross' not in sys.argv else 'PASS synchronization cross-links; foreign execution requires native CI')

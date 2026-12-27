@@ -155,6 +155,8 @@ static bool ssa_same_pure_expr_on_edge(Ssa *s, uint32_t b, uint32_t pred_idx, in
 static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
   if (s->ctx->debug_mode || !s->dom_valid || n < 3 || s->block_count > 2048) return false;
   bool changed = false;
+  bool range_ctx = false;
+  SsaMark ef_mark = ssa_mark(s);
   for (uint32_t i = 0; i < n && !s->failed && !changed; ++i) {
     uint32_t b = order[i];
     SsaBlock *block = &s->blocks[b];
@@ -174,6 +176,7 @@ static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     if (!pure_ok) continue;
     bool b_changed = false;
+    bool can_yes = false, can_no = false, checked_yes = false, checked_no = false;
     for (uint32_t j = block->preds.count; j-- > 0 && !s->failed;) {
       block = &s->blocks[b];
       if (block->preds.count < 2) break;
@@ -214,6 +217,10 @@ static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
       }
       /* 2. Dominating established fact or range at `from` (only while dom_valid is fresh). */
       if (outcome < 0 && !b_changed && ca >= 0 && cb >= 0) {
+        if (!range_ctx) {
+          ssa_range_ctx_begin(s, order, n);
+          range_ctx = true;
+        }
         if (ssa_established(s, from, UINT32_MAX, ca, cb, want)) outcome = 1;
         else if (ssa_established(s, from, UINT32_MAX, ca, cb, ssa_negate(want))) outcome = 0;
       }
@@ -266,7 +273,10 @@ static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
           phi_ok = false;
         if (!phi_ok) break;
       }
-      if (!phi_ok || !ssa_can_bypass_block(s, b, to)) continue;
+      bool bypass;
+      if (outcome) { if (!checked_yes) { can_yes = ssa_can_bypass_block(s, b, yes); checked_yes = true; } bypass = can_yes; }
+      else { if (!checked_no) { can_no = ssa_can_bypass_block(s, b, no); checked_no = true; } bypass = can_no; }
+      if (!phi_ok || !bypass) continue;
       SSA_FOR_VAL(s, &s->blocks[to], tpid) {
         SsaValue *tp = &s->values[tpid];
         if (tp->op != SO_PHI) break;
@@ -279,18 +289,22 @@ static bool ssa_thread_edge_facts(Ssa *s, const uint32_t *order, uint32_t n) {
         for (uint32_t p = 0; p < ssa_val_count(s, tp); ++p) items[p] = (int32_t)s->lists[ssa_val_list(s, tp) + p];
         items[ssa_val_count(s, tp)] = mapped;
         uint32_t list = ssa_list(s, items, ssa_val_count(s, tp) + 1);
-        if (s->failed) return true;
+        if (s->failed) { if (range_ctx) { ssa_range_ctx_end(s); ssa_rewind(s, ef_mark); } return true; }
         tp = &s->values[tpid];
         ssa_set_list(s, tp, list, ssa_val_count(s, tp) + 1);
       }
       ssa_push(s, &s->blocks[to].preds, from);
-      if (s->failed) return true;
+      if (s->failed) { if (range_ctx) { ssa_range_ctx_end(s); ssa_rewind(s, ef_mark); } return true; }
       s->blocks[from].succ[edge] = to;
       ssa_drop_pred_edge(s, b, j);
       b_changed = true;
       changed = true;
     }
     if (b_changed && s->blocks[b].preds.count == 1) ssa_collapse_single_phis(s, b);
+  }
+  if (range_ctx) {
+    ssa_range_ctx_end(s);
+    ssa_rewind(s, ef_mark);
   }
   if (changed) {
     s->dom_valid = false;

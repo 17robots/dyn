@@ -237,6 +237,10 @@ typedef struct {
   int32_t value;
 } SsaDebugBind;
 
+typedef struct SsaFactEntry {
+  uint32_t dom_enter, dom_leave, block, depth;
+} SsaFactEntry;
+
 typedef struct {
   BackendContext *ctx;
   const DynIrProgram *ir;
@@ -331,7 +335,7 @@ typedef struct {
   uint32_t tail_entry, tail_last;
   /* During ssa_prove: for each value, the blocks whose entry fact (see
      ssa_fact) compares it, as fact_blocks[fact_start[v]..fact_start[v + 1]). */
-  uint32_t *fact_start, *fact_blocks; uint32_t fact_value_count;
+  uint32_t *fact_start; SsaFactEntry *fact_blocks; uint32_t fact_value_count;
   uint32_t *dom_enter, *dom_leave; /* dominator tree DFS interval per block */
   /* During ssa_prove: ranges already computed, valid while range_stamp
      holds. Direct-mapped; a collision just recomputes. */
@@ -460,6 +464,8 @@ typedef struct {
   SsaDeadUse *dead_uses;
   uint32_t *dead_used, *dead_seen, *dead_work;
   uint32_t dead_stamp;
+  uint32_t dead_cached_w;
+  bool dead_has_other;
   bool dead_indexed;
   /* Per-value memo of ssa_dead_over(a, id, clobbers[i].position, pos) across
      candidate register checks in ssa_clobber_hits / ssa_clobbered. */
@@ -913,6 +919,8 @@ static inline Cond ssa_swap(Cond c) {
 bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_coalesce_bounds_checks(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_range(Ssa *s, int32_t id, uint32_t block, uint64_t *lo, uint64_t *hi, unsigned depth);
+void ssa_range_ctx_begin(Ssa *s, const uint32_t *order, uint32_t n);
+void ssa_range_ctx_end(Ssa *s);
 int32_t ssa_region(Ssa *s, int64_t offset);
 bool ssa_select_min_of(Ssa *s, int32_t id, int32_t *out_a, int32_t *out_b);
 bool ssa_small_copies(Ssa *s, const uint32_t *order, uint32_t n);

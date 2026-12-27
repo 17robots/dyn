@@ -231,6 +231,52 @@ fn main() {
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
             self.assertEqual(run.returncode, 0, run.stderr)
 
+    def test_ctfe_for_in_str_slice_and_array(self):
+        src = r'''use "std/console"
+
+fn build_lut() [256]u8 {
+  t: [256]u8
+  special := "<>&\"'"
+  for b in special {
+    t[#cast(usize, b)] = 1
+  }
+  // Indexed iteration over slice of a local array
+  extra: [3]u8 = ['a', 'b', 'c']
+  for b, i in extra[..] {
+    t[#cast(usize, b)] = #cast(u8, i + 2)
+  }
+  // Pointer iteration mutating an array in place
+  nums: [4]u8 = [1, 2, 3, 4]
+  for *n in nums {
+    n.* *= 10
+  }
+  t[0] = nums[0] + nums[3]
+  // Rvalue array literal iteration
+  sum: u8 = 0
+  for v in [3, 4, 5] {
+    sum += #cast(u8, v)
+  }
+  t[1] = sum
+  return t
+}
+
+const Lut := build_lut()
+#assert(Lut[#cast(usize, '<')] == 1)
+#assert(Lut[#cast(usize, '&')] == 1)
+#assert(Lut[#cast(usize, 'a')] == 2)
+#assert(Lut[#cast(usize, 'c')] == 4)
+#assert(Lut[0] == 50)
+#assert(Lut[1] == 12)
+
+fn main() {
+  console.println("ok={},{},{},{}", Lut[#cast(usize, '<')], Lut[#cast(usize, 'c')], Lut[0], Lut[1])
+}
+'''
+        for mode in ((), ('--release',)):
+            r = run_dyn(src, mode)
+            self.assertEqual(r.returncode, 0, f'mode={mode} stderr={r.stderr}')
+            self.assertEqual(r.stdout, 'ok=1,4,50,12\n', f'mode={mode}')
+
 
 if __name__ == '__main__':
     unittest.main()

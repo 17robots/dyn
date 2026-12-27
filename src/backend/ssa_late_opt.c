@@ -246,9 +246,10 @@ void ssa_narrow32(Ssa *s, const uint32_t *order, uint32_t n) {
     }
   }
   if (!changed && !has_udiv && !has_u32_ext && !has_u32_cmp) return;
-  ++s->range_stamp;
+  bool range_ctx = s->dom_valid;
+  if (range_ctx) ssa_range_ctx_begin(s, order, n);
   bool *fits = ssa_fits32_all(s, order, n);
-  if (!fits) return;
+  if (!fits) { if (range_ctx) ssa_range_ctx_end(s); return; }
   /* Lower u32 checked add/sub (`full = a +- b; ext = zext32(full); check(ext == full, OVERFLOW)`)
      into a single 32-bit zero-extending SO_ADDO/SO_SUBO with hardware carry/borrow check. */
   bool ext_dropped = false;
@@ -354,6 +355,7 @@ void ssa_narrow32(Ssa *s, const uint32_t *order, uint32_t n) {
       v->w32 = v->rotate = true;
     }
   }
+  if (range_ctx) ssa_range_ctx_end(s);
   if (ext_dropped) ssa_resolve_all(s);
   if (changed || ext_dropped) ssa_dce(s, order, n);
 }

@@ -1,9 +1,11 @@
+#raw
+#no_race_check
 use sync "std/sync"
 
 // Exclusive checkout gate for a single-connection SQLite handle and its
 // prepared statement cache. Unlike a general-purpose sync.Mutex (meant for
-// short in-memory critical sections), Gate explicitly marks SQLite I/O
-// serialization so callers may allocate scanned rows in their own region
+// short in-memory critical sections), Gate and Gated<T> explicitly mark SQLite
+// I/O serialization so callers may allocate scanned rows in their own region
 // while holding the checked-out connection with full OS futex/unfair_lock
 // speed and zero extra condition-variable handoffs.
 pub nocopy struct Gate {
@@ -14,10 +16,61 @@ pub fn gate() Gate {
   return Gate{ mu: sync.mutex() }
 }
 
-pub fn checkout(g: *Gate) {
+pub fn checkout(g: *const Gate) {
   sync.lock(&g.mu)
 }
 
-pub fn checkin(g: *Gate) {
+pub fn try_checkout(g: *const Gate) bool {
+  return sync.try_lock(&g.mu)
+}
+
+pub fn checkin(g: *const Gate) {
   sync.unlock(&g.mu)
+}
+
+// A value (typically a Database, Cache, or engine handle) paired with the
+// checkout gate that serializes access to it, so the handle is only reachable
+// while checked out:
+//
+//   db := sqlite.gated(conn)
+//   conn_ptr := sqlite.enter(&db)
+//   defer sqlite.leave(&db)
+//   // Pass conn_ptr down to locked helpers so callers cannot double-enter.
+//
+// Unlike sync.Locked<T>, dyn vet permits SQLite I/O and caller-region
+// allocations between enter and leave. Re-entering on the same thread panics
+// immediately instead of deadlocking.
+pub nocopy struct Gated<T> {
+  mu: sync.Mutex,
+  value: T,
+}
+
+pub fn gated<T>(value: T) Gated<T> {
+  result: Gated<T>
+  result.mu = sync.mutex()
+  result.value = #take(&value)
+  return #take(&result)
+}
+
+pub fn enter<T>(g: *const Gated<T>) *T {
+  cell := #cast(*Gated<T>, g)
+  sync.lock(&cell.mu)
+  return &cell.value
+}
+
+pub fn try_enter<T>(g: *const Gated<T>) *T {
+  cell := #cast(*Gated<T>, g)
+  if !sync.try_lock(&cell.mu) { return nil }
+  return &cell.value
+}
+
+pub fn leave<T>(g: *const Gated<T>) {
+  cell := #cast(*Gated<T>, g)
+  sync.unlock(&cell.mu)
+}
+
+pub fn with_gated<T, R>(g: *const Gated<T>, body: fn(*T) R) R {
+  ptr := enter(g)
+  defer leave(g)
+  return body(ptr)
 }
