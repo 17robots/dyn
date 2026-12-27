@@ -356,7 +356,7 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
     #if !#meta(f, Skip) && #meta(f, Attr) {
       should_write := true
       #if #meta(f, OmitEmpty) {
-        should_write = !is_xml_empty(&value.(f))
+        should_write = !is_xml_empty(&#field(value, f))
       }
       if should_write {
         attr_name: str
@@ -365,7 +365,7 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
         } else {
           attr_name = #cast(str, f.name)
         }
-        try xml_write_scalar_attr(w, #cast([]const u8, attr_name), &value.(f))
+        try xml_write_scalar_attr(w, #cast([]const u8, attr_name), &#field(value, f))
       }
     }
   }
@@ -375,7 +375,7 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
     #if !#meta(f, Skip) && !#meta(f, Attr) {
       omit := false
       #if #meta(f, OmitEmpty) { omit = true }
-      if xml_field_has_body(&value.(f), omit) {
+      if xml_field_has_body(&#field(value, f), omit) {
         has_body = true
       }
     }
@@ -390,11 +390,11 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
     #if !#meta(f, Skip) && !#meta(f, Attr) {
       should_write := true
       #if #meta(f, OmitEmpty) {
-        should_write = !is_xml_empty(&value.(f))
+        should_write = !is_xml_empty(&#field(value, f))
       }
       if should_write {
         #if #meta(f, CharData) {
-          try xml_write_scalar_text(w, &value.(f))
+          try xml_write_scalar_text(w, &#field(value, f))
         } else {
           child_name: str
           #if #meta(f, Name) {
@@ -402,7 +402,7 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
           } else {
             child_name = #cast(str, f.name)
           }
-          try xml_write_child_elem(w, #cast([]const u8, child_name), &value.(f), depth)
+          try xml_write_child_elem(w, #cast([]const u8, child_name), &#field(value, f), depth)
         }
       }
     }
@@ -579,7 +579,7 @@ fn xml_decode_scalar<T>(text: str, dst: *T) !parse.ParseErr in region {
         #for v in #typeof(T).variants {
           #if v.type_id == 0 {
             if !matched && bytes.equal(raw, #cast([]const u8, v.name)) {
-              dst.* = T.(v)
+              dst.* = #variant(T, v)
               matched = true
             }
           }
@@ -623,7 +623,7 @@ fn xml_decode_elem_value<T>(elem: *const Node, dst: *T, depth: usize) !parse.Par
   }
 }
 
-fn xml_decode_slice_children<E>(parent: *const Node, tag: []const u8, _sample: []const E, depth: usize) []E!parse.ParseErr in region {
+fn xml_decode_slice_children<E>(parent: *const Node, tag: []const u8, depth: usize) []E!parse.ParseErr in region {
   count: usize = 0
   item: *const Node = parent.first
   for !is_missing(item) {
@@ -650,12 +650,6 @@ fn xml_decode_slice_children<E>(parent: *const Node, tag: []const u8, _sample: [
   return elems
 }
 
-fn xml_decode_ptr_child<E>(ch: *const Node, _sample: *const E, depth: usize) *E!parse.ParseErr in region {
-  ptr := #alloc(E)
-  try xml_decode_elem_value(ch, ptr, depth)
-  return ptr
-}
-
 fn xml_decode_child_field<F>(parent: *const Node, tag: []const u8, dst: *F, depth: usize) !parse.ParseErr in region {
   #case F {
     []const u8 => {
@@ -667,28 +661,36 @@ fn xml_decode_child_field<F>(parent: *const Node, tag: []const u8, dst: *F, dept
       if !is_missing(ch) { try xml_decode_elem_value(ch, dst, depth) }
     }
     _ => {
-      #if #typeof(F).kind == TypeKind.Slice {
-        dst.* = try xml_decode_slice_children(parent, tag, dst.*, depth)
-      } else #if #typeof(F).kind == TypeKind.Array {
-        idx: usize = 0
-        item: *const Node = parent.first
-        for !is_missing(item) {
-          if item.kind == .Element && bytes.equal(item.name, tag) {
-            if idx >= #typeof(F).length { fail .TooLarge(0) }
-            try xml_decode_elem_value(item, &(dst.*)[idx], depth)
-            idx += 1
+      const info := #typeof(F)
+      #case info.kind {
+        .Slice => {
+          dst.* = try xml_decode_slice_children<#type(info.element_id)>(parent, tag, depth)
+        }
+        .Array => {
+          idx: usize = 0
+          item: *const Node = parent.first
+          for !is_missing(item) {
+            if item.kind == .Element && bytes.equal(item.name, tag) {
+              if idx >= info.length { fail .TooLarge(0) }
+              try xml_decode_elem_value(item, &(dst.*)[idx], depth)
+              idx += 1
+            }
+            item = next_sibling(item)
           }
-          item = next_sibling(item)
         }
-      } else #if #typeof(F).kind == TypeKind.Pointer {
-        ch := child(parent, tag)
-        if !is_missing(ch) {
-          dst.* = try xml_decode_ptr_child(ch, dst.*, depth)
+        .Pointer => {
+          ch := child(parent, tag)
+          if !is_missing(ch) {
+            ptr := #alloc(#type(info.element_id))
+            try xml_decode_elem_value(ch, ptr, depth)
+            dst.* = ptr
+          }
         }
-      } else {
-        ch := child(parent, tag)
-        if !is_missing(ch) {
-          try xml_decode_elem_value(ch, dst, depth)
+        _ => {
+          ch := child(parent, tag)
+          if !is_missing(ch) {
+            try xml_decode_elem_value(ch, dst, depth)
+          }
         }
       }
     }
@@ -723,12 +725,12 @@ fn xml_decode_struct<T: struct>(elem: *const Node, dst: *T, depth: usize) !parse
       #if #meta(f, Attr) {
         found := try xml_find_attr(elem, #cast([]const u8, field_key))
         if found.found {
-          try xml_decode_scalar(found.value, &dst.(f))
+          try xml_decode_scalar(found.value, &#field(dst, f))
         }
       } else #if #meta(f, CharData) {
-        try xml_decode_chardata_field(elem, &dst.(f))
+        try xml_decode_chardata_field(elem, &#field(dst, f))
       } else {
-        try xml_decode_child_field(elem, #cast([]const u8, field_key), &dst.(f), depth + 1)
+        try xml_decode_child_field(elem, #cast([]const u8, field_key), &#field(dst, f), depth + 1)
       }
     }
   }

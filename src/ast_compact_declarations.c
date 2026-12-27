@@ -1204,7 +1204,7 @@ static bool compact_names_instance(CompactNode n, unsigned depth) {
   if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
       k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY)) ||
       ((k == SRC_IF || k == SRC_FOR || k == SRC_CASE) && ast_compact_flag(n, EXP_COMPTIME)) ||
-      k == EXP_META || k == EXP_METAOF || k == EXP_FN_LITERAL) return true;
+      k == EXP_META || k == EXP_METAOF || k == EXP_FN_LITERAL || k == EXP_TYPE_FROM_ID) return true;
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     if (compact_names_instance(c, depth + 1)) return true;
   return false;
@@ -1469,7 +1469,7 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
   for (size_t k = 0; k < p->nar; ++k) {
     DynAstCaseArm arm = in_ar[k];
     arm.pattern_start = BODY_SHIFT(arm.pattern_start, bp, dp);
-    if (arm.comptime_expand)
+    if (arm.deferred_body || arm.comptime_expand)
       arm.body_start = arm.body_start != UINT32_MAX ? arm.body_start + dcn : UINT32_MAX;
     else
       arm.body_start = BODY_SHIFT(arm.body_start, bc, dc);

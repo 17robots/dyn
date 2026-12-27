@@ -1423,12 +1423,6 @@ pub fn conn_last_error(conn: *const Conn) PgError {
 pub struct Skip {}
 pub struct Col { name: str }
 
-fn pg_decode_ptr_elem<E>(value: str, _sample: *E) *E!io.IoErr in region {
-  out := #alloc(E)
-  try pg_decode_typed(out, value)
-  return out
-}
-
 fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
   #case F {
     str => { dst.* = value }
@@ -1481,21 +1475,28 @@ fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
       dst.* = parse.value<f32>(value) catch { fail .InvalidInput }
     }
     _ => {
-      #if #typeof(F).kind == TypeKind.Pointer {
-        dst.* = try pg_decode_ptr_elem(value, dst.*)
-      } else #if #typeof(F).kind == TypeKind.Enum {
-        matched := false
-        #for v in #typeof(F).variants {
-          #if v.type_id == 0 {
-            if !matched && value == #cast(str, v.name) {
-              dst.* = F.(v)
-              matched = true
+      const info := #typeof(F)
+      #case info.kind {
+        .Pointer => {
+          out := #alloc(#type(info.element_id))
+          try pg_decode_typed(out, value)
+          dst.* = out
+        }
+        .Enum => {
+          matched := false
+          #for v in info.variants {
+            #if v.type_id == 0 {
+              if !matched && value == #cast(str, v.name) {
+                dst.* = #variant(F, v)
+                matched = true
+              }
             }
           }
+          if !matched { fail .InvalidInput }
         }
-        if !matched { fail .InvalidInput }
-      } else {
-        fail .Unsupported
+        _ => {
+          fail .Unsupported
+        }
       }
     }
   }
@@ -1540,7 +1541,7 @@ pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
           if col_idx < row.fields.len {
             field := row.fields[col_idx]
             if !field.is_null {
-              pg_decode_typed(&decoded[r].(f), field.value) catch err {
+              pg_decode_typed(&#field(decoded[r], f), field.value) catch err {
                 pg_slot_store(&pg_decode_last_err, PgError{
                   message: "column decode failed",
                   column: col_name,

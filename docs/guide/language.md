@@ -762,8 +762,8 @@ algorithms belong in libraries.
 
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
-- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#meta`, `#metaof`, and `#variants`.
-- Compile-time expansion: `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, unroll constant ranges / `#typeof(T).fields` / `#typeof(E).variants` / `#variants(E)` / constant arrays with `x.(f)` and `E.(v)` / `.(v)`, and specialize enum `case` payload arms per variant into an O(1) jump table).
+- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#type`, `#field`, `#variant`, `#meta`, `#metaof`, and `#variants`.
+- Compile-time expansion: `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, prune compile-time `#case` over generic type parameters or constant enums/integers such as `#case info.kind`, unroll constant ranges / `info.fields` / `info.variants` / `#variants(E)` / constant arrays with `#field(x, f)` and `#variant(E, v)`, and specialize runtime enum `case` payload arms per variant into an O(1) jump table).
 - Integer limits: `#max` and `#min`.
 - Representation and pointers: `#slice` and `#init`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
@@ -919,18 +919,43 @@ keeps a table of the types the program boxes into `any` and the types inside the
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
 `any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
 alignment, `signed` (an integer type that is signed), `element_id` (a
-pointer's pointee, an array's or slice's element, a function's result, an enum's tag type), and an array's `length`; an absent id is 0. `TypeKind` has
-`Rawptr` and `Any` for those two types. Only types passed to `#typeof` emit name metadata. Bare
-function names are accepted.
+pointer's pointee, an array's/slice's/dynarray's element, a map's value, a SIMD vector's lane,
+a function's result, or an enum's tag type), `key_id` (a map's key), `length` (an array's length or
+SIMD lane count), and `is_const` (read-only views `*const T`, `[]const T`, `str`); an absent id is 0.
+`TypeKind` includes `Invalid`, `Void`, `Bool`, `Integer`, `Float`, `Pointer`, `Array`, `Slice`,
+`Struct`, `Enum`, `Function`, `Rawptr`, `Any`, `String`, `DynArray`, `Map`, `Region`, `Union`, and
+`Simd`. Only types passed to `#typeof` emit name metadata. Bare function names are accepted.
 `has_pointers` (a value holds a pointer, slice, `any` or function at any depth), `nocopy`, and
 `unique_bytes` (two values are equal exactly when their bytes are: integers, bools, pointers,
 enums without payloads, and arrays and structs of them with no padding) fold to constants for
-`#assert`.
+`#assert`, `#if`, `#case`, and `const info := #typeof(T)`.
 Struct fields, enum variants, and function arguments expose immutable name/type-ID descriptors
 (`TypeMember`); its `value` is a field's byte offset or a variant's tag;
 recursive relationships use IDs rather than nested metadata.
-`TypeInfo`, `TypeMember` and `TypeKind` are builtin type names: no module may declare a type with
-one of them.
+`TypeInfo`, `TypeMember`, `TypeKind`, and `TypeMeta` are builtin type names: no module may declare
+a type with one of them.
+
+`#type(type_id)` resolves a compile-time `u64` type ID (such as `info.element_id`, `info.key_id`,
+`f.type_id`, or `v.type_id`) back into a Dyn type:
+
+```dyn
+const info := #typeof(T)
+#case info.kind {
+  .Slice => { elems := #alloc([]#type(info.element_id), count) }
+  .Map => {
+    k: #type(info.key_id)
+    v: #type(info.element_id)
+  }
+  .Struct => { #for f in info.fields { _ = &#field(dst, f) } }
+  .Enum => { #for v in info.variants { dst.* = #variant(T, v) } }
+  _ => {}
+}
+```
+
+`#field(value, f)` accesses the struct field named by a compile-time `TypeMember` `f` from
+`#for f in info.fields` (working as an lvalue for assignment and `&`). `#variant(Enum, v)`
+constructs the enum variant named by a compile-time `TypeMember` `v` from `#for v in info.variants`
+(and `#variant(Enum, v)()` zero-initializes a payload variant).
 
 `#variants(Enum)` is every variant of an enum without payloads, in declaration order, as a
 `[]const Enum` in read-only data: `for dir in #variants(Dir)`. `enums.all<E>()` (`core/enums`) is the

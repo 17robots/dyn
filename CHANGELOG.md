@@ -13,6 +13,21 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.96
+
+Preview 96 completes Dyn's flat compile-time and runtime reflection model with zero special-case syntax, adds `#type`, `#field`, and `#variant`, removes legacy `.(f)` / `.(v)` syntax with targeted diagnostics, enables zero-copy `any` boxing for addressable `nocopy` lvalues, and adds `[..]T` and `map[K]V` formatting in `core/fmt`.
+
+- **Flat `TypeInfo` / `TypeKind` & `core/fmt` (`src/prelude.dyn`, `src/sema.c`, `core/fmt/`):**
+  - Extend `TypeKind` with `DynArray`, `Map`, `Region`, `Union`, and `Simd`, and extend `TypeInfo` with `key_id: u64` and `is_const: bool`.
+  - Box addressable `nocopy` lvalues into read-only `any` parameters in-place with zero copy while keeping non-addressable rvalues and copy-binding out of `any` rejected (Rule 27).
+  - Add `[..]T` (`DynArray`) and `map[K]V` (`Map`) formatting in `core/fmt` so printing collections works out of the box.
+- **Comptime reflection ergonomics (`src/parser.c`, `src/ast_compact.c`, `src/sema.c`, `core/`, `std/`, `vendor/sqlite/`):**
+  - Propagate local `const info := #typeof(T)` bindings as compile-time values across `#if`, `#case`, `#for`, and `#type`, and prune dead branches in comptime `#case` over compile-time-known expressions (such as `#case info.kind`).
+  - Add `#type(id)` (resolving a compile-time `u64` type ID back into a type), `#field(x, f)`, and `#variant(E, v)` / `#variant(v)`; remove legacy `x.(f)` / `E.(v)` / `.(v)` syntax with parser diagnostics pointing to the new builtins.
+  - Migrate all SDK codecs across `core/`, `std/`, and `vendor/sqlite` (removing all `_sample` dummy-argument hacks and legacy `.(f)` / `.(v)` usage), and update `selfhost-parser`, guides, and the Book.
+- **Tooling & stability (`src/sema.c`, `src/lsp_server.c`, `src/package.c`, `src/cli.c`, `src/sandbox.c`):**
+  - Fix a `dyn check` SIGSEGV in `name_distance` / `suggest_name`, sync `lsp_is_keyword` with current keywords and SIMD types, update `dyn init` starter templates to `str`, and polish CLI help, diagnostic hints, and `dyn sandbox --check` / `--fmt`.
+
 ## 0.1.0-preview.92
 
 Preview 92 introduces safe-by-default compilation (`#raw` opt-in), safe `std/thread` APIs, unified pure-Dyn `std/net/tls` and `std/fs.Root`, and language surface cleanups. See [docs/migrations/0.1.0-preview.92.md](docs/migrations/0.1.0-preview.92.md) for before-and-after upgrade guidance.

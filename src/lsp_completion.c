@@ -955,11 +955,13 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
       }
       if (after_typeof) {
         static const struct { const char *label, *detail; } ti_fields[] = {
-          {"name", "[]const u8"}, {"size", "usize"}, {"align", "usize"},
-          {"kind", "TypeKind"}, {"fields", "[]const TypeMember"},
-          {"variants", "[]const TypeMember"}, {"elem_type", "usize"},
-          {"key_type", "usize"}, {"val_type", "usize"}, {"len", "usize"},
-          {"is_const", "bool"}, {"is_signed", "bool"}, {"bits", "u32"},
+          {"id", "u64"}, {"kind", "TypeKind"}, {"name", "[]const u8"},
+          {"size", "usize"}, {"alignment", "usize"}, {"signed", "bool"},
+          {"element_id", "u64"}, {"key_id", "u64"}, {"length", "usize"},
+          {"is_const", "bool"}, {"fields", "[]const TypeMember"},
+          {"variants", "[]const TypeMember"}, {"arguments", "[]const TypeMember"},
+          {"has_pointers", "bool"}, {"nocopy", "bool"}, {"unique_bytes", "bool"},
+          {"has_region_ptr", "bool"}, {"meta", "[]const TypeMeta"},
         };
         for (size_t i = 0; i < sizeof(ti_fields) / sizeof(ti_fields[0]); ++i) {
           if (!lsp_completion_has_label(body, at, ti_fields[i].label, strlen(ti_fields[i].label))) {

@@ -320,7 +320,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
         #for v in #typeof(F).variants {
           #if v.type_id == 0 {
             if !matched && raw == #cast(str, v.name) {
-              dst.* = F.(v)
+              dst.* = #variant(F, v)
               matched = true
             }
           }
@@ -350,7 +350,7 @@ fn scan_row_mapped<T: struct>(statement: *const Statement, mapping: []const i32)
   #for f in #typeof(T).fields {
     #if !#meta(f, Skip) {
       if slot < mapping.len && mapping[slot] >= 0 {
-        try scan_field_typed(statement, #cast(usize, mapping[slot]), &result.(f))
+        try scan_field_typed(statement, #cast(usize, mapping[slot]), &#field(result, f))
       }
       slot += 1
     }
@@ -377,7 +377,7 @@ pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
       }
       col_idx := find_column_index(statement, col_name)
       if col_idx >= 0 {
-        try scan_field_typed(statement, #cast(usize, col_idx), &result.(f))
+        try scan_field_typed(statement, #cast(usize, col_idx), &#field(result, f))
       }
     }
   }

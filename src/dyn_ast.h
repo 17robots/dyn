@@ -148,7 +148,7 @@ typedef enum {
   DYN_EXPR_METAOF,
   /* #meta(subject, MetaType): compile-time bool querying metadata presence. */
   DYN_EXPR_HAS_META,
-  /* x.(f) / E.(v) / .(v): compile-time field or enum-variant member lookup. */
+  /* #field(x, f) / #variant(E, v) / #variant(v): compile-time member lookup. */
   DYN_EXPR_COMPTIME_MEMBER
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
@@ -539,6 +539,9 @@ typedef struct {
   DynSpan name;
   DynType type;
   bool active, is_const, used, has_untyped, loop_variable, from_literal;
+  bool has_const_init, has_const_typeof;
+  DynExprId const_init;
+  DynType const_typeof_type;
   /* Declared from a call's pointer or slice, such as #alloc(T):
      memory that outlives this function's frame (vet). */
   bool from_call;
@@ -569,7 +572,7 @@ typedef struct {
   DynSpan span, binding, variant_binding;
   uint32_t pattern_start, pattern_count, body_start, body_count, local_id;
   uint32_t comptime_variant;
-  bool wildcard, pointer_binding, comptime_expand;
+  bool wildcard, pointer_binding, comptime_expand, deferred_body;
 } DynAstCaseArm;
 typedef struct {
   DynSpan span;
@@ -680,6 +683,13 @@ typedef struct {
   /* Deferred source nodes for #if / #for / #case bodies (0 bytes when unused). */
   DynAstCompactRef *comptime_nodes;
   size_t comptime_node_count, comptime_node_capacity;
+  /* Active sema callback for resolving #type(comptime_id) inside deferred comptime blocks. */
+  DynType (*eval_type_id)(void *ctx, void *prog, DynExprId expr, const DynSource *s, unsigned *errors);
+  void *eval_type_id_ctx;
+  /* Block-scoped `const info := #typeof(T)` bindings visible during initial compaction. */
+  DynSpan local_typeof_names[16];
+  DynType local_typeof_types[16];
+  uint32_t local_typeof_count;
   /* Vet records for #if rot checks and #for/#case expansion counts (0 bytes when unused). */
   DynAstComptimeVet *comptime_vets;
   size_t comptime_vet_count, comptime_vet_capacity;

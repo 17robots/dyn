@@ -6,6 +6,13 @@ struct ReflectedSliceHeader {
   length: usize,
 }
 
+struct ReflectedMapHeader {
+  tags: usize,
+  entries: usize,
+  length: usize,
+  capacity: usize,
+}
+
 struct ReflectedWideHalves {
   low: u64,
   high: u64,
@@ -24,6 +31,20 @@ fn read_slice_header(at: usize) ReflectedSliceHeader {
     data: #cast(*const usize, at).*,
     length: #cast(*const usize, at + #sizeof(usize)).*,
   }
+}
+
+fn read_map_header(at: usize) ReflectedMapHeader {
+  w := #sizeof(usize)
+  return ReflectedMapHeader{
+    tags: #cast(*const usize, at).*,
+    entries: #cast(*const usize, at + w).*,
+    length: #cast(*const usize, at + w * 2).*,
+    capacity: #cast(*const usize, at + w * 3).*,
+  }
+}
+
+fn read_u8_at(at: usize) u8 {
+  return #cast(*const u8, at).*
 }
 
 fn read_wide_halves(at: usize) ReflectedWideHalves {

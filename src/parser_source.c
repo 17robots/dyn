@@ -1218,7 +1218,7 @@ bool parser_finish_tree(Parser *p, uint32_t root) {
       ExpNode *c = &tree->nodes[child];
       if (!charge(p, 1, c->start)) return false;
       c->parent = id;
-      if (c->kind == EXP_TYPEOF ||
+      if (c->kind == EXP_TYPEOF || c->kind == EXP_TYPE_FROM_ID ||
           (c->kind == SRC_CASE && (c->flags & EXP_COMPTIME)) ||
           (c->kind == EXP_NAME && c->start < p->length && p->text[c->start] == '#'))
         has_reflection = true;

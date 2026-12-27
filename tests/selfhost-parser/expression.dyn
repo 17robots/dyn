@@ -60,6 +60,8 @@ const ExpTypeConstraint: u16 = 57
 const ExpConstraintAnd: u16 = 58
 const ExpMeta: u16 = 59
 const ExpMetaof: u16 = 60
+const ExpFnLiteral: u16 = 61
+const ExpTypeFromId: u16 = 62
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -176,7 +178,7 @@ fn optional_type_start(p: *Parser) bool {
     if token_is(p, candidate) { return false }
   }
   if src_packed(p) { return false }
-  return p.token.kind == .Name || token_is(p, "*") || token_is(p, "[") || at(p, p.token.start, "$")
+  return p.token.kind == .Name || token_is(p, "*") || token_is(p, "[") || token_is(p, "#type") || at(p, p.token.start, "$")
 }
 
 fn chain(p: *Parser, first: *u32, last: *u32, child: u32) {
@@ -278,6 +280,18 @@ fn type_body_inner(p: *Parser) u32 {
     if last != None {
       end = node_end(p, last)
     }
+  } else if token_is(p, "#type") {
+    kind = ExpTypeFromId
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    first = expression(p, 0)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end = p.token.end
+    expect(p, ")")
   } else if token_is(p, "map") && src_next_is(p, "[") {
     kind = ExpMapType
     lex(p)
@@ -477,6 +491,7 @@ fn type_or_expr(p: *Parser) u32 {
   if token_is(p, "true") || token_is(p, "false") || token_is(p, "nil") { return expression(p, 0) }
   if token_is(p, "[") && src_next_is(p, "..") { return parse_type(p) }
   if token_is(p, "map") && src_next_is(p, "[") { return parse_type(p) }
+  if token_is(p, "#type") { return parse_type(p) }
   if token_is(p, "[") {
     array := aggregate(p)
     if array == None { return None }
@@ -654,19 +669,8 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     }
   } else if take(p, ".") {
     if token_is(p, "(") && p.token.start == token.end {
-      lex(p)
-      prev_no_struct := p.no_struct_literal
-      p.no_struct_literal = false
-      p.bracket_depth += 1
-      field := parse_name(p)
-      p.bracket_depth -= 1
-      p.no_struct_literal = prev_no_struct
-      end := p.token.end
-      expect(p, ")")
-      if field != None && !p.tree.failed {
-        left = mark(p, add_node(p, ExpDotName, token.start, end, field), FlagComptime)
-        primary = true
-      }
+      fail(p, token.start, "'.(v)' syntax was removed; use #variant(v) or #variant(Enum, v)")
+      return None
     } else {
       field := parse_name(p)
       if field != None {
@@ -805,6 +809,52 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     if is_query { mkind = ExpMeta }
     left = add_node(p, mkind, token.start, end, subject)
     primary = true
+  } else if token_is(p, "#field") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    obj := expression(p, 0)
+    expect(p, ",")
+    member := parse_name(p)
+    p.bracket_depth -= 1
+    p.no_struct_literal = prev_no_struct
+    end := p.token.end
+    expect(p, ")")
+    if !p.tree.failed && obj != None && member != None {
+      p.tree.nodes[obj].next = member
+      left = mark(p, add_node(p, ExpField, token.start, end, obj), FlagComptime)
+      primary = true
+    }
+  } else if token_is(p, "#variant") {
+    lex(p)
+    expect(p, "(")
+    prev_no_struct := p.no_struct_literal
+    p.no_struct_literal = false
+    p.bracket_depth += 1
+    first_arg := type_or_expr(p)
+    if take(p, ",") {
+      member := parse_name(p)
+      p.bracket_depth -= 1
+      p.no_struct_literal = prev_no_struct
+      end := p.token.end
+      expect(p, ")")
+      if !p.tree.failed && first_arg != None && member != None {
+        p.tree.nodes[first_arg].next = member
+        left = mark(p, add_node(p, ExpField, token.start, end, first_arg), FlagComptime)
+        primary = true
+      }
+    } else {
+      p.bracket_depth -= 1
+      p.no_struct_literal = prev_no_struct
+      end := p.token.end
+      expect(p, ")")
+      if !p.tree.failed && first_arg != None {
+        left = mark(p, add_node(p, ExpDotName, token.start, end, first_arg), FlagComptime)
+        primary = true
+      }
+    }
   } else if token_is(p, "#target") {
     lex(p)
     expect(p, "(")
@@ -1207,19 +1257,8 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
       primary = true
     } else if (primary || p.tree.nodes[left].kind == ExpString || p.tree.nodes[left].kind == ExpArray || p.tree.nodes[left].kind == ExpStruct) && take(p, ".") {
       if token_is(p, "(") && p.token.start == token.end {
-        lex(p)
-        prev_no_struct := p.no_struct_literal
-        p.no_struct_literal = false
-        p.bracket_depth += 1
-        name := parse_name(p)
-        p.bracket_depth -= 1
-        p.no_struct_literal = prev_no_struct
-        end := p.token.end
-        expect(p, ")")
-        if name == None || p.tree.failed { break }
-        p.tree.nodes[left].next = name
-        left = mark(p, add_node(p, ExpField, start, end, left), FlagPrimary | FlagComptime)
-        primary = true
+        fail(p, token.start, "'.(f)' / '.(v)' syntax was removed; use #field(x, f) or #variant(E, v)")
+        break
       } else {
         if p.token.kind != .Name {
           fail(p, p.token.start, "expected field name")

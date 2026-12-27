@@ -1476,7 +1476,7 @@ int dyn_init_command(int argc, char **argv) {
   static const char main_content[] =
       "use \"std/console\"\n"
       "\n"
-      "fn greet(name: []const u8) []const u8 {\n"
+      "fn greet(name: str) str {\n"
       "  if name.len == 0 { return \"world\" }\n"
       "  return name\n"
       "}\n"

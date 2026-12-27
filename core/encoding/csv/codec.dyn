@@ -130,7 +130,7 @@ pub fn write_row<T: struct>(w: *Writer, row: T) !io.IoErr {
   #for f in #typeof(T).fields {
     #if !#meta(f, Skip) {
       seen += 1
-      try csv_write_cell(w, &row.(f), seen == total)
+      try csv_write_cell(w, &#field(row, f), seen == total)
     }
   }
 }
@@ -230,7 +230,7 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
         #for v in #typeof(T).variants {
           #if v.type_id == 0 {
             if !matched && bytes.equal(text, #cast([]const u8, v.name)) {
-              dst.* = T.(v)
+              dst.* = #variant(T, v)
               matched = true
             }
           }
@@ -273,7 +273,7 @@ fn csv_clone_cell<T>(dst: *T) in region {
 fn csv_clone_row<T: struct>(row: *T) in region {
   #for f in #typeof(T).fields {
     #if !#meta(f, Skip) {
-      csv_clone_cell(&row.(f))
+      csv_clone_cell(&#field(row, f))
     }
   }
 }
@@ -356,7 +356,7 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
           #for f in #typeof(T).fields {
             #if !#meta(f, Skip) {
               if slot == target {
-                try csv_decode_cell(field.text, &row.(f), field_at)
+                try csv_decode_cell(field.text, &#field(row, f), field_at)
               }
               slot += 1
             }

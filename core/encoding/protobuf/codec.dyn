@@ -224,7 +224,7 @@ fn proto_encode_struct<T: struct>(b: *strings.Builder, value: *const T, depth: u
       #if #meta(f, ZigZag) { is_zz = true }
       is_fx := false
       #if #meta(f, Fixed) { is_fx = true }
-      try proto_encode_value(b, field_num, &value.(f), is_zz, is_fx, depth)
+      try proto_encode_value(b, field_num, &#field(value, f), is_zz, is_fx, depth)
     }
   }
 }
@@ -368,7 +368,7 @@ fn proto_decode_single<T>(field: Field, at: usize, dst: *T, is_zigzag: bool, is_
         #for v in #typeof(T).variants {
           #if v.type_id == 0 {
             if !matched && #cast(i64, v.value) == raw {
-              dst.* = T.(v)
+              dst.* = #variant(T, v)
               matched = true
             }
           }
@@ -501,7 +501,7 @@ fn proto_decode_packed_into<E>(raw: []const u8, at: usize, dst: []E, start_idx: 
   return idx
 }
 
-fn proto_decode_slice<E>(data: []const u8, number: u32, _sample: []const E, is_zigzag: bool, is_fixed: bool, depth: usize) []E!parse.ParseErr in region {
+fn proto_decode_slice<E>(data: []const u8, number: u32, is_zigzag: bool, is_fixed: bool, depth: usize) []E!parse.ParseErr in region {
   packable := proto_is_packable<E>()
   count: usize = 0
   r1 := reader(data)
@@ -567,10 +567,15 @@ fn proto_decode_field_pass2<F>(data: []const u8, number: u32, dst: *F, is_zigzag
     []const u8 => {}
     []u8 => {}
     _ => {
-      #if #typeof(F).kind == TypeKind.Slice {
-        dst.* = try proto_decode_slice(data, number, dst.*, is_zigzag, is_fixed, depth)
-      } else #if #typeof(F).kind == TypeKind.Array {
-        try proto_decode_array(data, number, dst, is_zigzag, is_fixed, depth)
+      const info := #typeof(F)
+      #case info.kind {
+        .Slice => {
+          dst.* = try proto_decode_slice<#type(info.element_id)>(data, number, is_zigzag, is_fixed, depth)
+        }
+        .Array => {
+          try proto_decode_array(data, number, dst, is_zigzag, is_fixed, depth)
+        }
+        _ => {}
       }
     }
   }
@@ -597,7 +602,7 @@ fn proto_decode_struct<T: struct>(data: []const u8, dst: *T, depth: usize) !pars
           #if #meta(f, ZigZag) { is_zz = true }
           is_fx := false
           #if #meta(f, Fixed) { is_fx = true }
-          try proto_decode_field_pass1(field, at, &dst.(f), is_zz, is_fx, depth)
+          try proto_decode_field_pass1(field, at, &#field(dst, f), is_zz, is_fx, depth)
         }
       }
     }
@@ -615,7 +620,7 @@ fn proto_decode_struct<T: struct>(data: []const u8, dst: *T, depth: usize) !pars
       #if #meta(f, ZigZag) { is_zz = true }
       is_fx := false
       #if #meta(f, Fixed) { is_fx = true }
-      try proto_decode_field_pass2(data, field_num, &dst.(f), is_zz, is_fx, depth)
+      try proto_decode_field_pass2(data, field_num, &#field(dst, f), is_zz, is_fx, depth)
     }
   }
 }

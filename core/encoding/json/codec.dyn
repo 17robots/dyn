@@ -50,31 +50,6 @@ fn decode_number_value<N>(value: *const Value) N!parse.ParseErr {
   return try parse.value<N>(value.text)
 }
 
-fn decode_slice_elems<E>(value: *const Value, _sample: []const E, depth: usize) []E!parse.ParseErr in region {
-  if value.kind != .Array { fail .Invalid(0) }
-  n := count(value)
-  if n == 0 {
-    empty: []E
-    return empty
-  }
-  elems := #alloc([]E, n)
-  idx: usize = 0
-  child := value.first
-  for child != nil {
-    #init(&elems[idx])
-    try decode_typed(child, &elems[idx], depth + 1)
-    idx += 1
-    child = child.next
-  }
-  return elems
-}
-
-fn decode_ptr_elem<E>(value: *const Value, _sample: *const E, depth: usize) *E!parse.ParseErr in region {
-  ptr := #alloc(E)
-  try decode_typed(value, ptr, depth + 1)
-  return ptr
-}
-
 fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr in region {
   if value == nil || value.kind == .Missing { fail .Invalid(0) }
   if depth > MaxDepth { fail .TooLarge(0) }
@@ -110,72 +85,98 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
     f64 => { dst.* = try decode_number_value<f64>(value) }
     f32 => { dst.* = try decode_number_value<f32>(value) }
     _ => {
-      #if #typeof(T).kind == TypeKind.Struct {
-        if value.kind != .Object { fail .Invalid(0) }
-        #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
-            field_key: str
-            #if #meta(f, Name) {
-              field_key = #metaof(f, Name).text
-            } else {
-              field_key = #cast(str, f.name)
-            }
-            child := object_get(value, field_key)
-            if child.kind != .Missing && child.kind != .Null {
-              try decode_typed(child, &dst.(f), depth + 1)
+      const info := #typeof(T)
+      #case info.kind {
+        .Struct => {
+          if value.kind != .Object { fail .Invalid(0) }
+          #for f in info.fields {
+            #if !#meta(f, Skip) {
+              field_key: str
+              #if #meta(f, Name) {
+                field_key = #metaof(f, Name).text
+              } else {
+                field_key = #cast(str, f.name)
+              }
+              child := object_get(value, field_key)
+              if child.kind != .Missing && child.kind != .Null {
+                try decode_typed(child, &#field(dst, f), depth + 1)
+              }
             }
           }
         }
-      } else #if #typeof(T).kind == TypeKind.Array {
-        if value.kind != .Array { fail .Invalid(0) }
-        idx: usize = 0
-        child := value.first
-        for child != nil {
-          if idx >= #typeof(T).length { fail .TooLarge(0) }
-          try decode_typed(child, &(dst.*)[idx], depth + 1)
-          idx += 1
-          child = child.next
+        .Array => {
+          if value.kind != .Array { fail .Invalid(0) }
+          idx: usize = 0
+          child := value.first
+          for child != nil {
+            if idx >= info.length { fail .TooLarge(0) }
+            try decode_typed(child, &(dst.*)[idx], depth + 1)
+            idx += 1
+            child = child.next
+          }
         }
-      } else #if #typeof(T).kind == TypeKind.Slice {
-        dst.* = try decode_slice_elems(value, dst.*, depth)
-      } else #if #typeof(T).kind == TypeKind.Pointer {
-        if value.kind == .Null {
-          dst.* = nil
-        } else {
-          dst.* = try decode_ptr_elem(value, dst.*, depth)
-        }
-      } else #if #typeof(T).kind == TypeKind.Enum {
-        matched := false
-        payload_node: *const Value = nil
-        #for v in #typeof(T).variants {
-          #if v.type_id == 0 {
-            if !matched && value.kind == .String && value.text == #cast(str, v.name) {
-              dst.* = T.(v)
-              matched = true
-            }
+        .Slice => {
+          if value.kind != .Array { fail .Invalid(0) }
+          n := count(value)
+          if n == 0 {
+            empty: T
+            dst.* = empty
           } else {
-            if !matched && value.kind == .Object {
-              child := object_get(value, #cast(str, v.name))
-              if child.kind != .Missing {
-                dst.* = T.(v)()
-                payload_node = child
+            elems := #alloc([]#type(info.element_id), n)
+            idx: usize = 0
+            child := value.first
+            for child != nil {
+              #init(&elems[idx])
+              try decode_typed(child, &elems[idx], depth + 1)
+              idx += 1
+              child = child.next
+            }
+            dst.* = elems
+          }
+        }
+        .Pointer => {
+          if value.kind == .Null {
+            dst.* = nil
+          } else {
+            ptr := #alloc(#type(info.element_id))
+            try decode_typed(value, ptr, depth + 1)
+            dst.* = ptr
+          }
+        }
+        .Enum => {
+          matched := false
+          payload_node: *const Value = nil
+          #for v in info.variants {
+            #if v.type_id == 0 {
+              if !matched && value.kind == .String && value.text == #cast(str, v.name) {
+                dst.* = #variant(T, v)
                 matched = true
               }
+            } else {
+              if !matched && value.kind == .Object {
+                child := object_get(value, #cast(str, v.name))
+                if child.kind != .Missing {
+                  dst.* = #variant(T, v)()
+                  payload_node = child
+                  matched = true
+                }
+              }
             }
           }
-        }
-        if !matched { fail .Invalid(0) }
-        if payload_node != nil {
-          #case dst.* {
-            _(*p, cv) => {
-              #if cv.type_id != 0 {
-                try decode_typed(payload_node, p, depth + 1)
+          if !matched { fail .Invalid(0) }
+          if payload_node != nil {
+            #case dst.* {
+              _(*p, cv) => {
+                #if cv.type_id != 0 {
+                  try decode_typed(payload_node, p, depth + 1)
+                }
               }
             }
           }
         }
-      } else {
-        fail .Unsupported(0)
+        _ => {
+          fail .Unsupported(0)
+        }
       }
     }
   }

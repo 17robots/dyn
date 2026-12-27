@@ -62,7 +62,7 @@ class MetaprogrammingDiagLspTests(unittest.TestCase):
 fn sum_ints<T: struct>(v: T) i32 {
   total: i32 = 0
   #for f in #typeof(T).fields {
-    total += v.(f)
+    total += #field(v, f)
   }
   return total
 }
@@ -74,7 +74,7 @@ fn main() {
 '''
         r = check_dyn(src)
         self.assertNotEqual(r.returncode, 0)
-        # Error should point to line 9 (`total += v.(f)`), NOT line 3 (`name: str`).
+        # Error should point to line 9 (`total += #field(v, f)`), NOT line 3 (`name: str`).
         self.assertIn(':9:', r.stderr, r.stderr)
         # Expansion note should name the exact failing field and iteration.
         self.assertIn('while expanding #for: field Player.name (str), iteration 2 of 2', r.stderr, r.stderr)

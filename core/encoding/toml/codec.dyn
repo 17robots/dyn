@@ -152,10 +152,10 @@ fn toml_emit_inline<T>(b: *strings.Builder, value: *const T, depth: usize) !io.I
           #if !#meta(f, Skip) {
             should_write := true
             #if #meta(f, OmitEmpty) {
-              should_write = !is_toml_empty(&value.(f))
+              should_write = !is_toml_empty(&#field(value, f))
             }
-            #if #typeof(value.(f)).kind == TypeKind.Pointer {
-              if value.(f) == nil { should_write = false }
+            #if #typeof(#field(value, f)).kind == TypeKind.Pointer {
+              if #field(value, f) == nil { should_write = false }
             }
             if should_write {
               if !first { strings.push(b, ", ") }
@@ -168,7 +168,7 @@ fn toml_emit_inline<T>(b: *strings.Builder, value: *const T, depth: usize) !io.I
               }
               try toml_emit_key(b, field_key)
               strings.push(b, " = ")
-              try toml_emit_inline(b, &value.(f), depth + 1)
+              try toml_emit_inline(b, &#field(value, f), depth + 1)
             }
           }
         }
@@ -210,13 +210,13 @@ fn toml_write_table<T: struct>(b: *strings.Builder, value: *const T, prefix: str
   if depth >= TomlCodecMaxDepth { fail .InvalidInput }
   // Pass 1: emit non-struct fields as `key = value` lines.
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && #typeof(value.(f)).kind != TypeKind.Struct {
+    #if !#meta(f, Skip) && #typeof(#field(value, f)).kind != TypeKind.Struct {
       should_write := true
       #if #meta(f, OmitEmpty) {
-        should_write = !is_toml_empty(&value.(f))
+        should_write = !is_toml_empty(&#field(value, f))
       }
-      #if #typeof(value.(f)).kind == TypeKind.Pointer {
-        if value.(f) == nil { should_write = false }
+      #if #typeof(#field(value, f)).kind == TypeKind.Pointer {
+        if #field(value, f) == nil { should_write = false }
       }
       if should_write {
         field_key: str
@@ -227,14 +227,14 @@ fn toml_write_table<T: struct>(b: *strings.Builder, value: *const T, prefix: str
         }
         try toml_emit_key(b, field_key)
         strings.push(b, " = ")
-        try toml_emit_inline(b, &value.(f), depth + 1)
+        try toml_emit_inline(b, &#field(value, f), depth + 1)
         strings.push_byte(b, '\n')
       }
     }
   }
   // Pass 2: emit direct nested struct fields as `[section]` headers.
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && #typeof(value.(f)).kind == TypeKind.Struct {
+    #if !#meta(f, Skip) && #typeof(#field(value, f)).kind == TypeKind.Struct {
       field_key: str
       #if #meta(f, Name) {
         field_key = #metaof(f, Name).text
@@ -254,7 +254,7 @@ fn toml_write_table<T: struct>(b: *strings.Builder, value: *const T, prefix: str
       strings.push_byte(b, '[')
       strings.push(b, section)
       strings.push(b, "]\n")
-      try toml_write_table(b, &value.(f), section, depth + 1)
+      try toml_write_table(b, &#field(value, f), section, depth + 1)
     }
   }
 }
@@ -345,7 +345,7 @@ fn toml_array_len(value: *const Value) usize {
   return n
 }
 
-fn decode_slice_elems<E>(value: *const Value, _sample: []const E, strict: bool, depth: usize) []E!parse.ParseErr in region {
+fn decode_slice_elems<E>(value: *const Value, strict: bool, depth: usize) []E!parse.ParseErr in region {
   if value.kind != .Array { fail .Invalid(0) }
   n := toml_array_len(value)
   if n == 0 {
@@ -362,12 +362,6 @@ fn decode_slice_elems<E>(value: *const Value, _sample: []const E, strict: bool, 
     child = child.next
   }
   return elems
-}
-
-fn decode_ptr_elem<E>(value: *const Value, _sample: *const E, strict: bool, depth: usize) *E!parse.ParseErr in region {
-  ptr := #alloc(E)
-  try decode_typed(value, ptr, strict, depth + 1)
-  return ptr
 }
 
 fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !parse.ParseErr in region {
@@ -430,7 +424,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
       if value.kind == .String {
         dst.* = value.text
       } else if value.kind == .Array {
-        dst.* = try decode_slice_elems(value, dst.*, strict, depth)
+        dst.* = try decode_slice_elems<u8>(value, strict, depth)
       } else {
         fail .Invalid(0)
       }
@@ -446,96 +440,106 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
           dst.* = copied
         }
       } else if value.kind == .Array {
-        dst.* = try decode_slice_elems(value, dst.*, strict, depth)
+        dst.* = try decode_slice_elems<u8>(value, strict, depth)
       } else {
         fail .Invalid(0)
       }
     }
     _ => {
-      #if #typeof(T).kind == TypeKind.Struct {
-        if value.kind != .Table { fail .Invalid(0) }
-        if strict {
-          child := value.first
-          for child != nil {
-            known := false
-            #for f in #typeof(T).fields {
-              #if !#meta(f, Skip) {
-                if !known {
-                  field_key: str
-                  #if #meta(f, Name) {
-                    field_key = #metaof(f, Name).text
-                  } else {
-                    field_key = #cast(str, f.name)
-                  }
-                  if bytes.equal(child.key, #cast([]const u8, field_key)) {
-                    known = true
+      const info := #typeof(T)
+      #case info.kind {
+        .Struct => {
+          if value.kind != .Table { fail .Invalid(0) }
+          if strict {
+            child := value.first
+            for child != nil {
+              known := false
+              #for f in info.fields {
+                #if !#meta(f, Skip) {
+                  if !known {
+                    field_key: str
+                    #if #meta(f, Name) {
+                      field_key = #metaof(f, Name).text
+                    } else {
+                      field_key = #cast(str, f.name)
+                    }
+                    if bytes.equal(child.key, #cast([]const u8, field_key)) {
+                      known = true
+                    }
                   }
                 }
               }
+              if !known { fail .Invalid(0) }
+              child = child.next
             }
-            if !known { fail .Invalid(0) }
+          }
+          #for f in info.fields {
+            #if !#meta(f, Skip) {
+              field_key: str
+              #if #meta(f, Name) {
+                field_key = #metaof(f, Name).text
+              } else {
+                field_key = #cast(str, f.name)
+              }
+              child := member(value, #cast([]const u8, field_key))
+              if child.kind != .Missing {
+                try decode_typed(child, &#field(dst, f), strict, depth + 1)
+              }
+            }
+          }
+        }
+        .Array => {
+          if value.kind != .Array { fail .Invalid(0) }
+          idx: usize = 0
+          child := value.first
+          for child != nil {
+            if idx >= info.length { fail .TooLarge(0) }
+            try decode_typed(child, &(dst.*)[idx], strict, depth + 1)
+            idx += 1
             child = child.next
           }
         }
-        #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
-            field_key: str
-            #if #meta(f, Name) {
-              field_key = #metaof(f, Name).text
-            } else {
-              field_key = #cast(str, f.name)
-            }
-            child := member(value, #cast([]const u8, field_key))
-            if child.kind != .Missing {
-              try decode_typed(child, &dst.(f), strict, depth + 1)
-            }
-          }
+        .Slice => {
+          dst.* = try decode_slice_elems<#type(info.element_id)>(value, strict, depth)
         }
-      } else #if #typeof(T).kind == TypeKind.Array {
-        if value.kind != .Array { fail .Invalid(0) }
-        idx: usize = 0
-        child := value.first
-        for child != nil {
-          if idx >= #typeof(T).length { fail .TooLarge(0) }
-          try decode_typed(child, &(dst.*)[idx], strict, depth + 1)
-          idx += 1
-          child = child.next
+        .Pointer => {
+          ptr := #alloc(#type(info.element_id))
+          try decode_typed(value, ptr, strict, depth + 1)
+          dst.* = ptr
         }
-      } else #if #typeof(T).kind == TypeKind.Slice {
-        dst.* = try decode_slice_elems(value, dst.*, strict, depth)
-      } else #if #typeof(T).kind == TypeKind.Pointer {
-        dst.* = try decode_ptr_elem(value, dst.*, strict, depth)
-      } else #if #typeof(T).kind == TypeKind.Enum {
-        matched := false
-        payload_node: *const Value = nil
-        #for v in #typeof(T).variants {
-          #if v.type_id == 0 {
-            if !matched && value.kind == .String && bytes.equal(value.text, #cast([]const u8, v.name)) {
-              dst.* = T.(v)
-              matched = true
-            }
-          } else {
-            if !matched && value.kind == .Table && value.first != nil && value.first.next == nil {
-              if bytes.equal(value.first.key, #cast([]const u8, v.name)) {
-                dst.* = T.(v)()
-                payload_node = value.first
+        .Enum => {
+          matched := false
+          payload_node: *const Value = nil
+          #for v in info.variants {
+            #if v.type_id == 0 {
+              if !matched && value.kind == .String && bytes.equal(value.text, #cast([]const u8, v.name)) {
+                dst.* = #variant(T, v)
                 matched = true
               }
+            } else {
+              if !matched && value.kind == .Table && value.first != nil && value.first.next == nil {
+                if bytes.equal(value.first.key, #cast([]const u8, v.name)) {
+                  dst.* = #variant(T, v)()
+                  payload_node = value.first
+                  matched = true
+                }
+              }
             }
           }
-        }
-        if !matched { fail .Invalid(0) }
-        if payload_node != nil {
-          #case dst.* {
-            _(*p, cv) => {
-              #if cv.type_id != 0 {
-                try decode_typed(payload_node, p, strict, depth + 1)
+          if !matched { fail .Invalid(0) }
+          if payload_node != nil {
+            #case dst.* {
+              _(*p, cv) => {
+                #if cv.type_id != 0 {
+                  try decode_typed(payload_node, p, strict, depth + 1)
+                }
               }
             }
           }
         }
-      } else {
-        fail .Unsupported(0)
+        _ => {
+          fail .Unsupported(0)
+        }
       }
     }
   }

@@ -93,13 +93,56 @@ void dyn_diagnostic(const DynContext *context, const char *severity,
                     const char *message) {
   report(context, severity, path, line, column, end_line, end_column, message, NULL);
 }
+static bool diagnostic_use_color(FILE *stream) {
+  const char *force = getenv("CLICOLOR_FORCE");
+  if (force && force[0] && strcmp(force, "0")) return true;
+  const char *no_color = getenv("NO_COLOR");
+  if (no_color && no_color[0]) return false;
+  const char *term = getenv("TERM");
+  if (term && !strcmp(term, "dumb")) return false;
+#ifdef _WIN32
+  return _isatty(_fileno(stream)) != 0;
+#else
+  return isatty(fileno(stream)) != 0;
+#endif
+}
+static const char *severity_color(const char *severity) {
+  if (!severity) return "\x1b[1m";
+  if (!strcmp(severity, "error")) return "\x1b[1;31m";
+  if (!strcmp(severity, "warning")) return "\x1b[1;33m";
+  if (!strcmp(severity, "note") || !strcmp(severity, "help")) return "\x1b[1;36m";
+  if (!strcmp(severity, "fix")) return "\x1b[1;32m";
+  if (!strcmp(severity, "suggestion")) return "\x1b[1;36m";
+  return "\x1b[1m";
+}
+static void print_diagnostic_message(const char *message, bool color) {
+  if (!color || !message) {
+    fputs(message ? message : "", stderr);
+    return;
+  }
+  const char *help = strstr(message, "; help: ");
+  if (help) {
+    fwrite(message, 1, (size_t)(help - message), stderr);
+    fputs("; \x1b[1;36mhelp:\x1b[0m ", stderr);
+    fputs(help + 8, stderr);
+    return;
+  }
+  fputs(message, stderr);
+}
 void dyn_diagnostic_module(const DynContext *context, const char *severity, const char *path, const char *message) {
   /* Editors and JSON readers need a place: the module's first line. */
   if (context && (context->diagnostic || context->json_diagnostics || (context->work && context->work->status))) {
     report(context, severity, path, 1, 1, 1, 1, message, NULL);
     return;
   }
-  fprintf(stderr, "%s: %s\n", severity, message);
+  bool color = diagnostic_use_color(stderr);
+  if (color) {
+    fprintf(stderr, "%s%s:\x1b[0m ", severity_color(severity), severity);
+    print_diagnostic_message(message, true);
+    fputc('\n', stderr);
+  } else {
+    fprintf(stderr, "%s: %s\n", severity, message);
+  }
 }
 static void report(const DynContext *context, const char *severity,
                    const char *path, unsigned line, unsigned column,
@@ -117,8 +160,16 @@ static void report(const DynContext *context, const char *severity,
     return;
   }
   if (!context || !context->json_diagnostics) {
-    fprintf(stderr, "%s:%u:%u: %s: %s\n", path ? path : "<compiler>", line,
-            column, severity, message);
+    bool color = diagnostic_use_color(stderr);
+    if (color) {
+      fprintf(stderr, "\x1b[1m%s:%u:%u:\x1b[0m %s%s:\x1b[0m ", path ? path : "<compiler>", line,
+              column, severity_color(severity), severity);
+      print_diagnostic_message(message, true);
+      fputc('\n', stderr);
+    } else {
+      fprintf(stderr, "%s:%u:%u: %s: %s\n", path ? path : "<compiler>", line,
+              column, severity, message);
+    }
     return;
   }
   fputs("{\"severity\":", stderr);
@@ -163,7 +214,8 @@ static void report(const DynContext *context, const char *severity,
 
    Tabs in the line are kept under the caret so the marks line up. A span
    that continues past its first line is underlined to the line's end. */
-static void diagnostic_snippet(const char *text, size_t length, size_t at, size_t end_at, unsigned line) {
+static void diagnostic_snippet(const char *text, size_t length, size_t at, size_t end_at, unsigned line,
+                               const char *severity) {
   if (!text || at > length) return;
   size_t first = at;
   while (first && text[first - 1] != '\n') --first;
@@ -172,9 +224,13 @@ static void diagnostic_snippet(const char *text, size_t length, size_t at, size_
   if (last - first > 400) return;
   if (end_at < at || end_at > last) end_at = last;
   if (end_at == at) end_at = at + 1;
+  bool color = diagnostic_use_color(stderr);
   char number[16];
   int width = snprintf(number, sizeof(number), "%u", line);
-  fprintf(stderr, " %s | ", number);
+  if (color)
+    fprintf(stderr, " \x1b[1;34m%s |\x1b[0m ", number);
+  else
+    fprintf(stderr, " %s | ", number);
   for (size_t i = first; i < last;) {
     unsigned char c = (unsigned char)text[i];
     if (c == '\t') {
@@ -210,15 +266,20 @@ static void diagnostic_snippet(const char *text, size_t length, size_t at, size_
       ++i;
     }
   }
-  fprintf(stderr, "\n %*s | ", width, "");
+  if (color)
+    fprintf(stderr, "\n \x1b[1;34m%*s |\x1b[0m ", width, "");
+  else
+    fprintf(stderr, "\n %*s | ", width, "");
   for (size_t i = first; i < at; ++i) {
     unsigned char c = (unsigned char)text[i];
     if ((c & 0xc0) == 0x80) continue;
     fputc(c == '\t' ? '\t' : ' ', stderr);
   }
+  if (color) fputs(severity_color(severity), stderr);
   fputc('^', stderr);
   for (size_t i = at + 1; i < end_at; ++i)
     if (((unsigned char)text[i] & 0xc0) != 0x80) fputc('~', stderr);
+  if (color) fputs("\x1b[0m", stderr);
   fputc('\n', stderr);
 }
 /* One edit of a text fix line: "insert 'x' at 3:1", "delete 'y'" or
@@ -417,11 +478,14 @@ void dyn_diagnostic_source(const char *severity, const DynSource *source,
   dyn_source_position(source, end, &end_path, &text, &length, &end_at);
   if (path != end_path && (!path || !end_path || strcmp(path, end_path))) end_at = at;
   /* The compiler's prelude is not the reader's source. */
-  if (!dyn_source_in_prelude(source, start)) diagnostic_snippet(text, length, at, end_at, line);
+  if (!dyn_source_in_prelude(source, start)) diagnostic_snippet(text, length, at, end_at, line, severity);
   if (has_fix) {
     /* dyn fix applies a fix; a suggestion is a guess to check by hand. */
     const char *label = located.certain ? "fix" : "suggestion";
-    fprintf(stderr, " %s: ", label);
+    if (diagnostic_use_color(stderr))
+      fprintf(stderr, " %s%s:\x1b[0m ", severity_color(label), label);
+    else
+      fprintf(stderr, " %s: ", label);
     fix_edit_text(located.text, located.start, located.end, located.replacement, located.line, located.column);
     if (located.also) {
       fputs(", and ", stderr);
