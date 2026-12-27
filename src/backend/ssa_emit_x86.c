@@ -370,54 +370,100 @@ void ssa_parallel(SsaEmit *e, SsaMove *moves, uint32_t count) {
    in the final emission, so a measured distance stays an upper bound. */
 /* The block control really reaches through b: past plain blocks that emit
    nothing and move no phis, so a branch targets their successor directly. */
+/* Location of `id` at block `b` without relying on the mutable emission-time
+   val_reg/val_slot state (which holds whichever block was last emitted or an
+   active local split). Loop-cache overrides are applied for `b`; local splits
+   are treated as living in their home slot, which is always kept up to date. */
+static void ssa_block_location(const Ssa *s, const SsaAlloc *a, uint32_t b, uint32_t id,
+                               int *out_reg, int32_t *out_slot) {
+  int reg = ssa_reg(s, id);
+  int32_t slot = ssa_slot(s, id);
+  if (a) {
+    for (uint32_t c = 0; c < a->cache_count; ++c) {
+      if (a->caches[c].value == id) reg = -1;
+      if (a->caches[c].evicted == id) { reg = a->caches[c].reg; slot = -1; }
+    }
+    for (uint32_t c = 0; c < a->cache_count; ++c) {
+      if (a->cache_member[(size_t)c * s->block_count + b] != 1) continue;
+      if (a->caches[c].value == id) reg = a->caches[c].reg;
+      if (a->caches[c].evicted == id) { reg = -1; slot = a->caches[c].evicted_slot; }
+    }
+    for (uint32_t q = 0; q < a->split_count; ++q) {
+      if (a->splits[q].value == id) { reg = -1; break; }
+    }
+  }
+  *out_reg = reg;
+  *out_slot = slot;
+}
 /* Whether the edge from -> to moves nothing: each phi's incoming value
-   already sits where the phi lives. */
-static bool ssa_edge_moves_nothing(SsaEmit *e, uint32_t from, uint32_t to) {
-  Ssa *s = e->s;
-  SsaBlock *target = &s->blocks[to];
+   already sits where the phi lives at block `from`. */
+static bool ssa_edge_moves_nothing_at(const Ssa *s, const SsaAlloc *a, uint32_t from, uint32_t to) {
+  const SsaBlock *target = &s->blocks[to];
   uint32_t index = UINT32_MAX;
   for (uint32_t p = 0; p < target->preds.count; ++p) if (target->preds.items[p] == from) { index = p; break; }
   if (index == UINT32_MAX) return false;
   SSA_FOR_VAL(s, target, id) {
-    SsaValue *phi = &s->values[id];
+    const SsaValue *phi = &s->values[id];
     if (phi->op != SO_PHI) break;
-    if (phi->dead || (ssa_vreg(s, phi) < 0 && ssa_vslot(s, phi) < 0)) continue;
-    SsaMove m = ssa_source(e, (int32_t)s->lists[ssa_val_list(s, phi) + index]);
-    ssa_destination(e, &m, id);
-    if (m.src_kind != m.dst_kind || m.src != m.dst || (m.src_kind != L_REG && m.src_kind != L_SLOT)) return false;
+    int pr, sr;
+    int32_t ps, ss;
+    ssa_block_location(s, a, from, (uint32_t)id, &pr, &ps);
+    if (phi->dead || (pr < 0 && ps < 0)) continue;
+    if (index >= ssa_val_count(s, phi)) return false;
+    uint32_t src_id = s->lists[ssa_val_list(s, phi) + index];
+    const SsaValue *sv = &s->values[src_id];
+    ssa_block_location(s, a, from, src_id, &sr, &ss);
+    if (sr >= 0) {
+      if (pr != sr) return false;
+    } else if ((sv->op == SO_CONST && !ssa_located(s, sv)) || sv->op == SO_FRAME ||
+               ssa_remat_frame_lea(s, sv, NULL) || ssa_remat_sym(s, sv)) {
+      return false;
+    } else {
+      if (pr >= 0 || ps < 0 || ss < 0) return false;
+      if ((uint32_t)ps + (ssa_class_slots(phi->cls) - 1) != (uint32_t)ss + (ssa_class_slots(sv->cls) - 1)) return false;
+    }
   }
   return true;
 }
+static bool ssa_edge_moves_nothing(const SsaEmit *e, uint32_t from, uint32_t to) {
+  return ssa_edge_moves_nothing_at(e->s, e->alloc, from, to);
+}
 /* Whether b emits loop cache moves (a preheader's loads, or an exit's
    stores and reloads), so jumps cannot pass through it. */
-static bool ssa_cache_moves(SsaEmit *e, uint32_t b) {
-  for (uint32_t c = 0; c < e->alloc->cache_count; ++c)
-    if (e->alloc->caches[c].preheader == b ||
-        ((e->alloc->caches[c].evicted != UINT32_MAX || e->alloc->caches[c].carried) &&
-         e->alloc->cache_member[(size_t)c * e->s->block_count + b] == 2))
+static bool ssa_cache_moves_at(const Ssa *s, const SsaAlloc *a, uint32_t b) {
+  if (!a) return false;
+  for (uint32_t c = 0; c < a->cache_count; ++c)
+    if (a->caches[c].preheader == b ||
+        ((a->caches[c].evicted != UINT32_MAX || a->caches[c].carried) &&
+         a->cache_member[(size_t)c * s->block_count + b] == 2))
       return true;
   return false;
 }
-static uint32_t ssa_landing(SsaEmit *e, uint32_t b) {
-  Ssa *s = e->s;
+static bool ssa_cache_moves(const SsaEmit *e, uint32_t b) {
+  return ssa_cache_moves_at(e->s, e->alloc, b);
+}
+static uint32_t ssa_landing_at(const Ssa *s, const SsaAlloc *a, uint32_t b) {
   /* Follow the whole chain. A cap shorter than the chain would return a block
      that itself forwards: emission skips it, so jumps to it had no address.
      block_count hops bound a cycle of forwarding blocks. */
   for (uint32_t hops = 0; hops < s->block_count && b < s->block_count; ++hops) {
-    if (ssa_cache_moves(e, b)) return b;
-    SsaBlock *block = &s->blocks[b];
+    if (ssa_cache_moves_at(s, a, b)) return b;
+    const SsaBlock *block = &s->blocks[b];
     if (block->kind != SB_PLAIN || block->succ[0] == b || block->succ[0] >= s->block_count ||
         s->blocks[block->succ[0]].order <= block->order) return b;
     SSA_FOR_VAL(s, block, id) {
-      SsaValue *v = &s->values[id];
+      const SsaValue *v = &s->values[id];
       if (!(v->dead && v->op != SO_CALL) && v->op != SO_COPY && v->op != SO_PARAM && v->op != SO_FRAME &&
           !ssa_remat_frame_lea(s, v, NULL) &&
           !(v->op == SO_CONST && !ssa_located(s, v)) && !ssa_remat_sym(s, v)) return b;
     }
-    if (!ssa_edge_moves_nothing(e, b, block->succ[0])) return b;
+    if (!ssa_edge_moves_nothing_at(s, a, b, block->succ[0])) return b;
     b = block->succ[0];
   }
   return b;
+}
+static uint32_t ssa_landing(const SsaEmit *e, uint32_t b) {
+  return ssa_landing_at(e->s, e->alloc, b);
 }
 static bool a64_can_short(SsaEmit *e, uint32_t block, int64_t limit) {
   block = ssa_landing(e, block);
@@ -3959,49 +4005,10 @@ bool ssa_is_rotatable_header(const Ssa *s, const SsaBlock *h) {
   }
   return true;
 }
-/* Follow empty forwarding blocks with zero phi moves (mirrors ssa_landing
+/* Follow empty forwarding blocks with zero phi moves (identical to ssa_landing
    before SsaEmit is constructed). */
 static uint32_t ssa_layout_landing(const Ssa *s, const SsaAlloc *a, uint32_t b) {
-  for (uint32_t hops = 0; hops < s->block_count && b < s->block_count; ++hops) {
-    if (a && a->cache_count) {
-      bool cm = false;
-      for (uint32_t c = 0; c < a->cache_count && !cm; ++c)
-        cm = a->caches[c].preheader == b || a->cache_member[(size_t)c * s->block_count + b] == 2;
-      if (cm) return b;
-    }
-    const SsaBlock *block = &s->blocks[b];
-    if (block->kind != SB_PLAIN || block->succ[0] == b || block->succ[0] >= s->block_count ||
-        s->blocks[block->succ[0]].order <= block->order)
-      return b;
-    bool empty = true;
-    SSA_FOR_VAL(s, block, id) {
-      const SsaValue *v = &s->values[id];
-      if (!(v->dead && v->op != SO_CALL) && v->op != SO_COPY && v->op != SO_PARAM && v->op != SO_FRAME &&
-          !(v->op == SO_CONST && !ssa_located(s, v)) && !ssa_remat_sym(s, v)) {
-        empty = false;
-        break;
-      }
-    }
-    if (!empty) return b;
-    const SsaBlock *to = &s->blocks[block->succ[0]];
-    uint32_t pred = UINT32_MAX;
-    for (uint32_t p = 0; p < to->preds.count; ++p)
-      if (to->preds.items[p] == b) { pred = p; break; }
-    if (pred == UINT32_MAX) return b;
-    bool zero_moves = true;
-    SSA_FOR_VAL(s, to, pid) {
-      const SsaValue *phi = &s->values[pid];
-      if (phi->op != SO_PHI) break;
-      if (phi->dead || pred >= ssa_val_count(s, phi)) continue;
-      uint32_t src = s->lists[ssa_val_list(s, phi) + pred];
-      int pr = ssa_reg(s, (uint32_t)pid), sr = ssa_reg(s, src);
-      int ps = ssa_slot(s, (uint32_t)pid), ss = ssa_slot(s, src);
-      if (pr != sr || (pr < 0 && ps != ss)) { zero_moves = false; break; }
-    }
-    if (!zero_moves) return b;
-    b = block->succ[0];
-  }
-  return b;
+  return ssa_landing_at(s, a, b);
 }
 static bool ssa_layout_in_loop(const uint32_t *loop_hdr, const uint32_t *loop_parent, uint32_t b, uint32_t L) {
   if (L == UINT32_MAX) return true;
@@ -5392,6 +5399,16 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
     }
   }
   if (loc_tracker.active) ssa_rewind(s, loc_tracker.mark);
+  /* Restore split and loop-cache register overrides immediately after block
+     emission so post-emission fixups and any second pass see baseline state. */
+  for (uint32_t q = 0; q < a->split_count; ++q) ssa_set_reg(s, a->splits[q].value, -1);
+  for (uint32_t c = 0; c < a->cache_count; ++c) {
+    ssa_set_reg(s, a->caches[c].value, -1);
+    if (a->caches[c].evicted != UINT32_MAX) {
+      ssa_set_reg(s, a->caches[c].evicted, a->caches[c].reg);
+      ssa_set_slot(s, a->caches[c].evicted, -1);
+    }
+  }
   if (e->cold_start == SIZE_MAX && ssa_cold_split_enabled(ctx)) e->cold_start = ctx->text.n;
   /* Share failure paths only when both kind and original callee match. */
   for (uint32_t i = 0; i < e->stub_use_count; ++i) {
@@ -5493,16 +5510,6 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
       continue;
     }
     isa_patch(ctx, at, target);
-  }
-  for (uint32_t q = 0; q < a->split_count; ++q) ssa_set_reg(s, a->splits[q].value, -1);
-  /* Cached values are spilled outside their loops; the next emission pass
-     sets their registers again block by block. */
-  for (uint32_t c = 0; c < a->cache_count; ++c) {
-    ssa_set_reg(s, a->caches[c].value, -1);
-    if (a->caches[c].evicted != UINT32_MAX) {
-      ssa_set_reg(s, a->caches[c].evicted, a->caches[c].reg);
-      ssa_set_slot(s, a->caches[c].evicted, -1);
-    }
   }
   return !ctx->text.failed && !ctx->rodata.failed && !ctx->relocation_failed && !s->failed;
 }
