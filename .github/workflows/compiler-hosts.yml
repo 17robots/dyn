@@ -63,6 +63,7 @@ jobs:
           python3 tests/window-surrounding.py
           python3 tests/sync-host.py
           python3 tests/concurrency-net-host.py
+          python3 tests/macho-tlv.py
           python3 tests/dns-host.py
           python3 tests/process-control.py
           python3 tests/watch-macos.py
