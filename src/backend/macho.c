@@ -87,14 +87,16 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
   unsigned sec_tvars = has_tls ? next_sec++ : 0;
   unsigned debug_base = next_sec;
   unsigned section_count = debug_base + (dwarf ? BACKEND_DWARF_SECTION_COUNT : 0);
-  unsigned sym_tdata = symbol_count, sym_tbss = symbol_count + 1, total_syms = symbol_count + 2;
   uint64_t initialize=0;
   Elf64_Rela initializer={.r_info=ELF64_R_INFO(ctx->initializer_symbol,ctx->a64?R_AARCH64_ABS64:R_X86_64_64)};
 
-  /* Build __DATA,__thread_vars descriptors (24 bytes each: thunk, key, offset) for all TLS symbols. */
+  /* Build __DATA,__thread_vars descriptors (24 bytes each: thunk, key, offset) for all TLS symbols.
+     Apple's ld-prime drops in-place addends on __thread_vars +16 relocations, so each variable gets
+     a local `_<sym>$tlv$init` symbol at its exact offset in __thread_data/__thread_bss with addend 0. */
   unsigned char *tvars_buf = NULL;
   Elf64_Rela *tvars_relocs = NULL;
-  size_t tvars_size = 0, tvars_reloc_count = 0;
+  unsigned *tlv_init_owner = NULL;
+  size_t tvars_size = 0, tvars_reloc_count = 0, tlv_init_count = 0;
   uint64_t *tvar_offset = has_tls ? calloc(symbol_count, sizeof(*tvar_offset)) : NULL;
   if (has_tls) {
     if (!tvar_offset) return false;
@@ -104,7 +106,10 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
     tvars_size = tls_syms * 24;
     tvars_buf = tvars_size ? calloc(tvars_size, 1) : NULL;
     tvars_relocs = tls_syms ? calloc(tls_syms * 2, sizeof(*tvars_relocs)) : NULL;
-    if (tls_syms && (!tvars_buf || !tvars_relocs)) { free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
+    tlv_init_owner = tls_syms ? calloc(tls_syms, sizeof(*tlv_init_owner)) : NULL;
+    if (tls_syms && (!tvars_buf || !tvars_relocs || !tlv_init_owner)) {
+      free(tvar_offset); free(tvars_buf); free(tvars_relocs); free(tlv_init_owner); return false;
+    }
     unsigned boot_sym = ctx->runtime_index[RUNTIME_TLV_BOOTSTRAP];
     unsigned abs64 = ctx->a64 ? R_AARCH64_ABS64 : R_X86_64_64;
     size_t slot_idx = 0;
@@ -119,15 +124,18 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
       };
       bool in_tdata = symbols[i].st_shndx == SHNDX_TDATA && has_tdata;
       if (in_tdata || has_tbss) {
+        unsigned init_sym = symbol_count + (unsigned)tlv_init_count;
+        tlv_init_owner[tlv_init_count++] = i;
         tvars_relocs[tvars_reloc_count++] = (Elf64_Rela){
           .r_offset = off + 16,
-          .r_info = ELF64_R_INFO(in_tdata ? sym_tdata : sym_tbss, abs64),
-          .r_addend = (int64_t)symbols[i].st_value
+          .r_info = ELF64_R_INFO(init_sym, abs64),
+          .r_addend = 0
         };
       }
       ++slot_idx;
     }
   }
+  unsigned total_syms = symbol_count + (unsigned)tlv_init_count;
 
   enum { MACHO_MAX_SECTIONS = 9 + BACKEND_DWARF_SECTION_COUNT };
   const void *contents[MACHO_MAX_SECTIONS] = {ctx->text.data, ctx->rodata.data, ctx->globals_data.data, ctx->constants_data.data, &initialize, ctx->data_image.data};
@@ -153,14 +161,14 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
 
   /* nlist order: locals, defined externals, undefined externals. ELF symbol 1
      (the .rodata section symbol) becomes a local at the start of __TEXT,__const;
-     optional synthetic locals anchor __thread_data and __thread_bss. */
+     each TLS variable gets a synthetic local `<sym>$tlv$init` in __thread_data
+     or __thread_bss. */
   unsigned *symbol_map = calloc(total_syms, sizeof(*symbol_map));
   unsigned *order = calloc(total_syms, sizeof(*order));
-  if (!symbol_map || !order) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
+  if (!symbol_map || !order) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); free(tlv_init_owner); return false; }
   unsigned first = ctx->dwarf ? 3 + BACKEND_DWARF_SECTION_COUNT : 2, nsyms = 0, locals, defined;
   order[nsyms++] = 1;
-  if (has_tdata) order[nsyms++] = sym_tdata;
-  if (has_tbss) order[nsyms++] = sym_tbss;
+  for (size_t k = 0; k < tlv_init_count; ++k) order[nsyms++] = symbol_count + (unsigned)k;
   for (unsigned i = first; i < symbol_count; ++i) if (ELF64_ST_BIND(symbols[i].st_info) == STB_LOCAL) order[nsyms++] = i;
   locals = nsyms;
   for (unsigned i = first; i < symbol_count; ++i)
@@ -222,13 +230,15 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
   size_t symbol_at = (cursor + 7) & ~(size_t)7, string_at = symbol_at + 16 * (size_t)nsyms, string_size = 2;
   for (unsigned i = 0; i < nsyms; ++i) {
     if (!i) string_size += sizeof("ltmp_rodata");
-    else if (order[i] == sym_tdata) string_size += sizeof("ltmp_tdata");
-    else if (order[i] == sym_tbss) string_size += sizeof("ltmp_tbss");
+    else if (order[i] >= symbol_count) {
+      unsigned owner = tlv_init_owner[order[i] - symbol_count];
+      string_size += 1 + strlen(strings + symbols[owner].st_name) + sizeof("$tlv$init");
+    }
     else string_size += strlen(strings + symbols[order[i]].st_name) + 2;
   }
   size_t total = string_at + string_size;
   unsigned char *data = ok && total <= LIMIT ? calloc(total, 1) : NULL;
-  if (!data) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); return false; }
+  if (!data) { free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); free(tlv_init_owner); return false; }
 
   unsigned char *h = data;
   put32(h, 0xfeedfacfu); put32(h + 4, ctx->a64 ? 0x0100000cu : 0x01000007u); put32(h + 8, ctx->a64 ? 0 : 3); /* MH_MAGIC_64, CPU_TYPE_ARM64 */
@@ -280,18 +290,32 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
   names[0] = ' ';
   for (unsigned i = 0; i < nsyms && ok; ++i) {
     unsigned char *entry = table + 16 * i;
-    bool synthetic = !i || order[i] == sym_tdata || order[i] == sym_tbss;
-    const char *text = !i ? "ltmp_rodata" : order[i] == sym_tdata ? "ltmp_tdata" : order[i] == sym_tbss ? "ltmp_tbss" : strings + symbols[order[i]].st_name;
+    if (!i) {
+      size_t length = sizeof("ltmp_rodata") - 1;
+      put32(entry, (uint32_t)name);
+      memcpy(names + name, "ltmp_rodata", length + 1); name += length + 1;
+      entry[4] = 0x0e; entry[5] = (unsigned char)(MACHO_RODATA + 1); put64(entry + 8, address[MACHO_RODATA]);
+      continue;
+    }
+    if (order[i] >= symbol_count) {
+      unsigned owner = tlv_init_owner[order[i] - symbol_count];
+      const Elf64_Sym *osym = &symbols[owner];
+      const char *text = strings + osym->st_name;
+      size_t length = strlen(text);
+      put32(entry, (uint32_t)name);
+      names[name++] = '_';
+      memcpy(names + name, text, length); name += length;
+      memcpy(names + name, "$tlv$init", sizeof("$tlv$init")); name += sizeof("$tlv$init");
+      unsigned sec = (osym->st_shndx == SHNDX_TDATA && has_tdata) ? sec_tdata : sec_tbss;
+      entry[4] = 0x0e; entry[5] = (unsigned char)(sec + 1); put64(entry + 8, address[sec] + osym->st_value);
+      continue;
+    }
+    const char *text = strings + symbols[order[i]].st_name;
     size_t length = strlen(text);
     put32(entry, (uint32_t)name);
     /* C symbols carry a leading underscore on Darwin; the section label does not. */
-    if (!synthetic) names[name++] = '_';
+    names[name++] = '_';
     memcpy(names + name, text, length + 1); name += length + 1;
-    if (synthetic) {
-      unsigned sec = !i ? MACHO_RODATA : order[i] == sym_tdata ? sec_tdata : sec_tbss;
-      entry[4] = 0x0e; entry[5] = (unsigned char)(sec + 1); put64(entry + 8, address[sec]);
-      continue;
-    }
     const Elf64_Sym *symbol = &symbols[order[i]];
     bool is_tlv = has_tls && (symbol->st_shndx == SHNDX_TDATA || symbol->st_shndx == SHNDX_TBSS);
     int section = is_tlv ? (int)sec_tvars
@@ -306,6 +330,6 @@ bool write_macho(BackendContext *ctx, const char *path, const Elf64_Sym *symbols
     put64(entry + 8, address[section] + (is_tlv ? tvar_offset[order[i]] : symbol->st_value));
   }
   if (ok) ok = backend_write_object(path, data, total);
-  free(data); free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs);
+  free(data); free(symbol_map); free(order); free(tvar_offset); free(tvars_buf); free(tvars_relocs); free(tlv_init_owner);
   return ok;
 }
