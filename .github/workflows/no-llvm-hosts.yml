@@ -26,7 +26,7 @@ jobs:
     # macOS runners are scarce; compiler-hosts covers macOS per commit, so keep
     # LLVM-free macOS qualification on nightly schedule and manual dispatch.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4

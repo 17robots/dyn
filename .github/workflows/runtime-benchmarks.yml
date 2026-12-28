@@ -39,7 +39,7 @@ jobs:
           - target: x86_64-macos
             runner: macos-15-intel
           - target: aarch64-macos
-            runner: macos-15
+            runner: macos-26
           - target: x86_64-windows
             runner: windows-2022
           - target: aarch64-windows
