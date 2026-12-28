@@ -4,11 +4,9 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.97
+## Release 0.1.0-preview.98
 
-- **Comptime reflection & `dyn fix --vet` (`src/sema.c`, `src/ast_compact.c`, `src/main.c`, `src/cli.c`, `src/check.c`, `src/diagnostic.c`, `src/ir.c`):** - Dead-strip comptime-only `const info := #typeof(T)` locals so compile-time reflection pays zero runtime `TypeInfo` cost.
-- **Safer & faster SDK (`core/enums`, `core/flags`, `core/bytes/search`, `core/crypto/core`, `std/testing/fuzz`):** - Drop `#raw` from `core/enums` (using `#variants(E)`) and remove `core/flags/reflect_raw.dyn` by porting `core/flags` to safe compile-time reflection (`#for`, `#field`, `#type`).
-- **SSA backend & IR optimizations (`src/ir.c`, `src/native_opt.c`, `src/backend/`):** - Emit contiguous byte runs in string `case` leaves (`text_leaf`) so SSA collapses them into minimal 4/8-byte word compares.
+- **Compiler (`src/sema.c`, `tests/diagnostic-fixes.py`):** - Mark compiler-synthesized default structs in `sema_fresh_struct` as inferred (`.boolean = true`) so `struct_shorthand_fix` does not rewrite the outer `x := Outer{ ... }` literal to invalid `x := .{ ... }`.
 
 ## Language lexicon
 

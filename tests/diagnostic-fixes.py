@@ -99,5 +99,27 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-literal-local-') as temporary:
     assert "total := 0 gave total type i32; declare it total: usize = 0" in text, text
     assert "replace ' := ' with ': usize = '" in text, text
     assert "#cast(i32" not in text, text
+# An omitted nested struct field with defaults must not make `dyn fix` strip the
+# outer struct literal's type name on an inferred `:=` initializer, while an
+# explicitly typed local still normalizes to `.{ ... }`.
+with tempfile.TemporaryDirectory(prefix='dyn-fix-nested-defaults-') as temporary:
+    project = Path(temporary)
+    (project / 'main.dyn').write_text(
+        'struct Inner { value: i32 = 7 }\n'
+        'struct Outer { count: i32, inner: Inner }\n\n'
+        'fn main() {\n'
+        '  a := Outer{ count: 1 }\n'
+        '  b: Outer = Outer{ count: 2 }\n'
+        '  _ = a\n'
+        '  _ = b\n'
+        '}\n'
+    )
+    fixed = run('fix', str(project))
+    assert fixed.returncode == 0, (fixed.stdout, fixed.stderr)
+    actual = (project / 'main.dyn').read_text()
+    assert 'a := Outer{ count: 1 }' in actual, actual
+    assert 'b: Outer = .{ count: 2 }' in actual, actual
+    again = run('fix', str(project))
+    assert again.returncode == 0 and '0 fixes applied' in again.stdout, (again.stdout, again.stderr)
 print(f'PASS diagnostic fixes: JSON and text fixes; dyn fix solves {solved} of {len(cases)} corpus modules '
       'and leaves the expected diagnostics in the rest')
