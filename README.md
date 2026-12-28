@@ -1,15 +1,16 @@
 # Dyn
 
-Dyn is a small, explicit systems language. Memory comes from arenas you pass
-around, failures are ordinary return values (`T!E` with `try` and `catch`),
-and there is no garbage collector, no hidden allocation and no exceptions:
-what you read is what runs. One self-contained compiler builds native
-executables for Linux, macOS and Windows, WebAssembly, phones and bare-metal
-boards, and ships with a batteries-included standard library, a formatter,
-a test runner and a language server.
+Dyn is a small, explicit systems language. Dynamic storage lives in lexical
+`region { ... }` blocks (and struct-owned `mem: region` fields), bulk-reclaimed
+on exit, with `in region` marking functions that allocate; failures are ordinary
+return values (`T!E` with `try` and `catch`), and there is no garbage collector,
+no hidden allocation and no exceptions: what you read is what runs. One
+self-contained compiler builds native executables for Linux, macOS and Windows,
+WebAssembly, phones and bare-metal boards, and ships with a batteries-included
+standard library, a formatter, a test runner and a language server.
 
 Dyn is in public preview: APIs may change between previews. The current
-release is [preview 92](https://github.com/17robots/dyn/releases/tag/v0.1.0-preview.92);
+release is [preview 99](https://github.com/17robots/dyn/releases/tag/v0.1.0-preview.99);
 the [changelog](CHANGELOG.md) has upgrade notes, and
 [bug reports](https://github.com/17robots/dyn/issues) are welcome.
 
@@ -17,9 +18,9 @@ the [changelog](CHANGELOG.md) has upgrade notes, and
 
 | System | Download from the release |
 | --- | --- |
-| Linux x64, glibc 2.39+ (Ubuntu 24.04 or current Arch) | `dyn-0.1.0-preview.92-linux-x86_64-glibc2.39.tar.gz` |
-| Windows x64 (10/11 or Server 2022) | `dyn-0.1.0-preview.92-windows-x86_64.zip` |
-| macOS 15+, Apple Silicon | `dyn-0.1.0-preview.92-macos-aarch64.tar.gz` |
+| Linux x64, glibc 2.39+ (Ubuntu 24.04 or current Arch) | `dyn-0.1.0-preview.99-linux-x86_64-glibc2.39.tar.gz` |
+| Windows x64 (10/11 or Server 2022) | `dyn-0.1.0-preview.99-windows-x86_64.zip` |
+| macOS 15+, Apple Silicon | `dyn-0.1.0-preview.99-macos-aarch64.tar.gz` |
 
 The SDKs include the compiler, standard library, runtime, host linker and library
 dependencies. LLVM, MSYS2 and Homebrew are not required to use the
@@ -39,7 +40,7 @@ On Windows x64 PowerShell:
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/17robots/dyn/main/tools/install.ps1)))
 ```
 
-Pass `--version 0.1.0-preview.92` (or `-Version 0.1.0-preview.92` on Windows) to pin a specific release, or `--dir /custom/path` to choose the install prefix.
+Pass `--version 0.1.0-preview.99` (or `-Version 0.1.0-preview.99` on Windows) to pin a specific release, or `--dir /custom/path` to choose the install prefix.
 
 ### With mise
 
@@ -55,7 +56,7 @@ mise install github:17robots/dyn
 mise exec -- dyn version
 ```
 
-Expected version: `dyn 0.1.0-preview.92`. No compiler checkout is needed.
+Expected version: `dyn 0.1.0-preview.99` (`dyn -V`, `dyn --version`, and `dyn version` all print it). No compiler checkout is needed.
 `mise exec -- dyn ...` works without shell activation. To use plain `dyn`, follow
 [mise's shell setup](https://mise.jdx.dev/getting-started.html).
 
@@ -79,15 +80,15 @@ On Linux/macOS, from the directory containing the downloaded archive:
 
 ```sh
 # Linux; substitute the macos-aarch64 archive name on macOS.
-tar -xzf dyn-0.1.0-preview.92-linux-x86_64-glibc2.39.tar.gz
-./dyn-sdk/bin/dyn version
+tar -xzf dyn-0.1.0-preview.99-linux-x86_64-glibc2.39.tar.gz
+./dyn-sdk/bin/dyn -V
 export PATH="$PWD/dyn-sdk/bin:$PATH"
 ```
 
 On Windows, in PowerShell:
 
 ```powershell
-Expand-Archive .\dyn-0.1.0-preview.92-windows-x86_64.zip -DestinationPath .
+Expand-Archive .\dyn-0.1.0-preview.99-windows-x86_64.zip -DestinationPath .
 .\dyn-sdk\bin\dyn.exe version
 $env:Path = "$PWD\dyn-sdk\bin;$env:Path"
 ```
@@ -125,6 +126,13 @@ writes `hello/hello` (`hello\hello.exe` on Windows) and prints `built hello/hell
 code that is likely wrong, such as a print template whose `{}` count does not
 match its values.
 
+### Everyday CLI helpers
+
+- **Project & dependencies:** `dyn new <dir>` / `dyn init [--lib | --web] [dir]` scaffolds a starter project with `dyn.dcf` (`//@schema $dyn/manifest`), `dyn add <git-url|archive> [name] [--as <name>] [--rev <rev>] [--dir <dir>] [--no-get]` adds and fetches dependencies (writing `dyn.dcf` and `dyn.lock`), `dyn remove` / `dyn rm <name>` removes them, and `dyn get` fetches or checks pinned dependencies.
+- **Zero-argument defaults & recursion:** `dyn check`, `dyn run`, `dyn build`, `dyn test`, `dyn fmt`, `dyn vet`, `dyn fix`, and `dyn query` all default to `.`; `dyn test ./...` (or `-r`) runs nested test modules, `dyn doc` aliases `dyn docs`, and `dyn test foo_test.dyn` runs a single test file with its sibling module files loaded.
+- **Health check & version:** `dyn doctor [--json]` checks the compiler binary, SDK/`std` paths, optional C compiler, `dcf`, and `git`; `dyn -V` / `dyn --version` / `dyn version` print the compiler version.
+- **Shell completions:** `dyn completions <bash|zsh|fish>` emits completion scripts for your shell.
+
 ## Where to go next
 
 - [Dyn in brief](docs/guide/brief.md): one page with the work loop, a whole
@@ -151,8 +159,8 @@ cd dyn
 ```
 
 These commands build current `main`. To build the published preview instead,
-run `git checkout v0.1.0-preview.92` before continuing. Source builds normally report
-`0.1.0-dev`; set `DYN_VERSION=0.1.0-preview.92` if you need that embedded version.
+run `git checkout v0.1.0-preview.99` before continuing. Source builds normally report
+`0.1.0-dev`; set `DYN_VERSION=0.1.0-preview.99` if you need that embedded version.
 Source builds require their build-time libraries and linker to remain installed.
 
 ### Linux x64 (Ubuntu 24.04)

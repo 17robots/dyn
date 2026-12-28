@@ -97,7 +97,7 @@ void dyn_diagnostic(const DynContext *context, const char *severity,
                     const char *message) {
   report(context, severity, path, line, column, end_line, end_column, message, NULL);
 }
-static bool diagnostic_use_color(FILE *stream) {
+bool dyn_use_color(FILE *stream) {
   const char *force = getenv("CLICOLOR_FORCE");
   if (force && force[0] && strcmp(force, "0")) return true;
   const char *no_color = getenv("NO_COLOR");
@@ -109,6 +109,9 @@ static bool diagnostic_use_color(FILE *stream) {
 #else
   return isatty(fileno(stream)) != 0;
 #endif
+}
+static bool diagnostic_use_color(FILE *stream) {
+  return dyn_use_color(stream);
 }
 static const char *severity_color(const char *severity) {
   if (!severity) return "\x1b[1m";

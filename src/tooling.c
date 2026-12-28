@@ -12,9 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifndef _WIN32
 #include <dirent.h>
-#endif
 
 static int replace_file(const DynSource *s, const char *text, size_t length);
 int dyn_format_directory(const char *directory, bool check);
@@ -1049,6 +1047,165 @@ int dyn_format_directory_ex(const char *directory, bool check, bool diff) {
 
 int dyn_format_directory(const char *directory, bool check) {
   return dyn_format_directory_ex(directory, check, false);
+}
+
+static bool fmt_skip_dir_name(const char *name) {
+  return name[0] == '.' || !strcmp(name, "deps") || !strcmp(name, "build") ||
+         !strcmp(name, "node_modules") || !strcmp(name, "target");
+}
+
+typedef struct {
+  char **items;
+  size_t count, capacity;
+  bool oom;
+} FmtDirList;
+
+static int fmt_dir_cmp(const void *a, const void *b) {
+  const char *sa = *(const char *const *)a;
+  const char *sb = *(const char *const *)b;
+  return strcmp(sa, sb);
+}
+
+static void fmt_dir_push(FmtDirList *list, const char *path) {
+  if (list->oom) return;
+  if (list->count == list->capacity) {
+    size_t nc = list->capacity ? list->capacity * 2 : 16;
+    char **grown = realloc(list->items, nc * sizeof(*grown));
+    if (!grown) { list->oom = true; return; }
+    list->items = grown;
+    list->capacity = nc;
+  }
+  char *copy = strdup(path);
+  if (!copy) { list->oom = true; return; }
+  list->items[list->count++] = copy;
+}
+
+static void fmt_walk_dirs(const char *dir, FmtDirList *list, unsigned depth) {
+  if (depth > 32 || list->oom) return;
+  DIR *d = opendir(dir);
+  if (!d) return;
+  bool has_dyn = false;
+  char **subdirs = NULL;
+  size_t sub_count = 0, sub_cap = 0;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    const char *name = entry->d_name;
+    size_t n = strlen(name);
+    if (n >= 5 && !strcmp(name + n - 4, ".dyn")) {
+      if (!strcmp(name, DYN_HARNESS_FILE)) continue;
+      char *child = dyn_path_join(dir, name);
+      if (!child) { list->oom = true; break; }
+      struct stat st;
+      bool is_dir = lstat(child, &st) == 0 && S_ISDIR(st.st_mode);
+      free(child);
+      if (!is_dir) {
+        has_dyn = true;
+        continue;
+      }
+    }
+    if (fmt_skip_dir_name(name)) continue;
+    char *child = dyn_path_join(dir, name);
+    if (!child) { list->oom = true; break; }
+    struct stat st;
+    bool is_dir = lstat(child, &st) == 0 && S_ISDIR(st.st_mode);
+    if (is_dir) {
+      if (sub_count == sub_cap) {
+        size_t nc = sub_cap ? sub_cap * 2 : 8;
+        char **grown = realloc(subdirs, nc * sizeof(*grown));
+        if (!grown) { free(child); list->oom = true; break; }
+        subdirs = grown;
+        sub_cap = nc;
+      }
+      subdirs[sub_count++] = child;
+    } else {
+      free(child);
+    }
+  }
+  closedir(d);
+  if (has_dyn) fmt_dir_push(list, dir);
+  if (sub_count > 1) qsort(subdirs, sub_count, sizeof(*subdirs), fmt_dir_cmp);
+  for (size_t i = 0; i < sub_count; ++i) {
+    fmt_walk_dirs(subdirs[i], list, depth + 1);
+    free(subdirs[i]);
+  }
+  free(subdirs);
+}
+
+int dyn_format_tree(const char *directory, bool check, bool diff) {
+  FmtDirList dirs = {0};
+  fmt_walk_dirs(directory, &dirs, 0);
+  if (dirs.oom) {
+    for (size_t i = 0; i < dirs.count; ++i) free(dirs.items[i]);
+    free(dirs.items);
+    fprintf(stderr, "error: out of memory scanning '%s'\n", directory);
+    return 2;
+  }
+  if (dirs.count == 0) {
+    free(dirs.items);
+    return 0;
+  }
+  if (dirs.count == 1) {
+    int rc = dyn_format_directory_ex(dirs.items[0], check, diff);
+    free(dirs.items[0]);
+    free(dirs.items);
+    return rc;
+  }
+  qsort(dirs.items, dirs.count, sizeof(*dirs.items), fmt_dir_cmp);
+  DynSources *loaded = calloc(dirs.count, sizeof(*loaded));
+  if (!loaded) {
+    for (size_t i = 0; i < dirs.count; ++i) free(dirs.items[i]);
+    free(dirs.items);
+    return 2;
+  }
+  int result = 0;
+  bool malformed = false;
+  for (size_t d = 0; d < dirs.count; ++d) {
+    int rc = tooling_load_ex(dirs.items[d], &loaded[d], true);
+    if (rc) {
+      result = rc == 1 ? 1 : 2;
+      if (result == 2) break;
+      malformed = true;
+      continue;
+    }
+    for (size_t i = 0; i < loaded[d].count; ++i)
+      if (!dyn_format_syntax_ok(&loaded[d].items[i], true))
+        malformed = true;
+  }
+  if (!result && malformed) result = 1;
+  if (!result) {
+    for (size_t d = 0; d < dirs.count && result != 2; ++d) {
+      for (size_t i = 0; i < loaded[d].count; ++i) {
+        char *text = NULL;
+        size_t length = 0;
+        if (!dyn_format_source(&loaded[d].items[i], &text, &length)) {
+          result = 2;
+          break;
+        }
+        if (length != loaded[d].items[i].length ||
+            memcmp(text, loaded[d].items[i].text, length)) {
+          if (diff) {
+            format_print_diff(loaded[d].items[i].path, loaded[d].items[i].text,
+                              loaded[d].items[i].length, text, length);
+            result = 1;
+          } else if (check) {
+            fprintf(stderr, "%s: needs formatting\n", loaded[d].items[i].path);
+            result = 1;
+          } else if (replace_file(&loaded[d].items[i], text, length)) {
+            result = 2;
+          }
+        }
+        free(text);
+        if (result == 2) break;
+      }
+    }
+  }
+  for (size_t d = 0; d < dirs.count; ++d) {
+    dyn_sources_free(&loaded[d]);
+    free(dirs.items[d]);
+  }
+  free(loaded);
+  free(dirs.items);
+  return result;
 }
 
 /* Length-delimited strings preserve source comments and escape JSON controls. */

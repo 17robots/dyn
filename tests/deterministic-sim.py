@@ -110,9 +110,9 @@ pub fn fuzz_seeded_noop(data: []const u8) {
 with tempfile.TemporaryDirectory(prefix='dyn-dst-') as td:
     work = Path(td)
     (work / 'main_test.dyn').write_text(SIM_TEST)
-    r1 = subprocess.run([DYN, 'test', '--seed', '1337', str(work)], capture_output=True, text=True, timeout=60)
+    r1 = subprocess.run([DYN, 'test', '--nocapture', '--seed', '1337', str(work)], capture_output=True, text=True, timeout=60)
     assert r1.returncode == 0, f'dyn test --seed 1337 failed:\n{r1.stdout}\n{r1.stderr}'
-    r2 = subprocess.run([DYN, 'test', '--seed', '1337', str(work)], capture_output=True, text=True, timeout=60)
+    r2 = subprocess.run([DYN, 'test', '--nocapture', '--seed', '1337', str(work)], capture_output=True, text=True, timeout=60)
     assert r2.returncode == 0, f'dyn test --seed 1337 (2nd run) failed:\n{r2.stdout}\n{r2.stderr}'
     t1 = [l for l in r1.stdout.splitlines() if l.startswith('TRACE=')]
     t2 = [l for l in r2.stdout.splitlines() if l.startswith('TRACE=')]

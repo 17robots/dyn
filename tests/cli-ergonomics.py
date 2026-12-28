@@ -159,4 +159,46 @@ with tempfile.TemporaryDirectory(prefix='dyn-cli-ergo-') as tmp:
             proc.kill()
             proc.wait()
 
-print('PASS CLI ergonomics: -o, init --web, query type_references/filters, test --update snapshots, --watch')
+    # 6. `-V` version alias, concise unknown option errors with suggestions, completions, and doctor.
+    v_short = subprocess.run([DYN, '-V'], capture_output=True, text=True, check=True, timeout=10)
+    v_long = subprocess.run([DYN, '--version'], capture_output=True, text=True, check=True, timeout=10)
+    assert v_short.stdout == v_long.stdout and v_short.stdout.startswith('dyn '), (v_short.stdout, v_long.stdout)
+
+    unk = subprocess.run([DYN, '--unknown-flag'], capture_output=True, text=True, timeout=10)
+    assert unk.returncode == 2
+    assert "unknown option '--unknown-flag'" in unk.stderr, unk.stderr
+    assert "Run 'dyn help' for usage." in unk.stderr, unk.stderr
+    assert 'Core Commands:' not in unk.stdout and 'Core Commands:' not in unk.stderr
+
+    typo_top = subprocess.run([DYN, '--versoin'], capture_output=True, text=True, timeout=10)
+    assert typo_top.returncode == 2
+    assert "did you mean '--version'?" in typo_top.stderr, typo_top.stderr
+
+    typo_cmd = subprocess.run([DYN, 'build', '--relase', str(proj)], capture_output=True, text=True, timeout=10)
+    assert typo_cmd.returncode == 2
+    assert "did you mean '--release'?" in typo_cmd.stderr, typo_cmd.stderr
+    assert "Run 'dyn help build' for usage." in typo_cmd.stderr, typo_cmd.stderr
+    assert 'Core Commands:' not in typo_cmd.stdout and 'Core Commands:' not in typo_cmd.stderr
+
+    for sh, marker in (('bash', '_dyn_completions'), ('zsh', '#compdef dyn'), ('fish', 'complete -c dyn')):
+        comp = subprocess.run([DYN, 'completions', sh], capture_output=True, text=True, check=True, timeout=10)
+        assert marker in comp.stdout and 'doctor' in comp.stdout and 'completions' in comp.stdout, (sh, comp.stdout[:200])
+
+    doc = subprocess.run([DYN, 'doctor', '--json'], capture_output=True, text=True, timeout=15)
+    assert doc.returncode == 0, (doc.returncode, doc.stdout, doc.stderr)
+    doc_data = json.loads(doc.stdout)
+    assert doc_data['ok'] is True, doc_data
+    check_names = {c['name'] for c in doc_data['checks']}
+    assert {'dyn', 'sdk', 'cc', 'dcf', 'git'}.issubset(check_names), check_names
+
+    bad_env = dict(os.environ, PATH='')
+    bad_env.pop('CC', None)
+    doc_bad = subprocess.run([DYN, 'doctor', '--json'], env=bad_env, capture_output=True, text=True, timeout=15)
+    assert doc_bad.returncode == 1, (doc_bad.returncode, doc_bad.stdout)
+    bad_data = json.loads(doc_bad.stdout)
+    assert bad_data['ok'] is False
+    by_name = {c['name']: c for c in bad_data['checks']}
+    assert by_name['cc']['status'] == 'warn', by_name['cc']
+    assert by_name['git']['status'] == 'error', by_name['git']
+
+print('PASS CLI ergonomics: -o, -V, unknown-option hints, completions, doctor, init --web, query type_references/filters, test --update snapshots, --watch')

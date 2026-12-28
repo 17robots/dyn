@@ -303,7 +303,15 @@
     track();
   }
 
-  // Search over search.json: press 's', '/', or Cmd/Ctrl+K anywhere.
+  // Adapt shortcut key hint for non-macOS platforms.
+  var kbdHint = doc.querySelector(".search-kbd");
+  if (kbdHint && navigator.platform && !/Mac|iPhone|iPad/i.test(navigator.platform)) {
+    kbdHint.textContent = "Ctrl K";
+  }
+
+  // Command palette search over search.json: press 's', '/', or Cmd/Ctrl+K anywhere.
+  var openBtn = doc.getElementById("dyn-search-open");
+  var closeBtn = doc.getElementById("dyn-search-close");
   var input = doc.getElementById("dyn-search");
   var panel = doc.getElementById("dyn-panel");
   var tabsEl = doc.getElementById("dyn-search-tabs");
@@ -312,6 +320,7 @@
   if (!input || !panel || !list) return;
   var index = null, loading = null, shown = [], selected = -1, activeTab = "All";
   var tabNames = ["All", "Book", "Guide", "API", "Vendor"];
+  var lastFocused = null;
 
   function sectionOf(url) {
     if (url.indexOf("book/") === 0) return "Book";
@@ -321,7 +330,10 @@
   }
 
   function load() {
-    if (!loading) loading = fetch(base + "search.json").then(function (r) { return r.json(); }).then(function (data) {
+    if (!loading) loading = fetch(base + "search.json").then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (data) {
       index = data.entries.map(function (e) {
         var page = data.pages[e[0]];
         var key = e[2].toLowerCase();
@@ -331,6 +343,9 @@
                  title: e[2], excerpt: e[3], key: key, sym: sym,
                  text: (e[3] + " " + page[0]).toLowerCase(), top: !e[1] };
       });
+    }, function (err) {
+      loading = null;
+      throw err;
     });
     return loading;
   }
@@ -431,6 +446,7 @@
       b.addEventListener("click", function () {
         activeTab = name;
         render();
+        input.focus();
       });
       tabsEl.appendChild(b);
     });
@@ -441,7 +457,21 @@
     list.textContent = "";
     selected = -1;
     shown = [];
-    if (!query || !index) { panel.hidden = !query; return; }
+    if (!index) return;
+    if (!query) {
+      var topPages = index.filter(function (e) { return e.top; });
+      var topCounts = { All: topPages.length, Book: 0, Guide: 0, API: 0, Vendor: 0 };
+      topPages.forEach(function (e) { topCounts[e.section] = (topCounts[e.section] || 0) + 1; });
+      if (activeTab !== "All" && !topCounts[activeTab]) activeTab = "All";
+      renderTabs(topCounts);
+      shown = topPages
+        .filter(function (e) { return activeTab === "All" || e.section === activeTab; })
+        .slice(0, 14);
+      shown.forEach(function (e) { list.appendChild(item(e, [])); });
+      if (footEl) footEl.setAttribute("data-count", shown.length + (shown.length === 1 ? " page" : " pages"));
+      if (shown.length) select(0);
+      return;
+    }
     var words = query.split(/\s+/);
     var matched = [];
     var counts = { All: 0, Book: 0, Guide: 0, API: 0, Vendor: 0 };
@@ -471,36 +501,74 @@
       var total = counts[activeTab] || 0;
       footEl.setAttribute("data-count", total + (total === 1 ? " match" : " matches"));
     }
-    panel.hidden = false;
     if (shown.length) select(0);
   }
 
-  input.addEventListener("focus", function () { load().then(render, function () {}); });
+  function showLoadError() {
+    list.textContent = "";
+    if (tabsEl) tabsEl.textContent = "";
+    var failed = doc.createElement("li");
+    failed.className = "empty";
+    failed.textContent = "Search requires serving the site over HTTP.";
+    list.appendChild(failed);
+  }
+
+  function openSearch() {
+    if (!panel.hidden) { input.focus(); input.select(); return; }
+    lastFocused = doc.activeElement;
+    panel.hidden = false;
+    doc.body.classList.add("search-open");
+    input.focus();
+    input.select();
+    load().then(render, showLoadError);
+  }
+
+  function closeSearch() {
+    if (panel.hidden) return;
+    panel.hidden = true;
+    doc.body.classList.remove("search-open");
+    input.blur();
+    if (lastFocused && typeof lastFocused.focus === "function") lastFocused.focus();
+  }
+
+  if (openBtn) openBtn.addEventListener("click", openSearch);
+  if (closeBtn) closeBtn.addEventListener("click", closeSearch);
+  panel.addEventListener("click", function (event) {
+    if (event.target === panel) { closeSearch(); return; }
+    if (event.target.closest("#dyn-results a")) closeSearch();
+  });
+
   input.addEventListener("input", function () {
     activeTab = "All";
-    if (index) render(); else load().then(render, function () {
-      list.textContent = "";
-      if (tabsEl) tabsEl.textContent = "";
-      var failed = doc.createElement("li");
-      failed.className = "empty";
-      failed.textContent = "Search needs the site served over HTTP.";
-      list.appendChild(failed);
-      panel.hidden = false;
-    });
+    if (index) render(); else load().then(render, showLoadError);
   });
-  input.addEventListener("keydown", function (event) {
+  panel.addEventListener("keydown", function (event) {
+    if (event.key === "Tab") {
+      var focusables = panel.querySelectorAll("input, button:not([disabled]), a[href]");
+      if (focusables.length) {
+        var first = focusables[0], last = focusables[focusables.length - 1];
+        if (event.shiftKey && doc.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && doc.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+      return;
+    }
     if (event.key === "ArrowDown" && shown.length) { event.preventDefault(); select((selected + 1) % shown.length); }
     else if (event.key === "ArrowUp" && shown.length) { event.preventDefault(); select((selected + shown.length - 1) % shown.length); }
-    else if (event.key === "Enter" && shown[selected]) { location.href = shown[selected].url; panel.hidden = true; }
-    else if (event.key === "Escape") { input.value = ""; panel.hidden = true; input.blur(); }
+    else if (event.key === "Enter" && doc.activeElement === input && shown[selected]) { event.preventDefault(); location.href = shown[selected].url; closeSearch(); }
+    else if (event.key === "Escape") { event.preventDefault(); closeSearch(); }
   });
-  doc.addEventListener("click", function (event) { if (!event.target.closest(".search")) panel.hidden = true; });
+
   var asked = new URLSearchParams(location.search).get("q");
-  if (asked) { input.value = asked; load().then(render, function () {}); }
+  if (asked) { input.value = asked; openSearch(); }
 
   // Global keyboard shortcuts: '/' or 's' or Cmd/Ctrl+K for search,
-  // ArrowLeft/ArrowRight for prev/next chapter, Escape to close mobile drawer.
+  // ArrowLeft/ArrowRight for prev/next chapter, Escape to close modal or mobile drawer.
   doc.addEventListener("keydown", function (event) {
+    if (event.key === "Escape" && !panel.hidden) {
+      event.preventDefault();
+      closeSearch();
+      return;
+    }
     if (event.key === "Escape" && doc.body.classList.contains("nav-open")) {
       drawer(false);
       return;
@@ -510,8 +578,7 @@
     if ((!typing && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === "/" || event.key === "s" || event.key === "S")) ||
         ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k")) {
       event.preventDefault();
-      input.focus();
-      input.select();
+      openSearch();
       return;
     }
     if (!typing && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && panel.hidden) {

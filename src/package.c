@@ -295,6 +295,16 @@ static bool walk(Sha256 *sha, const char *root, const char *relative, const char
       if (in && ferror(in)) ok = report("cannot read %s", child);
       if (in) fclose(in);
       if (out && fclose(out)) ok = report("cannot write %s", target);
+#ifndef _WIN32
+      if (ok && target && (status.st_mode & 0111)) {
+        struct stat dst_st;
+        mode_t mode = stat(target, &dst_st) == 0 ? (dst_st.st_mode & 0777) : 0644;
+        if (status.st_mode & S_IXUSR) mode |= S_IXUSR;
+        if ((status.st_mode & S_IXGRP) && (mode & S_IRGRP)) mode |= S_IXGRP;
+        if ((status.st_mode & S_IXOTH) && (mode & S_IROTH)) mode |= S_IXOTH;
+        if (chmod(target, mode) != 0) ok = report("cannot set permissions on %s", target);
+      }
+#endif
     } else {
       ok = report("%s is not a plain file or directory; packages hold only those", child);
     }
@@ -706,12 +716,14 @@ static bool valid_name(const char *name) {
   return true;
 }
 
+static void free_package(Package *p) {
+  free(p->name); free(p->git); free(p->rev); free(p->archive); free(p->sha256); free(p->dir);
+  free(p->commit); free(p->hash); free(p->requested_by);
+}
+
 static void free_packages(Packages *packages) {
-  for (size_t i = 0; i < packages->count; ++i) {
-    Package *p = &packages->items[i];
-    free(p->name); free(p->git); free(p->rev); free(p->archive); free(p->sha256); free(p->dir);
-    free(p->commit); free(p->hash); free(p->requested_by);
-  }
+  for (size_t i = 0; i < packages->count; ++i)
+    free_package(&packages->items[i]);
   free(packages->items);
   packages->items = NULL;
   packages->count = 0;
@@ -1363,7 +1375,8 @@ int dyn_get_command(int argc, char **argv) {
       fputs(lock_schema, stdout);
       return 0;
     } else if (a[0] == '-') {
-      fprintf(stderr, "error: unknown option '%s' for get\n", a);
+      static const char *const get_opts[] = {"-u", "--update", "--offline", "--check", "--schema", "--lock-schema", "-h", "--help"};
+      dyn_cli_unknown_option("get", a, get_opts, sizeof(get_opts) / sizeof(get_opts[0]));
       return 2;
     } else project = a;
   }
@@ -1390,6 +1403,638 @@ int dyn_get_command(int argc, char **argv) {
   return status;
 }
 
+/* ---- dyn add / dyn remove ------------------------------------------------ */
+
+typedef struct {
+  char *name, *git, *rev, *archive, *sha256, *dir;
+  bool has_allow;
+  uint32_t allow_mask;
+} ManifestEntry;
+
+static void free_manifest_entries(ManifestEntry *entries, size_t count) {
+  for (size_t i = 0; i < count; ++i) {
+    free(entries[i].name);
+    free(entries[i].git);
+    free(entries[i].rev);
+    free(entries[i].archive);
+    free(entries[i].sha256);
+    free(entries[i].dir);
+  }
+  free(entries);
+}
+
+static char *extract_leading_comments(const char *text) {
+  const char *p = text;
+  const char *end = text;
+  while (*p) {
+    const char *line = p;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p == '\n' || *p == '\r') {
+      if (*p == '\r' && p[1] == '\n') ++p;
+      ++p;
+      end = p;
+      continue;
+    }
+    if (p[0] == '/' && p[1] == '/') {
+      while (*p && *p != '\n') ++p;
+      if (*p == '\n') ++p;
+      end = p;
+      continue;
+    }
+    (void)line;
+    break;
+  }
+  size_t len = (size_t)(end - text);
+  if (!len) return NULL;
+  char *out = malloc(len + 2);
+  if (!out) return NULL;
+  memcpy(out, text, len);
+  if (out[len - 1] != '\n') out[len++] = '\n';
+  out[len] = 0;
+  return out;
+}
+
+static bool read_manifest_entries(const char *path, bool optional,
+                                  ManifestEntry **out_entries, size_t *out_count,
+                                  char **out_header) {
+  *out_entries = NULL;
+  *out_count = 0;
+  *out_header = NULL;
+  size_t length = 0;
+  char *text = read_text(path, &length);
+  if (!text) {
+    if (optional) return true;
+    return report("%s: cannot read it", path);
+  }
+  *out_header = extract_leading_comments(text);
+  dcf_problem problem;
+  dcf_schema *schema = NULL;
+  dcf_document *document = NULL;
+  bool ok = true;
+  if (dcf_schema_parse(manifest_schema, strlen(manifest_schema), &schema, &problem) != DCF_OK)
+    ok = report("<schema>:%u:%u: %s", problem.line, problem.column, problem.message);
+  else if (dcf_parse(text, length, &document, &problem) != DCF_OK)
+    ok = report("%s:%u:%u: %s", path, problem.line, problem.column, problem.message);
+  else if (dcf_resolve(document, schema, &problem) != DCF_OK)
+    ok = report("%s:%u:%u: %s%s%s", path, problem.line, problem.column, problem.path,
+                problem.path[0] ? ": " : "", problem.message);
+  const dcf_value *members = ok ? dcf_get(dcf_root(document), "dependencies") : NULL;
+  size_t count = members ? dcf_length(members) : 0;
+  if (ok && count) {
+    *out_entries = calloc(count, sizeof(ManifestEntry));
+    if (!*out_entries) ok = report("out of memory");
+  }
+  for (const dcf_value *m = members && ok ? members->first : NULL; m && ok; m = m->next) {
+    ManifestEntry *e = &(*out_entries)[(*out_count)++];
+    e->name = strndup(m->key, m->key_length);
+    e->git = field(m, "git");
+    e->rev = field(m, "rev");
+    e->archive = field(m, "archive");
+    e->sha256 = field(m, "sha256");
+    e->dir = field(m, "dir");
+    if (!e->name || !valid_name(e->name))
+      ok = report("%s:%u: dependency name %s must be lowercase letters, digits and _", path, m->line,
+                  e->name ? e->name : "");
+    else
+      ok = parse_allow_list(path, e->name, m, &e->has_allow, &e->allow_mask);
+  }
+  dcf_free(document);
+  dcf_schema_free(schema);
+  free(text);
+  if (!ok) {
+    free_manifest_entries(*out_entries, *out_count);
+    *out_entries = NULL;
+    *out_count = 0;
+    free(*out_header);
+    *out_header = NULL;
+  }
+  return ok;
+}
+
+static void put_allow_list(FILE *out, bool has_allow, uint32_t mask) {
+  if (!has_allow) return;
+  static const struct { uint32_t bit; const char *name; } caps[] = {
+      {DYN_CAP_FS, "fs"}, {DYN_CAP_NET, "net"}, {DYN_CAP_PROCESS, "process"},
+      {DYN_CAP_ENV, "env"}, {DYN_CAP_FFI, "ffi"}, {DYN_CAP_RAW, "raw"},
+  };
+  fputs("    allow = [", out);
+  bool first = true;
+  for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); ++i) {
+    if (mask & caps[i].bit) {
+      if (!first) fputs(", ", out);
+      fprintf(out, "\"%s\"", caps[i].name);
+      first = false;
+    }
+  }
+  fputs("]\n", out);
+}
+
+static bool write_manifest_entries(const char *path, const char *header,
+                                   const ManifestEntry *entries, size_t count) {
+  char temporary[4200];
+  int tn = snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX", path);
+  if (tn <= 0 || (size_t)tn >= sizeof(temporary)) return report("manifest path too long: %s", path);
+  int fd = mkstemp(temporary);
+  if (fd < 0) return report("cannot write %s", temporary);
+#ifndef _WIN32
+  struct stat existing;
+  mode_t mode = stat(path, &existing) == 0 ? (existing.st_mode & 0777) : 0644;
+  (void)fchmod(fd, mode);
+#endif
+  FILE *out = fdopen(fd, "w");
+  if (!out) {
+    close(fd);
+    remove(temporary);
+    return report("cannot write %s", temporary);
+  }
+  if (header && *header) {
+    fputs(header, out);
+  } else {
+    fputs("//@schema $dyn/manifest\n"
+          "// Project dependencies. Run `dyn get` to fetch and pin them in dyn.lock.\n",
+          out);
+  }
+  if (!count) {
+    fputs("dependencies {}\n", out);
+  } else {
+    fputs("dependencies {\n", out);
+    for (size_t i = 0; i < count; ++i) {
+      const ManifestEntry *e = &entries[i];
+      fprintf(out, "  %s {\n", e->name);
+      put_string(out, "git", e->git);
+      put_string(out, "rev", e->rev);
+      put_string(out, "archive", e->archive);
+      put_string(out, "sha256", e->sha256);
+      put_string(out, "dir", e->dir);
+      put_allow_list(out, e->has_allow, e->allow_mask);
+      fputs("  }\n", out);
+    }
+    fputs("}\n", out);
+  }
+  bool ok = !ferror(out);
+  if (fclose(out)) ok = false;
+  if (ok) ok = !rename(temporary, path);
+  if (!ok) {
+    remove(temporary);
+    return report("cannot write %s", path);
+  }
+  return true;
+}
+
+static bool ends_with_ci(const char *s, size_t len, const char *suffix) {
+  size_t slen = strlen(suffix);
+  if (len < slen) return false;
+  for (size_t i = 0; i < slen; ++i) {
+    unsigned char a = (unsigned char)s[len - slen + i];
+    unsigned char b = (unsigned char)suffix[i];
+    if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return true;
+}
+
+static size_t source_path_len(const char *url) {
+  size_t len = strlen(url);
+  for (size_t i = 0; i < len; ++i) {
+    if (url[i] == '?' || url[i] == '#') {
+      len = i;
+      break;
+    }
+  }
+  while (len > 0 && (url[len - 1] == '/' || url[len - 1] == '\\')) --len;
+  return len;
+}
+
+static bool is_archive_source(const char *url) {
+  size_t len = source_path_len(url);
+  return ends_with_ci(url, len, ".tar.gz") || ends_with_ci(url, len, ".tgz") ||
+         ends_with_ci(url, len, ".tar.xz") || ends_with_ci(url, len, ".tar.bz2") ||
+         ends_with_ci(url, len, ".tar");
+}
+
+static bool derive_dep_name(const char *url, char *out, size_t cap) {
+  if (!url || !*url || cap < 2) return false;
+  size_t len = source_path_len(url);
+  if (!len) return false;
+  size_t start = len;
+  while (start > 0 && url[start - 1] != '/' && url[start - 1] != '\\' && url[start - 1] != ':')
+    --start;
+  size_t seg_len = len - start;
+  const char *seg = url + start;
+  if (ends_with_ci(seg, seg_len, ".git")) seg_len -= 4;
+  else if (ends_with_ci(seg, seg_len, ".tar.gz")) seg_len -= 7;
+  else if (ends_with_ci(seg, seg_len, ".tar.xz")) seg_len -= 7;
+  else if (ends_with_ci(seg, seg_len, ".tar.bz2")) seg_len -= 8;
+  else if (ends_with_ci(seg, seg_len, ".tgz")) seg_len -= 4;
+  else if (ends_with_ci(seg, seg_len, ".tar")) seg_len -= 4;
+  size_t out_len = 0;
+  for (size_t i = 0; i < seg_len && out_len + 1 < cap; ++i) {
+    unsigned char c = (unsigned char)seg[i];
+    if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+    if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+      out[out_len++] = (char)c;
+    } else if (c == '-' || c == '.') {
+      if (out_len > 0 && out[out_len - 1] != '_') out[out_len++] = '_';
+    }
+  }
+  while (out_len > 0 && out[out_len - 1] == '_') --out_len;
+  out[out_len] = 0;
+  return out_len > 0 && valid_name(out);
+}
+
+static bool restore_file_bytes(const char *path, const char *data, size_t len, bool existed) {
+  if (!existed) {
+    remove(path);
+    return true;
+  }
+  char temporary[4200];
+  int tn = snprintf(temporary, sizeof(temporary), "%s.tmp.XXXXXX", path);
+  if (tn <= 0 || (size_t)tn >= sizeof(temporary)) return false;
+  int fd = mkstemp(temporary);
+  if (fd < 0) return false;
+#ifndef _WIN32
+  struct stat existing;
+  mode_t mode = stat(path, &existing) == 0 ? (existing.st_mode & 0777) : 0644;
+  (void)fchmod(fd, mode);
+#endif
+  FILE *f = fdopen(fd, "wb");
+  if (!f) {
+    close(fd);
+    remove(temporary);
+    return false;
+  }
+  bool ok = !len || fwrite(data, 1, len, f) == len;
+  if (fclose(f) != 0) ok = false;
+  if (ok) ok = !rename(temporary, path);
+  if (!ok) remove(temporary);
+  return ok;
+}
+
+static bool dep_name_in_list(char **names, size_t count, const char *name) {
+  for (size_t i = 0; i < count; ++i)
+    if (!strcmp(names[i], name)) return true;
+  return false;
+}
+
+static bool push_dep_name(char ***names, size_t *count, size_t *cap, const char *name) {
+  if (dep_name_in_list(*names, *count, name)) return true;
+  if (*count == *cap) {
+    size_t nc = *cap ? *cap * 2 : 8;
+    char **grown = realloc(*names, nc * sizeof(*grown));
+    if (!grown) return false;
+    *names = grown;
+    *cap = nc;
+  }
+  char *copy = strdup(name);
+  if (!copy) return false;
+  (*names)[(*count)++] = copy;
+  return true;
+}
+
+/* Compute the transitive closure of dependency names reachable from direct
+   manifest entries by inspecting deps/<name>/dyn.dcf when present. */
+static bool collect_reachable_deps(const ManifestEntry *entries, size_t count,
+                                   char ***out_names, size_t *out_count) {
+  char **names = NULL;
+  size_t n = 0, cap = 0;
+  for (size_t i = 0; i < count; ++i) {
+    if (!push_dep_name(&names, &n, &cap, entries[i].name)) goto oom;
+  }
+  for (size_t i = 0; i < n; ++i) {
+    char inner[512];
+    if (!valid_name(names[i]) ||
+        snprintf(inner, sizeof(inner), "deps/%s/dyn.dcf", names[i]) >= (int)sizeof(inner))
+      continue;
+    if (access(inner, R_OK) != 0) continue;
+    Packages nested = {0};
+    if (read_packages(inner, manifest_schema, "dependencies", false, false, &nested)) {
+      for (size_t k = 0; k < nested.count; ++k) {
+        if (!push_dep_name(&names, &n, &cap, nested.items[k].name)) {
+          free_packages(&nested);
+          goto oom;
+        }
+      }
+      free_packages(&nested);
+    }
+  }
+  *out_names = names;
+  *out_count = n;
+  return true;
+oom:
+  for (size_t i = 0; i < n; ++i) free(names[i]);
+  free(names);
+  *out_names = NULL;
+  *out_count = 0;
+  return false;
+}
+
+int dyn_add_command(int argc, char **argv) {
+  const char *source = NULL;
+  const char *pos_name = NULL;
+  const char *name_opt = NULL;
+  const char *rev_opt = NULL;
+  const char *dir_opt = NULL;
+  const char *sha256_opt = NULL;
+  bool no_get = false;
+  static const char *const add_opts[] = {
+      "--as", "--name", "--rev", "--dir", "--sha256", "--no-get", "-h", "--help"};
+  for (int i = 2; i < argc; ++i) {
+    const char *a = argv[i];
+    if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+      dyn_cli_help("add");
+      return 0;
+    } else if (!strcmp(a, "--no-get")) {
+      no_get = true;
+    } else if (!strcmp(a, "--as") || !strcmp(a, "--name") || !strcmp(a, "--rev") ||
+               !strcmp(a, "--dir") || !strcmp(a, "--sha256")) {
+      if (++i >= argc) {
+        fprintf(stderr, "error: %s requires a value\n", a);
+        fprintf(stderr, "Run 'dyn help add' for usage.\n");
+        return 2;
+      }
+      if (!strcmp(a, "--as") || !strcmp(a, "--name")) name_opt = argv[i];
+      else if (!strcmp(a, "--rev")) rev_opt = argv[i];
+      else if (!strcmp(a, "--dir")) dir_opt = argv[i];
+      else sha256_opt = argv[i];
+    } else if (a[0] == '-') {
+      dyn_cli_unknown_option("add", a, add_opts, sizeof(add_opts) / sizeof(add_opts[0]));
+      return 2;
+    } else if (!source) {
+      source = a;
+    } else if (!pos_name) {
+      pos_name = a;
+    } else {
+      fprintf(stderr, "error: unexpected argument '%s' for add\n", a);
+      fprintf(stderr, "Run 'dyn help add' for usage.\n");
+      return 2;
+    }
+  }
+  if (!source || !*source) {
+    fprintf(stderr, "error: add requires a git URL, path, or archive\n");
+    fprintf(stderr, "Run 'dyn help add' for usage.\n");
+    return 2;
+  }
+  if (pos_name && name_opt) {
+    fprintf(stderr, "error: specify the dependency name either positionally or with --as/--name, not both\n");
+    return 2;
+  }
+  bool archive = is_archive_source(source);
+  if (archive && rev_opt) {
+    fprintf(stderr, "error: --rev is only valid for git dependencies (not archives)\n");
+    return 2;
+  }
+  if (!archive && sha256_opt) {
+    fprintf(stderr, "error: --sha256 is only valid for archive dependencies\n");
+    return 2;
+  }
+  char sha256_norm[65] = {0};
+  if (sha256_opt) {
+    if (!normalize_sha256(sha256_opt, sha256_norm)) {
+      fprintf(stderr, "error: --sha256 must be 64 hex characters (optionally prefixed with sha256:)\n");
+      return 2;
+    }
+    sha256_opt = sha256_norm;
+  }
+  char derived[128] = {0};
+  const char *name = name_opt ? name_opt : pos_name;
+  if (!name) {
+    if (!derive_dep_name(source, derived, sizeof(derived))) {
+      fprintf(stderr, "error: cannot derive a valid dependency name from '%s'; pass [name] or --as <name>\n", source);
+      return 2;
+    }
+    name = derived;
+  }
+  if (!valid_name(name)) {
+    fprintf(stderr, "error: dependency name '%s' must be lowercase letters, digits and _\n", name);
+    return 2;
+  }
+  if (rev_opt && !valid_rev(rev_opt)) {
+    fprintf(stderr, "error: invalid git rev '%s'\n", rev_opt);
+    return 2;
+  }
+  if (dir_opt && (!*dir_opt || !safe_member(dir_opt))) {
+    fprintf(stderr, "error: --dir must be a relative path inside the package\n");
+    return 2;
+  }
+
+  size_t prev_len = 0;
+  char *prev_text = read_text("dyn.dcf", &prev_len);
+  bool prev_existed = prev_text != NULL;
+
+  ManifestEntry *entries = NULL;
+  size_t count = 0;
+  char *header = NULL;
+  if (!read_manifest_entries("dyn.dcf", true, &entries, &count, &header)) {
+    free(prev_text);
+    return 1;
+  }
+
+  bool updated = false;
+  bool alloc_ok = true;
+  for (size_t i = 0; i < count; ++i) {
+    if (!strcmp(entries[i].name, name)) {
+      free(entries[i].git);
+      free(entries[i].rev);
+      free(entries[i].archive);
+      free(entries[i].sha256);
+      free(entries[i].dir);
+      entries[i].git = archive ? NULL : strdup(source);
+      entries[i].rev = (!archive && rev_opt) ? strdup(rev_opt) : NULL;
+      entries[i].archive = archive ? strdup(source) : NULL;
+      entries[i].sha256 = (archive && sha256_opt) ? strdup(sha256_opt) : NULL;
+      entries[i].dir = dir_opt ? strdup(dir_opt) : NULL;
+      if ((!archive && !entries[i].git) || (!archive && rev_opt && !entries[i].rev) ||
+          (archive && !entries[i].archive) || (archive && sha256_opt && !entries[i].sha256) ||
+          (dir_opt && !entries[i].dir))
+        alloc_ok = false;
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    ManifestEntry *grown = realloc(entries, (count + 1) * sizeof(ManifestEntry));
+    if (!grown) {
+      free_manifest_entries(entries, count);
+      free(header);
+      free(prev_text);
+      report("out of memory");
+      return 1;
+    }
+    entries = grown;
+    ManifestEntry *e = &entries[count++];
+    memset(e, 0, sizeof(*e));
+    e->name = strdup(name);
+    e->git = archive ? NULL : strdup(source);
+    e->rev = (!archive && rev_opt) ? strdup(rev_opt) : NULL;
+    e->archive = archive ? strdup(source) : NULL;
+    e->sha256 = (archive && sha256_opt) ? strdup(sha256_opt) : NULL;
+    e->dir = dir_opt ? strdup(dir_opt) : NULL;
+    if (!e->name || (!archive && !e->git) || (!archive && rev_opt && !e->rev) ||
+        (archive && !e->archive) || (archive && sha256_opt && !e->sha256) ||
+        (dir_opt && !e->dir))
+      alloc_ok = false;
+  }
+  if (!alloc_ok) {
+    free_manifest_entries(entries, count);
+    free(header);
+    free(prev_text);
+    report("out of memory");
+    return 1;
+  }
+
+  bool ok = write_manifest_entries("dyn.dcf", header, entries, count);
+  free_manifest_entries(entries, count);
+  free(header);
+  if (!ok) {
+    free(prev_text);
+    return 1;
+  }
+
+  if (!no_get) {
+    char cache[4096];
+    char *resolved = realpath(".", NULL);
+    if (!dyn_cache_directory(cache, sizeof(cache)) || !resolved) {
+      free(resolved);
+      (void)restore_file_bytes("dyn.dcf", prev_text, prev_len, prev_existed);
+      free(prev_text);
+      fprintf(stderr, "error: cannot resolve project or cache directory for dyn get\n");
+      return 2;
+    }
+    GetOptions go = {0};
+    go.project = resolved;
+    go.cache = cache;
+    int get_rc = get(&go);
+    free(resolved);
+    if (get_rc != 0) {
+      (void)restore_file_bytes("dyn.dcf", prev_text, prev_len, prev_existed);
+      free(prev_text);
+      return get_rc;
+    }
+  }
+  free(prev_text);
+  printf("%s %s %s dyn.dcf\n", updated ? "updated" : "added", name, updated ? "in" : "to");
+  printf("import with: use \"deps/%s\"\n", name);
+  if (no_get) printf("run 'dyn get' to fetch and lock\n");
+  return 0;
+}
+
+int dyn_remove_command(int argc, char **argv) {
+  const char *cmd = (argc >= 2 && !strcmp(argv[1], "rm")) ? "rm" : "remove";
+  const char *name = NULL;
+  static const char *const remove_opts[] = {"-h", "--help"};
+  for (int i = 2; i < argc; ++i) {
+    const char *a = argv[i];
+    if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
+      dyn_cli_help(cmd);
+      return 0;
+    } else if (a[0] == '-') {
+      dyn_cli_unknown_option(cmd, a, remove_opts, sizeof(remove_opts) / sizeof(remove_opts[0]));
+      return 2;
+    } else if (!name) {
+      name = a;
+    } else {
+      fprintf(stderr, "error: unexpected argument '%s' for %s\n", a, cmd);
+      fprintf(stderr, "Run 'dyn help %s' for usage.\n", cmd);
+      return 2;
+    }
+  }
+  if (!name || !*name) {
+    fprintf(stderr, "error: %s requires a dependency name\n", cmd);
+    fprintf(stderr, "Run 'dyn help %s' for usage.\n", cmd);
+    return 2;
+  }
+
+  ManifestEntry *entries = NULL;
+  size_t count = 0;
+  char *header = NULL;
+  if (!read_manifest_entries("dyn.dcf", false, &entries, &count, &header)) return 1;
+
+  size_t found = count;
+  for (size_t i = 0; i < count; ++i) {
+    if (!strcmp(entries[i].name, name)) {
+      found = i;
+      break;
+    }
+  }
+  if (found == count) {
+    report("dyn.dcf has no dependency '%s'", name);
+    free_manifest_entries(entries, count);
+    free(header);
+    return 1;
+  }
+  free(entries[found].name);
+  free(entries[found].git);
+  free(entries[found].rev);
+  free(entries[found].archive);
+  free(entries[found].sha256);
+  free(entries[found].dir);
+  for (size_t i = found + 1; i < count; ++i) entries[i - 1] = entries[i];
+  --count;
+
+  bool ok = write_manifest_entries("dyn.dcf", header, entries, count);
+  char **reachable = NULL;
+  size_t reachable_count = 0;
+  bool have_reachable = ok && collect_reachable_deps(entries, count, &reachable, &reachable_count);
+  free_manifest_entries(entries, count);
+  free(header);
+  if (!ok) return 1;
+
+  bool still_transitive = have_reachable && dep_name_in_list(reachable, reachable_count, name);
+  bool removed_dep_dir = false;
+  if (!still_transitive) {
+    char dep_dir[512];
+    if (valid_name(name) && snprintf(dep_dir, sizeof(dep_dir), "deps/%s", name) < (int)sizeof(dep_dir)) {
+      struct stat st;
+      if (lstat(dep_dir, &st) == 0) {
+        if (remove_tree(dep_dir)) removed_dep_dir = true;
+      }
+    }
+  }
+
+  /* Keep dyn.lock and orphaned transitive deps in sync when present. */
+  struct stat lock_st;
+  if (stat("dyn.lock", &lock_st) == 0) {
+    Packages lock = {0};
+    if (read_packages("dyn.lock", lock_schema, "packages", true, true, &lock)) {
+      size_t out_n = 0;
+      bool changed = false;
+      for (size_t i = 0; i < lock.count; ++i) {
+        bool drop = have_reachable
+                        ? !dep_name_in_list(reachable, reachable_count, lock.items[i].name)
+                        : !strcmp(lock.items[i].name, name);
+        if (drop) {
+          if (strcmp(lock.items[i].name, name) != 0 && valid_name(lock.items[i].name)) {
+            char orphan_dir[512];
+            if (snprintf(orphan_dir, sizeof(orphan_dir), "deps/%s", lock.items[i].name) < (int)sizeof(orphan_dir)) {
+              struct stat ost;
+              if (lstat(orphan_dir, &ost) == 0) (void)remove_tree(orphan_dir);
+            }
+          }
+          free_package(&lock.items[i]);
+          changed = true;
+        } else {
+          if (out_n != i) lock.items[out_n] = lock.items[i];
+          ++out_n;
+        }
+      }
+      lock.count = out_n;
+      if (changed) (void)write_lock("dyn.lock", &lock);
+      free_packages(&lock);
+    }
+  }
+  for (size_t i = 0; i < reachable_count; ++i) free(reachable[i]);
+  free(reachable);
+
+  if (still_transitive)
+    printf("removed %s from dyn.dcf (kept deps/%s because another dependency still requires it)\n", name, name);
+  else if (removed_dep_dir)
+    printf("removed %s from dyn.dcf and deps/%s\n", name, name);
+  else
+    printf("removed %s from dyn.dcf\n", name);
+  return 0;
+}
+
 static bool path_exists(const char *path) {
   struct stat status;
   return !stat(path, &status);
@@ -1406,6 +2051,8 @@ static bool write_text_file(const char *path, const char *content) {
 }
 
 int dyn_init_command(int argc, char **argv) {
+  bool is_new = argc >= 2 && !strcmp(argv[1], "new");
+  const char *cmd = is_new ? "new" : "init";
   bool lib = false;
   bool web = false;
   const char *dir = ".";
@@ -1417,21 +2064,27 @@ int dyn_init_command(int argc, char **argv) {
     } else if (!strcmp(a, "--web")) {
       web = true;
     } else if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
-      dyn_cli_help("init");
+      dyn_cli_help(cmd);
       return 0;
     } else if (a[0] == '-') {
-      fprintf(stderr, "error: unknown option '%s' for init\n", a);
+      static const char *const init_opts[] = {"--lib", "--web", "-h", "--help"};
+      dyn_cli_unknown_option(cmd, a, init_opts, sizeof(init_opts) / sizeof(init_opts[0]));
       return 2;
     } else if (!have_dir) {
       dir = a;
       have_dir = true;
     } else {
-      fprintf(stderr, "error: unexpected argument '%s' for init\n", a);
+      fprintf(stderr, "error: unexpected argument '%s' for %s\n", a, cmd);
       return 2;
     }
   }
+  if (is_new && !have_dir) {
+    fprintf(stderr, "error: new requires a directory path\n");
+    fprintf(stderr, "Run 'dyn help new' for usage.\n");
+    return 2;
+  }
   if (lib && web) {
-    fprintf(stderr, "error: init accepts either --lib or --web, not both\n");
+    fprintf(stderr, "error: %s accepts either --lib or --web, not both\n", cmd);
     return 2;
   }
   if (!*dir) {
@@ -1471,6 +2124,7 @@ int dyn_init_command(int argc, char **argv) {
     goto done;
   }
   static const char dcf_content[] =
+      "//@schema $dyn/manifest\n"
       "// Project dependencies. Run `dyn get` to fetch and pin them in dyn.lock.\n"
       "dependencies {}\n";
   static const char main_content[] =
@@ -1562,6 +2216,10 @@ int dyn_init_command(int argc, char **argv) {
   printf("initialized %s module in %s:\n", lib ? "library" : "executable", dir);
   printf("  %s\n  %s\n  %s\n", manifest_path, src_path, test_path);
   if (wrote_ignore) printf("  %s\n", ignore_path);
+  puts("\nNext steps:");
+  if (strcmp(dir, ".") != 0) printf("  cd %s\n", dir);
+  if (!lib) puts("  dyn run");
+  puts("  dyn test");
   status = 0;
 done:
   free(manifest_path);

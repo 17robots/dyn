@@ -49,7 +49,7 @@ typedef struct {
   size_t indexed_locals;
   uint32_t current_function, block_depth;
   DynType current_return_type;
-  DynAstStmt **active_loops;
+  uint32_t *active_loops;
   size_t active_loop_count, active_loop_capacity;
   bool last_endless;
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;

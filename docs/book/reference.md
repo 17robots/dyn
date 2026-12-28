@@ -4,11 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.99
+## Release 0.1.0-preview.100
 
-- **LSP workspace-root discovery (`src/lsp_document.c`, `src/lsp_completion.c`, `src/lsp_internal.h`, `tests/lsp-contracts.py`):** - Check whether a `dyn.dcf` / `dyn.project` directory actually contains `.dyn` module files (`lsp_directory_has_module_dyn`) in `lsp_project_root` before treating it as the module root, so workspace manifests above `src/` fall back to the enclosing `main.dyn` or package directory and restore cross-file hover, go-to-definition, and completions.
-- **LSP performance (`src/lsp_analysis.c`, `src/lsp_completion.c`, `src/lsp_document.c`, `src/lsp_navigation.c`, `src/lsp_internal.h`):** - Pre-filter inlay hints and binding-index spans to the requested document's source-map byte slice(s) and resolve lines via `line_starts` in O(1) instead of rescanning from byte 0 with `dyn_source_location`.
-- **Frontend & `dyn vet` loading (`src/module_rewrite.c`, `src/source.c`, `src/source_tree.c`):** - Speed up `text_uses_alias` with `memchr`, cache proven-used `(owner, alias)` pairs in `vet_unused_imports`, hoist alias lengths in `alias_shadowed`, short-circuit `source_target_directive` when `#target` is absent, and reuse `tree->has_reflection` in `dyn_source_prepare`.
+- **Day-1 CLI ergonomics (`src/cli.c`, `src/main.c`, `src/tooling.c`, `src/diagnostic.c`, `tests/day1-ux.py`, `tests/cli-ergonomics.py`):** - Default the target path to `.` across `check`, `vet`, `fix`, `build`, `run`, `fmt`, `query`, `test`, `bench`, and `fuzz` (including `dyn run -- <args>` forwarding flags cleanly to `.` while preserving `dyn run -- file.dyn <args>`).
+- **Test runner & watch mode (`src/main.c`, `tests/day1-ux.py`, `tests/test-isolation.py`):** - Run `dyn test` targets in parallel (`--jobs <1..256>`, deterministic output order) with per-test timing, TTY-aware ANSI color (`CLICOLOR_FORCE` / `NO_COLOR`), passing-test output capture (`--nocapture` / `--verbose` to show), and async-signal-safe `fork`/`execv`.
+- **Package management (`src/package.c`, `tests/package-tool.py`, `tests/day1-ux.py`, `tests/init-command.py`):** - Add `dyn add <git-url|archive> [name] [--as|--name <name>] [--rev <rev>] [--dir <dir>] [--sha256 <hex>] [--no-get]` with automatic `dyn get`, atomic rollback on failure, and `sha256:`/uppercase digest normalization.
+- **Compiler correctness & docs site (`src/sema.c`, `src/sema_internal.h`, `docs/site/`, `README.md`):** - Store `uint32_t` statement indices in `sema->active_loops` and reload `st` / `arm` / `p` across `sema_check_expr` and `sema_block` calls in `sema_stmt_checked` and `sema_case_v2` to eliminate AST pointer-invalidation bugs on array reallocation.
 
 ## Language lexicon
 
@@ -23,29 +24,34 @@ See the [language reference](../guide/language.md) for exact rules.
 
 | Command | Purpose |
 | --- | --- |
+| `dyn new` | create a new starter Dyn project in <dir> (alias of init <dir>) |
 | `dyn init` | create a starter Dyn project (--lib or --web) |
 | `dyn run` | build and run an executable module (cached for fast re-runs) |
 | `dyn FILE.dyn` | run a script directly (or via #!/usr/bin/env dyn) |
 | `dyn build` | compile an executable, object, or shared library |
 | `dyn check` | parse and type-check a module without building |
 | `dyn fix` | apply mechanical fixes reported by check (--vet for vet warnings), then re-check |
-| `dyn test` | discover and run test_* functions (including *_test.dyn) |
+| `dyn test` | discover and run test_* functions (./... or -r for sub-modules) |
 | `dyn bench` | discover and run bench_* benchmarks in release mode |
 | `dyn fuzz` | discover and run fuzz_* targets with mutation inputs |
 | `dyn vet` | check module and report suspicious code (--raw, --caps, --strict) |
-| `dyn fmt` | canonicalize source layout (--check, --diff, --stdin / -) |
-| `dyn docs` | print public declarations (Markdown or --json), or list/search SDK modules |
+| `dyn fmt` | canonicalize source layout (--check, --diff, -r, --stdin / -) |
+| `dyn docs` | print public declarations (Markdown or --json), or list/search SDK modules (alias: doc) |
 | `dyn guide` | print the built-in guide (--brief for one page, or a topic) |
 | `dyn query` | export semantic program index as JSON (--symbol, --callers, --file) |
 | `dyn lsp` | run the stdio Language Server Protocol (LSP) server |
 | `dyn get` | fetch dyn.dcf dependencies into deps/, pinned in dyn.lock (-u, --offline, --check) |
+| `dyn add` | add a git or archive dependency to dyn.dcf and fetch (--as, --rev, --dir, --no-get) |
+| `dyn remove` | remove a dependency from dyn.dcf and deps/ (alias: rm) |
+| `dyn doctor` | check compiler, SDK/std, optional C compiler, dcf, and git health (--json) |
+| `dyn completions` | print shell completions for bash, zsh, or fish |
 | `dyn bind` | generate Dyn FFI declarations from a C11 header (-I, -D, --report, --verify-layout) |
 | `dyn sandbox` | compile and run a source file in a Linux Bubblewrap + seccomp sandbox |
 | `dyn cache` | inspect or clean the shared compilation cache |
 | `dyn help` | show help (dyn help <command>) |
-| `dyn version` | show compiler version |
+| `dyn version` | show compiler version (-V, --version) |
 
-**Build and global flags (55):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
+**Build and global flags (57):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--nocapture`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--recursive`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
 
 ## Targets and boards
 
