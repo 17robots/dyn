@@ -167,7 +167,7 @@ typedef struct {
   DynOptimization optimization;
   bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
-  bool format_check, format_diff, fix_dry_run, docs_json, json_diagnostics;
+  bool format_check, format_diff, fix_dry_run, fix_vet, docs_json, json_diagnostics;
   bool watch, update_snapshots;
   const char *docs_search, *query_symbol, *query_callers, *query_file;
   /* `dyn fix`: a pass that reports nothing and hands fixes to the sink. */
@@ -529,6 +529,7 @@ typedef struct DynFixReport {
 } DynFixReport;
 typedef void (*DynFixSink)(const DynFixReport *fix, void *data);
 void dyn_diagnostic_fix_sink(DynFixSink sink, void *data);
+void dyn_diagnostic_fix_sink_get(DynFixSink *sink, void **data);
 /* A syntax error's hint: dyn_syntax_hint rewrites the message for syntax
    from other languages and sets the fix when it is mechanical. Every fix it
    gives is certain. */

@@ -845,14 +845,14 @@ static int check_targets(const DynOptions *options, const char *compiler) {
   ++multi_iteration_depth;
   for (size_t i = 0; i < count; ++i) {
     DynOptions one = *options;
-    one.command = "check";
+    one.command = options->fix_vet ? "vet" : "check";
     one.target = names[i];
     one.target_set = true;
     one.targets = NULL;
     one.all_targets = false;
     one.quiet = true;
     if (!options->quiet) {
-      printf("check %s\n", names[i]);
+      printf("%s %s\n", one.command, names[i]);
       fflush(stdout);
     }
     int result = execute_command(&one, compiler);
@@ -893,7 +893,7 @@ static int fix_command(DynOptions *options, const char *compiler) {
     dyn_diagnostic_fix_sink(fix_collect, &edits);
     for (size_t t = 0; t < target_count && !edits.failed; ++t) {
       DynOptions check = *options;
-      check.command = "check";
+      check.command = options->fix_vet ? "vet" : "check";
       check.fix_pass = true;
       check.no_cache = true;
       if (options->targets || options->all_targets) {
@@ -935,10 +935,10 @@ static int fix_command(DynOptions *options, const char *compiler) {
     return total ? 1 : 0;
   }
   if (!options->quiet) printf("%zu fixes applied\n", total);
-  /* What is left needs a person: report it as check would. */
+  /* What is left needs a person: report it as check (or vet) would. */
   if (options->targets || options->all_targets) return check_targets(options, compiler);
   DynOptions check = *options;
-  check.command = "check";
+  check.command = options->fix_vet ? "vet" : "check";
   return execute_command(&check, compiler);
 }
 static bool strbuf_append(char **buf, size_t *len, size_t *cap, const char *text) {
@@ -2047,7 +2047,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
       return result;
     }
   }
-  if (check_dependency_capabilities(&sources, options->input, vet && options->vet_caps)) {
+  if (check_dependency_capabilities(&sources, options->input, vet && options->vet_caps && !options->fix_pass)) {
     dyn_sources_free(&sources);
     free(main_path);
     return 1;

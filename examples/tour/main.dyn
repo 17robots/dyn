@@ -495,7 +495,7 @@ fn collections() {
 #assert(#offsetof(Player, name) == 0, "name comes first")
 
 fn layout() {
-  info := #typeof(Player)
+  const info := #typeof(Player)
   console.println("layout {} {} {}", info.name, #sizeof(Player), #alignof(Player))
 }
 

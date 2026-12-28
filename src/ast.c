@@ -1187,6 +1187,8 @@ void dyn_ast_program_free(DynAstProgram *a) {
   for (size_t i = 0; i < a->compact_declaration_count; ++i)
     exp_snapshot_release(a->compact_declarations[i].ref.snapshot);
   free(a->compact_declarations);
+  free(a->compact_const_entries);
+  free(a->compact_const_buckets);
   ast_name_index_free(&a->struct_names);
   ast_name_index_free(&a->enum_names);
   ast_name_index_free(&a->alias_names);
@@ -2165,6 +2167,7 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
         }
       }
       a->compact_declaration_count = kept;
+      ast_compact_build_const_index(a, s);
     }
   }
   *errors += a->instance_errors;

@@ -43,6 +43,10 @@ void dyn_diagnostic_fix_sink(DynFixSink sink, void *data) {
   fix_sink = sink;
   fix_sink_data = data;
 }
+void dyn_diagnostic_fix_sink_get(DynFixSink *sink, void **data) {
+  if (sink) *sink = fix_sink;
+  if (data) *data = fix_sink_data;
+}
 void dyn_diagnostic_fix(const DynSource *source, size_t at, size_t start, size_t end, const char *replacement,
                         bool certain) {
   size_t length = replacement ? strlen(replacement) : 0;

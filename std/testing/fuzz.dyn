@@ -233,34 +233,42 @@ pub fn decode_bytes<T>(data: []const u8) T {
 }
 
 pub fn decode_to<T>(state: *Source, dst: *T) {
-  #if #typeof(T).kind == TypeKind.Bool {
-    dst.* = take_bool(state)
-  } else #if #typeof(T).kind == TypeKind.Integer {
-    #if #sizeof(T) == 1 {
-      #if #typeof(T).signed { dst.* = #cast(T, take_i8(state)) } else { dst.* = #cast(T, take_u8(state)) }
-    } else #if #sizeof(T) == 2 {
-      #if #typeof(T).signed { dst.* = #cast(T, take_i16(state)) } else { dst.* = #cast(T, take_u16(state)) }
-    } else #if #sizeof(T) == 4 {
-      #if #typeof(T).signed { dst.* = #cast(T, take_i32(state)) } else { dst.* = #cast(T, take_u32(state)) }
-    } else {
-      #if #typeof(T).signed { dst.* = #cast(T, take_i64(state)) } else { dst.* = #cast(T, take_u64(state)) }
+  const info := #typeof(T)
+  #case info.kind {
+    .Bool => {
+      dst.* = take_bool(state)
     }
-  } else #if #typeof(T).kind == TypeKind.Float {
-    #if #sizeof(T) == 4 {
-      dst.* = #cast(T, take_f32(state))
-    } else {
-      dst.* = #cast(T, take_f64(state))
+    .Integer => {
+      #if #sizeof(T) == 1 {
+        #if info.signed { dst.* = #cast(T, take_i8(state)) } else { dst.* = #cast(T, take_u8(state)) }
+      } else #if #sizeof(T) == 2 {
+        #if info.signed { dst.* = #cast(T, take_i16(state)) } else { dst.* = #cast(T, take_u16(state)) }
+      } else #if #sizeof(T) == 4 {
+        #if info.signed { dst.* = #cast(T, take_i32(state)) } else { dst.* = #cast(T, take_u32(state)) }
+      } else {
+        #if info.signed { dst.* = #cast(T, take_i64(state)) } else { dst.* = #cast(T, take_u64(state)) }
+      }
     }
-  } else #if #typeof(T).kind == TypeKind.Array {
-    for i in 0..#typeof(T).length {
-      decode_to(state, &dst.*[i])
+    .Float => {
+      #if #sizeof(T) == 4 {
+        dst.* = #cast(T, take_f32(state))
+      } else {
+        dst.* = #cast(T, take_f64(state))
+      }
     }
-  } else #if #typeof(T).kind == TypeKind.Struct {
-    #for f in #typeof(T).fields {
-      decode_to(state, &#field(dst, f))
+    .Array => {
+      for i in 0..info.length {
+        decode_to(state, &dst.*[i])
+      }
     }
-  } else {
-    _ = state
-    #init(dst)
+    .Struct => {
+      #for f in info.fields {
+        decode_to(state, &#field(dst, f))
+      }
+    }
+    _ => {
+      _ = state
+      #init(dst)
+    }
   }
 }

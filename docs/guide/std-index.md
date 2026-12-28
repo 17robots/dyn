@@ -531,7 +531,7 @@ needs an operating system.
 
 ## core/bytes/search
 
-- `struct Pattern { needle: []const u8, table: []const usize }`: Prepared, allocation-free KMP search.
+- `struct Pattern { needle: []const u8, table: []const usize }`
 - `fn prepare(needle: []const u8, table: []usize) Pattern!`: A table shorter than needle fails and is left untouched.
 - `fn find(pattern: Pattern, text: []const u8) usize!`: First byte offset, or fails on a miss.
 

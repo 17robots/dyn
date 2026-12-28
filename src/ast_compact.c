@@ -1992,6 +1992,15 @@ uint32_t ast_add_comptime_node(DynAstProgram *a, CompactNode n) {
   return idx;
 }
 void ast_record_comptime_vet(DynAstProgram *a, DynAstComptimeVet entry) {
+  for (size_t i = 0; i < a->comptime_vet_count; ++i) {
+    DynAstComptimeVet *cur = &a->comptime_vets[i];
+    if (cur->kind != entry.kind || cur->span.start_byte != entry.span.start_byte) continue;
+    if (entry.kind == DYN_COMPTIME_VET_EXPANSION) {
+      if (cur->fn_id != entry.fn_id) continue;
+      if (entry.expanded_stmts > cur->expanded_stmts) cur->expanded_stmts = entry.expanded_stmts;
+    }
+    return;
+  }
   if (a->comptime_vet_count == a->comptime_vet_capacity) {
     size_t cap = a->comptime_vet_capacity ? a->comptime_vet_capacity * 2 : 32;
     DynAstComptimeVet *p = realloc(a->comptime_vets, cap * sizeof(*p));
@@ -2271,7 +2280,94 @@ void ast_compact_meta_list(CompactNode node, const DynSource *s, DynAstProgram *
   *out_count = (uint32_t)a->meta_count - start;
   if (buf != local) free(buf);
 }
+struct DynCompactConstEntry {
+  uint32_t decl_index;
+  uint32_t hash;
+  uint32_t next;
+};
+static uint32_t compact_name_hash(const char *p, size_t n) {
+  uint32_t h = 2166136261u;
+  for (size_t i = 0; i < n; ++i) {
+    h ^= (uint8_t)p[i];
+    h *= 16777619u;
+  }
+  return h;
+}
+void ast_compact_build_const_index(DynAstProgram *a, const DynSource *s) {
+  free(a->compact_const_entries);
+  free(a->compact_const_buckets);
+  a->compact_const_entries = NULL;
+  a->compact_const_buckets = NULL;
+  a->compact_const_count = 0;
+  a->compact_const_mask = 0;
+  a->compact_const_indexed = false;
+  size_t consts = 0;
+  for (size_t i = 0; i < a->compact_declaration_count; ++i) {
+    CompactNode wrapper = compact_declaration(a, i);
+    if (compact_kind(compact_first(wrapper)) == SRC_CONST) ++consts;
+  }
+  if (!consts) {
+    a->compact_const_indexed = true;
+    return;
+  }
+  size_t cap = 16;
+  while (cap < consts * 2) cap *= 2;
+  struct DynCompactConstEntry *entries = malloc(consts * sizeof(*entries));
+  uint32_t *buckets = calloc(cap, sizeof(*buckets));
+  if (!entries || !buckets) {
+    free(entries);
+    free(buckets);
+    a->allocation_failed = true;
+    return;
+  }
+  size_t mask = cap - 1;
+  size_t used = 0;
+  /* Iterate backwards so bucket chains visit declarations in source order. */
+  for (size_t i = a->compact_declaration_count; i-- > 0;) {
+    CompactNode wrapper = compact_declaration(a, i);
+    if (compact_kind(compact_first(wrapper)) != SRC_CONST) continue;
+    CompactNode name = wrapper;
+    name.id = dyn_compact_name(wrapper.tree, wrapper.id);
+    if (compact_null(name)) continue;
+    DynSpan sp = compact_span(name);
+    uint32_t h = compact_name_hash(s->text + sp.start_byte, sp.end_byte - sp.start_byte);
+    size_t b = h & mask;
+    entries[used] = (struct DynCompactConstEntry){(uint32_t)i, h, buckets[b]};
+    buckets[b] = (uint32_t)(used + 1);
+    ++used;
+  }
+  a->compact_const_entries = entries;
+  a->compact_const_buckets = buckets;
+  a->compact_const_count = used;
+  a->compact_const_mask = mask;
+  a->compact_const_indexed = true;
+}
 static bool compact_global_extent(CompactNode n, const DynSource *s, DynAstProgram *a, uint64_t *value, unsigned depth, unsigned *remaining) {
+  if (a->compact_const_indexed) {
+    if (!a->compact_const_buckets) return false;
+    DynSpan use = compact_span(n);
+    const char *un = s->text + use.start_byte;
+    size_t ul = use.end_byte - use.start_byte;
+    if (s->modules.count) {
+      uint32_t use_mod;
+      if (!dyn_source_resolve_name(s, use.start_byte, use.end_byte, &use_mod, &un, &ul))
+        return false;
+    }
+    uint32_t h = compact_name_hash(un, ul);
+    for (uint32_t idx = a->compact_const_buckets[h & a->compact_const_mask]; idx; idx = a->compact_const_entries[idx - 1].next) {
+      if (!dyn_work_step(&s->context, 1)) return false;
+      const struct DynCompactConstEntry *e = &a->compact_const_entries[idx - 1];
+      if (e->hash != h) continue;
+      CompactNode wrapper = compact_declaration(a, e->decl_index), name = wrapper;
+      name.id = dyn_compact_name(wrapper.tree, wrapper.id);
+      if (compact_null(name) || !dyn_module_name_equal(use, compact_span(name), s)) continue;
+      CompactNode declaration = compact_first(wrapper);
+      CompactNode v = compact_first(declaration);
+      if (!ast_compact_integer_constant(declaration, s, a)) return false;
+      return ast_compact_extent(compact_last(v), s, a, value, depth + 1, remaining);
+    }
+    return false;
+  }
   for (size_t i = 0; i < a->compact_declaration_count; ++i) {
     if (!dyn_work_step(&s->context, 1)) return false;
     CompactNode wrapper = compact_declaration(a, i), name = wrapper;
@@ -2305,5 +2401,7 @@ bool ast_compact_prepare_bodies(DynAstProgram *a, const DynSource *s) {
       a->compact_declarations[a->compact_declaration_count++].ref = compact_reference(declaration);
     }
   }
+  ast_compact_build_const_index(a, s);
+  if (a->allocation_failed) return false;
   return dyn_work_step(&s->context, 0);
 }

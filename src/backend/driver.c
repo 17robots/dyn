@@ -2642,6 +2642,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     }
   }
   if (!build_function_order(ctx, ir)) goto done;
+  if (!ctx->debug_mode) ssa_precompute_const_enum_tags(ctx, ir);
   EmitFunctionsState emit_state = {ctx, source, ir, active_locations, symbols, strings, &names, string_limit};
   if (!ssa_pipeline_run(ctx, source, ir, emit_live_functions, &emit_state)) goto done;
   ssa_pipeline_stop(ctx);
@@ -3080,6 +3081,8 @@ static void symbol_arrays_free(BackendContext *ctx) {
   free(ctx->local_loc_first); free(ctx->local_loc_count); free(ctx->local_locs);
   free(ctx->rv_anchors);
   free(ctx->global_static); free(ctx->function_live); free(ctx->global_live); free(ctx->function_suffixed);
+  free(ctx->fn_const_enum_state); free(ctx->fn_const_enum_tag);
+  ctx->fn_const_enum_state = NULL; ctx->fn_const_enum_tag = NULL;
   free(ctx->constant_offsets); free(ctx->function_symbols); free(ctx->global_symbols); free(ctx->symbol_remap);
   free(ctx->unwind_frames); free(ctx->arm_epilogues); free(ctx->global_data); free(ctx->global_rodata);
   free(ctx->global_tls); free(ctx->global_tdata);

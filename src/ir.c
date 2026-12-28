@@ -664,9 +664,24 @@ typedef struct {
 static uint32_t text_leaf(TextTree *t, const TextPattern *p) {
   DynIrProgram *ir = t->ir;
   DynExprId match = DYN_NO_EXPR;
-  for (size_t b = 0; b < p->text->length; ++b)
-    if (!t->fixed[b])
-      match = text_and(ir, match, text_byte_equal(ir, t->subject, t->hidden, b, (uint8_t)p->text->data[b], t->span), t->span);
+  size_t len = p->text->length;
+  size_t lo = len, hi = 0;
+  for (size_t b = 0; b < len; ++b) {
+    if (!t->fixed[b]) {
+      if (lo == len) lo = b;
+      hi = b;
+    }
+  }
+  if (lo < len) {
+    /* For spans of 4+ bytes, emit the contiguous [lo..hi] byte run rather than
+       punching holes at interior dispatched bytes, so SSA's byte-compare
+       combiner collapses the whole leaf into minimal overlapping 4/8-byte word
+       compares (e.g. 2 qword compares instead of 5 split compares for 14B). */
+    bool contiguous = (hi - lo + 1) >= 4;
+    for (size_t b = lo; b <= hi; ++b)
+      if (contiguous || !t->fixed[b])
+        match = text_and(ir, match, text_byte_equal(ir, t->subject, t->hidden, b, (uint8_t)p->text->data[b], t->span), t->span);
+  }
   if (match == DYN_NO_EXPR)
     match = text_expr(ir, (DynIrExpr){.kind = DYN_EXPR_BOOL, .type = DYN_TYPE_BOOL, .boolean = true, .span = t->span});
   DynIrStmt test = text_if(match, t->span);
@@ -1380,6 +1395,10 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     if (st->assignment_op == DYN_OP_NONE) continue;
     if (st->target != DYN_NO_EXPR) {
       st->assignment_wrap = dyn_op_wraps(st->assignment_op) && ir_wraps(source, st->span);
+      continue;
+    }
+    if (st->local_id >= ir->local_count || ir->locals[st->local_id].type == DYN_TYPE_INFER) {
+      st->assignment_op = DYN_OP_NONE;
       continue;
     }
     DynExprId left = (DynExprId)ir->expression_count;

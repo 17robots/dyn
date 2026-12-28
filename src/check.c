@@ -74,6 +74,7 @@ static void vet_confirm(const DynContext *base, const DynTarget *target, const c
   context.json_diagnostics = false;
   context.vet_findings = NULL;
   context.timings = false;
+  context.fix_pass = false;
   DynSources loaded, project = {0};
   if (dyn_sources_load_quiet(&context, input, &loaded)) return;
   int failed = dyn_module_load_project(input, &loaded, &project);
@@ -117,6 +118,10 @@ DynCheckResult dyn_vet_sources(const DynSources *sources, const char *main_path,
   dyn_ast_program_free(&ast);
   if (casts && !result.errors) {
     casts->confirm = true;
+    DynFixSink saved_sink = NULL;
+    void *saved_data = NULL;
+    dyn_diagnostic_fix_sink_get(&saved_sink, &saved_data);
+    dyn_diagnostic_fix_sink(NULL, NULL);
     const DynTarget *own = dyn_context_target(&merged.context), *target;
     for (size_t i = 0; casts->count && (target = dyn_target_at(i)); ++i) {
       if (vet_target_seen(target, own, i)) continue;
@@ -129,6 +134,8 @@ DynCheckResult dyn_vet_sources(const DynSources *sources, const char *main_path,
       }
       casts->count = kept;
     }
+    dyn_diagnostic_fix_sink(saved_sink, saved_data);
+    casts->confirm = false;
     for (size_t i = 0; i < casts->count; ++i) {
       if (casts->items[i].inner_end > casts->items[i].inner_start &&
           casts->items[i].inner_end <= merged.length) {

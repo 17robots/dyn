@@ -2864,11 +2864,15 @@ static bool inline_reserve_hot(Inline *b, uint32_t start, uint32_t count,
    spent. A rarely run call can then no longer take the budget a hot one
    needs merely because it comes first. */
 enum { INLINE_PLAN_NODES = 2048, INLINE_PLAN_VISITS = 65536, INLINE_FLAT_SIZE = 28 };
-/* Which parameters of a partially expanding function (inline_partial) the
-   call `site` passes literals: numbers, bools, chars, nil and strings. */
-static uint32_t inline_literal_params(const Inline *b, DynExprId site, uint32_t function) {
+/* Which parameters the call `site` passes compile-time literals: numbers,
+   bools, chars, nil and strings. Used to discount growth for partial functions
+   and loop-hot callees whose constant indices/flags collapse checks and unlock
+   SROA/store-forwarding when inlined. */
+static uint32_t inline_literal_params(const Inline *b, DynExprId site, uint32_t function, double weight) {
   const DynIrProgram *ir = b->in;
-  if (!b->partial || !b->partial[function] || site >= ir->expression_count) return 0;
+  if (site >= ir->expression_count) return 0;
+  bool is_partial = b->partial && b->partial[function];
+  if (!is_partial && !(weight >= 8 && b->sizes[function] <= 160)) return 0;
   const DynIrExpr *call = &ir->expressions[site];
   if (call->kind != DYN_EXPR_CALL || (uint64_t)call->item_start + call->item_count > ir->item_count) return 0;
   uint32_t mask = 0;
@@ -2880,6 +2884,7 @@ static uint32_t inline_literal_params(const Inline *b, DynExprId site, uint32_t 
         kind == DYN_EXPR_STRING)
       mask |= UINT32_C(1) << i;
   }
+  if (!is_partial && __builtin_popcount(mask) < 2) return 0;
   return mask;
 }
 static bool inline_short_string_arg(const Inline *b, DynExprId site, uint64_t max_len) {
@@ -2900,7 +2905,7 @@ static bool inline_short_string_arg(const Inline *b, DynExprId site, uint64_t ma
 static void inline_plan_add(Inline *b, uint32_t parent, DynExprId site, uint32_t function, double weight) {
   if (b->plan_count >= INLINE_PLAN_NODES) return;
   if (!inline_grow(b, (void **)&b->plan, &b->plan_capacity, b->plan_count + 1, sizeof(*b->plan))) return;
-  uint32_t lit = inline_literal_params(b, site, function);
+  uint32_t lit = inline_literal_params(b, site, function, weight);
   unsigned growth = 0, resources = 0;
   double score = 0;
   if (site != DYN_NO_EXPR && function < b->in->function_count) {
@@ -3048,7 +3053,9 @@ static bool inline_plan_fits(const Inline *b, uint32_t node, double caller_entri
     if (size > 256) return false;
   } else if (!b->profile && b->opt_level >= 3) {
     if (size > 160 || (size > 64 && x->weight < 8)) return false;
-  } else if (size > 128 || (size > 64 && !(x->weight >= 8 && x->weight * 2 >= (double)x->growth))) {
+  } else if (size > 160 || (size > 128 && !(x->weight >= 8 && __builtin_popcount(x->literal_params) >= 2)) ||
+             (size > 64 && !(x->weight >= 8 && (x->weight * 2 >= (double)x->growth ||
+                                                __builtin_popcount(x->literal_params) >= 2)))) {
     return false;
   }
   /* No recursion along the chain, and at most 16 deep. */
@@ -4876,6 +4883,23 @@ static bool summary_arg_nonnull(const DynIrProgram *ir, SummaryTypeCache *tc, ui
         e->left < ir->expression_count && dyn_type_is_pointer(ir->expressions[e->left].type)) {
       arg_id = e->left;
       continue;
+    }
+    /* #alloc(*T) lowers to #cast(*T, dyn_region_alloc(hdr, size, align)):
+       dyn_region_alloc always returns a non-null, align-aligned pointer (even
+       for size == 0) and panics on OOM rather than returning nil. */
+    if (e->kind == DYN_EXPR_CAST && dyn_type_is_pointer(e->type) && e->left < ir->expression_count) {
+      const DynIrExpr *ce = &ir->expressions[e->left];
+      if (ce->kind == DYN_EXPR_CALL && ce->integer < ir->function_count &&
+          ce->item_count == 3 && (uint64_t)ce->item_start + 3 <= ir->item_count) {
+        const DynIrFunction *rf = &ir->functions[ce->integer];
+        if (rf->name && !strcmp(rf->name, "dyn_region_alloc")) {
+          DynExprId align_e = ir->items[ce->item_start + 2].expression;
+          if (align_e < ir->expression_count && ir->expressions[align_e].kind == DYN_EXPR_INT) {
+            uint64_t a = ir->expressions[align_e].integer;
+            if (a >= need_align && (a & (a - 1)) == 0) return true;
+          }
+        }
+      }
     }
     if (e->kind == DYN_EXPR_FIELD && nonnull_fields && dyn_type_is_pointer(e->type) &&
         e->left < ir->expression_count && e->integer < 64) {

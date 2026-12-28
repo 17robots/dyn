@@ -49,7 +49,7 @@ Integer overflow already panics in every build (`--no-check-overflow` turns that
 - `--race`: instrument shared memory accesses for dynamic data-race detection.
 - `--strict`: both, with overflow checks on even after `--no-check-overflow`, so CI needs one flag: `dyn test --strict DIR`.
 
-`dyn vet --raw DIR` also lists raw code: every `#slice`, pointer cast and untagged union field, so a review sees each new one. `dyn check --strict DIR` runs the same checks and fails on any finding; run it in CI next to `dyn test --strict` and `dyn fmt --check`.
+`dyn vet --raw DIR` also lists raw code: every `#slice`, pointer cast and untagged union field, so a review sees each new one. `dyn check --strict DIR` runs the same checks and fails on any finding; run it in CI next to `dyn test --strict` and `dyn fmt --check`. Use `dyn fix --vet DIR` to auto-apply mechanical warning fixes (such as redundant implicit casts, empty `catch err { }`, or non-`const` static `#typeof(...)` locals) and re-run `dyn vet` on what remains.
 
 # Formatting, LSP and docs
 Dyn enforces **one canonical source layout** with `dyn fmt`:

@@ -274,7 +274,7 @@ int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t a, int3
     SsaExtra *ex = ssa_ensure_extra(s, v);
     if (ex) { ex->aux = aux; ex->aux2 = aux2; }
   }
-  if (op == SO_COPY) s->has_copies = true;
+  if (op == SO_COPY) ssa_note_copy(s, id);
   if (s->check_origin) ssa_set_check_origin(s, id, s->check_origin);
   if (s->pos) ssa_set_value_pos(s, id, s->pos);
   v->block = block; v->scale = 1;
@@ -414,7 +414,7 @@ static int32_t ssa_phi_operands(Ssa *s, uint32_t variable, int32_t phi) {
   }
   if (same < 0) { SSA_GIVE_UP(s); return phi; } /* read before any definition */
   s->values[phi].op = SO_COPY; s->values[phi].a = same; ssa_set_val_count(s, &s->values[phi], 0);
-  s->has_copies = true;
+  ssa_note_copy(s, (uint32_t)phi);
   return same;
 }
 int32_t ssa_load(Ssa *s, int32_t base, int32_t index, unsigned scale, int64_t offset, int64_t type);
@@ -5175,8 +5175,8 @@ static bool ssa_enum_variant_tag(const DynIrProgram *ir, DynType type, uint64_t 
   *out_tag = tag;
   return true;
 }
-static bool ssa_fn_const_enum_tag_d(const DynIrProgram *ir, uint32_t fn_id, uint64_t *out_tag, unsigned fn_depth);
-static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uint32_t count, DynType type,
+static bool ssa_fn_const_enum_tag_cached(const BackendContext *ctx, const DynIrProgram *ir, uint32_t fn_id, uint64_t *out_tag, unsigned fn_depth);
+static bool ssa_stmts_const_enum_tag(const BackendContext *ctx, const DynIrProgram *ir, uint32_t start, uint32_t count, DynType type,
                                      uint64_t *tag, bool *has_tag, bool *all_return, unsigned depth,
                                      unsigned fn_depth, unsigned *budget) {
   *all_return = false;
@@ -5200,10 +5200,10 @@ static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uin
     }
     if (s->kind == DYN_STMT_IF) {
       bool bret = false, eret = false;
-      if (!ssa_stmts_const_enum_tag(ir, s->body_start, s->body_count, type, tag, has_tag, &bret, depth + 1, fn_depth, budget))
+      if (!ssa_stmts_const_enum_tag(ctx, ir, s->body_start, s->body_count, type, tag, has_tag, &bret, depth + 1, fn_depth, budget))
         return false;
       if (s->else_count &&
-          !ssa_stmts_const_enum_tag(ir, s->else_start, s->else_count, type, tag, has_tag, &eret, depth + 1, fn_depth, budget))
+          !ssa_stmts_const_enum_tag(ctx, ir, s->else_start, s->else_count, type, tag, has_tag, &eret, depth + 1, fn_depth, budget))
         return false;
       if (bret && s->else_count && eret) { *all_return = true; return true; }
     } else if (s->kind == DYN_STMT_CASE) {
@@ -5216,7 +5216,7 @@ static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uin
           dyn_type_is_enum(ir->expressions[s->expression].type) &&
           ir->expressions[s->expression].integer < ir->function_count) {
         subj_type = ir->expressions[s->expression].type;
-        has_known_arm = ssa_fn_const_enum_tag_d(ir, (uint32_t)ir->expressions[s->expression].integer, &known_arm_tag, fn_depth + 1);
+        has_known_arm = ssa_fn_const_enum_tag_cached(ctx, ir, (uint32_t)ir->expressions[s->expression].integer, &known_arm_tag, fn_depth + 1);
       }
       bool every_ret = s->case_arm_count > 0, has_wild = false, matched_known = false;
       for (uint32_t a = 0; a < s->case_arm_count; ++a) {
@@ -5232,7 +5232,7 @@ static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uin
           if (!matches) continue;
           matched_known = true;
           bool aret = false;
-          if (!ssa_stmts_const_enum_tag(ir, arm->body_start, arm->body_count, type, tag, has_tag, &aret, depth + 1, fn_depth, budget))
+          if (!ssa_stmts_const_enum_tag(ctx, ir, arm->body_start, arm->body_count, type, tag, has_tag, &aret, depth + 1, fn_depth, budget))
             return false;
           if (aret) { *all_return = true; return true; }
           every_ret = false;
@@ -5240,7 +5240,7 @@ static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uin
         }
         if (arm->wildcard) has_wild = true;
         bool aret = false;
-        if (!ssa_stmts_const_enum_tag(ir, arm->body_start, arm->body_count, type, tag, has_tag, &aret, depth + 1, fn_depth, budget))
+        if (!ssa_stmts_const_enum_tag(ctx, ir, arm->body_start, arm->body_count, type, tag, has_tag, &aret, depth + 1, fn_depth, budget))
           return false;
         if (!aret) every_ret = false;
       }
@@ -5248,7 +5248,7 @@ static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uin
       if (!has_known_arm && every_ret && has_wild) { *all_return = true; return true; }
     } else if (s->kind == DYN_STMT_FOR) {
       bool lret = false;
-      if (!ssa_stmts_const_enum_tag(ir, s->body_start, s->body_count, type, tag, has_tag, &lret, depth + 1, fn_depth, budget))
+      if (!ssa_stmts_const_enum_tag(ctx, ir, s->body_start, s->body_count, type, tag, has_tag, &lret, depth + 1, fn_depth, budget))
         return false;
     } else if (s->kind != DYN_STMT_LOCAL && s->kind != DYN_STMT_ASSIGN && s->kind != DYN_STMT_EXPR &&
                s->kind != DYN_STMT_BREAK && s->kind != DYN_STMT_CONTINUE && s->kind != DYN_STMT_ASSERT &&
@@ -5258,18 +5258,46 @@ static bool ssa_stmts_const_enum_tag(const DynIrProgram *ir, uint32_t start, uin
   }
   return true;
 }
-static bool ssa_fn_const_enum_tag_d(const DynIrProgram *ir, uint32_t fn_id, uint64_t *out_tag, unsigned fn_depth) {
+static bool ssa_fn_const_enum_tag_cached(const BackendContext *ctx, const DynIrProgram *ir, uint32_t fn_id, uint64_t *out_tag, unsigned fn_depth) {
   if (fn_id >= ir->function_count || fn_depth > 4) return false;
+  if (ctx && ctx->fn_const_enum_state) {
+    uint8_t st = ctx->fn_const_enum_state[fn_id];
+    if (st == 1) return false;
+    if (st == 2) { *out_tag = ctx->fn_const_enum_tag[fn_id]; return true; }
+  }
   const DynIrFunction *f = &ir->functions[fn_id];
   if (f->foreign || f->generic || f->variadic || !f->body_count || !dyn_type_is_enum(f->return_type)) return false;
   uint64_t tag = 0;
   bool has_tag = false, all_return = false;
   unsigned budget = 64;
-  if (!ssa_stmts_const_enum_tag(ir, f->body_start, f->body_count, f->return_type, &tag, &has_tag, &all_return, 0, fn_depth, &budget))
+  if (!ssa_stmts_const_enum_tag(ctx, ir, f->body_start, f->body_count, f->return_type, &tag, &has_tag, &all_return, 0, fn_depth, &budget))
     return false;
   if (!has_tag || !all_return) return false;
   *out_tag = tag;
   return true;
+}
+void ssa_precompute_const_enum_tags(BackendContext *ctx, const DynIrProgram *ir) {
+  if (!ir->function_count || ctx->fn_const_enum_state) return;
+  uint8_t *state = calloc(ir->function_count, sizeof(uint8_t));
+  uint64_t *tags = calloc(ir->function_count, sizeof(uint64_t));
+  if (!state || !tags) { free(state); free(tags); return; }
+  ctx->fn_const_enum_state = state;
+  ctx->fn_const_enum_tag = tags;
+  for (uint32_t i = 0; i < (uint32_t)ir->function_count; ++i) {
+    if (state[i]) continue;
+    const DynIrFunction *f = &ir->functions[i];
+    if (f->foreign || f->generic || f->variadic || !f->body_count || !dyn_type_is_enum(f->return_type)) {
+      state[i] = 1;
+      continue;
+    }
+    uint64_t tag = 0;
+    if (ssa_fn_const_enum_tag_cached(ctx, ir, i, &tag, 0)) {
+      tags[i] = tag;
+      state[i] = 2;
+    } else {
+      state[i] = 1;
+    }
+  }
 }
 /* case: arms test their patterns in order; each pattern is a value or an
    inclusive range, compared signed or unsigned like the subject. Payload
@@ -5312,7 +5340,7 @@ static void ssa_case(Ssa *s, const DynIrStmt *st, unsigned depth) {
   if (!s->ctx->debug_mode && !any && dyn_type_is_enum(type) &&
       ir->expressions[st->expression].kind == DYN_EXPR_CALL) {
     uint64_t always_tag = 0;
-    if (ssa_fn_const_enum_tag_d(ir, (uint32_t)ir->expressions[st->expression].integer, &always_tag, 0))
+    if (ssa_fn_const_enum_tag_cached(s->ctx, ir, (uint32_t)ir->expressions[st->expression].integer, &always_tag, 0))
       subject = ssa_const(s, always_tag, SC_INT);
   }
   bool sign = signed_scalar(storage_type(ir, type));

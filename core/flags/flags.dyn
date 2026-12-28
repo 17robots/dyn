@@ -1,4 +1,5 @@
 use bytes "core/bytes"
+use "core/parse"
 use "core/slice"
 // Command-line parser. Option definitions and returned strings are borrowed.
 pub enum Kind { Bool, String, Integer, Float, Choice }
@@ -265,16 +266,46 @@ fn flag_name_from_field(name: []const u8) str in region {
   return #cast(str, out)
 }
 
-fn kind_for_type(type_id: u64) Kind {
-  if type_id == #typeof(bool).id { return .Bool }
-  if type_id == #typeof(f32).id || type_id == #typeof(f64).id { return .Float }
-  if type_id == #typeof(i8).id || type_id == #typeof(i16).id || type_id == #typeof(i32).id ||
-    type_id == #typeof(i64).id || type_id == #typeof(isize).id ||
-    type_id == #typeof(u8).id || type_id == #typeof(u16).id || type_id == #typeof(u32).id ||
-    type_id == #typeof(u64).id || type_id == #typeof(usize).id {
-    return .Integer
+fn kind_for_type<F>() Kind {
+  const info := #typeof(F)
+  #case info.kind {
+    .Bool => { return .Bool }
+    .Float => { return .Float }
+    .Integer => { return .Integer }
+    _ => { return .String }
   }
-  return .String
+}
+
+fn clone_bytes(text: str) []u8 in region {
+  buf := #alloc([]u8, text.len)
+  _ = slice.copy(buf, #cast([]const u8, text))
+  return buf
+}
+
+fn parse_field<F>(dst: *F, val: Value, opt_idx: usize) !ArgsErr in region {
+  const info := #typeof(F)
+  #case info.kind {
+    .Bool => {
+      dst.* = true
+      return
+    }
+    .String => {
+      dst.* = #cast(str, clone_bytes(val.text))
+      return
+    }
+    .Integer, .Float => {
+      dst.* = parse.value<F>(val.text) catch { fail .InvalidValue(opt_idx) }
+      return
+    }
+    _ => {
+      #if info.id == #typeof([]const u8).id {
+        dst.* = clone_bytes(val.text)
+        return
+      } else {
+        fail .InvalidValue(opt_idx)
+      }
+    }
+  }
 }
 
 // Parses command-line arguments directly into a struct T using #typeof(T).
@@ -282,60 +313,81 @@ fn kind_for_type(type_id: u64) Kind {
 // Omitted flags keep T's field defaults. An optional `positionals: []str` (or
 // `[][]const u8`) field receives any positional arguments.
 pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
-  info := #typeof(T)
+  const info := #typeof(T)
   result: T
   #init(&result)
-  // Count option fields (excluding a `positionals` slice field).
   opt_count: usize = 0
-  pos_field_offset: usize = 0
-  has_pos_field := false
-  pos_is_str := false
-  for member in info.fields {
-    if bytes.equal(member.name, "positionals") && (member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id) {
-      has_pos_field = true
-      pos_is_str = member.type_id == #typeof([]str).id
-      pos_field_offset = #cast(usize, member.value)
+  #for member in info.fields {
+    #if member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id {
+      if !bytes.equal(member.name, "positionals") { opt_count += 1 }
     } else {
       opt_count += 1
     }
   }
   region scratch {
     options := #alloc([]Option, opt_count)
-    offsets := #alloc([]usize, opt_count)
-    type_ids := #alloc([]u64, opt_count)
     idx: usize = 0
-    for member in info.fields {
-      if bytes.equal(member.name, "positionals") && (member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id) {
-        continue
+    #for member in info.fields {
+      #if member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id {
+        if !bytes.equal(member.name, "positionals") {
+          options[idx] = Option{
+            name: flag_name_from_field(member.name),
+            kind: kind_for_type<#type(member.type_id)>(),
+          }
+          idx += 1
+        }
+      } else {
+        options[idx] = Option{
+          name: flag_name_from_field(member.name),
+          kind: kind_for_type<#type(member.type_id)>(),
+        }
+        idx += 1
       }
-      options[idx] = Option{
-        name: flag_name_from_field(member.name),
-        kind: kind_for_type(member.type_id),
-      }
-      offsets[idx] = #cast(usize, member.value)
-      type_ids[idx] = member.type_id
-      idx += 1
     }
     parsed := try parse(options, arguments)
-    base := struct_base_address(&result)
-    for i in 0..opt_count {
-      if parsed.values[i].occurrences > 0 {
-        try write_parsed_field(base + offsets[i], type_ids[i], parsed.values[i], i)
-      }
-    }
-    if has_pos_field {
-      in out {
-        if pos_is_str {
-          out_pos := #alloc([]str, parsed.positionals.len)
-          _ = slice.copy(out_pos, parsed.positionals)
-          write_slice_field<str>(base, pos_field_offset, out_pos)
-        } else {
-          raw_pos := #alloc([][]const u8, parsed.positionals.len)
-          for i in 0..parsed.positionals.len {
-            raw_pos[i] = #cast([]const u8, parsed.positionals[i])
+    idx = 0
+    #for member in info.fields {
+      #if member.type_id == #typeof([]str).id {
+        if bytes.equal(member.name, "positionals") {
+          in out {
+            out_pos := #alloc([]str, parsed.positionals.len)
+            for i in 0..parsed.positionals.len {
+              out_pos[i] = #cast(str, clone_bytes(parsed.positionals[i]))
+            }
+            #field(result, member) = out_pos
           }
-          write_slice_field<[]const u8>(base, pos_field_offset, raw_pos)
+        } else {
+          if parsed.values[idx].occurrences > 0 {
+            in out {
+              try parse_field<#type(member.type_id)>(&#field(result, member), parsed.values[idx], idx)
+            }
+          }
+          idx += 1
         }
+      } else #if member.type_id == #typeof([][]const u8).id {
+        if bytes.equal(member.name, "positionals") {
+          in out {
+            raw_pos := #alloc([][]const u8, parsed.positionals.len)
+            for i in 0..parsed.positionals.len {
+              raw_pos[i] = clone_bytes(parsed.positionals[i])
+            }
+            #field(result, member) = raw_pos
+          }
+        } else {
+          if parsed.values[idx].occurrences > 0 {
+            in out {
+              try parse_field<#type(member.type_id)>(&#field(result, member), parsed.values[idx], idx)
+            }
+          }
+          idx += 1
+        }
+      } else {
+        if parsed.values[idx].occurrences > 0 {
+          in out {
+            try parse_field<#type(member.type_id)>(&#field(result, member), parsed.values[idx], idx)
+          }
+        }
+        idx += 1
       }
     }
   }

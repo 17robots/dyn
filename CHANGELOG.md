@@ -13,6 +13,21 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.97
+
+Preview 97 adds `dyn fix --vet` to auto-apply mechanical `dyn vet` warning fixes, dead-strips comptime-only `const info := #typeof(T)` locals, introduces `case` vs `#case` / `#typeof` diagnostics and quick-fixes, eliminates `#raw` from `core/enums` and `core/flags`, and lands SSA backend and core library speedups.
+
+- **Comptime reflection & `dyn fix --vet` (`src/sema.c`, `src/ast_compact.c`, `src/main.c`, `src/cli.c`, `src/check.c`, `src/diagnostic.c`, `src/ir.c`):**
+  - Dead-strip comptime-only `const info := #typeof(T)` locals so compile-time reflection pays zero runtime `TypeInfo` cost.
+  - Add `dyn vet` and LSP diagnostics with quick-fixes guiding `case` vs `#case`, `#if`, and `const info := #typeof(...)` (plus targeted `dyn check` error hints when `const` is forgotten on `#typeof(...)` locals).
+  - Add `dyn fix --vet` to auto-apply mechanical (`certain`) `dyn vet` warning fixes alongside `dyn check` fixes (supporting `--dry-run`, single files, and `--target`/`--targets`/`--all-targets`).
+- **Safer & faster SDK (`core/enums`, `core/flags`, `core/bytes/search`, `core/crypto/core`, `std/testing/fuzz`):**
+  - Drop `#raw` from `core/enums` (using `#variants(E)`) and remove `core/flags/reflect_raw.dyn` by porting `core/flags` to safe compile-time reflection (`#for`, `#field`, `#type`).
+  - Speed up `core/bytes/search.find` via `bytes.find_byte` fast skipping, align 64-bit word volatile stores in `core/crypto/core.zeroize`, and refine `std/testing/fuzz`.
+- **SSA backend & IR optimizations (`src/ir.c`, `src/native_opt.c`, `src/backend/`):**
+  - Emit contiguous byte runs in string `case` leaves (`text_leaf`) so SSA collapses them into minimal 4/8-byte word compares.
+  - Add loop-hot literal-parameter inlining, `dyn_region_alloc` nonnull/alignment IPA summaries, constant enum-tag return folding, subtraction-based unsigned bounds/nowrap proofs (`ssa_prove.c`), range resolution (`ssa_opt.c`), and register-copy / x86-64 codegen improvements.
+
 ## 0.1.0-preview.96
 
 Preview 96 completes Dyn's flat compile-time and runtime reflection model with zero special-case syntax, adds `#type`, `#field`, and `#variant`, removes legacy `.(f)` / `.(v)` syntax with targeted diagnostics, enables zero-copy `any` boxing for addressable `nocopy` lvalues, and adds `[..]T` and `map[K]V` formatting in `core/fmt`.

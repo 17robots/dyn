@@ -206,4 +206,39 @@ fn main() {
     strict = subprocess.run([DYN, 'check', '--strict', str(root)], capture_output=True, text=True, timeout=60)
     assert strict.returncode == 1 and 'raw: #slice' in strict.stderr, strict
     assert strict.stderr.count('warning') == 1, strict.stderr
-print('PASS vet: unused locals, implicit casts, local addresses that escape, --raw, --strict, and errors dropped by an empty catch')
+    # `dyn fix --vet` applies certain vet warning fixes (implicit casts, dropped catch err)
+    # while leaving target-needed casts and plain `dyn fix` (without --vet) untouched.
+    (root/'main.dyn').write_text('''use c "core/c"
+use "std/fs"
+struct Resp { status: u16 }
+fn take64(x: u64) u64 { return x }
+fn narrow(value: i8) i8 { return value }
+fn main() {
+  resp := Resp{ status: 200 }
+  ch: c.char = 5
+  _ = take64(#cast(u64, resp.status))
+  _ = narrow(#cast(i8, ch))
+  fs.remove("a") catch err { }
+}
+''')
+    plain_fix = subprocess.run([DYN, 'fix', '--dry-run', str(root)], capture_output=True, text=True, timeout=60)
+    assert plain_fix.returncode == 0 and '0 fixes would be applied' in plain_fix.stdout, plain_fix
+    vet_dry = subprocess.run([DYN, 'fix', '--vet', '--dry-run', str(root)], capture_output=True, text=True, timeout=60)
+    assert vet_dry.returncode == 1 and '2 fixes would be applied' in vet_dry.stdout, vet_dry
+    vet_fix = subprocess.run([DYN, 'fix', '--vet', str(root)], capture_output=True, text=True, timeout=60)
+    assert vet_fix.returncode == 0 and '2 fixes applied' in vet_fix.stdout, (vet_fix.stdout, vet_fix.stderr)
+    fixed_src = (root/'main.dyn').read_text()
+    assert '_ = take64(resp.status)' in fixed_src, fixed_src
+    assert '_ = narrow(#cast(i8, ch))' in fixed_src, fixed_src
+    assert 'fs.remove("a") catch {}' in fixed_src, fixed_src
+    vet_again = subprocess.run([DYN, 'fix', '--vet', str(root)], capture_output=True, text=True, timeout=60)
+    assert vet_again.returncode == 0 and '0 fixes applied' in vet_again.stdout, vet_again
+    # Single-file `dyn fix --vet` and invalid `--vet` on non-fix commands.
+    single = root / 'single.dyn'
+    single.write_text('fn take64(x: u64) u64 { return x }\nfn main() {\n  v: u16 = 7\n  _ = take64(#cast(u64, v))\n}\n')
+    single_fix = subprocess.run([DYN, 'fix', '--vet', str(single)], capture_output=True, text=True, timeout=60)
+    assert single_fix.returncode == 0 and '1 fixes applied' in single_fix.stdout, single_fix
+    assert '_ = take64(v)' in single.read_text(), single.read_text()
+    bad_flag = subprocess.run([DYN, 'check', '--vet', str(root)], capture_output=True, text=True, timeout=60)
+    assert bad_flag.returncode == 2 and '--vet is only supported by fix' in bad_flag.stderr, bad_flag
+print('PASS vet: unused locals, implicit casts, local addresses that escape, --raw, --strict, errors dropped by an empty catch, and dyn fix --vet')

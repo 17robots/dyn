@@ -539,7 +539,7 @@ typedef struct {
   DynSpan name;
   DynType type;
   bool active, is_const, used, has_untyped, loop_variable, from_literal;
-  bool has_const_init, has_const_typeof;
+  bool has_const_init, has_const_typeof, from_static_typeof;
   DynExprId const_init;
   DynType const_typeof_type;
   /* Declared from a call's pointer or slice, such as #alloc(T):
@@ -574,11 +574,18 @@ typedef struct {
   uint32_t comptime_variant;
   bool wildcard, pointer_binding, comptime_expand, deferred_body;
 } DynAstCaseArm;
+typedef enum {
+  DYN_COMPTIME_VET_EXPANSION = 0,
+  DYN_COMPTIME_VET_IF_CONSTANT = 1,
+  DYN_COMPTIME_VET_CASE_CONSTANT = 2,
+  DYN_COMPTIME_VET_CASE_NO_EXPAND = 3,
+  DYN_COMPTIME_VET_CASE_REFLECT = 4
+} DynComptimeVetKind;
 typedef struct {
   DynSpan span;
   uint32_t fn_id;
   uint32_t expanded_stmts;
-  bool is_if_constant;
+  uint8_t kind;
   bool taken_branch;
 } DynAstComptimeVet;
 
@@ -602,6 +609,10 @@ typedef struct {
   size_t compact_body_count;
   struct DynCompactDeclaration *compact_declarations;
   size_t compact_declaration_count;
+  struct DynCompactConstEntry *compact_const_entries;
+  uint32_t *compact_const_buckets;
+  size_t compact_const_count, compact_const_mask;
+  bool compact_const_indexed;
   bool compact_complete;
   DynAstExpr *expressions;
   size_t expression_count, expression_capacity;

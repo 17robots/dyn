@@ -9,7 +9,7 @@ fn main() {
     words := "the quick brown fox jumps over the lazy dog while chirp serves pages "
     seed: u64 = 7
     for i in 0..size {
-      seed = seed * 6364136223846793005 + 1442695040888963407
+      seed = #wrapping(#wrapping(seed * 6364136223846793005) + 1442695040888963407)
       text[i] = words[(i + #cast(usize, seed >> 60)) % words.len]
     }
     total: usize = 0
