@@ -5,6 +5,7 @@ and stack traces stop at the test (no harness frames). dyn fuzz keeps going
 past a failing target too."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -62,10 +63,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-test-isolation-') as temporary:
     module.mkdir()
     (module / 'main.dyn').write_text(MAIN)
     (module / 'math_test.dyn').write_text(TESTS)
+    def strip_timing(lines):
+        return [re.sub(r' \(\d+ms\)$', '', line) for line in lines]
+
     for mode in ([], ['--release']):
         result = run('test', str(module), *mode)
         assert result.returncode == 1, (mode, result.stdout, result.stderr)
-        lines = result.stdout.splitlines()
+        raw_lines = result.stdout.splitlines()
+        assert re.search(r'^PASS test_add \(\d+ms\)$', raw_lines[0]), raw_lines[0]
+        assert re.search(r'^test result: FAILED\. 3 passed; 2 failed \(\d+ms\)$', raw_lines[-1]), raw_lines[-1]
+        lines = strip_timing(raw_lines)
         assert lines == ['PASS test_add', 'FAIL test_add_wrong', 'error: Broken', 'FAIL test_returns_failure',
                          'PASS test_after_failures', 'PASS test_arguments', '', 'failures:', '  test_add_wrong',
                          '  test_returns_failure', 'test result: FAILED. 3 passed; 2 failed'], (mode, result.stdout)
@@ -77,7 +84,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-test-isolation-') as temporary:
     assert passing.returncode == 1 and 'test result: FAILED. 1 passed; 1 failed' in passing.stdout, passing.stdout
     passing = run('test', str(module), '--filter', 'after')
     assert passing.returncode == 0, passing.stdout
-    assert passing.stdout.splitlines() == ['PASS test_after_failures', 'test result: ok. 1 passed; 0 failed'], passing.stdout
+    assert strip_timing(passing.stdout.splitlines()) == ['PASS test_after_failures', 'test result: ok. 1 passed; 0 failed'], passing.stdout
     fuzz = run('fuzz', str(module), '--iterations', '200')
     assert fuzz.returncode == 1, (fuzz.stdout, fuzz.stderr)
     assert fuzz.stdout.splitlines() == ['FUZZ fuzz_short: FAILED', 'FUZZ fuzz_any: OK (200 iterations)'], fuzz.stdout

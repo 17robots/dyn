@@ -13,6 +13,27 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.100
+
+Preview 100 delivers a comprehensive Day-1 CLI and workflow ergonomics upgrade, a parallel output-capturing `dyn test` runner with recursive module discovery, `dyn add`/`remove`/`doctor`/`completions`, sema AST pointer-invalidation fixes, and a refreshed documentation site with a command-palette search modal.
+
+- **Day-1 CLI ergonomics (`src/cli.c`, `src/main.c`, `src/tooling.c`, `src/diagnostic.c`, `tests/day1-ux.py`, `tests/cli-ergonomics.py`):**
+  - Default the target path to `.` across `check`, `vet`, `fix`, `build`, `run`, `fmt`, `query`, `test`, `bench`, and `fuzz` (including `dyn run -- <args>` forwarding flags cleanly to `.` while preserving `dyn run -- file.dyn <args>`).
+  - Add `dyn new <dir>` (alias of `dyn init <dir>`), `dyn doc` (alias of `dyn docs`), `-V` / `--version`, `dyn --help <command>`, concise bare `dyn` usage, and fuzzy `--flag` / command typo suggestions without printing the full help wall.
+  - Add `dyn doctor [--json]` (checking `dyn`, SDK `core/`/`std/`, optional C compiler, optional `dcf`, and `git`) and `dyn completions <bash|zsh|fish>`.
+  - Add recursive `dyn fmt` (`dyn fmt`, `dyn fmt ./...`, `dyn fmt -r`) skipping `.*`, `deps`, `build`, `node_modules`, and `target`.
+- **Test runner & watch mode (`src/main.c`, `tests/day1-ux.py`, `tests/test-isolation.py`):**
+  - Run `dyn test` targets in parallel (`--jobs <1..256>`, deterministic output order) with per-test timing, TTY-aware ANSI color (`CLICOLOR_FORCE` / `NO_COLOR`), passing-test output capture (`--nocapture` / `--verbose` to show), and async-signal-safe `fork`/`execv`.
+  - Add `dyn test ./...` and `dyn test -r` for multi-module test discovery with per-module headers, summary totals, and actionable hints when running `dyn test` in a parent directory with nested test modules.
+  - Support `dyn test path/to/foo_test.dyn` loading sibling `.dyn` files in the module directory (and watching the module directory under `--watch`, as well as `--watch ./...`).
+- **Package management (`src/package.c`, `tests/package-tool.py`, `tests/day1-ux.py`, `tests/init-command.py`):**
+  - Add `dyn add <git-url|archive> [name] [--as|--name <name>] [--rev <rev>] [--dir <dir>] [--sha256 <hex>] [--no-get]` with automatic `dyn get`, atomic rollback on failure, and `sha256:`/uppercase digest normalization.
+  - Add `dyn remove` / `dyn rm <name>` with transitive dependency cleanup in `dyn.lock` and `deps/`.
+  - Preserve executable file permissions when `dyn get` copies vendored dependencies, emit `//@schema $dyn/manifest` in `dyn init`/`new`, and print concise next steps.
+- **Compiler correctness & docs site (`src/sema.c`, `src/sema_internal.h`, `docs/site/`, `README.md`):**
+  - Store `uint32_t` statement indices in `sema->active_loops` and reload `st` / `arm` / `p` across `sema_check_expr` and `sema_block` calls in `sema_stmt_checked` and `sema_case_v2` to eliminate AST pointer-invalidation bugs on array reallocation.
+  - Refresh the documentation site (`docs/site/layout.dyn`, `site.css`, `site.js`) with a Precision Swiss layout and accessible full-viewport `Cmd/Ctrl+K` command-palette search modal.
+
 ## 0.1.0-preview.99
 
 Preview 99 fixes `dyn lsp` workspace-root discovery for projects with a root `dyn.dcf` manifest above `src/`, enables `..` import completion for sibling workspace packages, and delivers major LSP and frontend/vet speedups on large multi-file projects.

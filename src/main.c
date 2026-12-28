@@ -20,6 +20,7 @@
 #include <time.h>
 #include <unistd.h>
 #ifndef _WIN32
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/wait.h>
 #endif
@@ -558,9 +559,34 @@ static int emit_c_output(const DynSources *sources, const char *main_path,
   return result;
 }
 /* A lone source file is a module of one file: its directory, with only
-   that file loaded and standing for main.dyn. */
+   that file loaded and standing for main.dyn. For `dyn test path/to/foo_test.dyn`,
+   when sibling .dyn files exist in the parent directory, load the whole module
+   directory so non-pub helpers resolve, and filter discovered tests to that file. */
 static char single_file_directory[4096], single_file_output[4096];
 static const char *single_file_name;
+static const char *single_test_file_filter;
+
+static bool str_ends_with(const char *s, const char *suffix) {
+  size_t sl = strlen(s), sufl = strlen(suffix);
+  return sl >= sufl && !strcmp(s + sl - sufl, suffix);
+}
+
+static bool dir_has_sibling_dyn(const char *dir, const char *exclude_name) {
+  DIR *d = opendir(dir);
+  if (!d) return false;
+  bool found = false;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    const char *name = entry->d_name;
+    if (!str_ends_with(name, ".dyn")) continue;
+    if (!strcmp(name, exclude_name) || !strcmp(name, DYN_HARNESS_FILE)) continue;
+    found = true;
+    break;
+  }
+  closedir(d);
+  return found;
+}
+
 static bool single_file_module(DynOptions *options) {
   size_t length = strlen(options->input);
   if (length < 5 || strcmp(options->input + length - 4, ".dyn")) return false;
@@ -576,12 +602,22 @@ static bool single_file_module(DynOptions *options) {
   if (slash) snprintf(single_file_directory, sizeof(single_file_directory), "%.*s", (int)(slash - options->input), options->input);
   else snprintf(single_file_directory, sizeof(single_file_directory), ".");
   if (!single_file_directory[0]) snprintf(single_file_directory, sizeof(single_file_directory), "/");
+  bool is_harness = options->command &&
+      (!strcmp(options->command, "test") || !strcmp(options->command, "bench") || !strcmp(options->command, "fuzz"));
+  if (is_harness && str_ends_with(name, "_test.dyn") && dir_has_sibling_dyn(single_file_directory, name)) {
+    single_file_name = NULL;
+    single_test_file_filter = name;
+    dyn_sources_single_file(NULL, NULL);
+    options->input = single_file_directory;
+    return true;
+  }
   /* `dyn build hello.dyn` writes ./hello, as for a directory named hello. */
   if (!options->output) {
     snprintf(single_file_output, sizeof(single_file_output), "%.*s", (int)(strlen(name) - 4), name);
     options->output = single_file_output;
   }
   single_file_name = name;
+  single_test_file_filter = NULL;
   dyn_sources_single_file(single_file_directory, name);
   options->input = single_file_directory;
   return true;
@@ -979,6 +1015,16 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
   for (size_t i = 0; i < sources->count; ++i) {
     DynSource *src = &sources->items[i];
     if (dyn_source_target_enabled(src) == 0) continue;
+    bool collect_from_file = true;
+    if (single_test_file_filter && src->path) {
+      const char *base = strrchr(src->path, '/');
+#ifdef _WIN32
+      const char *back = strrchr(src->path, '\\');
+      if (back && (!base || back > base)) base = back;
+#endif
+      base = base ? base + 1 : src->path;
+      collect_from_file = strcmp(base, single_test_file_filter) == 0;
+    }
     const ExpSnapshotTree *tree = dyn_compact_tree(src);
     if (!tree || tree->root == UINT32_MAX) continue;
     bool renamed_main = false;
@@ -996,6 +1042,7 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
         main_start = ns;
         continue;
       }
+      if (!collect_from_file) continue;
       if (nlen <= prefix_len || nlen >= 255 || memcmp(src->text + ns, prefix, prefix_len) != 0)
         continue;
       uint32_t param_count = 0;
@@ -1402,10 +1449,357 @@ static bool bench_budget_save(const char *path, const BenchBudgetEntry *entries,
   return true;
 }
 
+typedef struct {
+  bool active;
+  size_t modules_ran, modules_failed, passed, failed;
+  bool header_printed;
+} RecursiveTestTotals;
+static RecursiveTestTotals *recursive_test_totals;
+
+static void print_test_module_header(const char *dir) {
+  if (!recursive_test_totals || !recursive_test_totals->active || recursive_test_totals->header_printed) return;
+  recursive_test_totals->header_printed = true;
+  if (dyn_use_color(stdout))
+    printf("\x1b[1;36m=== %s ===\x1b[0m\n", dir);
+  else
+    printf("=== %s ===\n", dir);
+  fflush(stdout);
+}
+
+#ifndef _WIN32
+static int test_make_anon_temp_fd(void) {
+  const char *root = getenv("TMPDIR");
+  if (!root || !*root) root = "/tmp";
+  char path[4096];
+  int n = snprintf(path, sizeof(path), "%s/dyn-test-XXXXXX", root);
+  if (n <= 0 || (size_t)n >= sizeof(path)) return -1;
+  int fd = mkstemp(path);
+  if (fd < 0) return -1;
+  unlink(path);
+  int flags = fcntl(fd, F_GETFD);
+  if (flags >= 0) (void)fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+  return fd;
+}
+
+static char *test_slurp_and_close(int fd, size_t *out_len) {
+  *out_len = 0;
+  if (fd < 0) return NULL;
+  struct stat st;
+  if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+    close(fd);
+    return NULL;
+  }
+  size_t sz = (size_t)st.st_size;
+  if (lseek(fd, 0, SEEK_SET) < 0) {
+    close(fd);
+    return NULL;
+  }
+  char *buf = malloc(sz + 1);
+  if (!buf) {
+    close(fd);
+    return NULL;
+  }
+  size_t got = 0;
+  while (got < sz) {
+    ssize_t n = read(fd, buf + got, sz - got);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (n == 0) break;
+    got += (size_t)n;
+  }
+  close(fd);
+  buf[got] = 0;
+  *out_len = got;
+  return buf;
+}
+
+typedef struct {
+  pid_t pid;
+  int out_fd, err_fd;
+  struct timespec started;
+  unsigned long long ms;
+  int status;
+  bool done;
+  char *out_buf, *err_buf;
+  size_t out_len, err_len;
+} ParallelTestRun;
+#endif
+
+static void print_one_test_line(const char *name, int status, unsigned long long ms, bool color) {
+  char detail[64] = "";
+  if (status != 0 && status != 1 && status != 101)
+    snprintf(detail, sizeof(detail), " (exit status %d)", status);
+  if (color) {
+    printf("%s%s\x1b[0m %s%s \x1b[2m(%llums)\x1b[0m\n",
+           status ? "\x1b[1;31m" : "\x1b[1;32m",
+           status ? "FAIL" : "PASS", name, detail, ms);
+  } else {
+    printf("%s %s%s (%llums)\n", status ? "FAIL" : "PASS", name, detail, ms);
+  }
+}
+
+static int run_test_harness(const char *program, const HarnessTarget *targets, size_t count,
+                            const DynOptions *options) {
+  if (options->has_seed) {
+    char sbuf[32];
+    snprintf(sbuf, sizeof(sbuf), "%llu", (unsigned long long)options->seed);
+    setenv("DYN_SEED", sbuf, 1);
+  }
+  bool color = dyn_use_color(stdout);
+  bool show_all_output = options->verbose || options->nocapture;
+  size_t passed = 0, failed = 0;
+  bool *failures = calloc(count ? count : 1, sizeof(bool));
+  if (!failures) return 2;
+  struct timespec suite_start = timer_start();
+
+#ifndef _WIN32
+  unsigned max_jobs = options->jobs;
+  if (!max_jobs) {
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cpus < 1) cpus = 1;
+    if (cpus > 8) cpus = 8;
+    max_jobs = (unsigned)cpus;
+  }
+  if (count > 0 && max_jobs > count) max_jobs = (unsigned)count;
+  if (max_jobs < 1) max_jobs = 1;
+
+  ParallelTestRun *runs = calloc(count ? count : 1, sizeof(*runs));
+  if (!runs) {
+    free(failures);
+    return 2;
+  }
+  for (size_t i = 0; i < count; ++i) {
+    runs[i].pid = -1;
+    runs[i].out_fd = -1;
+    runs[i].err_fd = -1;
+  }
+  size_t launched = 0, active = 0, next_to_print = 0;
+  bool launch_fatal = false;
+  bool runner_error = false;
+  char runner_err_msg[512] = "";
+  fflush(stdout);
+  fflush(stderr);
+  while (next_to_print < count) {
+    while (!launch_fatal && launched < count && active < max_jobs) {
+      int out_fd = test_make_anon_temp_fd();
+      int err_fd = test_make_anon_temp_fd();
+      if (out_fd < 0 || err_fd < 0) {
+        if (out_fd >= 0) close(out_fd);
+        if (err_fd >= 0) close(err_fd);
+        snprintf(runner_err_msg, sizeof(runner_err_msg),
+                 "cannot create temporary capture files for test '%s'", targets[launched].name);
+        runner_error = true;
+        launch_fatal = true;
+        break;
+      }
+      char idx_env[32];
+      snprintf(idx_env, sizeof(idx_env), "%zu", launched);
+      if (setenv(DYN_HARNESS_INDEX, idx_env, 1) != 0) {
+        close(out_fd);
+        close(err_fd);
+        snprintf(runner_err_msg, sizeof(runner_err_msg),
+                 "cannot set %s for test '%s'", DYN_HARNESS_INDEX, targets[launched].name);
+        runner_error = true;
+        launch_fatal = true;
+        break;
+      }
+      runs[launched].started = timer_start();
+      pid_t pid = fork();
+      if (pid < 0) {
+        close(out_fd);
+        close(err_fd);
+        snprintf(runner_err_msg, sizeof(runner_err_msg),
+                 "cannot fork test process for '%s'", targets[launched].name);
+        runner_error = true;
+        launch_fatal = true;
+        break;
+      }
+      if (pid == 0) {
+        if (err_fd == STDOUT_FILENO) {
+          int moved = dup(err_fd);
+          if (moved < 0) _exit(127);
+          err_fd = moved;
+        }
+        if (out_fd == STDOUT_FILENO) (void)fcntl(STDOUT_FILENO, F_SETFD, 0);
+        else if (dup2(out_fd, STDOUT_FILENO) < 0) _exit(127);
+        if (err_fd == STDERR_FILENO) (void)fcntl(STDERR_FILENO, F_SETFD, 0);
+        else if (dup2(err_fd, STDERR_FILENO) < 0) _exit(127);
+        char *child_argv[] = {(char *)program, NULL};
+        execv(program, child_argv);
+        _exit(127);
+      }
+      runs[launched].pid = pid;
+      runs[launched].out_fd = out_fd;
+      runs[launched].err_fd = err_fd;
+      ++active;
+      ++launched;
+    }
+    if (active > 0) {
+      int wstatus = 0;
+      pid_t done_pid;
+      do done_pid = waitpid(-1, &wstatus, 0); while (done_pid < 0 && errno == EINTR);
+      if (done_pid < 0) {
+        snprintf(runner_err_msg, sizeof(runner_err_msg),
+                 "waitpid failed while running tests (%s)", strerror(errno));
+        runner_error = true;
+        launch_fatal = true;
+        active = 0;
+        break;
+      }
+      size_t idx = count;
+      for (size_t j = next_to_print; j < launched; ++j) {
+        if (runs[j].pid == done_pid) {
+          idx = j;
+          break;
+        }
+      }
+      if (idx < count) {
+        runs[idx].ms = (unsigned long long)(elapsed_ms(runs[idx].started) + 0.5);
+        runs[idx].status = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128 + WTERMSIG(wstatus);
+        runs[idx].pid = -1;
+        runs[idx].done = true;
+        if (runs[idx].status != 0 || show_all_output) {
+          runs[idx].out_buf = test_slurp_and_close(runs[idx].out_fd, &runs[idx].out_len);
+          runs[idx].err_buf = test_slurp_and_close(runs[idx].err_fd, &runs[idx].err_len);
+        } else {
+          if (runs[idx].out_fd >= 0) close(runs[idx].out_fd);
+          if (runs[idx].err_fd >= 0) close(runs[idx].err_fd);
+        }
+        runs[idx].out_fd = -1;
+        runs[idx].err_fd = -1;
+        --active;
+        if (idx == 0 && runs[0].status == 127) launch_fatal = true;
+      }
+    }
+    while (next_to_print < launched && runs[next_to_print].done) {
+      ParallelTestRun *r = &runs[next_to_print];
+      if (next_to_print == 0 && r->status == 127) {
+        while (active > 0) {
+          int wst = 0;
+          pid_t dp;
+          do dp = waitpid(-1, &wst, 0); while (dp < 0 && errno == EINTR);
+          if (dp < 0) break;
+          --active;
+        }
+        for (size_t k = 0; k < count; ++k) {
+          if (runs[k].out_fd >= 0) close(runs[k].out_fd);
+          if (runs[k].err_fd >= 0) close(runs[k].err_fd);
+          free(runs[k].out_buf);
+          free(runs[k].err_buf);
+        }
+        unsetenv(DYN_HARNESS_INDEX);
+        free(runs);
+        free(failures);
+        fprintf(stderr, "error: cannot run the test program %s\n", program);
+        return 2;
+      }
+      if (r->status != 0 || show_all_output) {
+        if (r->out_buf && r->out_len) fwrite(r->out_buf, 1, r->out_len, stdout);
+        if (r->err_buf && r->err_len) fwrite(r->err_buf, 1, r->err_len, stderr);
+      }
+      if (r->status) {
+        failures[next_to_print] = true;
+        ++failed;
+      } else {
+        ++passed;
+      }
+      print_one_test_line(targets[next_to_print].name, r->status, r->ms, color);
+      fflush(stdout);
+      fflush(stderr);
+      free(r->out_buf);
+      free(r->err_buf);
+      r->out_buf = NULL;
+      r->err_buf = NULL;
+      ++next_to_print;
+    }
+    if (launch_fatal && active == 0 && next_to_print < count) break;
+  }
+  while (active > 0) {
+    int wst = 0;
+    pid_t dp;
+    do dp = waitpid(-1, &wst, 0); while (dp < 0 && errno == EINTR);
+    if (dp < 0) break;
+    --active;
+  }
+  unsetenv(DYN_HARNESS_INDEX);
+  for (size_t k = 0; k < count; ++k) {
+    if (runs[k].out_fd >= 0) close(runs[k].out_fd);
+    if (runs[k].err_fd >= 0) close(runs[k].err_fd);
+    free(runs[k].out_buf);
+    free(runs[k].err_buf);
+  }
+  free(runs);
+  if (runner_error) {
+    fprintf(stderr, "error: %s\n", runner_err_msg[0] ? runner_err_msg : "test runner aborted");
+    free(failures);
+    return 2;
+  }
+#else
+  (void)show_all_output;
+  for (size_t i = 0; i < count; ++i) {
+    char index[32];
+    snprintf(index, sizeof(index), "%zu", i);
+    char *arguments[] = {(char *)program, NULL};
+    if (setenv(DYN_HARNESS_INDEX, index, 1)) {
+      free(failures);
+      return 2;
+    }
+    fflush(stdout);
+    fflush(stderr);
+    struct timespec t0 = timer_start();
+    int status = dyn_host_spawn(arguments);
+    unsigned long long ms = (unsigned long long)(elapsed_ms(t0) + 0.5);
+    if (status == 127 && i == 0) {
+      fprintf(stderr, "error: cannot run the test program %s\n", program);
+      free(failures);
+      return 2;
+    }
+    if (status) {
+      failures[i] = true;
+      ++failed;
+    } else {
+      ++passed;
+    }
+    print_one_test_line(targets[i].name, status, ms, color);
+    fflush(stdout);
+  }
+#endif
+
+  unsigned long long suite_ms = (unsigned long long)(elapsed_ms(suite_start) + 0.5);
+  if (failed) {
+    printf("\nfailures:\n");
+    for (size_t i = 0; i < count; ++i)
+      if (failures[i]) printf("  %s\n", targets[i].name);
+  }
+  if (color) {
+    printf("test result: %s%s\x1b[0m. %zu passed; %zu failed \x1b[2m(%llums)\x1b[0m\n",
+           failed ? "\x1b[1;31m" : "\x1b[1;32m",
+           failed ? "FAILED" : "ok", passed, failed, suite_ms);
+  } else {
+    printf("test result: %s. %zu passed; %zu failed (%llums)\n",
+           failed ? "FAILED" : "ok", passed, failed, suite_ms);
+  }
+  fflush(stdout);
+  if (recursive_test_totals && recursive_test_totals->active) {
+    recursive_test_totals->passed += passed;
+    recursive_test_totals->failed += failed;
+  }
+  free(failures);
+  return failed ? 1 : 0;
+}
+
 static int run_harness(const char *program, const HarnessTarget *targets, size_t count,
-                       const char *command, const char *budget_path, bool update_budget,
-                       bool has_seed, uint64_t seed) {
-  bool test = !strcmp(command, "test");
+                       const DynOptions *options) {
+  const char *command = options->command;
+  if (!strcmp(command, "test"))
+    return run_test_harness(program, targets, count, options);
+  const char *budget_path = options->budget_path;
+  bool update_budget = options->update_snapshots;
+  bool has_seed = options->has_seed;
+  uint64_t seed = options->seed;
+  bool test = false;
   bool bench = !strcmp(command, "bench");
   const char *kind = bench ? "BENCH" : "FUZZ";
   if (has_seed) {
@@ -1722,6 +2116,239 @@ static int assemble_link_inputs(DynOptions *options, const DynTarget *target) {
   return 0;
 }
 
+static bool strip_recursive_pattern(const char *input, char *out, size_t cap) {
+  if (!input) return false;
+  if (!strcmp(input, "...")) {
+    snprintf(out, cap, ".");
+    return true;
+  }
+  size_t len = strlen(input);
+  if ((len >= 4 && !strcmp(input + len - 4, "/..."))
+#ifdef _WIN32
+      || (len >= 4 && !strcmp(input + len - 4, "\\..."))
+#endif
+  ) {
+    size_t base_len = len - 4;
+    if (base_len == 0) snprintf(out, cap, "/");
+    else if (base_len < cap) snprintf(out, cap, "%.*s", (int)base_len, input);
+    else return false;
+    return true;
+  }
+  return false;
+}
+
+static bool tree_skip_dir_name(const char *name) {
+  return name[0] == '.' || !strcmp(name, "deps") || !strcmp(name, "build") ||
+         !strcmp(name, "node_modules") || !strcmp(name, "target");
+}
+
+static bool file_contains_test_fn(const char *path) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  char line[1024];
+  bool found = false;
+  while (fgets(line, sizeof(line), f)) {
+    const char *p = line;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!strncmp(p, "pub ", 4)) {
+      p += 4;
+      while (*p == ' ' || *p == '\t') ++p;
+    }
+    if (!strncmp(p, "fn ", 3)) {
+      p += 3;
+      while (*p == ' ' || *p == '\t') ++p;
+      if (!strncmp(p, "test_", 5) && p[5] && p[5] != '(' && p[5] != ' ') {
+        found = true;
+        break;
+      }
+    }
+  }
+  fclose(f);
+  return found;
+}
+
+static bool dir_has_tests(const char *dir) {
+  DIR *d = opendir(dir);
+  if (!d) return false;
+  bool found = false;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    const char *name = entry->d_name;
+    if (!str_ends_with(name, ".dyn") || !strcmp(name, DYN_HARNESS_FILE)) continue;
+    if (str_ends_with(name, "_test.dyn")) {
+      found = true;
+      break;
+    }
+    char *child = dyn_path_join(dir, name);
+    if (child) {
+      bool has = file_contains_test_fn(child);
+      free(child);
+      if (has) {
+        found = true;
+        break;
+      }
+    }
+  }
+  closedir(d);
+  return found;
+}
+
+typedef struct {
+  char **items;
+  size_t count, capacity;
+  bool oom;
+} TestDirList;
+
+static int test_dir_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static void test_dir_push(TestDirList *list, const char *path) {
+  if (list->oom) return;
+  if (list->count == list->capacity) {
+    size_t nc = list->capacity ? list->capacity * 2 : 16;
+    char **grown = realloc(list->items, nc * sizeof(*grown));
+    if (!grown) { list->oom = true; return; }
+    list->items = grown;
+    list->capacity = nc;
+  }
+  char *copy = strdup(path);
+  if (!copy) { list->oom = true; return; }
+  list->items[list->count++] = copy;
+}
+
+static void collect_test_dirs(const char *dir, TestDirList *list, unsigned depth) {
+  if (depth > 32 || list->oom) return;
+  if (dir_has_tests(dir)) test_dir_push(list, dir);
+  DIR *d = opendir(dir);
+  if (!d) return;
+  char **subs = NULL;
+  size_t sub_count = 0, sub_cap = 0;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    const char *name = entry->d_name;
+    if (tree_skip_dir_name(name)) continue;
+    char *child = dyn_path_join(dir, name);
+    if (!child) { list->oom = true; break; }
+    struct stat st;
+    if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+      if (sub_count == sub_cap) {
+        size_t nc = sub_cap ? sub_cap * 2 : 8;
+        char **grown = realloc(subs, nc * sizeof(*grown));
+        if (!grown) { free(child); list->oom = true; break; }
+        subs = grown;
+        sub_cap = nc;
+      }
+      subs[sub_count++] = child;
+    } else {
+      free(child);
+    }
+  }
+  closedir(d);
+  if (sub_count > 1) qsort(subs, sub_count, sizeof(*subs), test_dir_cmp);
+  for (size_t i = 0; i < sub_count; ++i) {
+    collect_test_dirs(subs[i], list, depth + 1);
+    free(subs[i]);
+  }
+  free(subs);
+}
+
+static bool dir_has_subdir_tests(const char *dir) {
+  DIR *d = opendir(dir);
+  if (!d) return false;
+  bool found = false;
+  struct dirent *entry;
+  while ((entry = readdir(d)) && !found) {
+    const char *name = entry->d_name;
+    if (tree_skip_dir_name(name)) continue;
+    char *child = dyn_path_join(dir, name);
+    if (!child) break;
+    struct stat st;
+    if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode)) {
+      TestDirList sub = {0};
+      collect_test_dirs(child, &sub, 1);
+      found = sub.count > 0;
+      for (size_t i = 0; i < sub.count; ++i) free(sub.items[i]);
+      free(sub.items);
+    }
+    free(child);
+  }
+  closedir(d);
+  return found;
+}
+
+static int run_test_recursive(const DynOptions *options, const char *base_dir, const char *compiler) {
+  if (!dyn_path_is_directory(base_dir)) {
+    fprintf(stderr, "error: input must be a directory: '%s'\n", base_dir);
+    return 2;
+  }
+  TestDirList dirs = {0};
+  collect_test_dirs(base_dir, &dirs, 0);
+  if (dirs.oom) {
+    for (size_t i = 0; i < dirs.count; ++i) free(dirs.items[i]);
+    free(dirs.items);
+    fprintf(stderr, "error: out of memory scanning '%s'\n", base_dir);
+    return 2;
+  }
+  if (!dirs.count) {
+    free(dirs.items);
+    fprintf(stderr, "error: no test modules found under '%s'\n", base_dir);
+    return 1;
+  }
+  if (dirs.count > 1) qsort(dirs.items, dirs.count, sizeof(*dirs.items), test_dir_cmp);
+  struct timespec total_t0 = timer_start();
+  RecursiveTestTotals totals = {.active = true};
+  recursive_test_totals = &totals;
+  ++multi_iteration_depth;
+  for (size_t i = 0; i < dirs.count; ++i) {
+    DynOptions one = *options;
+    one.input = dirs.items[i];
+    one.recursive = false;
+    single_file_name = NULL;
+    single_test_file_filter = NULL;
+    dyn_sources_single_file(NULL, NULL);
+    totals.header_printed = false;
+    size_t prev_p = totals.passed, prev_f = totals.failed;
+    if (!options->filter) print_test_module_header(dirs.items[i]);
+    int rc = execute_command(&one, compiler);
+    free(harness_targets);
+    harness_targets = NULL;
+    harness_count = 0;
+    if (rc != 0) {
+      ++totals.modules_ran;
+      ++totals.modules_failed;
+    } else if (totals.passed > prev_p || totals.failed > prev_f || !options->filter) {
+      ++totals.modules_ran;
+    }
+  }
+  --multi_iteration_depth;
+  recursive_test_totals = NULL;
+  for (size_t i = 0; i < dirs.count; ++i) free(dirs.items[i]);
+  free(dirs.items);
+
+  if (options->filter && totals.passed + totals.failed == 0 && totals.modules_failed == 0) {
+    fprintf(stderr, "error: no test functions matched --filter '%s'\n", options->filter);
+    return 1;
+  }
+  unsigned long long total_ms = (unsigned long long)(elapsed_ms(total_t0) + 0.5);
+  bool failed = totals.modules_failed > 0 || totals.failed > 0;
+  size_t mod_passed = totals.modules_ran >= totals.modules_failed ? totals.modules_ran - totals.modules_failed : 0;
+  if (dyn_use_color(stdout)) {
+    printf("\ntest summary: %s%s\x1b[0m. %zu modules (%zu passed, %zu failed); %zu passed; %zu failed \x1b[2m(%llums)\x1b[0m\n",
+           failed ? "\x1b[1;31m" : "\x1b[1;32m",
+           failed ? "FAILED" : "ok",
+           totals.modules_ran, mod_passed, totals.modules_failed,
+           totals.passed, totals.failed, total_ms);
+  } else {
+    printf("\ntest summary: %s. %zu modules (%zu passed, %zu failed); %zu passed; %zu failed (%llums)\n",
+           failed ? "FAILED" : "ok",
+           totals.modules_ran, mod_passed, totals.modules_failed,
+           totals.passed, totals.failed, total_ms);
+  }
+  fflush(stdout);
+  return failed ? 1 : 0;
+}
+
 static int execute_command(DynOptions *options, const char *compiler) {
   DynWork work = {.remaining = options->max_work};
   unsigned vet_findings = 0;
@@ -1773,8 +2400,18 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (is_command(options, "fmt") || is_command(options, "docs")) {
     if (is_command(options, "fmt") && options->input && !strcmp(options->input, "-"))
       return dyn_format_stdin(options->format_check, options->format_diff);
+    char fmt_base[4096];
+    if (is_command(options, "fmt") && strip_recursive_pattern(options->input, fmt_base, sizeof(fmt_base))) {
+      options->input = fmt_base;
+      options->recursive = true;
+    }
     char *sdk_path = NULL;
-    bool available = options->input && (dyn_path_is_directory(options->input) || single_file_module(options));
+    bool is_single = false;
+    bool available = false;
+    if (options->input) {
+      if (dyn_path_is_directory(options->input)) available = true;
+      else if (single_file_module(options)) { available = true; is_single = true; }
+    }
     if (!available && is_command(options, "docs")) {
       sdk_path = dyn_module_resolve_sdk(options->input);
       if (sdk_path) {
@@ -1808,7 +2445,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
       return 2;
     }
     int result = is_command(options, "fmt")
-                     ? dyn_format_directory_ex(options->input, options->format_check, options->format_diff)
+                     ? (is_single
+                            ? dyn_format_directory_ex(options->input, options->format_check, options->format_diff)
+                            : dyn_format_tree(options->input, options->format_check, options->format_diff))
                      : dyn_docs_directory(options->input, options->docs_json);
     free(sdk_path);
     return result;
@@ -1820,6 +2459,13 @@ static int execute_command(DynOptions *options, const char *compiler) {
   bool run = is_command(options, "run") || harness_cmd;
   if (options->update_snapshots && is_command(options, "test")) {
     setenv("DYN_UPDATE_SNAPSHOTS", "1", 1);
+  }
+  if (test_cmd) {
+    char test_base[4096];
+    bool pattern_rec = strip_recursive_pattern(options->input, test_base, sizeof(test_base));
+    if (pattern_rec || options->recursive) {
+      return run_test_recursive(options, pattern_rec ? test_base : (options->input ? options->input : "."), compiler);
+    }
   }
   if (harness_cmd) {
     if (!options->input) options->input = ".";
@@ -1837,7 +2483,9 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (!is_command(options, "check") && !vet && !is_command(options, "build") && !is_command(options, "query") && !run) {
     /* A misspelled command names the closest one. */
     static const char *const commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
-                                           "docs", "guide", "query", "lsp", "cache", "init", "get", "help", "version"};
+                                           "docs", "doc", "guide", "query", "lsp", "cache", "init", "new", "get",
+                                           "add", "remove", "rm", "doctor", "completions", "bind", "sandbox", "help",
+                                           "version"};
     const char *closest = NULL;
     unsigned best = 3;
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i) {
@@ -2000,6 +2648,16 @@ static int execute_command(DynOptions *options, const char *compiler) {
   int result = dyn_sources_load(&context, options->input, &sources);
   if (result) return result;
   if (harness_cmd) {
+    if (sources.count == 0) {
+      dyn_sources_free(&sources);
+      if (test_cmd && dir_has_subdir_tests(options->input)) {
+        fprintf(stderr, "error: no .dyn files in '%s' (subdirectories contain tests; run 'dyn test ./...' or 'dyn test -r %s')\n",
+                options->input, options->input);
+      } else {
+        fprintf(stderr, "error: no .dyn files found in '%s'\n", options->input);
+      }
+      return 1;
+    }
     if (!harness_discover_and_append(&context, &sources, options, options->input,
                                      test_cmd, bench_cmd, fuzz_cmd, &harness_targets, &harness_count)) {
       fprintf(stderr, "error: failed to construct %s harness\n", options->command);
@@ -2009,12 +2667,19 @@ static int execute_command(DynOptions *options, const char *compiler) {
     if (!harness_count) {
       dyn_sources_free(&sources);
       if (options->filter) {
+        if (recursive_test_totals && recursive_test_totals->active) return 0;
         fprintf(stderr, "error: no %s functions matched --filter '%s'\n", options->command, options->filter);
         return 1;
+      }
+      if (test_cmd && !(recursive_test_totals && recursive_test_totals->active) &&
+          dir_has_subdir_tests(options->input)) {
+        fprintf(stderr, "hint: subdirectories contain tests; run 'dyn test ./...' to run them\n");
       }
       printf("no matching %s functions found\n", options->command);
       return 0;
     }
+    if (test_cmd && recursive_test_totals && recursive_test_totals->active)
+      print_test_module_header(options->input);
   }
   DynSources project_sources = {0};
   result = dyn_module_load_project(options->input, &sources, &project_sources);
@@ -2305,9 +2970,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     } else run_cached = false;
   }
   if (!result && harness_cmd) {
-    result = run_harness(output, harness_targets, harness_count, options->command,
-                         options->budget_path, options->update_snapshots,
-                         options->has_seed, options->seed);
+    result = run_harness(output, harness_targets, harness_count, options);
     cleanup_temp_dir_file(run_temp_dir, output);
   } else if (!result && run) {
     char **arguments = calloc(options->run_argument_count + 2, sizeof(char *));
@@ -2450,10 +3113,27 @@ static int watch_command(const DynOptions *o, const char *compiler, int argc, ch
   }
   child_argv[n] = NULL;
   const char *target = o->input ? o->input : ".";
+  char watch_buf[4096];
+  const char *watch_path = target;
+  if (strip_recursive_pattern(target, watch_buf, sizeof(watch_buf))) {
+    watch_path = watch_buf;
+  } else if ((is_command(o, "test") || is_command(o, "bench") || is_command(o, "fuzz")) &&
+             str_ends_with(target, "_test.dyn")) {
+    const char *slash = strrchr(target, '/');
+#ifdef _WIN32
+    const char *back = strrchr(target, '\\');
+    if (back && (!slash || back > slash)) slash = back;
+#endif
+    const char *base = slash ? slash + 1 : target;
+    if (slash) snprintf(watch_buf, sizeof(watch_buf), "%.*s", (int)(slash - target), target);
+    else snprintf(watch_buf, sizeof(watch_buf), ".");
+    if (!watch_buf[0]) snprintf(watch_buf, sizeof(watch_buf), "/");
+    if (dir_has_sibling_dyn(watch_buf, base)) watch_path = watch_buf;
+  }
 #ifndef _WIN32
   pid_t running = -1;
 #endif
-  uint64_t last = watch_fingerprint(target);
+  uint64_t last = watch_fingerprint(watch_path);
   for (;;) {
     if (!o->quiet) {
       fprintf(stderr, "[watch] running %s on %s...\n", o->command, target);
@@ -2493,7 +3173,7 @@ static int watch_command(const DynOptions *o, const char *compiler, int argc, ch
       fflush(stderr);
     }
     if (!o->quiet) {
-      fprintf(stderr, "[watch] watching %s (Ctrl-C to stop)\n", target);
+      fprintf(stderr, "[watch] watching %s (Ctrl-C to stop)\n", watch_path);
       fflush(stderr);
     }
     for (;;) {
@@ -2504,7 +3184,7 @@ static int watch_command(const DynOptions *o, const char *compiler, int argc, ch
         if (waitpid(running, &status, WNOHANG) != 0) running = -1;
       }
 #endif
-      uint64_t now = watch_fingerprint(target);
+      uint64_t now = watch_fingerprint(watch_path);
       if (now != last) {
         last = now;
         break;
@@ -2528,14 +3208,22 @@ int main(int argc, char **argv) {
     dyn_cli_help(NULL);
     return 0;
   }
-  if (argc == 2 && strcmp(argv[1], "--version") == 0) {
+  if (argc == 2 && (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0)) {
     puts("dyn " DYN_VERSION);
     return 0;
   }
   /* dyn get [DIR] [-u [NAME]] [--offline] [--check]: package.c. */
   if (argc >= 2 && !strcmp(argv[1], "get")) return dyn_get_command(argc, argv);
-  /* dyn init [--lib] [DIR]: package.c. */
-  if (argc >= 2 && !strcmp(argv[1], "init")) return dyn_init_command(argc, argv);
+  /* dyn add <git-url|archive> [name] [--as|--name N] [--rev R] [--dir D] [--no-get]: package.c. */
+  if (argc >= 2 && !strcmp(argv[1], "add")) return dyn_add_command(argc, argv);
+  /* dyn remove|rm <name>: package.c. */
+  if (argc >= 2 && (!strcmp(argv[1], "remove") || !strcmp(argv[1], "rm"))) return dyn_remove_command(argc, argv);
+  /* dyn init|new [--lib | --web] [DIR]: package.c. */
+  if (argc >= 2 && (!strcmp(argv[1], "init") || !strcmp(argv[1], "new"))) return dyn_init_command(argc, argv);
+  /* dyn doctor [--json]: cli.c. */
+  if (argc >= 2 && !strcmp(argv[1], "doctor")) return dyn_doctor_command(argc, argv);
+  /* dyn completions <bash|zsh|fish>: cli.c. */
+  if (argc >= 2 && !strcmp(argv[1], "completions")) return dyn_completions_command(argc, argv);
   /* dyn bind [options] <header.h>: bind.c. */
   if (argc >= 2 && !strcmp(argv[1], "bind")) return dyn_bind_command(argc, argv);
   /* dyn sandbox [options] <file.dyn>: sandbox.c. */
@@ -2543,11 +3231,7 @@ int main(int argc, char **argv) {
   DynOptions o;
   int cli = dyn_cli_parse(argc, argv, &o);
   if (cli) {
-    bool dump_requested = o.emit_ir || o.emit_c || o.emit_header;
-    for (int i = 2; i < argc; ++i)
-      if (!strcmp(argv[i], "--emit-ir") || !strcmp(argv[i], "--emit-c") || !strcmp(argv[i], "--emit-header"))
-        dump_requested = true;
-    if (!dump_requested) dyn_cli_help(NULL);
+    if (argc < 2) dyn_cli_usage_short();
     return cli;
   }
   if (!is_command(&o, "lsp")) batch_allocator();

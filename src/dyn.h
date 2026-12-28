@@ -168,7 +168,7 @@ typedef struct {
   bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, fix_vet, docs_json, json_diagnostics;
-  bool watch, update_snapshots;
+  bool watch, update_snapshots, recursive, nocapture;
   const char *docs_search, *query_symbol, *query_callers, *query_file;
   /* `dyn fix`: a pass that reports nothing and hands fixes to the sink. */
   bool fix_pass;
@@ -323,6 +323,10 @@ typedef struct {
 
 int dyn_cli_parse(int argc, char **argv, DynOptions *options);
 void dyn_cli_help(const char *command);
+void dyn_cli_usage_short(void);
+void dyn_cli_unknown_option(const char *command, const char *option, const char *const *known, size_t count);
+int dyn_completions_command(int argc, char **argv);
+int dyn_doctor_command(int argc, char **argv);
 int dyn_sources_load(const DynContext *context, const char *directory,
                      DynSources *sources);
 /* Same, without reporting errors: callers retry with dyn_sources_load. */
@@ -483,6 +487,10 @@ bool dyn_run_stamp_valid(const char *directory);
 /* dyn get: fetches dyn.dcf's dependencies, pins them in dyn.lock and places
    them in deps/ (package.c). argv[1] is "get". */
 int dyn_get_command(int argc, char **argv);
+/* dyn add: adds or updates a git dependency block in dyn.dcf (package.c). */
+int dyn_add_command(int argc, char **argv);
+/* dyn remove: removes a dependency block from dyn.dcf (package.c). */
+int dyn_remove_command(int argc, char **argv);
 /* dyn init: scaffolds a starter Dyn project (or --lib) with dyn.dcf, source,
    and test files (package.c). argv[1] is "init". */
 int dyn_init_command(int argc, char **argv);
@@ -492,6 +500,7 @@ int dyn_bind_command(int argc, char **argv);
 int dyn_sandbox_command(int argc, char **argv);
 bool dyn_module_cache_restore(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_module_cache_store(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
+bool dyn_use_color(FILE *stream);
 void dyn_diagnostic(const DynContext *, const char *, const char *, unsigned, unsigned, unsigned, unsigned, const char *);
 void dyn_diagnostic_source(const char *severity, const DynSource *source, size_t start, size_t end, const char *message);
 /* A fix for the next diagnostic reported for source at byte at: replace bytes
@@ -576,6 +585,7 @@ bool dyn_format_source(const DynSource *, char **, size_t *);
 bool dyn_format_syntax_ok(const DynSource *, bool);
 int dyn_format_directory(const char *, bool);
 int dyn_format_directory_ex(const char *, bool check, bool diff);
+int dyn_format_tree(const char *, bool check, bool diff);
 int dyn_format_stdin(bool check, bool diff);
 enum {
   DYN_CAP_FS      = 1u << 0,

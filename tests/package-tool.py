@@ -202,11 +202,48 @@ def main():
         manifest.write_text('dependencies {\n  needs { git = "../needs" }\n  greet { git = "../greet" }\n}\n')
         dyn('get')
 
+        # Executable bit preservation across dyn get (git and tar archives) + dyn add / dyn remove.
+        script_repo = work / 'scriptpkg'
+        script_repo.mkdir()
+        git(script_repo, 'init', '-q')
+        (script_repo / 'lib.dyn').write_text('pub fn ok() i32 {\n  return 1\n}\n')
+        (script_repo / 'sub').mkdir()
+        (script_repo / 'sub' / 'sub.dyn').write_text('pub fn sub_ok() i32 {\n  return 2\n}\n')
+        helper = script_repo / 'run.sh'
+        helper.write_text('#!/bin/sh\necho ok\n')
+        helper.chmod(0o755)
+        git(script_repo, 'add', '.')
+        git(script_repo, 'commit', '-qm', 'with script')
+        git(script_repo, 'tag', 'v1.0')
+
+        add_app = work / 'add_app'
+        add_app.mkdir()
+        dyn('init', str(add_app), cwd=work)
+        assert (add_app / 'dyn.dcf').read_text().startswith('//@schema $dyn/manifest\n')
+        added = dyn('add', str(script_repo), '--rev', 'v1.0', cwd=add_app)
+        assert 'import with: use "deps/scriptpkg"' in added.stdout, added.stdout
+        added_manifest = (add_app / 'dyn.dcf').read_text()
+        assert 'scriptpkg {' in added_manifest and 'rev = "v1.0"' in added_manifest, added_manifest
+        vendored_script = add_app / 'deps/scriptpkg/run.sh'
+        assert vendored_script.is_file()
+        assert (vendored_script.stat().st_mode & 0o100) != 0, oct(vendored_script.stat().st_mode)
+        dyn('get', '--check', cwd=add_app)
+
+        dyn('add', str(script_repo), '--name', 'custom_pkg', '--dir', 'sub', cwd=add_app)
+        assert 'custom_pkg {' in (add_app / 'dyn.dcf').read_text()
+        assert (add_app / 'deps/custom_pkg/sub.dyn').is_file()
+        dyn('remove', 'custom_pkg', cwd=add_app)
+        assert 'custom_pkg' not in (add_app / 'dyn.dcf').read_text()
+        assert not (add_app / 'deps/custom_pkg').exists()
+        assert 'scriptpkg {' in (add_app / 'dyn.dcf').read_text()
+        dyn('get', '--check', cwd=add_app)
+        dyn('remove', 'nonexistent', status=1, cwd=add_app)
+
         # The documented schema is the one dyn get checks with.
         assert dyn('get', '--schema').stdout == (ROOT / 'docs/guide/dyn.schema.dcf').read_text()
         assert dyn('get', '--lock-schema').stdout == (ROOT / 'docs/guide/dyn.lock.schema.dcf').read_text()
     print('PASS package tool: git and archive dependencies pinned by commit and content hash, offline from the '
-          'lock, -u, --check, unsafe input refused, schema documented')
+          'lock, -u, --check, exec-bit preservation, add/remove, unsafe input refused, schema documented')
 
 
 main()

@@ -30,6 +30,7 @@ def main():
         assert "initialized executable module" in out.stdout, out.stdout
         for name in ("dyn.dcf", "main.dyn", "main_test.dyn", ".gitignore"):
             assert (app / name).is_file(), f"missing {name}"
+        assert (app / "dyn.dcf").read_text().startswith("//@schema $dyn/manifest\n"), (app / "dyn.dcf").read_text()
         run(str(DYN), "fmt", "--check", str(app))
         run(str(DYN), "vet", str(app), "--no-cache")
         test_out = run(str(DYN), "test", str(app), "--no-cache")
