@@ -1025,6 +1025,38 @@ static bool lsp_span_location(LspDocument *documents, size_t count,
   return false;
 }
 
+typedef struct {
+  size_t start, end;
+} LspByteSpan;
+
+static size_t lsp_doc_byte_spans(const DynSource *source, const char *uri,
+                                 const char *req_path, LspByteSpan *out,
+                                 size_t capacity) {
+  size_t n = 0;
+  for (size_t i = 0; i < source->map_count; ++i) {
+    const DynSourceMap *m = &source->maps[i];
+    if (!m->path)
+      continue;
+    if ((uri && !strcmp(m->path, uri)) ||
+        (req_path && !strcmp(m->path, req_path))) {
+      if (n < capacity) {
+        out[n].start = m->start;
+        out[n].end = m->end;
+      }
+      ++n;
+    }
+  }
+  return n;
+}
+
+static bool lsp_in_byte_spans(const LspByteSpan *spans, size_t count,
+                              size_t byte) {
+  for (size_t i = 0; i < count; ++i)
+    if (byte >= spans[i].start && byte <= spans[i].end)
+      return true;
+  return false;
+}
+
 void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
                      LspDocument *requested, size_t range_start,
                      size_t range_end) {
@@ -1036,12 +1068,25 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
     semantic = lsp_semantic_build_related(documents, count, requested);
   }
   const char *req_path = lsp_file_path(requested->uri);
+  if (!requested->line_starts && requested->text)
+    lsp_document_lines(requested);
+  LspByteSpan doc_spans[32];
+  size_t doc_span_count =
+      semantic.ok && semantic.source.map_count
+          ? lsp_doc_byte_spans(&semantic.source, requested->uri, req_path,
+                               doc_spans, 32)
+          : 0;
+  bool filter_spans = semantic.ok && semantic.source.map_count > 0 &&
+                      doc_span_count <= 32;
   char body[65536];
   size_t at = (size_t)lsp_bounded_printf(
       body, sizeof(body), "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
   for (size_t i = 0; semantic.ok && i < semantic.ast.local_count; ++i) {
     DynAstLocal *local = &semantic.ast.locals[i];
+    if (filter_spans &&
+        !lsp_in_byte_spans(doc_spans, doc_span_count, local->name.start_byte))
+      continue;
     size_t line = 0, column = 0;
     if (from_project) {
       const char *path = NULL;
@@ -1065,17 +1110,29 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
     if (local->name.end_byte < local->name.start_byte)
       continue;
     size_t length = local->name.end_byte - local->name.start_byte;
-    const char *row = requested->text;
-    for (size_t r = 0; r < line && row; ++r) {
-      row = strchr(row, '\n');
-      if (row)
-        ++row;
+    const char *row = NULL, *row_end = NULL;
+    if (requested->line_starts && line < requested->line_count) {
+      row = requested->text + requested->line_starts[line];
+      if (line + 1 < requested->line_count) {
+        row_end = requested->text + requested->line_starts[line + 1] - 1;
+        if (row_end > row && row_end[-1] == '\r')
+          --row_end;
+      } else {
+        row_end = row + strlen(row);
+      }
+    } else {
+      row = requested->text;
+      for (size_t r = 0; r < line && row; ++r) {
+        row = strchr(row, '\n');
+        if (row)
+          ++row;
+      }
+      if (!row)
+        continue;
+      row_end = strchr(row, '\n');
+      if (!row_end)
+        row_end = row + strlen(row);
     }
-    if (!row)
-      continue;
-    const char *row_end = strchr(row, '\n');
-    if (!row_end)
-      row_end = row + strlen(row);
     size_t row_len = (size_t)(row_end - row);
     if (column > row_len || length > row_len - column)
       continue;
@@ -1103,6 +1160,9 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
     if (call->kind != DYN_EXPR_CALL ||
         call->integer >= semantic.ast.function_count)
       continue;
+    if (filter_spans &&
+        !lsp_in_byte_spans(doc_spans, doc_span_count, call->span.start_byte))
+      continue;
     DynAstFn *callee = &semantic.ast.functions[call->integer];
     const char *cname = semantic.source.text + callee->name.start_byte;
     size_t clen = callee->name.end_byte - callee->name.start_byte;
@@ -1125,6 +1185,10 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
          never strictly past the call start_byte. */
       if (argument->span.start_byte <= call->span.start_byte)
         continue;
+      if (filter_spans &&
+          !lsp_in_byte_spans(doc_spans, doc_span_count,
+                             argument->span.start_byte))
+        continue;
       DynAstParam *parameter = &semantic.ast.params[callee->param_start + j];
       const char *path = NULL;
       unsigned line = 0, column = 0;
@@ -1133,7 +1197,7 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
       size_t zero_line = line ? line - 1 : 0;
       if (!path ||
           (strcmp(path, requested->uri) &&
-           strcmp(path, lsp_file_path(requested->uri))) ||
+           strcmp(path, req_path)) ||
           zero_line < range_start || zero_line > range_end)
         continue;
       size_t length = parameter->name.end_byte - parameter->name.start_byte;

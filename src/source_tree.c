@@ -226,10 +226,14 @@ bool dyn_source_prepare(DynSource *source) {
     if (source->context.strict_syntax) return false;
   }
   source->compact_reflection = false;
-  if (!source->context.work) {
-    if (tree->max_depth != UINT32_MAX) {
-      source->compact_reflection = tree->has_reflection;
-    } else if (memchr(source->text, '#', source->length)) {
+  if (tree->max_depth != UINT32_MAX) {
+    if (source->context.work && !dyn_work_step(&source->context, tree->count)) {
+      exp_snapshot_release(source->compact); source->compact = NULL;
+      source->compact_reflection = false; return false;
+    }
+    source->compact_reflection = tree->has_reflection;
+  } else if (!source->context.work) {
+    if (memchr(source->text, '#', source->length)) {
       for (uint32_t i = 0; i < tree->count; ++i) {
         if (tree->nodes[i].parent != UINT32_MAX &&
             (tree->nodes[i].kind == EXP_TYPEOF ||

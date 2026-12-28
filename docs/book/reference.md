@@ -4,9 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.98
+## Release 0.1.0-preview.99
 
-- **Compiler (`src/sema.c`, `tests/diagnostic-fixes.py`):** - Mark compiler-synthesized default structs in `sema_fresh_struct` as inferred (`.boolean = true`) so `struct_shorthand_fix` does not rewrite the outer `x := Outer{ ... }` literal to invalid `x := .{ ... }`.
+- **LSP workspace-root discovery (`src/lsp_document.c`, `src/lsp_completion.c`, `src/lsp_internal.h`, `tests/lsp-contracts.py`):** - Check whether a `dyn.dcf` / `dyn.project` directory actually contains `.dyn` module files (`lsp_directory_has_module_dyn`) in `lsp_project_root` before treating it as the module root, so workspace manifests above `src/` fall back to the enclosing `main.dyn` or package directory and restore cross-file hover, go-to-definition, and completions.
+- **LSP performance (`src/lsp_analysis.c`, `src/lsp_completion.c`, `src/lsp_document.c`, `src/lsp_navigation.c`, `src/lsp_internal.h`):** - Pre-filter inlay hints and binding-index spans to the requested document's source-map byte slice(s) and resolve lines via `line_starts` in O(1) instead of rescanning from byte 0 with `dyn_source_location`.
+- **Frontend & `dyn vet` loading (`src/module_rewrite.c`, `src/source.c`, `src/source_tree.c`):** - Speed up `text_uses_alias` with `memchr`, cache proven-used `(owner, alias)` pairs in `vet_unused_imports`, hoist alias lengths in `alias_shadowed`, short-circuit `source_target_directive` when `#target` is absent, and reuse `tree->has_reflection` in `dyn_source_prepare`.
 
 ## Language lexicon
 

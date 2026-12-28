@@ -209,6 +209,52 @@ char *lsp_root_directory(const char *root) {
   return strdup(root);
 }
 
+static bool lsp_directory_has_module_dyn(const char *directory) {
+  DIR *dir = opendir(directory);
+  if (!dir)
+    return false;
+  struct dirent *entry;
+  bool found = false;
+  while (lsp_work_step(1) && (entry = readdir(dir))) {
+    size_t n = strlen(entry->d_name);
+    if (n < 5 || strcmp(entry->d_name + n - 4, ".dyn"))
+      continue;
+    if (n >= 9 && !strcmp(entry->d_name + n - 9, "_test.dyn"))
+      continue;
+    found = true;
+    break;
+  }
+  closedir(dir);
+  return found;
+}
+
+char *lsp_workspace_root(const char *uri) {
+  const char *path = lsp_file_path(uri);
+  if (!*path)
+    return NULL;
+  char *at = lsp_directory(path);
+  if (!at)
+    return NULL;
+  for (;;) {
+    char *manifest = dyn_path_join(at, "dyn.project");
+    bool found = manifest && !access(manifest, F_OK);
+    free(manifest);
+    if (!found) {
+      char *dcf = dyn_path_join(at, "dyn.dcf");
+      found = dcf && !access(dcf, F_OK);
+      free(dcf);
+    }
+    if (found)
+      return at;
+    char *slash = strrchr(at, '/');
+    if (!slash || slash == at)
+      break;
+    *slash = 0;
+  }
+  free(at);
+  return lsp_project_root(uri);
+}
+
 char *lsp_project_root(const char *uri) {
   const char *path = lsp_file_path(uri);
   if (!*path)
@@ -226,8 +272,9 @@ char *lsp_project_root(const char *uri) {
       free(dcf);
     }
     if (found) {
-      free(candidate);
-      return at;
+      if (!candidate && lsp_directory_has_module_dyn(at))
+        return at;
+      break;
     }
     char *main_path = dyn_path_join(at, "main.dyn");
     bool has_main = main_path && !access(main_path, F_OK);
@@ -464,19 +511,52 @@ typedef struct LspExportName {
   size_t length;
   DynDeclarationKind kind;
 } LspExportName;
+enum {
+  LSP_EXPORT_BUCKETS = 1024,
+  LSP_EXPORT_MAX_ENTRIES = 4096,
+  LSP_EXPORT_MAX_BYTES = 16 * 1024 * 1024
+};
 typedef struct LspExportEntry {
   char *path;
+  uint64_t hash;
   struct stat stamp;
   LspExportName *names;
   size_t count, capacity, bytes;
-  uint64_t used;
-  struct LspExportEntry *next;
+  struct LspExportEntry *prev, *next;
+  struct LspExportEntry *hash_next;
 } LspExportEntry;
-static LspExportEntry *lsp_exports;
+static LspExportEntry *lsp_exports_head, *lsp_exports_tail;
+static LspExportEntry *lsp_exports_buckets[LSP_EXPORT_BUCKETS];
 static size_t lsp_exports_count, lsp_exports_bytes;
-static uint64_t lsp_exports_clock;
 static LspDocument *lsp_export_documents;
 static size_t lsp_export_document_count;
+static uint64_t lsp_export_hash(const char *path) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  for (const unsigned char *p = (const unsigned char *)path; *p; ++p)
+    h = (h ^ *p) * UINT64_C(1099511628211);
+  return h;
+}
+static void lsp_export_unlink_lru(LspExportEntry *entry) {
+  if (entry->prev) entry->prev->next = entry->next;
+  else lsp_exports_head = entry->next;
+  if (entry->next) entry->next->prev = entry->prev;
+  else lsp_exports_tail = entry->prev;
+  entry->prev = entry->next = NULL;
+}
+static void lsp_export_push_front(LspExportEntry *entry) {
+  entry->prev = NULL;
+  entry->next = lsp_exports_head;
+  if (lsp_exports_head) lsp_exports_head->prev = entry;
+  else lsp_exports_tail = entry;
+  lsp_exports_head = entry;
+}
+static void lsp_export_unlink_hash(LspExportEntry *entry) {
+  size_t slot = (size_t)entry->hash & (LSP_EXPORT_BUCKETS - 1);
+  LspExportEntry **link = &lsp_exports_buckets[slot];
+  while (*link && *link != entry) link = &(*link)->hash_next;
+  if (*link) *link = entry->hash_next;
+  entry->hash_next = NULL;
+}
 void lsp_declaration_documents(LspDocument *documents, size_t count) {
   lsp_export_documents = documents;
   lsp_export_document_count = count;
@@ -488,11 +568,13 @@ static void lsp_export_free(LspExportEntry *entry) {
   free(entry);
 }
 void lsp_declarations_clear(void) {
-  while (lsp_exports) {
-    LspExportEntry *next = lsp_exports->next;
-    lsp_export_free(lsp_exports);
-    lsp_exports = next;
+  while (lsp_exports_head) {
+    LspExportEntry *next = lsp_exports_head->next;
+    lsp_export_free(lsp_exports_head);
+    lsp_exports_head = next;
   }
+  lsp_exports_tail = NULL;
+  memset(lsp_exports_buckets, 0, sizeof(lsp_exports_buckets));
   lsp_exports_count = lsp_exports_bytes = 0;
 }
 static bool lsp_export_stamp(const struct stat *a, const struct stat *b) {
@@ -550,11 +632,16 @@ bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
   }
   struct stat stamp;
   if (stat(path, &stamp)) return false;
-  for (LspExportEntry **link = &lsp_exports; *link; link = &(*link)->next) {
+  uint64_t hash = lsp_export_hash(path);
+  size_t slot = (size_t)hash & (LSP_EXPORT_BUCKETS - 1);
+  for (LspExportEntry **link = &lsp_exports_buckets[slot]; *link; link = &(*link)->hash_next) {
     LspExportEntry *entry = *link;
-    if (strcmp(path, entry->path)) continue;
+    if (entry->hash != hash || strcmp(path, entry->path)) continue;
     if (lsp_export_stamp(&stamp, &entry->stamp)) {
-      entry->used = ++lsp_exports_clock;
+      if (entry != lsp_exports_head) {
+        lsp_export_unlink_lru(entry);
+        lsp_export_push_front(entry);
+      }
       for (size_t i = 0; i < entry->count; ++i) {
         if (!lsp_work_step(1)) return true;
         LspExportName *name = &entry->names[i];
@@ -562,7 +649,8 @@ bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
       }
       return false;
     }
-    *link = entry->next;
+    *link = entry->hash_next;
+    lsp_export_unlink_lru(entry);
     --lsp_exports_count; lsp_exports_bytes -= entry->bytes;
     lsp_export_free(entry);
     break;
@@ -574,22 +662,26 @@ bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
   LspExportEntry *entry = tree ? calloc(1, sizeof(*entry)) : NULL;
   if (entry) {
     entry->path = strdup(path);
+    entry->hash = hash;
     entry->bytes = sizeof(*entry) + strlen(path) + 1;
     struct stat after;
     if (!entry->path || !lsp_work_step(1) || lsp_visit_exports(tree, text, lsp_export_collect, entry) ||
-        entry->bytes > 4 * 1024 * 1024 || stat(path, &after) || !lsp_export_stamp(&stamp, &after)) {
+        entry->bytes > LSP_EXPORT_MAX_BYTES || stat(path, &after) || !lsp_export_stamp(&stamp, &after)) {
       lsp_export_free(entry);
     } else {
-      while (lsp_exports && (lsp_exports_count >= 512 || lsp_exports_bytes + entry->bytes > 4 * 1024 * 1024)) {
-        LspExportEntry **oldest = &lsp_exports;
-        for (LspExportEntry **link = &lsp_exports; *link; link = &(*link)->next)
-          if ((*link)->used < (*oldest)->used) oldest = link;
-        LspExportEntry *removed = *oldest; *oldest = removed->next;
+      while (lsp_exports_tail &&
+             (lsp_exports_count >= LSP_EXPORT_MAX_ENTRIES ||
+              lsp_exports_bytes + entry->bytes > LSP_EXPORT_MAX_BYTES)) {
+        LspExportEntry *removed = lsp_exports_tail;
+        lsp_export_unlink_hash(removed);
+        lsp_export_unlink_lru(removed);
         --lsp_exports_count; lsp_exports_bytes -= removed->bytes;
         lsp_export_free(removed);
       }
-      entry->stamp = stamp; entry->used = ++lsp_exports_clock;
-      entry->next = lsp_exports; lsp_exports = entry;
+      entry->stamp = stamp;
+      entry->hash_next = lsp_exports_buckets[slot];
+      lsp_exports_buckets[slot] = entry;
+      lsp_export_push_front(entry);
       ++lsp_exports_count; lsp_exports_bytes += entry->bytes;
     }
   }
