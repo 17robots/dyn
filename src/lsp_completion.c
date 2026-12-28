@@ -166,6 +166,7 @@ static void lsp_completion_imports(const LspDocument *document,
                                    const char *typed, char *body,
                                    size_t capacity, size_t *at, bool *comma) {
   char *project = lsp_project_root(document->uri),
+       *workspace = lsp_workspace_root(document->uri),
        *current = lsp_directory(lsp_file_path(document->uri));
   char *directory = NULL;
   if (!*typed) {
@@ -176,7 +177,8 @@ static void lsp_completion_imports(const LspDocument *document,
         "%s{\"label\":\".\",\"kind\":19,\"insertText\":\".\"}",
         *comma ? "," : "");
     *comma = true;
-    if (current && project && strcmp(current, project)) {
+    const char *outer = workspace ? workspace : project;
+    if (current && outer && strcmp(current, outer)) {
       *at += (size_t)lsp_bounded_printf(
           body + *at, capacity - *at,
           ",{\"label\":\"..\",\"kind\":19,\"insertText\":\"..\"}");
@@ -224,6 +226,7 @@ static void lsp_completion_imports(const LspDocument *document,
     lsp_completion_packages(directory, body, capacity, at, comma);
   free(directory);
   free(project);
+  free(workspace);
   free(current);
 }
 
@@ -1357,10 +1360,120 @@ static void lsp_completion_expression_fields(
     --start;
   if (start <= row || start[-1] != '.')
     return;
-  const char marker[] = "__dyn_completion_field";
   const char *end = cursor;
   while (end < row_end && (isalnum((unsigned char)*end) || *end == '_'))
     ++end;
+  /* Fast path: reuse the already-cached modular semantic snapshot when the
+     receiver expression before '.' is already parsed and typed (e.g. `app.foo`
+     or `a.b.c` in a valid file), avoiding a speculative full-project probe. */
+  if (requested && requested->analysis_cache) {
+    const char *recv_end = start - 1;
+    while (recv_end > row && isspace((unsigned char)recv_end[-1]))
+      --recv_end;
+    if (recv_end > row) {
+      LspSemantic cached =
+          lsp_semantic_module_cached(documents, count, requested);
+      if (cached.ok) {
+        const char *req_path = lsp_file_path(requested->uri);
+        const DynSourceMap *doc_map = NULL;
+        for (size_t m = 0; m < cached.source.map_count; ++m) {
+          const DynSourceMap *map = &cached.source.maps[m];
+          if (!map->path)
+            continue;
+          if (!strcmp(map->path, requested->uri) ||
+              (req_path && !strcmp(map->path, req_path))) {
+            doc_map = map;
+            break;
+          }
+        }
+        if (doc_map && doc_map->end <= cached.source.length) {
+          const char *base = cached.source.text + doc_map->start;
+          const char *limit = cached.source.text + doc_map->end;
+          const char *lp = base;
+          size_t ln = 0;
+          while (ln < line && lp < limit) {
+            const char *nl = memchr(lp, '\n', (size_t)(limit - lp));
+            if (!nl) {
+              lp = limit;
+              break;
+            }
+            lp = nl + 1;
+            ++ln;
+          }
+          if (ln == line && lp < limit) {
+            const char *le = memchr(lp, '\n', (size_t)(limit - lp));
+            if (!le)
+              le = limit;
+            if (le > lp && le[-1] == '\r')
+              --le;
+            size_t ls_off = (size_t)(lp - cached.source.text);
+            size_t le_off = (size_t)(le - cached.source.text);
+            size_t row_len = (size_t)(row_end - row);
+            DynType resolved = DYN_TYPE_ERROR;
+            if ((size_t)(le - lp) == row_len && !memcmp(lp, row, row_len)) {
+              uint32_t recv_off =
+                  (uint32_t)(ls_off + (size_t)((recv_end - 1) - row));
+              DynAstExpr *best = NULL;
+              for (size_t i = 0; i < cached.ast.expression_count; ++i) {
+                DynAstExpr *e = &cached.ast.expressions[i];
+                if (e->type == DYN_TYPE_ERROR || e->type == DYN_TYPE_INFER)
+                  continue;
+                if (recv_off >= e->span.start_byte &&
+                    e->span.end_byte == recv_off + 1) {
+                  if (!best || e->span.end_byte - e->span.start_byte <
+                                   best->span.end_byte - best->span.start_byte)
+                    best = e;
+                }
+              }
+              if (best)
+                resolved = best->type;
+            } else if (end > start) {
+              size_t flen = (size_t)(end - start);
+              size_t qlen = qualifier ? strlen(qualifier) : 0;
+              size_t hits = 0;
+              DynType hit_type = DYN_TYPE_ERROR;
+              for (size_t i = 0; i < cached.ast.expression_count; ++i) {
+                DynAstExpr *e = &cached.ast.expressions[i];
+                if (e->kind != DYN_EXPR_FIELD ||
+                    e->left >= cached.ast.expression_count)
+                  continue;
+                if (e->span.start_byte < ls_off || e->span.end_byte > le_off)
+                  continue;
+                if (e->span.end_byte - e->span.start_byte != flen ||
+                    memcmp(cached.source.text + e->span.start_byte, start, flen))
+                  continue;
+                DynAstExpr *left = &cached.ast.expressions[e->left];
+                if (left->type == DYN_TYPE_ERROR || left->type == DYN_TYPE_INFER)
+                  continue;
+                if (qlen &&
+                    (left->span.end_byte - left->span.start_byte < qlen ||
+                     memcmp(cached.source.text + left->span.end_byte - qlen,
+                            qualifier, qlen)))
+                  continue;
+                hit_type = left->type;
+                ++hits;
+              }
+              if (hits == 1)
+                resolved = hit_type;
+            }
+            if (resolved != DYN_TYPE_ERROR && resolved != DYN_TYPE_INFER) {
+              size_t before_at = *at;
+              lsp_completion_type_fields(&cached, resolved, body, capacity, at,
+                                         comma);
+              if (*at > before_at) {
+                if (had_semantic)
+                  *had_semantic = true;
+                lsp_semantic_free(&cached);
+                return;
+              }
+            }
+          }
+        }
+      }
+      lsp_semantic_free(&cached);
+    }
+  }
+  const char marker[] = "__dyn_completion_field";
   size_t before = (size_t)(start - requested->text), after = strlen(end);
   char *patched = malloc(before + sizeof(marker) - 1 + after + 1);
   if (!patched)
@@ -1588,7 +1701,7 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
   uint32_t offset = 0, owner = UINT32_MAX;
   if (requested->analysis_cache) {
     LspSemantic cached =
-        lsp_semantic_module(documents, count, requested);
+        lsp_semantic_module_cached(documents, count, requested);
     uint32_t cached_offset = 0;
     if (cached.ok &&
         lsp_semantic_offset(&cached, requested, line, character, &cached_offset)) {

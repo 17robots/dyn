@@ -868,11 +868,12 @@ class Contracts(unittest.TestCase):
         self.assertEqual(int(counts[2]), 0, stderr)
         modules = re.search(r'module-analysis hits=(\d+) misses=(\d+)', stderr)
         self.assertIsNotNone(modules, stderr)
-        self.assertEqual(int(modules[2]), 3, stderr)
-        self.assertGreaterEqual(int(modules[1]), 1, stderr)
+        # Only the open module (main.dyn) is analyzed on open + real edit;
+        # closed dependency modules (library/) only contribute their interface.
+        self.assertEqual(int(modules[2]), 2, stderr)
         interfaces = re.search(r'interface-cache hits=(\d+) misses=(\d+)', stderr)
         self.assertIsNotNone(interfaces, stderr)
-        self.assertEqual(int(interfaces[2]), 3, stderr)
+        self.assertEqual(int(interfaces[2]), 1, stderr)
         self.assertGreaterEqual(int(interfaces[1]), 1, stderr)
         self.assertGreaterEqual(int(counts[3]), 2, stderr)
         self.assertEqual(diagnostics(responses, path), [])
@@ -895,8 +896,10 @@ class Contracts(unittest.TestCase):
                 change('pub fn answer() i64 { return 42 }\n', 3), barrier(12)])
         counts = re.search(r'module-analysis hits=(\d+) misses=(\d+)', stderr)
         self.assertIsNotNone(counts, stderr)
-        self.assertEqual(int(counts[2]), 6, stderr)
-        self.assertGreaterEqual(int(counts[1]), 6, stderr)
+        # Open modules only (main + library): open(main)=1 miss, open(library)=1 hit + 1 miss,
+        # body-only edit(library)=1 miss + 1 hit (main reused), signature edit(library)=2 misses.
+        self.assertEqual(int(counts[2]), 5, stderr)
+        self.assertGreaterEqual(int(counts[1]), 2, stderr)
         self.assertEqual(diagnostics(messages, path), [])
 
 
@@ -1183,6 +1186,57 @@ class Contracts(unittest.TestCase):
         lock_diags = diagnostics(responses, lock_path)
         self.assertTrue(lock_diags, lock_diags)
         self.assertEqual(lock_diags[0]['source'], 'dyn-dcf')
+
+    def test_workspace_manifest_above_src_hover_definition_and_completion(self):
+        self.file('dyn.dcf', '// workspace manifest\n')
+        ffi_path = self.file('src/ffi.dyn', '#raw\nextern fn handoff_run "dna_handoff_run"()\n')
+        main_text = (
+            'struct Boxed { value: i32 }\n'
+            'fn main() i32 {\n'
+            '  handoff_run()\n'
+            '  b := Boxed{ value: 7 }\n'
+            '  return b.value\n'
+            '}\n'
+        )
+        main_path = self.file('src/main.dyn', main_text)
+        shared_path = self.file('shared/shared.dyn', 'pub fn answer() i32 { return 42 }\n')
+        driver_text = 'use shared "../shared"\nuse ""\npub fn run() i32 { return shared.answer() }\n'
+        driver_path = self.file('driver/driver.dyn', driver_text)
+        responses, stderr = run_lsp([
+            opened(main_path, main_text),
+            request('textDocument/hover', {
+                'textDocument': {'uri': main_path.as_uri()},
+                'position': {'line': 2, 'character': 4},
+            }, 2),
+            request('textDocument/definition', {
+                'textDocument': {'uri': main_path.as_uri()},
+                'position': {'line': 2, 'character': 4},
+            }, 3),
+            request('textDocument/completion', {
+                'textDocument': {'uri': main_path.as_uri()},
+                'position': {'line': 4, 'character': 11},
+            }, 4),
+            opened(driver_path, driver_text),
+            request('textDocument/definition', {
+                'textDocument': {'uri': driver_path.as_uri()},
+                'position': {'line': 2, 'character': 34},
+            }, 5),
+            request('textDocument/completion', {
+                'textDocument': {'uri': driver_path.as_uri()},
+                'position': {'line': 1, 'character': 5},
+            }, 6),
+        ])
+        self.assertEqual(stderr, '')
+        by_id = {r['id']: r['result'] for r in responses if 'id' in r}
+        self.assertIsNotNone(by_id[2])
+        self.assertIn('extern fn handoff_run()', by_id[2]['contents']['value'])
+        self.assertEqual(by_id[3]['uri'], ffi_path.as_uri())
+        self.assertEqual(by_id[3]['range']['start']['line'], 1)
+        field_labels = {item['label'] for item in by_id[4]}
+        self.assertIn('value', field_labels, field_labels)
+        self.assertEqual(by_id[5]['uri'], shared_path.as_uri())
+        import_labels = {item['label'] for item in by_id[6]}
+        self.assertIn('..', import_labels, import_labels)
 
 
 if __name__ == '__main__':

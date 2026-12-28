@@ -13,6 +13,20 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.99
+
+Preview 99 fixes `dyn lsp` workspace-root discovery for projects with a root `dyn.dcf` manifest above `src/`, enables `..` import completion for sibling workspace packages, and delivers major LSP and frontend/vet speedups on large multi-file projects.
+
+- **LSP workspace-root discovery (`src/lsp_document.c`, `src/lsp_completion.c`, `src/lsp_internal.h`, `tests/lsp-contracts.py`):**
+  - Check whether a `dyn.dcf` / `dyn.project` directory actually contains `.dyn` module files (`lsp_directory_has_module_dyn`) in `lsp_project_root` before treating it as the module root, so workspace manifests above `src/` fall back to the enclosing `main.dyn` or package directory and restore cross-file hover, go-to-definition, and completions.
+  - Add `lsp_workspace_root` so `..` import completion works across sibling workspace packages, and add regression tests in `tests/lsp-contracts.py`.
+- **LSP performance (`src/lsp_analysis.c`, `src/lsp_completion.c`, `src/lsp_document.c`, `src/lsp_navigation.c`, `src/lsp_internal.h`):**
+  - Pre-filter inlay hints and binding-index spans to the requested document's source-map byte slice(s) and resolve lines via `line_starts` in O(1) instead of rescanning from byte 0 with `dyn_source_location`.
+  - Add a cache-only `lsp_semantic_module_cached` fast path for dot/local completion and jump directly to the patched probe on mid-edit misses.
+  - Replace the 512-entry linked-list `lsp_exports` LRU with a 1024-bucket hash table and O(1) LRU (4096 entries / 16 MiB), only analyze modules with open documents, reuse loaded `DynSources` on monolithic fallback, lazily skip sibling disk scans in `lsp_usage_build`, and pass `.skip_lowering = true` (plus `.lazy_library = true` on fallback).
+- **Frontend & `dyn vet` loading (`src/module_rewrite.c`, `src/source.c`, `src/source_tree.c`):**
+  - Speed up `text_uses_alias` with `memchr`, cache proven-used `(owner, alias)` pairs in `vet_unused_imports`, hoist alias lengths in `alias_shadowed`, short-circuit `source_target_directive` when `#target` is absent, and reuse `tree->has_reflection` in `dyn_source_prepare`.
+
 ## 0.1.0-preview.98
 
 Preview 98 fixes a `dyn fix` regression where omitted nested struct fields with defaults caused `dyn fix` to elide the enclosing struct literal's type name on inferred `:=` initializers.

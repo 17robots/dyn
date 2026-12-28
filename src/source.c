@@ -411,6 +411,8 @@ static const char *source_skip_trivia(const char *p) {
   }
 }
 static const char *source_target_directive(const char *p) {
+  if (!strstr(p, "#target"))
+    return NULL;
   while (*(p = source_skip_trivia(p))) {
     if (*p == '\"' || *p == '\'') {
       char quote = *p++;
@@ -422,7 +424,7 @@ static const char *source_target_directive(const char *p) {
       if (*p)
         ++p;
     } else {
-      if (!strncmp(p, "#target", 7) &&
+      if (*p == '#' && !strncmp(p, "#target", 7) &&
           !(isalnum((unsigned char)p[7]) || p[7] == '_'))
         return p + 7;
       ++p;

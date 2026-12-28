@@ -98,6 +98,8 @@ LspSemantic lsp_semantic_project(LspDocument *documents, size_t count,
                                  const char *replacement);
 LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
                                 LspDocument *requested);
+LspSemantic lsp_semantic_module_cached(LspDocument *documents, size_t count,
+                                       LspDocument *requested);
 bool lsp_same_module_path(const char *a, const char *b);
 void lsp_semantic_free(LspSemantic *semantic);
 /* A type as Dyn source spells it: module prefixes dropped, []const u8 as str. */
@@ -127,6 +129,7 @@ static inline const char *lsp_source_path(const char *path) {
 FILE *lsp_open_regular(const char *path);
 char *lsp_directory(const char *path);
 char *lsp_project_root(const char *uri);
+char *lsp_workspace_root(const char *uri);
 char *lsp_root_directory(const char *root);
 size_t lsp_imports(const LspDocument *document, LspImport *imports,
                    size_t capacity);

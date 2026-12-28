@@ -309,10 +309,19 @@ static bool compact_rewrite_imports(const DynSource *source, Module *module, con
   return ok;
 }
 static bool text_uses_alias(const char *text, size_t length, const char *alias, size_t width) {
-  for (size_t at = 0; at + width < length; ++at) {
-    if (memcmp(text + at, alias, width) || text[at + width] != '.') continue;
-    if (!at || !(isalnum((unsigned char)text[at - 1]) || text[at - 1] == '_' || text[at - 1] == '.'))
+  if (!width || width >= length) return false;
+  char first = alias[0];
+  size_t limit = length - width;
+  const char *p = text, *end = text + limit;
+  while (p < end) {
+    const char *hit = memchr(p, first, (size_t)(end - p));
+    if (!hit) return false;
+    size_t at = (size_t)(hit - text);
+    if (text[at + width] == '.' &&
+        (width == 1 || !memcmp(hit + 1, alias + 1, width - 1)) &&
+        (!at || !(isalnum((unsigned char)text[at - 1]) || text[at - 1] == '_' || text[at - 1] == '.')))
       return true;
+    p = hit + 1;
   }
   return false;
 }
@@ -333,6 +342,11 @@ static bool module_has_export(const DynSources *sources, const size_t *owners, c
   return false;
 }
 static void vet_unused_imports(DynSources *sources, const size_t *owners, const Module *modules) {
+  /* Remember (owner, alias) pairs already proven used across this pass so
+     repeated `use "core/slice"` across many files in one module do not rescan. */
+  typedef struct { size_t owner; char *alias; size_t len; } UsedAlias;
+  UsedAlias *known = NULL;
+  size_t known_count = 0, known_cap = 0;
   for (size_t i = 0; i < sources->count; ++i) {
     DynSource *source = &sources->items[i];
     if (!source->context.vet || !dyn_source_target_enabled(source)) continue;
@@ -347,10 +361,29 @@ static void vet_unused_imports(DynSources *sources, const size_t *owners, const 
       char *import_path = dyn_import_copy(view.path, view.path_length);
       char *alias = view.alias_node ? dyn_import_copy(view.alias, view.alias_length)
                                     : dyn_path_basename(import_path ? import_path : "");
+      size_t alias_len = alias ? strlen(alias) : 0;
       bool used = !alias;
-      for (size_t j = 0; alias && !used && j < sources->count; ++j)
-        if (owners[j] == owners[i])
-          used = text_uses_alias(sources->items[j].text, sources->items[j].length, alias, strlen(alias));
+      for (size_t k = 0; !used && k < known_count; ++k)
+        if (known[k].owner == owners[i] && known[k].len == alias_len &&
+            !memcmp(known[k].alias, alias, alias_len))
+          used = true;
+      if (!used) {
+        used = text_uses_alias(sources->items[i].text, sources->items[i].length, alias, alias_len);
+        for (size_t j = 0; !used && j < sources->count; ++j)
+          if (j != i && owners[j] == owners[i])
+            used = text_uses_alias(sources->items[j].text, sources->items[j].length, alias, alias_len);
+        if (used) {
+          if (known_count == known_cap) {
+            size_t next_cap = known_cap ? known_cap * 2 : 32;
+            UsedAlias *grown = realloc(known, next_cap * sizeof(*grown));
+            if (grown) { known = grown; known_cap = next_cap; }
+          }
+          if (known_count < known_cap) {
+            char *copy = strdup(alias);
+            if (copy) known[known_count++] = (UsedAlias){owners[i], copy, alias_len};
+          }
+        }
+      }
       if (!used && !module_has_export(sources, owners, &modules[owners[i]], import_path)) {
         dyn_diagnostic_source("warning", source, view.start, view.end, "import is never used");
         if (source->context.vet_findings) ++*source->context.vet_findings;
@@ -360,6 +393,8 @@ static void vet_unused_imports(DynSources *sources, const size_t *owners, const 
     }
     dyn_imports_close(&reader);
   }
+  for (size_t k = 0; k < known_count; ++k) free(known[k].alias);
+  free(known);
 }
 static bool capture_dependencies(DynSources *sources, Module *modules, size_t count, const size_t *owners) {
   vet_unused_imports(sources, owners, modules);
@@ -425,14 +460,27 @@ static bool capture_dependencies(DynSources *sources, Module *modules, size_t co
 /* Locals never take the name of a module the file's module imports: a local
    would otherwise silently hide every `alias.member` use in its scope. */
 static size_t alias_shadowed(const DynSource *s, const Module *m, const DynScopeIndex *locals) {
-  for (size_t i = 0; i < locals->count; ++i) {
+  if (!m->alias_count || !locals->count) return 0;
+  size_t stack_lens[64];
+  size_t *alias_lens = m->alias_count <= 64 ? stack_lens : malloc(m->alias_count * sizeof(*alias_lens));
+  if (!alias_lens) return 0;
+  for (size_t j = 0; j < m->alias_count; ++j)
+    alias_lens[j] = strlen(m->aliases[j].name);
+  size_t result = 0;
+  const char *text_end = s->text + s->length;
+  for (size_t i = 0; i < locals->count && !result; ++i) {
     const DynScopeBinding *b = &locals->items[i];
+    if (!b->length || b->name < s->text || b->name >= text_end) continue;
+    char first = b->name[0];
     for (size_t j = 0; j < m->alias_count; ++j)
-      if (strlen(m->aliases[j].name) == b->length && !memcmp(m->aliases[j].name, b->name, b->length) &&
-          b->name >= s->text && b->name < s->text + s->length)
-        return (size_t)(b->name - s->text) + 1;
+      if (alias_lens[j] == b->length && m->aliases[j].name[0] == first &&
+          !memcmp(m->aliases[j].name, b->name, b->length)) {
+        result = (size_t)(b->name - s->text) + 1;
+        break;
+      }
   }
-  return 0;
+  if (alias_lens != stack_lens) free(alias_lens);
+  return result;
 }
 typedef struct {
   DynSources *sources;
