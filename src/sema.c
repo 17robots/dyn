@@ -3643,7 +3643,7 @@ bool sema_struct_has_defaults(DynAstProgram *a, DynType type, unsigned depth) {
 DynExprId sema_fresh_struct(DynAstProgram *a, DynType type, DynSpan span) {
   if (!sema_reserve_expr(a)) return DYN_NO_EXPR;
   a->expressions[a->expression_count] = (DynAstExpr){.kind = DYN_EXPR_STRUCT, .type = type,
-      .span = span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .item_start = 0};
+      .boolean = true, .span = span, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .item_start = 0};
   return (DynExprId)a->expression_count++;
 }
 static DynType expand_untyped(Sema *sema, DynAstProgram *a, DynExprId id, DynExprId value,

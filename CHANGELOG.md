@@ -13,6 +13,14 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.98
+
+Preview 98 fixes a `dyn fix` regression where omitted nested struct fields with defaults caused `dyn fix` to elide the enclosing struct literal's type name on inferred `:=` initializers.
+
+- **Compiler (`src/sema.c`, `tests/diagnostic-fixes.py`):**
+  - Mark compiler-synthesized default structs in `sema_fresh_struct` as inferred (`.boolean = true`) so `struct_shorthand_fix` does not rewrite the outer `x := Outer{ ... }` literal to invalid `x := .{ ... }`.
+  - Add a regression test in `tests/diagnostic-fixes.py` covering inferred `:=` vs explicitly typed struct initializers with omitted nested default fields.
+
 ## 0.1.0-preview.97
 
 Preview 97 adds `dyn fix --vet` to auto-apply mechanical `dyn vet` warning fixes, dead-strips comptime-only `const info := #typeof(T)` locals, introduces `case` vs `#case` / `#typeof` diagnostics and quick-fixes, eliminates `#raw` from `core/enums` and `core/flags`, and lands SSA backend and core library speedups.
