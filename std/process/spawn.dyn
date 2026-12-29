@@ -259,13 +259,13 @@ pub fn capture(path: str, arguments: []const str,
     in out {
       out_src := builder.bytes(&output)
       if out_src.len > 0 {
-        out_dst := #alloc([]u8, out_src.len)
+        out_dst := #alloc_many(u8, out_src.len)
         _ = slice.copy(out_dst, out_src)
         result.output = out_dst
       }
       err_src := builder.bytes(&errors)
       if err_src.len > 0 {
-        err_dst := #alloc([]u8, err_src.len)
+        err_dst := #alloc_many(u8, err_src.len)
         _ = slice.copy(err_dst, err_src)
         result.errors = err_dst
       }

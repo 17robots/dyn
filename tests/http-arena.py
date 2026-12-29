@@ -57,7 +57,7 @@ fn invalid(err: io.IoErr) bool {
 }
 fn io_check(write_failure: bool) {
   region {
-    _ = #alloc([]u8, 7)
+    _ = #alloc_many(u8, 7)
     writer := io.Writer{ write: sink }
     if write_failure { writer.write = error_write }
     _ = http.client_do(io.Reader{ read: error_read }, writer, "GET", "/", "host", "") catch err {
@@ -89,7 +89,7 @@ fn check(wire: []const u8, expected: []const u8, valid: bool, method: str, capac
     for step in [1, 7, 65536] {
       region {
         feed := Feed{ data: wire, cut: cut, step: #cast(usize, step) }
-        _ = #alloc([]u8, 3)
+        _ = #alloc_many(u8, 3)
         _ = capacity
         got := http.client_do(io.Reader{ data: #cast(rawptr, &feed), read: read_feed }, io.Writer{ write: sink }, method, "/", "host", "") catch err {
           if valid { #panic("response validity") }
@@ -109,9 +109,9 @@ fn prefixes(first: []const u8, forced: []const u8) {
 fn chain_check(wire: []const u8, expected: []const u8, valid: bool) {
   for step in [1,7,65536] {
     region {
-      first := #alloc([]u8, 16)
+      first := #alloc_many(u8, 16)
       for *byte in first { byte.*=71 }
-      forced := #alloc([]u8, 33)
+      forced := #alloc_many(u8, 33)
       for *byte in forced { byte.*=82 }
       feed := Feed{data:wire,step:#cast(usize,step)}
       got := http.client_do(io.Reader{data:&feed,read:read_feed},io.Writer{write:sink},"GET","/","host","") catch err {
@@ -126,7 +126,7 @@ fn chain_check(wire: []const u8, expected: []const u8, valid: bool) {
         checksum:usize=0
         for byte in got.raw { checksum+=#cast(usize,byte) }
         // An independent allocation must not reclaim or overwrite the result.
-        tail := #alloc([]u8, 4096)
+        tail := #alloc_many(u8, 4096)
         for *byte in tail { byte.*=99 }
         after:usize=0
         for byte in got.raw { after+=#cast(usize,byte) }
@@ -138,7 +138,7 @@ fn chain_check(wire: []const u8, expected: []const u8, valid: bool) {
 }
 fn decode_check(wire: []const u8, expected: []const u8, valid: bool, offset: usize) {
   region {
-    _ = #alloc([]u8, 5)
+    _ = #alloc_many(u8, 5)
     got := http.decode_chunked(wire) catch err {
       if valid { #panic("decode validity") }
       if parse.offset(err) != offset { #panic("decode offset") }
@@ -151,11 +151,11 @@ fn decode_check(wire: []const u8, expected: []const u8, valid: bool, offset: usi
 fn live_alias_check() {
   region {
     wire: []const u8 = "3\r\nabc\r\n0\r\n\r\nrest"
-    borrowed := #alloc([]u8, wire.len)
+    borrowed := #alloc_many(u8, wire.len)
     _ = slice.copy(borrowed, wire)
     got := http.decode_chunked(borrowed) catch { #panic("live decode alias") }
     if got.consumed != 13 || got.value.len != 3 || !bytes.equal(got.value, "abc") || !bytes.equal(borrowed, wire) { #panic("live decode alias") }
-    method := #alloc([]u8, 4)
+    method := #alloc_many(u8, 4)
     _ = slice.copy(method, "HEAD")
     feed := Feed{ data: "HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\n", step: 1 }
     result := http.client_do(io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, #cast(str, method), "/", "host", "") catch { #panic("live method alias") }
@@ -226,19 +226,18 @@ with tempfile.TemporaryDirectory(prefix='dyn-http-fragments-') as temporary:
         binary = project / 'http-fragments'
         subprocess.run([str(DYN), 'build', str(project), '--quiet', '--no-cache', '--output', str(binary), *mode], env=ENV, check=True, timeout=120)
         subprocess.run([str(binary)], env=ENV, check=True, timeout=30)
-PANICS = [
-    ('decode exhaustion', 'storage: [2]u8\nregion storage[..] {\n_ = http.decode_chunked("3\\r\\nabc\\r\\n0\\r\\n\\r\\n") catch { return }\n}'),
-    ('client exhaustion', 'storage: [64]u8\nregion storage[..] {\nfeed := Feed{ data: "HTTP/1.1 200 OK\\r\\nContent-Length: 100\\r\\n\\r\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", step: 1 }\n_ = http.client_do(io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, "GET", "/", "host", "") catch { return }\n}'),
+EXHAUSTION = [
+    ('decode exhaustion', 'storage: [2]u8\nregion storage[..] {\n_ = http.decode_chunked("3\\r\\nabc\\r\\n0\\r\\n\\r\\n") catch err {\n  if err == .TooLarge(_) { return }\n  #panic("expected TooLarge")\n}\n#panic("expected decode exhaustion")\n}'),
+    ('client exhaustion', 'storage: [64]u8\nregion storage[..] {\nfeed := Feed{ data: "HTTP/1.1 200 OK\\r\\nContent-Length: 100\\r\\n\\r\\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", step: 1 }\n_ = http.client_do(io.Reader{ data: &feed, read: read_feed }, io.Writer{ write: sink }, "GET", "/", "host", "") catch err {\n  if err == .Capacity { return }\n  #panic("expected Capacity")\n}\n#panic("expected client exhaustion")\n}'),
 ]
-with tempfile.TemporaryDirectory(prefix='dyn-http-arena-panic-') as temporary:
+with tempfile.TemporaryDirectory(prefix='dyn-http-arena-exhaust-') as temporary:
     project = Path(temporary)
     prefix = SOURCE[:SOURCE.index('fn main() {')]
     for mode in ([], ['--release']):
-        for name, statement in PANICS:
+        for name, statement in EXHAUSTION:
             (project / 'main.dyn').write_text(prefix + 'fn main() {\n' + statement + '\n}\n')
-            binary = project / 'panic'
+            binary = project / 'exhaust'
             subprocess.run([str(DYN), 'build', str(project), '--quiet', '--no-cache', '--output', str(binary), *mode], env=ENV, check=True, timeout=120)
             got = subprocess.run([str(binary)], env=ENV, capture_output=True, timeout=10)
-            expected = b'fixed buffer capacity exceeded'
-            assert got.returncode != 0 and expected in got.stderr, (name, mode, got.returncode, got.stderr)
-print('PASS HTTP arena: large wire oracles, tiny chained blocks, interim/final framing, retained results/prefixes, exact rollback, aliases, native-zero I/O, exhaustion panics')
+            assert got.returncode == 0, (name, mode, got.returncode, got.stderr)
+print('PASS HTTP arena: large wire oracles, tiny chained blocks, interim/final framing, retained results/prefixes, exact rollback, aliases, native-zero I/O, bounded exhaustion errors')

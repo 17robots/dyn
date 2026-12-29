@@ -1,5 +1,7 @@
 use io "core/io"
 use "core/slice"
+use "core/math"
+use "core/mem"
 pub type IoErr = io.IoErr
 
 // Files and directories. Every call that can fail returns T!io.IoErr.
@@ -213,7 +215,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
     // Fast path for regular files with known size: read directly into `out` to
     // avoid allocating/unmapping a scratch region and cloning the entire buffer.
     hint := #cast(usize, info.size)
-    direct := #alloc([]u8, hint)
+    direct := #alloc_many(u8, hint)
     total: usize = 0
     for total < hint {
       capacity := hint - total
@@ -239,7 +241,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
       if total <= maximum / 2 {
         wanted = total * 2
       }
-      output := #alloc([]u8, wanted)
+      output := #alloc_many(u8, wanted)
       _ = slice.copy(output, direct[..total])
       output[total] = probe[0]
       total += 1
@@ -257,7 +259,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
           if total <= maximum / 2 {
             w2 = total * 2
           }
-          next := #alloc([]u8, w2)
+          next := #alloc_many(u8, w2)
           _ = slice.copy(next, output[..total])
           output = next
           output[total] = p2[0]
@@ -269,7 +271,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
         if part == 0 { break }
       }
       in out {
-        return #clone(output[..total])
+        return mem.clone(output[..total])
       }
     }
   }
@@ -296,7 +298,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
         } else if total <= maximum / 2 {
           wanted = total * 2
         }
-        next := #alloc([]u8, wanted)
+        next := #alloc_many(u8, wanted)
         if total > 0 {
           _ = slice.copy(next, output[..total])
         }
@@ -314,7 +316,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
       return empty
     }
     in out {
-      return #clone(output[..total])
+      return mem.clone(output[..total])
     }
   }
 }
@@ -486,7 +488,7 @@ pub fn open_directory(path: str, storage: []u8) Directory!io.IoErr {
 }
 // Opens the directory path using a 4096-byte entry buffer from the active region.
 pub fn open_dir(path: str) Directory!io.IoErr in region {
-  storage := #alloc([]u8, 4096)
+  storage := #alloc_many(u8, 4096)
   return try open_directory(path, storage)
 }
 // Advances to the next entry, without "." and "..", storing it in
@@ -517,7 +519,7 @@ pub fn list(path: str) []DirectoryEntry!io.IoErr in region out {
     entries: [..]DirectoryEntry
     for try next_entry(&directory) {
       entry := directory.item
-      name := #alloc([]u8, entry.name.len)
+      name := #alloc_many(u8, entry.name.len)
       _ = slice.copy(name, #cast([]const u8, entry.name))
       #push(&entries, DirectoryEntry{ name: #cast(str, name), kind: entry.kind })
     }
@@ -526,9 +528,9 @@ pub fn list(path: str) []DirectoryEntry!io.IoErr in region out {
       return empty
     }
     in out {
-      result := #alloc([]DirectoryEntry, entries.len)
+      result := #alloc_many(DirectoryEntry, entries.len)
       for i in 0..entries.len {
-        name := #alloc([]u8, entries[i].name.len)
+        name := #alloc_many(u8, entries[i].name.len)
         _ = slice.copy(name, #cast([]const u8, entries[i].name))
         result[i] = DirectoryEntry{ name: #cast(str, name), kind: entries[i].kind }
       }
@@ -679,7 +681,7 @@ pub fn clone_file(source: *File, path: str, scratch: []u8) File!io.IoErr {
     _ = native_remove(raw)
   }
   if !cloned {
-    _ = try copy_range(source, 0, &file, #max(u64), scratch)
+    _ = try copy_range(source, 0, &file, math.max_value<u64>(), scratch)
     _ = try seek(&file, 0, 0)
   }
   return #take(&file)
@@ -721,8 +723,8 @@ pub fn copy_file_in(source: str, destination: str) usize!io.IoErr {
 // in a scratch region. Does not follow symbolic links.
 pub fn remove_tree_in(path: str) !io.IoErr {
   region scratch {
-    frames := #alloc([]RemovalFrame, 64)
-    buf := #alloc([]u8, 64 * RemovalScratch)
+    frames := #alloc_many(RemovalFrame, 64)
+    buf := #alloc_many(u8, 64 * RemovalScratch)
     try remove_tree(path, frames, buf)
   }
 }
@@ -742,13 +744,13 @@ pub fn read_link(path: str) str!io.IoErr in region out {
   buf_size: usize = 4096
   for buf_size <= 65536 {
     region scratch {
-      buf := #alloc([]u8, buf_size)
+      buf := #alloc_many(u8, buf_size)
       count := native_read_link(#cast([]const u8, path), buf)
       try check(count)
       length := #cast(usize, count)
       if length < buf.len {
         in out {
-          destination := #alloc([]u8, length)
+          destination := #alloc_many(u8, length)
           _ = slice.copy(destination, buf[..length])
           return #cast(str, destination)
         }
@@ -783,7 +785,7 @@ pub fn lock(file: *File, operation: usize) !io.IoErr {
   try check(native_lock(file.descriptor, operation))
 }
 
-// Sets the length of the file at path. A length past #max(i64) fails with
+// Sets the length of the file at path. A length past math.max_value<i64>() fails with
 // InvalidInput.
 pub fn truncate(path: str, length: usize) !io.IoErr {
   if length > 9223372036854775807 { fail .InvalidInput }
@@ -863,7 +865,7 @@ pub enum AppDirectory { Home, Config, Cache, Data, Runtime }
 pub fn app_directory(kind: AppDirectory) str!io.IoErr in region {
   buf: [4096]u8
   value := try native_app_directory(kind, buf[..])
-  destination := #alloc([]u8, value.len)
+  destination := #alloc_many(u8, value.len)
   _ = slice.copy(destination, value)
   return #cast(str, destination)
 }

@@ -2,6 +2,7 @@ use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use unicode "core/unicode"
 use math "core/math"
+use "core/mem"
 
 pub enum Align { Left, Center, Right }
 pub struct Font { data: rawptr, advance: fn(rawptr, u32) f64, kerning: fn(rawptr, u32, u32) f64, line_height: i32 }
@@ -47,12 +48,12 @@ pub fn build(source: []const u8, font: Font, requested: Options) Layout!parse.Pa
     if !options.no_normalize {
       text = try unicode.normalize(source, .NFC)
     } else {
-      text = #clone(source)
+      text = mem.clone(source)
     }
     breaks := try unicode.line_breaks(text)
     count := utf8.codepoint_count(text)
-    work := #alloc([]Glyph, count)
-    clusters := #alloc([]Cluster, count)
+    work := #alloc_many(Glyph, count)
+    clusters := #alloc_many(Cluster, count)
     used: usize = 0
     cluster_count: usize = 0
     break_index: usize = 0
@@ -112,8 +113,8 @@ pub fn build(source: []const u8, font: Font, requested: Options) Layout!parse.Pa
       clusters[cluster_count] = cluster
       cluster_count += 1
     }
-    glyphs := #alloc([]Glyph, used)
-    lines := #alloc([]Line, cluster_count + 1)
+    glyphs := #alloc_many(Glyph, used)
+    lines := #alloc_many(Line, cluster_count + 1)
     glyph_count: usize = 0
     line_count: usize = 0
     begin: usize = 0
@@ -250,15 +251,15 @@ pub fn build(source: []const u8, font: Font, requested: Options) Layout!parse.Pa
     in out {
       out_text: []const u8
       if text.len > 0 {
-        out_text = #clone(text)
+        out_text = mem.clone(text)
       }
       out_glyphs: []Glyph
       if glyph_count > 0 {
-        out_glyphs = #clone(glyphs[..glyph_count])
+        out_glyphs = mem.clone(glyphs[..glyph_count])
       }
       out_lines: []Line
       if line_count > 0 {
-        out_lines = #clone(lines[..line_count])
+        out_lines = mem.clone(lines[..line_count])
       }
       return Layout{ text: out_text, glyphs: out_glyphs, lines: out_lines, width: maximum,
         height: #cast(f64, line_count) * #cast(f64, font.line_height), line_height: font.line_height }

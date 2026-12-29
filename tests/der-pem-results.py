@@ -68,7 +68,7 @@ fn main() {
   check(c.ended && c.start == 5 && der.finished(&c))
   storage: [4096]u8
   region storage[..] {
-    prefix := #alloc([]u8, 7)
+    prefix := #alloc_many(u8, 7)
     prefix[0] = 42
     valid := pem.decode("prefix\n-----BEGIN TEST-----\nAQID\n-----END TEST-----\ntail") catch { #panic("pem") }
     check(bytes.equal(valid.label, "TEST") && valid.consumed == 52)
@@ -93,7 +93,7 @@ fn main() {
       again := next_failure(&c)
       check(again.kind == failure.kind && again.offset == failure.offset && c.offset == 0)
     }
-    c = der.Cursor{ offset: #max(usize) }
+    c = der.Cursor{ offset: ~#cast(usize, 0) }
     check(next_failure(&c).kind == Kind.InvalidInput)
     c = der.cursor("\x02\x89\x01\x01\x01\x01\x01\x01\x01\x01\x01")
     check(next_failure(&c).kind == Kind.Capacity)

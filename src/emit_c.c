@@ -529,16 +529,6 @@ static void emit_expr(CEmit *c, DynExprId id, bool is_static) {
     }
     fputc(')', out);
     break;
-  case DYN_EXPR_SIZE:
-    fputs("sizeof(", out);
-    emit_type_name(out, ir, e->boolean ? (DynType)e->integer : ir->expressions[e->left].type);
-    fputc(')', out);
-    break;
-  case DYN_EXPR_ALIGN:
-    fputs("_Alignof(", out);
-    emit_type_name(out, ir, e->boolean ? (DynType)e->integer : ir->expressions[e->left].type);
-    fputc(')', out);
-    break;
   default:
     emit_zero_value(out, ir, e->type);
     break;

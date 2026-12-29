@@ -218,7 +218,7 @@ fn set_action(app: *App, msg: []const u8) {
 // Generates a stylized circular Dyn emblem (reused for avatar and inline RGBA color glyph).
 fn generate_avatar(size: i32) []u8 in region {
   s := #cast(usize, size)
-  pixels := #alloc([]u8, s * s * 4)
+  pixels := #alloc_many(u8, s * s * 4)
   fsize := #cast(f32, size)
   for y in 0..s {
     fy := (#cast(f32, y) + 0.5) / fsize * 2.0 - 1.0
@@ -739,9 +739,9 @@ fn build_ui(state: *box.State, app: *App, width: i32) in region {
 fn save_screenshot(api: *const gl.Api, path: str, width, height: i32) in region {
   if width <= 0 || height <= 0 { return }
   size := #cast(usize, width) * #cast(usize, height) * 4
-  raw := #alloc([]u8, size)
+  raw := #alloc_many(u8, size)
   api.read_pixels(0, 0, width, height, gl.Rgba, gl.UnsignedByte, &raw[0])
-  rows := #alloc([]u8, size)
+  rows := #alloc_many(u8, size)
   stride := #cast(usize, width) * 4
   for y in 0..#cast(usize, height) {
     _ = slice.copy(rows[y * stride..(y + 1) * stride], raw[(#cast(usize, height) - 1 - y) * stride..(#cast(usize, height) - y) * stride])
@@ -823,7 +823,7 @@ fn main() {
     defer { gpu.close_batch(batch) }
 
     avatar_px := generate_avatar(128)
-    wave_px := #alloc([]u8, 256 * 140 * 4)
+    wave_px := #alloc_many(u8, 256 * 140 * 4)
     fill_wave(wave_px, 256, 140, 2.2)
 
     avatar_id := gpu.upload_image(batch, avatar_px, 128, 128, 128 * 4) catch { #panic("upload avatar") }
@@ -875,7 +875,7 @@ fn main() {
       ui_font.cache_renderer(cache_small),
     ]
 
-    vertices := #alloc([]f32, 14 * 6 * 16384)
+    vertices := #alloc_many(f32, 14 * 6 * 16384)
     context := ui.Context{ style: ui.DefaultStyle }
     last := time.monotonic_now()
     text_focus: u64 = 0

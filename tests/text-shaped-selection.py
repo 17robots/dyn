@@ -114,7 +114,7 @@ fn check(ok:bool) {if !ok {#panic("shaped selection")}}
 fn select(data:rawptr,text:[]const u8) layout.Face {return layout.Face{font:data,data:data}}
 struct Range {start:usize,end:usize,path:str}
 fn save(rects:[]const layout.SelectionRect,path:str) in region {
- output:=#alloc([]u8, 4+rects.len*28)
+ output:=#alloc_many(u8, 4+rects.len*28)
  binary.store_u32_le(output[..4],#cast(u32,rects.len))
  for i in 0..rects.len {
   r:=rects[i]
@@ -210,7 +210,7 @@ fn main() {
    check(!first_cluster.rtl && !second_cluster.rtl)
   }
   // Long lines must remain linear in glyph count, including selection queries.
-  long_bytes:=#alloc([]u8, 20000)
+  long_bytes:=#alloc_many(u8, 20000)
   for i in 0..long_bytes.len {long_bytes[i]=97}
   long_line:=layout_build(long_bytes,descriptor,&h.api,&b.api,layout.Options{})
   check(!failed(long_line.failure))

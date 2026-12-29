@@ -77,8 +77,8 @@ fn isqrt(n: u64) u64 {
 // Odd primes >= 3 up to sqrt(limit), used by the segmented sieve.
 fn build_base_primes(limit: u64) []u32 in region {
   root := #cast(usize, isqrt(limit))
-  if root < 3 { return #alloc([]u32, 0) }
-  sieve := #alloc([]u8, root + 1)
+  if root < 3 { return #alloc_many(u32, 0) }
+  sieve := #alloc_many(u8, root + 1)
   p: usize = 3
   for p <= root / p {
     if sieve[p] == 0 {
@@ -97,7 +97,7 @@ fn build_base_primes(limit: u64) []u32 in region {
     if sieve[i] == 0 { count += 1 }
     i += 2
   }
-  primes := #alloc([]u32, count)
+  primes := #alloc_many(u32, count)
   out: usize = 0
   i = 3
   for i <= root {

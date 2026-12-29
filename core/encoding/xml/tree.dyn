@@ -41,8 +41,8 @@ pub fn at(node: *const Node, index: usize) *const Node {
   if is_missing(item) { return &Nil }
   return item
 }
-fn tree_append(parent: *Node, kind: NodeKind, event: Event) *Node in region {
-  node := #alloc(Node)
+fn tree_append(parent: *Node, kind: NodeKind, event: Event) *Node! in region {
+  node := try #try_alloc(Node)
   node.* = Node{ kind: kind, name: event.name, text: event.text, attributes: event.attributes, parent: parent }
   if parent.last == nil { parent.first = node } else { parent.last.next = node }
   parent.last = node
@@ -60,7 +60,7 @@ pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
     if !decoded.valid || !xml_character(decoded.codepoint) { fail .Invalid(position) }
     position += decoded.width
   }
-  document := #alloc(Node)
+  document := #try_alloc(Node) catch { fail .TooLarge(0) }
   document.* = Node{ kind: .Document }
   parent := document
   roots: usize = 0
@@ -82,7 +82,7 @@ pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
         if roots != 0 { fail .Invalid(start) }
         roots += 1
       }
-      node := tree_append(parent, .Element, event)
+      node := tree_append(parent, .Element, event) catch { fail .TooLarge(start) }
       if !event.self_closing {
         parent = node
       }
@@ -112,7 +112,7 @@ pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
       } else {
         fail .Invalid(start)
       }
-      _ = tree_append(parent, kind, event)
+      _ = tree_append(parent, kind, event) catch { fail .TooLarge(start) }
     }
   }
   fail .Invalid(source.len)

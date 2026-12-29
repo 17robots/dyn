@@ -14,6 +14,8 @@ none_heap_start: usize
 none_heap_end: usize
 none_heap_used: usize
 none_heap_known: bool
+none_page_alloc: fn(usize) usize
+none_page_free: fn(usize, usize)
 
 struct NoneBootRegion {
   start: usize,
@@ -43,15 +45,30 @@ pub fn dyn_region_set_heap(start: usize, end: usize) {
   none_heap_known = true
 }
 
+pub fn dyn_region_set_page_provider(alloc_fn: fn(usize) usize, free_fn: fn(usize, usize)) {
+  none_page_alloc = alloc_fn
+  none_page_free = free_fn
+}
+
 fn runtime_pages(bytes: u64) u64 {
-  if bytes == 0 || bytes > #cast(u64, #max(usize)) { return 0 }
-  if bytes == #sizeof(UnwindChunk) && !none_unwind_taken && atomic_load(&unwind_first) == 0 {
+  if bytes == 0 || bytes > #cast(u64, ~#cast(usize, 0)) { return 0 }
+  if bytes == #typeof(UnwindChunk).size && !none_unwind_taken && atomic_load(&unwind_first) == 0 {
     none_unwind_taken = true
     return #cast(u64, #cast(usize, &none_unwind))
   }
-  none_heap_init()
   size := #cast(usize, bytes)
-  if size > #max(usize) - 15 { return 0 }
+  if none_page_alloc != nil {
+    addr := none_page_alloc(size)
+    if addr == 0 { return 0 }
+    i: usize = 0
+    for i < size {
+      #cast(*u8, addr + i).* = 0
+      i += 1
+    }
+    return #cast(u64, addr)
+  }
+  none_heap_init()
+  if size > ~#cast(usize, 0) - 15 { return 0 }
   aligned := (size + 15) & ~#cast(usize, 15)
   if none_heap_end <= none_heap_start { return 0 }
   capacity := none_heap_end - none_heap_start
@@ -68,11 +85,16 @@ fn runtime_pages(bytes: u64) u64 {
 fn runtime_retire_pages(_address: u64, _bytes: u64) {
 }
 fn runtime_free_pages(address: u64, bytes: u64) {
-  if !none_heap_known || bytes == 0 || bytes > #cast(u64, #max(usize)) { return }
+  if bytes == 0 || bytes > #cast(u64, ~#cast(usize, 0)) { return }
   if address == #cast(u64, #cast(usize, &none_unwind)) { return }
+  if none_page_free != nil {
+    none_page_free(#cast(usize, address), #cast(usize, bytes))
+    return
+  }
+  if !none_heap_known { return }
   addr := #cast(usize, address)
   size := #cast(usize, bytes)
-  if size > #max(usize) - 15 { return }
+  if size > ~#cast(usize, 0) - 15 { return }
   aligned := (size + 15) & ~#cast(usize, 15)
   if addr >= none_heap_start && addr - none_heap_start <= none_heap_used && aligned == none_heap_used - (addr - none_heap_start) {
     none_heap_used = addr - none_heap_start

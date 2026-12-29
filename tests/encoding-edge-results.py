@@ -46,7 +46,7 @@ fn bd(input: []const u8) Decoded in region {
 fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
   backing: [4096]u8
   region backing[..] {
-    prefix := #alloc([]u8, 7)
+    prefix := #alloc_many(u8, 7)
     slice.fill(prefix, 99)
     mark := testing.alloc_begin()
     x := hd(hx)
@@ -61,7 +61,7 @@ fn good(raw: []const u8, hx: []const u8, upper: []const u8, b64: []const u8) {
 fn bad(input: []const u8, off: usize, hex: bool) {
   backing: [128]u8
   region backing[..] {
-    prefix := #alloc([]u8, 7)
+    prefix := #alloc_many(u8, 7)
     slice.fill(prefix, 99)
     mark := testing.alloc_begin()
     if hex {
@@ -161,15 +161,18 @@ def main():
 fn main() {{
   backing: [0]u8
   region backing[..] {{
-    _ = codec.decode("{encoded}") catch {{ return }}
+    _ = codec.decode("{encoded}") catch err {{
+      if err == .TooLarge(_) {{ return }}
+      #panic("expected TooLarge")
+    }}
+    #panic("expected failure")
   }}
 }}
 ''')
                 build(work, mode)
                 result = subprocess.run([str(work / 'program')], capture_output=True, timeout=10)
-                assert result.returncode != 0, (module, mode, 'exhaustion returned')
-                assert b'fixed buffer capacity exceeded' in result.stderr, (module, mode, result.stderr)
-                print(f'PASS {module} exhaustion panic {mode}', flush=True)
+                assert result.returncode == 0, (module, mode, result.stdout, result.stderr)
+                print(f'PASS {module} exhaustion TooLarge {mode}', flush=True)
                 # Overlapping source and destination in decode_to/encode_to panics.
                 (work / 'main.dyn').write_text(f'''use "core/slice"
 use codec "core/encoding/{module}"

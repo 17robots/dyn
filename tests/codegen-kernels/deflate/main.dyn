@@ -5,7 +5,7 @@ use "std/console"
 fn main() {
   region outer {
     size: usize = 8 * 1024 * 1024
-    text := #alloc([]u8, size)
+    text := #alloc_many(u8, size)
     words := "the quick brown fox jumps over the lazy dog while chirp serves pages "
     seed: u64 = 7
     for i in 0..size {

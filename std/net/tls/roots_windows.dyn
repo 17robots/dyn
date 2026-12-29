@@ -43,7 +43,7 @@ fn load_platform_roots() []const []const u8!io.IoErr in region {
     // X509_ASN_ENCODING == 1.
     if (cur.encoding & 1) == 0 || cur.encoded == nil || cur.size == 0 { continue }
     n := #cast(usize, cur.size)
-    dst := #alloc([]u8, n)
+    dst := #alloc_many(u8, n)
     _ = slice.copy(dst, cabi.array(cur.encoded, n))
     #push(&list, dst)
   }

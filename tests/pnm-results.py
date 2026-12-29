@@ -47,7 +47,7 @@ fn main() {
   for i in 0..golden.len {
    for bit in 0..8 {
     region scratch {
-     data := #alloc([]u8, golden.len)
+     data := #alloc_many(u8, golden.len)
      for j in 0..data.len { data[j] = golden[j] }
      data[i] ^= #cast(u8,1) << #cast(u8,bit)
      _ = decode_fails(data)

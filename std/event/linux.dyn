@@ -57,7 +57,7 @@ fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   code := sys.syscall4(sys.EpollCtl, queue.handle, operation, descriptor, &value)
   if code < 0 { fail io.linux_err(code) }
 }
-const NativeEventSize: usize = #sizeof(NativeEvent)
+const NativeEventSize: usize = #typeof(NativeEvent).size
 
 // An interrupted wait fails with Interrupted; wait resumes it.
 fn native_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
@@ -66,7 +66,7 @@ fn native_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
   // epoll_pwait (sys.EpollWait on every architecture): no signal mask.
   code := sys.syscall5(sys.EpollWait, queue.handle, &native[0], native.len, timeout, 0)
   if code < 0 { fail io.linux_err(code) }
-  events := #alloc([]Event, #cast(usize, code))
+  events := #alloc_many(Event, #cast(usize, code))
   for i in 0..events.len {
     raw := native[i].bytes[..]
     entry := queue.entries[#cast(usize, binary.load_u64_le(raw[EventDataOffset..EventDataOffset + 8]))]
@@ -92,18 +92,18 @@ fn native_waker_open() Waker!io.IoErr {
 
 fn native_wake(waker: *const Waker) {
   value: u64 = 1
-  result := sys.syscall3(sys.Write, waker.descriptor, &value, #sizeof(u64))
+  result := sys.syscall3(sys.Write, waker.descriptor, &value, #typeof(u64).size)
   for result == -4 {
-    result = sys.syscall3(sys.Write, waker.descriptor, &value, #sizeof(u64))
+    result = sys.syscall3(sys.Write, waker.descriptor, &value, #typeof(u64).size)
   }
   // EAGAIN (-11) means the eventfd counter is saturated (already signaled).
 }
 
 fn native_waker_drain(waker: *const Waker) {
   value: u64 = 0
-  result := sys.syscall3(sys.Read, waker.descriptor, &value, #sizeof(u64))
+  result := sys.syscall3(sys.Read, waker.descriptor, &value, #typeof(u64).size)
   for result == -4 {
-    result = sys.syscall3(sys.Read, waker.descriptor, &value, #sizeof(u64))
+    result = sys.syscall3(sys.Read, waker.descriptor, &value, #typeof(u64).size)
   }
   // A single 8-byte read resets the counter; EAGAIN (-11) means already 0.
 }

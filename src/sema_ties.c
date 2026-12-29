@@ -8,7 +8,7 @@
      - kind 0: #tie(dep)          (param flows into an explicit #tie(dep) callee)
      - kind 1: #tie(return, dep)  (param flows into return / fail value)
      - kind 2: #tie(owner, dep)   (param flows into caller's owner param)
-     - kind 3: owner_param mutates a growing region container (`#push`, `#upsert`,
+     - kind 3: owner_param mutates a growing region container (`#push`, `#set`,
                or map insertion) in the caller's `in region`
 
    Distinguishes:
@@ -500,20 +500,11 @@ static TieVal tie_eval_expr(TieCtx *ctx, DynExprId id, bool in_branch, unsigned 
   DynAstProgram *a = ctx->a;
   const DynAstExpr *e = &a->expressions[id];
 
-  if (e->kind == DYN_EXPR_CLONE) {
-    (void)tie_eval_expr(ctx, e->left, in_branch, depth + 1);
+  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_ALLOC_MANY) {
     bool at1 = ctx->fn->in_region && ctx->region_depth == 1;
-    return (TieVal){0, 0, at1, at1};
-  }
-
-  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC) {
-    bool at1 = ctx->fn->in_region && ctx->region_depth == 1;
-    TieVal t = {0, 0, at1, e->boolean ? false : at1};
-    if (e->boolean && e->right != DYN_NO_EXPR) {
+    TieVal t = {0, 0, at1, false};
+    if (e->right != DYN_NO_EXPR)
       (void)tie_eval_expr(ctx, e->right, in_branch, depth + 1);
-    } else if (!e->boolean && e->left != DYN_NO_EXPR) {
-      t = tie_val_or(t, tie_eval_expr(ctx, e->left, in_branch, depth + 1));
-    }
     return t;
   }
 
@@ -538,13 +529,19 @@ static TieVal tie_eval_expr(TieCtx *ctx, DynExprId id, bool in_branch, unsigned 
     return tie_val_zero();
   }
 
-  if (e->kind == DYN_EXPR_UPSERT) {
+  if (e->kind == DYN_EXPR_GET) {
+    TieVal t = tie_eval_expr(ctx, e->left, in_branch, depth + 1);
+    if (e->right != DYN_NO_EXPR) (void)tie_eval_expr(ctx, e->right, in_branch, depth + 1);
+    t.addr = 0;
+    t.in_region = t.in_region || t.elem_in_region;
+    return t;
+  }
+
+  if (e->kind == DYN_EXPR_SET) {
     TieVal key_t = tie_eval_expr(ctx, e->right, in_branch, depth + 1);
     TieVal val_t = e->item_count > 0
                        ? tie_eval_expr(ctx, a->items[e->item_start].expression, in_branch, depth + 1)
                        : tie_val_zero();
-    DynType kt = e->right != DYN_NO_EXPR ? sema_underlying_type(a, a->expressions[e->right].type) : DYN_TYPE_ERROR;
-    if (kt == DYN_TYPE_STRING) key_t = tie_val_zero();
     TieVal add_t = tie_val_or(key_t, val_t);
     add_t.elem_in_region = add_t.in_region || add_t.elem_in_region;
     bool at_caller_reg = ctx->fn->in_region && ctx->region_depth == 1;
@@ -561,7 +558,7 @@ static TieVal tie_eval_expr(TieCtx *ctx, DynExprId id, bool in_branch, unsigned 
         if (aliases & (1u << k))
           ctx->owner_taint[k] = tie_val_or(ctx->owner_taint[k], tie_val_drop_param(add_t, k));
     }
-    return add_t;
+    return tie_val_zero();
   }
 
   if (e->kind == DYN_EXPR_CALL) {
@@ -639,13 +636,6 @@ static TieVal tie_eval_expr(TieCtx *ctx, DynExprId id, bool in_branch, unsigned 
         ctx->fn->in_region && ctx->region_depth == 1)
       return (TieVal){0, 0, true, true};
     return tie_val_zero();
-  }
-
-  if (e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE) {
-    TieVal yielded = tie_val_zero();
-    tie_walk_block(ctx, e->item_start, e->item_count, true, &yielded, depth + 1);
-    if (e->type == DYN_TYPE_ERROR || !tie_type_has_region_ptrs_cached(a, ctx->tc, e->type, 0)) return tie_val_zero();
-    return yielded;
   }
 
   if (e->kind == DYN_EXPR_CATCH) {
@@ -735,9 +725,8 @@ static TieVal tie_eval_expr(TieCtx *ctx, DynExprId id, bool in_branch, unsigned 
   }
 
   (void)tie_eval_expr(ctx, e->left, in_branch, depth + 1);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    (void)tie_eval_expr(ctx, e->right, in_branch, depth + 1);
-  if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET) {
+  (void)tie_eval_expr(ctx, e->right, in_branch, depth + 1);
+  if (!dyn_expr_has_block(e)) {
     for (uint32_t i = 0; i < e->item_count; ++i)
       (void)tie_eval_expr(ctx, a->items[e->item_start + i].expression, in_branch, depth + 1);
   }
@@ -788,23 +777,13 @@ static void tie_walk_block(TieCtx *ctx, uint32_t start, uint32_t count, bool in_
         bool tracked = tie_local_idx(ctx, st->local_id, &idx) && ctx->locals[idx].track_fields;
         TieVal fbuf[DYN_TIE_MAX_FIELDS];
         DynExprId init_e = st->expression;
-        bool alloc_in_reg = false;
-        if (init_e < a->expression_count &&
-            (a->expressions[init_e].kind == DYN_EXPR_ALLOC ||
-             a->expressions[init_e].kind == DYN_EXPR_TRY_ALLOC) &&
-            !a->expressions[init_e].boolean) {
-          init_e = a->expressions[init_e].left;
-          alloc_in_reg = ctx->fn->in_region && ctx->region_depth == 1;
-        }
         if (tracked && tie_eval_struct_fields(ctx, init_e, in_branch, fbuf, ctx->locals[idx].field_count, depth + 1)) {
           TieLocal *tl = &ctx->locals[idx];
           TieVal *fs = &ctx->local_fields[tl->field_off];
           if (!in_branch) {
-            tl->whole = (TieVal){0, 0, alloc_in_reg, alloc_in_reg};
+            tl->whole = tie_val_zero();
             memcpy(fs, fbuf, tl->field_count * sizeof(*fbuf));
           } else {
-            tl->whole.in_region = tl->whole.in_region || alloc_in_reg;
-            tl->whole.elem_in_region = tl->whole.elem_in_region || alloc_in_reg;
             for (uint8_t fi = 0; fi < tl->field_count; ++fi)
               fs[fi] = tie_val_or(fs[fi], fbuf[fi]);
           }
@@ -862,26 +841,6 @@ static void tie_walk_block(TieCtx *ctx, uint32_t start, uint32_t count, bool in_
         continue;
       }
       const DynAstExpr *te = &a->expressions[st->target];
-      bool is_map_set = te->boolean && sema_expr_map_index(a, st->target);
-      if (is_map_set) {
-        bool at_caller_reg = ctx->fn->in_region && ctx->region_depth == 1;
-        TieVal elem_t = rhs_t;
-        elem_t.elem_in_region = rhs_t.in_region || rhs_t.elem_in_region;
-        if (at_caller_reg) elem_t.in_region = true;
-        if (sema_global_storage(a, te->left)) {
-          uint32_t gid = tie_non_tls_global_id(a, te->left);
-          if (gid != UINT32_MAX) tie_record_global_write(ctx, gid, elem_t, false);
-          continue;
-        }
-        uint32_t mloc = sema_expr_root_local(a, te->left);
-        if (mloc != UINT32_MAX) tie_taint_local_whole(ctx, mloc, elem_t, false);
-        uint32_t aliases = tie_expr_alias_params(ctx, te->left, 0);
-        if (at_caller_reg) ctx->owner_container_reg_mask |= aliases;
-        for (uint32_t k = 0; k < 32; ++k)
-          if (aliases & (1u << k))
-            ctx->owner_taint[k] = tie_val_or(ctx->owner_taint[k], tie_val_drop_param(elem_t, k));
-        continue;
-      }
       bool handled = false;
       if (te->kind == DYN_EXPR_UNARY && te->op == DYN_OP_DEREF && te->left != DYN_NO_EXPR &&
           a->expressions[te->left].kind == DYN_EXPR_NAME) {
@@ -1028,14 +987,11 @@ static void tie_scan_calls_expr(const DynAstProgram *a, uint32_t fn_id, TieEdgeB
     return;
   }
   tie_scan_calls_expr(a, fn_id, eb, e->left, depth + 1);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    tie_scan_calls_expr(a, fn_id, eb, e->right, depth + 1);
+  tie_scan_calls_expr(a, fn_id, eb, e->right, depth + 1);
   if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR)
     tie_scan_calls_expr(a, fn_id, eb, (DynExprId)e->integer, depth + 1);
-  if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      tie_scan_calls_expr(a, fn_id, eb, a->items[e->item_start + i].expression, depth + 1);
-  }
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    tie_scan_calls_expr(a, fn_id, eb, a->items[e->item_start + i].expression, depth + 1);
 }
 
 static void tie_scan_calls_block(const DynAstProgram *a, uint32_t fn_id, TieEdgeBuf *eb,
@@ -1300,7 +1256,7 @@ static void post_expr_region_info(const Sema *sema, DynAstProgram *a, const Post
   const DynAstExpr *e = &a->expressions[id];
   if (e->type == DYN_TYPE_ERROR || !sema_type_has_pointers(a, e->type, 0)) return;
 
-  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC || e->kind == DYN_EXPR_CLONE) {
+  if (e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_ALLOC_MANY) {
     if (sema->region_depth > 0) {
       *out_depth = sema->region_stack[sema->region_depth - 1].depth;
       *out_owner = sema->region_stack[sema->region_depth - 1].owner_local;
@@ -1466,7 +1422,7 @@ static void post_expr_region_info(const Sema *sema, DynAstProgram *a, const Post
     post_expr_region_info(sema, a, pctx, e->left, out_depth, out_owner, out_stack, child_track, guard + 1);
     return;
   }
-  if (e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_SLICE ||
+  if (e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_SLICE || e->kind == DYN_EXPR_GET ||
       e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
       e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH ||
       (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF)) {
@@ -1787,14 +1743,16 @@ static void post_check_expr(Sema *sema, DynAstProgram *a, PostTieCtx *pctx, DynE
                                 "#push value escapes its enclosing region into an outer array", s, errors);
     return;
   }
-  if (e->kind == DYN_EXPR_UPSERT) {
+  if (e->kind == DYN_EXPR_SET) {
     post_check_expr(sema, a, pctx, e->left, s, errors, depth + 1, false);
     post_check_expr(sema, a, pctx, e->right, s, errors, depth + 1, false);
+    post_check_container_insert(sema, a, pctx, e->left, e->right, e->span,
+                                "#set key escapes its enclosing region into an outer map", s, errors);
     if (e->item_count > 0) {
-      DynExprId init_e = a->items[e->item_start].expression;
-      post_check_expr(sema, a, pctx, init_e, s, errors, depth + 1, false);
-      post_check_container_insert(sema, a, pctx, e->left, init_e, e->span,
-                                  "#upsert value escapes its enclosing region into an outer map", s, errors);
+      DynExprId val_e = a->items[e->item_start].expression;
+      post_check_expr(sema, a, pctx, val_e, s, errors, depth + 1, false);
+      post_check_container_insert(sema, a, pctx, e->left, val_e, e->span,
+                                  "#set value escapes its enclosing region into an outer map", s, errors);
     }
     return;
   }
@@ -1818,12 +1776,9 @@ static void post_check_expr(Sema *sema, DynAstProgram *a, PostTieCtx *pctx, DynE
     return;
   }
   post_check_expr(sema, a, pctx, e->left, s, errors, depth + 1, as_lvalue && e->kind == DYN_EXPR_FIELD);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    post_check_expr(sema, a, pctx, e->right, s, errors, depth + 1, false);
-  if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      post_check_expr(sema, a, pctx, a->items[e->item_start + i].expression, s, errors, depth + 1, false);
-  }
+  post_check_expr(sema, a, pctx, e->right, s, errors, depth + 1, false);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    post_check_expr(sema, a, pctx, a->items[e->item_start + i].expression, s, errors, depth + 1, false);
 }
 
 static void post_check_block(Sema *sema, DynAstProgram *a, PostTieCtx *pctx,
@@ -1901,13 +1856,6 @@ static void post_check_block(Sema *sema, DynAstProgram *a, PostTieCtx *pctx,
       if (st->target == DYN_NO_EXPR &&
           (st->local_id == UINT32_MAX ||
            (st->local_id < a->local_count && sema_discard_name(a->locals[st->local_id].name, s)))) {
-        continue;
-      }
-      if (st->target != DYN_NO_EXPR && a->expressions[st->target].boolean &&
-          sema_expr_map_index(a, st->target)) {
-        post_check_container_insert(sema, a, pctx, a->expressions[st->target].left, st->expression,
-                                    st->span, "map value escapes its enclosing region into an outer map",
-                                    s, errors);
         continue;
       }
       if (st->expression == DYN_NO_EXPR || st->expression >= a->expression_count ||
@@ -2731,8 +2679,16 @@ static bool excl_extract_path(DynAstProgram *a, const ExclLocalBorrows *local_bo
     return excl_extract_path(a, local_borrows, local_start, local_count, e->left, out, true, depth + 1);
   if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF)
     return excl_extract_path(a, local_borrows, local_start, local_count, e->left, out, saw_address, depth + 1);
-  if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST)
+  if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
+      e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH)
     return excl_extract_path(a, local_borrows, local_start, local_count, e->left, out, saw_address, depth + 1);
+  if (e->kind == DYN_EXPR_GET) {
+    out->through_dyn = true;
+    if (!excl_extract_path(a, local_borrows, local_start, local_count, e->left, out, true, depth + 1))
+      return false;
+    if (out->index_depth == 255) out->index_depth = out->field_count;
+    return true;
+  }
   if (e->kind == DYN_EXPR_SLICE || e->kind == DYN_EXPR_INDEX) {
     bool is_dyn = false;
     if (e->left != DYN_NO_EXPR && e->left < a->expression_count) {
@@ -2897,8 +2853,8 @@ static void excl_scan_globals_expr(DynAstProgram *a, DynExprId id, ExclFnGlobals
   }
   if (inv_global &&
       (e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_CLEAR ||
-       e->kind == DYN_EXPR_DELETE || e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT ||
-       e->kind == DYN_EXPR_TAKE || e->kind == DYN_EXPR_INIT)) {
+       e->kind == DYN_EXPR_DELETE || e->kind == DYN_EXPR_REMOVE || e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_SET ||
+       e->kind == DYN_EXPR_TAKE)) {
     uint32_t rg = excl_expr_root_global(a, e->left);
     if (rg != UINT32_MAX && rg < a->global_count && inv_global[rg])
       excl_fn_global_add(fg, rg, 1);
@@ -2915,12 +2871,9 @@ static void excl_scan_globals_expr(DynAstProgram *a, DynExprId id, ExclFnGlobals
     return;
   }
   excl_scan_globals_expr(a, e->left, fg, inv_global, caller_fn, edges, has_call, in_write, depth + 1);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    excl_scan_globals_expr(a, e->right, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
-  if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      excl_scan_globals_expr(a, a->items[e->item_start + i].expression, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
-  }
+  excl_scan_globals_expr(a, e->right, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    excl_scan_globals_expr(a, a->items[e->item_start + i].expression, fg, inv_global, caller_fn, edges, has_call, false, depth + 1);
 }
 
 static void excl_scan_globals_block(DynAstProgram *a, uint32_t start, uint32_t count,
@@ -3016,13 +2969,10 @@ static void excl_check_expr(DynAstProgram *a, ExclLocalBorrows *local_borrows,
     return;
   }
   excl_check_expr(a, local_borrows, local_start, local_count, fn_globals, e->left, s, errors, depth + 1);
-  if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-    excl_check_expr(a, local_borrows, local_start, local_count, fn_globals, e->right, s, errors, depth + 1);
-  if (e->kind != DYN_EXPR_OFFSET) {
-    for (uint32_t i = 0; i < e->item_count; ++i)
-      excl_check_expr(a, local_borrows, local_start, local_count, fn_globals,
-                      a->items[e->item_start + i].expression, s, errors, depth + 1);
-  }
+  excl_check_expr(a, local_borrows, local_start, local_count, fn_globals, e->right, s, errors, depth + 1);
+  for (uint32_t i = 0; i < e->item_count; ++i)
+    excl_check_expr(a, local_borrows, local_start, local_count, fn_globals,
+                    a->items[e->item_start + i].expression, s, errors, depth + 1);
 }
 
 static void excl_check_block(DynAstProgram *a, ExclLocalBorrows *local_borrows,

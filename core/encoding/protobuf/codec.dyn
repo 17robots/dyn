@@ -6,6 +6,7 @@
 
 use io "core/io"
 use strings "core/strings"
+use "core/math"
 
 pub struct Tag { number: u32 }
 pub struct Skip {}
@@ -213,17 +214,17 @@ fn proto_encode_value<T>(b: *strings.Builder, number: u32, value: *const T, is_z
 fn proto_encode_struct<T: struct>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr in region {
   if depth > ProtoMaxDepth { fail .InvalidInput }
   #for f, idx in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       field_num: u32
-      #if #meta(f, Tag) {
+      #if #has_meta(f, Tag) {
         field_num = #metaof(f, Tag).number
       } else {
         field_num = #cast(u32, idx + 1)
       }
       is_zz := false
-      #if #meta(f, ZigZag) { is_zz = true }
+      #if #has_meta(f, ZigZag) { is_zz = true }
       is_fx := false
-      #if #meta(f, Fixed) { is_fx = true }
+      #if #has_meta(f, Fixed) { is_fx = true }
       try proto_encode_value(b, field_num, &#field(value, f), is_zz, is_fx, depth)
     }
   }
@@ -231,7 +232,7 @@ fn proto_encode_struct<T: struct>(b: *strings.Builder, value: *const T, depth: u
 
 // Encodes struct T in protobuf wire format into a region-allocated byte slice.
 pub fn marshal<T: struct>(value: T) []u8!io.IoErr in region out {
-  region scratch {
+  region scratch(from: &out) {
     b := strings.make_builder(64)
     try proto_encode_struct(&b, &value, 0)
     raw := strings.bytes(&b)
@@ -240,19 +241,19 @@ pub fn marshal<T: struct>(value: T) []u8!io.IoErr in region out {
         empty: []u8
         return empty
       }
-      result := #alloc([]u8, raw.len)
+      result := #try_alloc_many(u8, raw.len) catch { fail .Capacity }
       _ = slice.copy(result, raw)
       return result
     }
   }
 }
 
-fn proto_copy_bytes(raw: []const u8) []u8 in region {
+fn proto_copy_bytes(raw: []const u8, at: usize) []u8!parse.ParseErr in region {
   if raw.len == 0 {
     empty: []u8
     return empty
   }
-  copied := #alloc([]u8, raw.len)
+  copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(at) }
   _ = slice.copy(copied, raw)
   return copied
 }
@@ -293,17 +294,17 @@ fn proto_decode_single<T>(field: Field, at: usize, dst: *T, is_zigzag: bool, is_
     }
     u8 => {
       v := try proto_decode_unsigned(field, at, is_fixed, false)
-      if v > #cast(u64, #max(u8)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<u8>()) { fail .TooLarge(at) }
       dst.* = #cast(u8, v)
     }
     u16 => {
       v := try proto_decode_unsigned(field, at, is_fixed, false)
-      if v > #cast(u64, #max(u16)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<u16>()) { fail .TooLarge(at) }
       dst.* = #cast(u16, v)
     }
     u32 => {
       v := try proto_decode_unsigned(field, at, is_fixed, false)
-      if v > #cast(u64, #max(u32)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<u32>()) { fail .TooLarge(at) }
       dst.* = #cast(u32, v)
     }
     u64 => {
@@ -311,22 +312,22 @@ fn proto_decode_single<T>(field: Field, at: usize, dst: *T, is_zigzag: bool, is_
     }
     usize => {
       v := try proto_decode_unsigned(field, at, is_fixed, true)
-      if v > #cast(u64, #max(usize)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<usize>()) { fail .TooLarge(at) }
       dst.* = #cast(usize, v)
     }
     i8 => {
       v := try proto_decode_signed(field, at, is_zigzag, is_fixed, false)
-      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<i8>()) || v > #cast(i64, math.max_value<i8>()) { fail .TooLarge(at) }
       dst.* = #cast(i8, v)
     }
     i16 => {
       v := try proto_decode_signed(field, at, is_zigzag, is_fixed, false)
-      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<i16>()) || v > #cast(i64, math.max_value<i16>()) { fail .TooLarge(at) }
       dst.* = #cast(i16, v)
     }
     i32 => {
       v := try proto_decode_signed(field, at, is_zigzag, is_fixed, false)
-      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<i32>()) || v > #cast(i64, math.max_value<i32>()) { fail .TooLarge(at) }
       dst.* = #cast(i32, v)
     }
     i64 => {
@@ -334,7 +335,7 @@ fn proto_decode_single<T>(field: Field, at: usize, dst: *T, is_zigzag: bool, is_
     }
     isize => {
       v := try proto_decode_signed(field, at, is_zigzag, is_fixed, true)
-      if v < #cast(i64, #min(isize)) || v > #cast(i64, #max(isize)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<isize>()) || v > #cast(i64, math.max_value<isize>()) { fail .TooLarge(at) }
       dst.* = #cast(isize, v)
     }
     f32 => {
@@ -347,15 +348,15 @@ fn proto_decode_single<T>(field: Field, at: usize, dst: *T, is_zigzag: bool, is_
     }
     str => {
       if field.wire != .Bytes { fail .Invalid(at) }
-      dst.* = #cast(str, proto_copy_bytes(field.bytes))
+      dst.* = #cast(str, try proto_copy_bytes(field.bytes, at))
     }
     []const u8 => {
       if field.wire != .Bytes { fail .Invalid(at) }
-      dst.* = proto_copy_bytes(field.bytes)
+      dst.* = try proto_copy_bytes(field.bytes, at)
     }
     []u8 => {
       if field.wire != .Bytes { fail .Invalid(at) }
-      dst.* = proto_copy_bytes(field.bytes)
+      dst.* = try proto_copy_bytes(field.bytes, at)
     }
     _ => {
       #if #typeof(T).kind == TypeKind.Struct {
@@ -494,7 +495,6 @@ fn proto_decode_packed_into<E>(raw: []const u8, at: usize, dst: []E, start_idx: 
       f.value = dec.value
       pos += dec.consumed
     }
-    #init(&dst[idx])
     try proto_decode_single(f, step_at, &dst[idx], is_zigzag, is_fixed, depth)
     idx += 1
   }
@@ -510,10 +510,10 @@ fn proto_decode_slice<E>(data: []const u8, number: u32, is_zigzag: bool, is_fixe
     if r1.item.number != number { continue }
     if packable && r1.item.wire == .Bytes {
       extra := try proto_count_packed<E>(r1.item.bytes, r1.start, is_fixed)
-      if extra > #max(usize) - count { fail .TooLarge(r1.start) }
+      if extra > math.max_value<usize>() - count { fail .TooLarge(r1.start) }
       count += extra
     } else {
-      if count == #max(usize) { fail .TooLarge(r1.start) }
+      if count == math.max_value<usize>() { fail .TooLarge(r1.start) }
       count += 1
     }
   }
@@ -521,7 +521,7 @@ fn proto_decode_slice<E>(data: []const u8, number: u32, is_zigzag: bool, is_fixe
     empty: []E
     return empty
   }
-  elems := #alloc([]E, count)
+  elems := #try_alloc_many(E, count) catch { fail .TooLarge(0) }
   idx: usize = 0
   r2 := reader(data)
   for try next(&r2) {
@@ -530,7 +530,6 @@ fn proto_decode_slice<E>(data: []const u8, number: u32, is_zigzag: bool, is_fixe
     if packable && r2.item.wire == .Bytes {
       idx = try proto_decode_packed_into(r2.item.bytes, r2.start, elems, idx, is_zigzag, is_fixed, depth)
     } else {
-      #init(&elems[idx])
       try proto_decode_single(r2.item, r2.start, &elems[idx], is_zigzag, is_fixed, depth)
       idx += 1
     }
@@ -590,18 +589,18 @@ fn proto_decode_struct<T: struct>(data: []const u8, dst: *T, depth: usize) !pars
     field := r.item
     at := r.start
     #for f, idx in #typeof(T).fields {
-      #if !#meta(f, Skip) {
+      #if !#has_meta(f, Skip) {
         field_num: u32
-        #if #meta(f, Tag) {
+        #if #has_meta(f, Tag) {
           field_num = #metaof(f, Tag).number
         } else {
           field_num = #cast(u32, idx + 1)
         }
         if field.number == field_num {
           is_zz := false
-          #if #meta(f, ZigZag) { is_zz = true }
+          #if #has_meta(f, ZigZag) { is_zz = true }
           is_fx := false
-          #if #meta(f, Fixed) { is_fx = true }
+          #if #has_meta(f, Fixed) { is_fx = true }
           try proto_decode_field_pass1(field, at, &#field(dst, f), is_zz, is_fx, depth)
         }
       }
@@ -609,17 +608,17 @@ fn proto_decode_struct<T: struct>(data: []const u8, dst: *T, depth: usize) !pars
   }
   // Pass 2: decode repeated slice and fixed array fields.
   #for f, idx in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       field_num: u32
-      #if #meta(f, Tag) {
+      #if #has_meta(f, Tag) {
         field_num = #metaof(f, Tag).number
       } else {
         field_num = #cast(u32, idx + 1)
       }
       is_zz := false
-      #if #meta(f, ZigZag) { is_zz = true }
+      #if #has_meta(f, ZigZag) { is_zz = true }
       is_fx := false
-      #if #meta(f, Fixed) { is_fx = true }
+      #if #has_meta(f, Fixed) { is_fx = true }
       try proto_decode_field_pass2(data, field_num, &#field(dst, f), is_zz, is_fx, depth)
     }
   }

@@ -53,7 +53,7 @@ pub fn temporary_path(prefix: str, suffix: str) str in region out {
       #panic("temporary path longer than 4096 bytes")
     }
     in out {
-      output := #alloc([]u8, state.length)
+      output := #alloc_many(u8, state.length)
       _ = slice.copy(output, fmt.bytes(&state))
       return #cast(str, output)
     }

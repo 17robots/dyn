@@ -44,7 +44,7 @@ fn trap_entry_code() {
 }
 
 // Restores frame, which must sit right below a kernel stack's top (frame +
-// #sizeof(TrapFrame) is the top), and returns from the trap: after a trap,
+// #typeof(TrapFrame).size is the top), and returns from the trap: after a trap,
 // and the first entry to a user task (elr the entry point, spsr SpsrEl0,
 // sp_el0 its stack). Never returns.
 pub fn trap_return(frame: *TrapFrame) {

@@ -350,6 +350,7 @@ typedef struct {
   bool has_loops;  /* true if the last ssa_order found any back-edge */
   bool has_ptr_cast; /* conservative guard: disables TBAA if function has ptr cast/bitcast/union/rawptr */
   uint32_t alloc_sym; /* cached symbol of dyn_region_alloc (0=unchecked, UINT32_MAX=none) */
+  uint32_t try_alloc_sym; /* cached symbol of dyn_region_try_alloc (0=unchecked, UINT32_MAX=none) */
   uint8_t stats_live; /* 0=unchecked, bit0=checked, bit1=stats, bit2=used, bit3=allocs */
   uint32_t *order_buf; uint32_t order_cap;
   uint32_t *literal_uses; uint32_t literal_use_count, literal_use_capacity;

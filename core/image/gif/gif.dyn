@@ -1,6 +1,7 @@
 use parse "core/parse"
 use binary "core/encoding/binary"
 use image "core/image"
+use "core/mem"
 // Decodes the first composited GIF87a/89a image, including interlace and
 // transparency. consumed ends after that image's data; later animation frames
 // remain available to the caller. No animation timing/disposal is performed.
@@ -142,8 +143,8 @@ pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
     minimum := source[at]
     at += 1
     if minimum < 2 || minimum > 8 { fail .Invalid(at - 1) }
-    region scratch {
-      pixels := #alloc([]u8, #cast(usize, width) * #cast(usize, height) * 4)
+    region scratch(from: &out) {
+      pixels := #try_alloc_many(u8, #cast(usize, width) * #cast(usize, height) * 4) catch { fail .TooLarge(at) }
       if !transparent && background.len > 0 {
         color_at := #cast(usize, source[11]) * 3
         for p in 0..pixels.len / 4 {
@@ -153,9 +154,9 @@ pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
           pixels[p * 4 + 3] = 255
         }
       }
-      prefixes := #alloc([]u16, 4096)
-      suffixes := #alloc([]u8, 4096)
-      stack := #alloc([]u8, 4097)
+      prefixes := #try_alloc_many(u16, 4096) catch { fail .TooLarge(at) }
+      suffixes := #try_alloc_many(u8, 4096) catch { fail .TooLarge(at) }
+      stack := #try_alloc_many(u8, 4097) catch { fail .TooLarge(at) }
       clear := #cast(u16, 1) << minimum
       end := clear + 1
       next := clear + 2
@@ -241,7 +242,8 @@ pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
       finish(&bits)
       if bits.failed { fail .Invalid(bits.at) }
       in out {
-        return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: #clone(pixels) }, consumed: bits.at }
+        cloned := mem.try_clone(pixels) catch { fail .TooLarge(bits.at) }
+        return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: cloned }, consumed: bits.at }
       }
     }
   }

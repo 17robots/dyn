@@ -31,10 +31,10 @@ fn check(ok: bool, msg: []const u8) {
 }
 
 struct CliArgs {
-  host: []const u8 = "127.0.0.1",
-  port: u16 = 8080,
-  dry_run: bool = false,
-  ratio: f64 = 1.5,
+  host: []const u8,
+  port: u16,
+  dry_run: bool,
+  ratio: f64,
   positionals: [][]const u8,
 }
 
@@ -83,7 +83,7 @@ fn main() !io.IoErr {
   region app {
     // 1. Nested scratch region
     region scratch {
-      tmp := #alloc([]u8, 1024)
+      tmp := #alloc_many(u8, 1024)
       check(tmp.len == 1024, "scratch push")
     }
 
@@ -100,11 +100,12 @@ fn main() !io.IoErr {
     // 3. Built-in map[i64]i64 with growth, lookup, delete, clear
     m: map[i64]i64
     for i in 0..2000 {
-      m[#cast(i64, i)] = #cast(i64, i * 7)
+      #set(&m, #cast(i64, i), #cast(i64, i * 7))
     }
     check(m.len == 2000, "map len")
-    check((m[1234] catch -1) == 1234 * 7, "map lookup")
-    check(#delete(&m, 1234), "map remove")
+    mp := #get(&m, 1234) catch nil
+    check(mp != nil && mp.* == 1234 * 7, "map lookup")
+    check((#delete(&m, 1234) catch -1) == 1234 * 7, "map remove")
     check(!(1234 in m), "map removed")
     #clear(&m)
     check(m.len == 0, "map cleared")
@@ -112,12 +113,12 @@ fn main() !io.IoErr {
     // 4. Set via map[K]bool (including str)
     seen: map[str]bool
     check(!("alpha" in seen), "set absent")
-    seen["alpha"] = true
+    #set(&seen, "alpha", true)
     check("alpha" in seen, "set insert 1")
-    seen["beta"] = true
+    #set(&seen, "beta", true)
     check(seen.len == 2, "set len")
     check("beta" in seen, "set contains")
-    check(#delete(&seen, "alpha"), "set remove")
+    check(#delete(&seen, "alpha") catch false, "set remove")
     check(seen.len == 1, "set len after remove")
     walked: usize = 0
     for key in seen {
@@ -128,14 +129,14 @@ fn main() !io.IoErr {
 
     hset: map[u32]bool
     for i in 0..500 {
-      hset[#cast(u32, i)] = true
+      #set(&hset, #cast(u32, i), true)
     }
     check(hset.len == 500 && (499 in hset), "u32 set")
 
     // 5. Reflection flags.parse_struct<CliArgs>
     argv: [6]str = ["--port", "9090", "--dry-run", "--ratio=2.25", "input.dyn", "extra"]
     cli := flags.parse_struct<CliArgs>(argv[..]) catch { #panic("flags.parse_struct") }
-    check(bytes.equal(cli.host, "127.0.0.1"), "flag default")
+    check(cli.host.len == 0, "flag zero default")
     check(cli.port == 9090, "flag u16")
     check(cli.dry_run, "flag bool kebab")
     check(cli.ratio > 2.24 && cli.ratio < 2.26, "flag f64")
@@ -153,7 +154,7 @@ fn main() !io.IoErr {
     check(found_fixture, "fs.open_dir")
 
     // 7. thread.parallel_for
-    vals := #alloc([]u64, 4096)
+    vals := #alloc_many(u64, 4096)
     pctx := ParallelCtx{ data: vals }
     try thread.parallel_for_raw(vals.len, &pctx, #cast(fn(rawptr, usize, usize), fill_squares))
     for i in 0..vals.len {

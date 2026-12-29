@@ -33,7 +33,7 @@ fn pop<T>(s: *Stack<T>) T {
 
 fn main() {
   region {
-    undo := Stack<str>{ items: #alloc([]str, 8) }
+    undo := Stack<str>{ items: #alloc_many(str, 8) }
     push(&undo, "insert line 1")
     push(&undo, "delete line 3")
     console.println("undo {}", pop(&undo))

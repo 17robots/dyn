@@ -3,6 +3,7 @@ use io "core/io"
 #link("dyn_stb")
 // Integer skyline packing, no rotation. Caller owns rectangles; temporary work
 // storage lives in an internal scratch region released before return.
+use "core/math"
 pub struct Rectangle { width: i32, height: i32, x: i32, y: i32, was_packed: i32 }
 // The count packed; was_packed marks each one. A partial fit is not a
 // failure: compare the count. Bad sizes fail with InvalidInput.
@@ -32,10 +33,10 @@ extern fn native_pack "dyn_stb_pack"(width: i32, height: i32, rectangles: *Recta
 
 // size bytes from the active region at a 64-byte boundary, for provider work memory.
 fn aligned_work(size: usize) []u8 in region {
-  if size > #max(usize) - 63 {
+  if size > math.max_value<usize>() - 63 {
     #panic("work size overflow")
   }
-  storage := #alloc([]u8, size + 63)
+  storage := #alloc_many(u8, size + 63)
   skip := (64 - (#cast(usize, &storage[0]) & 63)) & 63
   return storage[skip..skip + size]
 }

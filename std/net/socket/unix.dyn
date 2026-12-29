@@ -57,9 +57,9 @@ fn native_timeout(descriptor: isize, milliseconds: usize, sending: bool) isize {
   if sending {
     option = SendTimeoutOption
   }
-  return native_set_option(descriptor, SocketLevel, option, &timeout, #sizeof(TimeValue))
+  return native_set_option(descriptor, SocketLevel, option, &timeout, #typeof(TimeValue).size)
 }
 fn native_multicast_byte(descriptor: isize, option: usize, value: u8) isize {
   native: u8 = value
-  return native_set_option(descriptor, 0, option, &native, #sizeof(u8))
+  return native_set_option(descriptor, 0, option, &native, #typeof(u8).size)
 }

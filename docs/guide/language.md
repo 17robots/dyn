@@ -108,13 +108,11 @@ Compiler-created pack/value storage lives in the caller stack frame, so the slic
 call and adds no heap allocation. The named pack is the only native variadic source interface.
 
 `any` has the two-word representation `{type identity, data pointer}`. Boxing places a copy of the
-source value in current storage and the `any` points to that copy. Copying an `any` is shallow: it
+source value in current stack storage and the `any` points to that copy. Copying an `any` is shallow: it
 copies both words, not the referenced value. Globals and direct function results of type `any` are
-rejected. Consequently an `any`, a native variadic pack, and a
-value extracted from that pack are borrowed and must not outlive the boxing call/frame or borrowed
-source. The compiler rejects returning one directly and `dyn vet` flags some stores, but no analysis follows them further; violating this rule is the same class of
-program error as retaining an ordinary dangling pointer. Type cases are the only checked unboxing
-operation.
+rejected, and the compiler also rejects returning a locally-boxed `any` (directly or inside a struct/array/enum),
+storing one in a global, pushing/setting one into an outer container, or retaining one via `#tie` / thread spawn.
+Type cases are the only checked unboxing operation.
 
 ## Generic functions
 
@@ -165,7 +163,7 @@ fn width<T>() usize {
   #case T {
     u8 => { return 1 }
     u16 => { return 2 }
-    _ => { return #sizeof(T) }
+    _ => { return #typeof(T).size }
   }
 }
 ```
@@ -186,7 +184,7 @@ pub struct Box<T: Send> {
 
 Use signature constraints for public API contracts—especially `Send`, `Sync`, `#meta(M)`, and
 bounds on generic `struct`/`enum` types (which have no function body). Use `#assert(#typeof(T)...)`
-in a function body for implementation-level layout or numeric invariants (`#sizeof`, `unique_bytes`,
+in a function body for implementation-level layout or numeric invariants (`#typeof(T).size`, `unique_bytes`,
 `has_pointers`, `signed`, etc.):
 
 `#assert` also works in a function body, where it is checked when the body is: in a generic
@@ -260,22 +258,23 @@ Fixed-width 128-bit SIMD vector types are first-class primitives: `u8x16`, `i8x1
 
 Module-level mutable globals may be declared `thread_local name: T = init` for per-thread storage across Linux, macOS, and Windows.
 
-`type` creates module-level transparent aliases; aliases may be forward-referenced and
-alias cycles fail. There are no local aliases; declare them at module scope. For a nominal wrapper
+`type` creates transparent aliases; module-level aliases may be forward-referenced, block-scoped
+local `type` aliases work inside functions and compile-time blocks (following the no-shadowing rule),
+and alias cycles fail. For a nominal wrapper
 type that must not mix with a raw number, use a single-field `struct` (such as `struct Cents { raw: i64 }`). Structs and enums are nominal.
 
 Neighbouring fields of one type may share it: `struct Vec3 { x, y, z: f32 }` declares three `f32`
 fields, in that order, and a default written after the shared type, `lo, hi: i32 = 5`, applies to
-each of them.
+all of them.
 
-A struct field may declare a default: `struct Player { health: i32 = 100, armor: i32 }`. Defaults
-are compile-time values (or `region(...)` options for a `region` field). Every fresh value of the struct takes them: a literal's omitted fields
-(`Player{}` or `Player{armor: 5}`), a declaration without an initializer (`p: Player`), and
-`#alloc(Player)`. A declaration without an initializer is the one way to get a fresh
-value: `buffer: [64]u8 = []` is an error because the `= []` adds nothing. A field without a default is zero, and an omitted struct-typed field is
-that struct's own fresh value. `#init(pointer)` makes `*pointer` a fresh `T`, zero and then the
-defaults; for a fixed-size `T` it compiles to stores in place. Zeroed bulk memory (`#alloc([]T, n)`, fixed arrays, `[]` initializers) stays zero: write
-a loop when its elements need defaults.
+A struct field may declare a compile-time default: `struct Player { health: i32 = 100, armor: i32 }`.
+Defaults apply to single struct values: struct literals (`Player{}`, `Player{ armor: 5 }`, `.{}`),
+declarations without an initializer (`p: Player`), mutable globals, `#alloc(Player)` / `#try_alloc(Player)`,
+and `#take(&p)`. A field without a default is zero, and an omitted struct-typed field takes that
+struct's own fresh value. A declaration without an initializer is the one way to get a fresh value:
+`buffer: [64]u8 = []` is an error because the `= []` adds nothing. Zeroed bulk memory (`#alloc_many`,
+`#try_alloc_many`, fixed arrays `[N]T`, `[]` initializers) stays zero with no hidden loop: write a
+loop when bulk elements need non-zero defaults.
 
 Implicit numeric conversion is allowed only when destination represents every source-type
 value exactly. That includes integers into floats whose significand holds every value: integers
@@ -329,12 +328,11 @@ both `.Variant` and `.{ field: value }`). Struct assignment copies by value. Unk
 and by-value recursion fail. Empty structs have size and alignment 1 so arrays
 have stable element stride and distinct elements have distinct addresses.
 
-`==` and `!=` compare two values of a struct field by field when every field is an integer, a
-bool, an enum without payloads, a pointer, or such a struct: `next == start` is
-`next.x == start.x && next.y == start.y`. A struct with a float (NaN), slice (contents or identity),
-array or payload-enum field, and a union, do not compare; the error names the field. Since each
-side is read once per field, each must be a value, such as a local, a field or a literal, not a
-call: store a call's result in a local first.
+`==` and `!=` compare two values of a struct field by field (and fixed arrays `[N]T` element by
+element) when every element/field is an integer, a bool, `str`, an enum without payloads, a pointer,
+or such a struct or fixed array: `next == start` is `next.x == start.x && next.y == start.y`.
+Floats (NaN), slices (contents or identity), `cstr`, payload enums, and unions do not compare;
+the error names the field. Both operands evaluate once, left to right.
 
 An `if`, `for` or `case` header cannot hold a bare struct literal, since its `{` would read as the
 body: write `if p == (Point{ x: 1 }) { ... }`.
@@ -384,8 +382,8 @@ variant with a zero payload. Unit variants compare directly with `==` / `!=` (`i
 and `if` / `for` conditions can match and bind a payload (`if node == .Number(v) && v > 0.0`).
 In a `case` arm, `Node.Number(value)` (or `.Number(value)`) copies the payload, and
 `Node.Number(*value)` binds a real `*f64` to it, written through
-with `value.* = ...`, and needs a mutable subject. Replacing the enum while an alias is live leaves the alias on the
-old variant's storage, the same class of error as a dangling pointer. Enums with payloads have
+with `value.* = ...`, and needs a mutable subject. Modifying the enum while `*value` is still
+used is a compile error (matching container borrow invalidation). Enums with payloads have
 no `#cast`; they are laid out as the tag followed by the largest payload.
 
 An enum can take type parameters: `enum Slot<T> { Empty, Full(T) }`. Write the arguments
@@ -461,13 +459,13 @@ Dynamic memory lives in lexical `region` blocks or struct-owned `region` fields:
   `export fn` cannot be `in region`.
 - `region` is a `nocopy` owned handle (`nil` when empty). Any struct, fixed array, `[..]T`, or
   `map[K]V` containing a `region` field automatically releases it on scope exit, assignment
-  overwrite, `#delete`, and `#clear`. Reading a pointer, slice, or `str` from a `region`-owning
+  overwrite, `#clear`, or when a returned value from `#remove` / `#delete` / `_ =` is discarded. Reading a pointer, slice, or `str` from a `region`-owning
   struct auto-pins it; clearing or destroying a pinned region panics deterministically.
-- `[..]T` is the built-in `nocopy` growable dynamic array (`#push`, `#pop` -> `T!`, `#delete`,
-  `#reserve`, `#clear`, `#clone`, `xs[i]`, `xs[..]`, `xs.len`, `xs.cap`).
+- `[..]T` is the built-in `nocopy` growable dynamic array (`#push`, `#pop` -> `T!`, `#remove` -> `T`,
+  `#reserve`, `#try_reserve` -> `!`, `#clear`, `xs[i]`, `xs[..]`, `xs.len`, `xs.cap`).
 - `map[K]V` and `map[K, hash_fn, eq_fn]V` are built-in `nocopy` open-addressed hash maps
-  (`m[k] = v`, `m[k]` -> `V!`, `&m[k]` -> `*V!`, `k in m`, `#upsert(&m, k, init)` -> `*V`,
-  `#delete(&m, k)` -> `bool`, `#reserve`, `#clear`, `#clone`, `m.len`, `m.cap`).
+  (`#set(&m, k, v)` -> `*V`, `#get(&m, k)` -> `*V!` / `*const V!`, `k in m`,
+  `#delete(&m, k)` -> `V!`, `#reserve`, `#try_reserve` -> `!`, `#clear`, `m.len`, `m.cap`).
 
 See [memory](memory.md) and [collections](collections.md) for the complete rules and examples.
 
@@ -518,7 +516,7 @@ requires `_`. Type patterns are written as the type with an optional binding in 
 type is a type pattern. They neither implicitly cast nor match aliases by spelling: they compare the
 boxed concrete type identity and bind a copied value of that exact type. A literal boxed into
 `any` takes a default type, as in Go and Odin: an integer is `i32`, a float `f64`, a string
-`[]const u8`, a character `u32`.
+`str`, a character `u32`.
 
 A bare block, `{ ... }` on its own as a statement, opens a scope: its locals end at the closing
 brace and its defers run there. Use it to hold a lock or other resource for part of a function:
@@ -581,11 +579,14 @@ general-purpose registers.
   to any union that contains it, with no conversion code. `try` also works directly in a `for`
   condition for fallible iterators: `for try fs.next_entry(&dir) { entry := dir.item ... }`.
 - `call() catch fallback` gives a value of the result type instead of failing; the fallback is
-  evaluated only on failure. `call() catch {}` ignores the failure of a call that returns nothing.
+  evaluated only on failure. `call() catch {}` ignores the failure of a call that returns nothing,
+  and `_ = call() catch {}` (or `_ = call() catch err { ... }`) discards a value-returning call
+  without requiring the block to exit (value fallbacks are disallowed with `_ =`).
 - `call() catch err { ... }` handles the failure with `err` bound to the error (or `call() catch { ... }`
-  when the error is ignored). On a call that returns a value, the block must not fall off its end:
-  it must leave with `return`, `fail`, `break` (exiting an enclosing loop), `continue`, or `#panic`.
-  There is no `break value`; use `catch fallback` to substitute a default value:
+  when the error is ignored). When its value is used, a block on a value-returning call must not
+  fall off its end: it must leave with `return`, `fail`, `break` (exiting an enclosing loop),
+  `continue`, or `#panic`. There is no `break value`; use `catch fallback` to substitute a default
+  value:
 
   ```dyn
   n := parse.value<i32>(text) catch 0
@@ -762,25 +763,24 @@ algorithms belong in libraries.
 
 - Conversion: `#cast(Type, value)` and `#bitcast(Type, value)`.
 - Arithmetic that wraps on purpose: `#wrapping(expr)`.
-- Layout and reflection: `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#type`, `#field`, `#variant`, `#meta`, `#metaof`, and `#variants`.
-- Compile-time expansion: `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#meta(x, Tag)` and `#target(...)`, prune compile-time `#case` over generic type parameters or constant enums/integers such as `#case info.kind`, unroll constant ranges / `info.fields` / `info.variants` / `#variants(E)` / constant arrays with `#field(x, f)` and `#variant(E, v)`, and specialize runtime enum `case` payload arms per variant into an O(1) jump table).
-- Integer limits: `#max` and `#min`.
-- Representation and pointers: `#slice` and `#init`.
-- Ownership: `#take(&value)` moves a `nocopy` value out and leaves `value` fresh.
-- Regions and built-in collections: `#alloc` and fallible `#try_alloc` allocate into the active `region`; `#clone` deep-copies values or containers into the active `region`; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#push`, `#pop`, `#delete`, `#reserve`, and `#upsert` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps.
+- Layout and reflection: `#typeof`, `#type`, `#field`, `#variant`, `#meta`, `#has_meta`, and `#metaof`.
+- Compile-time expansion: `#if`, `#for`, and `#case` (branch on compile-time `bool` conditions including `#has_meta(x, Tag)` and `#target(...)`, prune compile-time `#case` over generic type parameters or constant enums/integers such as `#case info.kind`, unroll constant ranges / `info.fields` / `info.variants` / constant arrays with `#field(x, f)` and `#variant(E, v)`, and specialize runtime enum `case` payload arms per variant into an O(1) jump table).
+- Representation and pointers: `#slice`.
+- Ownership: `#take(&value)` moves a `nocopy` value out and resets `value` to a fresh value (zero, then any struct field defaults).
+- Regions and built-in collections: `#alloc(T) -> *T` (zeroed, then any struct field defaults) and `#alloc_many(T, n) -> []T` (zeroed bulk memory) allocate into the active `region` (panicking safely on OOM or region limit); `#try_alloc(T) -> *T!` and `#try_alloc_many(T, n) -> []T!` return `!` instead for bounded regions or untrusted sizes; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#push`, `#pop`, `#remove`, `#get`, `#set`, `#delete`, `#reserve`, and `#try_reserve` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps (`#push`, `#set`, and `#reserve` panic on OOM or region limit; use `#try_reserve` up front to handle exhaustion). Deep cloning lives in `core/mem` (`mem.clone`, `mem.clone_array`, `mem.clone_map`, plus `try_*` variants).
 - Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_movemask`, `#simd_eq`, `#simd_lt`, and `#simd_le`.
+- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_lookup`, `#simd_movemask`, `#simd_eq`, and `#simd_lt`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
 - Module directives: `#target`, `#link`, `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation), and `#raw` (opts a file into raw memory/FFI operations: pointer `#cast`, `#slice`, untagged `union` fields, `extern`, `#link`, and `#asm`).
 
-`#sizeof(T)` and `#alignof(T)` are the short forms of `#typeof(T).size` and `#typeof(T).alignment`.
+`#typeof(T).size` and `#typeof(T).alignment` give a type's compile-time size and alignment; `reflect.field_offset<T>("field")` (`core/reflect`) gives a field's byte offset, `math.min_value<T>()` / `math.max_value<T>()` (`core/math`) give integer limits, and `enums.all<E>()` (`core/enums`) gives every variant of a tag-only enum in read-only data.
 
-`#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take `f32` or `f64` and return
+`#sqrt(x)`, `#floor(x)`, `#ceil(x)`, `#trunc(x)` and `#round(x)` take `f32`, `f64`, `f32x4`, or `f64x2` and return
 the same type; `#round` rounds halves away from zero. `#fma(x, y, z)` computes `x * y + z` with
-one rounding, in `f32` or `f64`. An integer argument is an error. Each is one instruction where
+one rounding, in `f32`, `f64`, `f32x4`, or `f64x2`. An integer argument is an error. Each is one instruction where
 the target has it (`sqrt` everywhere with an FPU, for `f32` on the 64-bit targets; the
 rounding operations on AArch64, and on x86-64 with SSE4.1; `fma` on AArch64, RISC-V and x86-64
 with FMA3) and a correctly rounded software routine elsewhere, with the same results. The software comes with the
@@ -821,9 +821,9 @@ value: u64 = 0
 ```
 
 Operands are variables, struct fields, constants (an immediate where the
-instruction takes one, such as `#offsetof(Frame, epc)`, or a `const` built
-from `#sizeof`, `#offsetof`, arithmetic and `#cast`, as in `const Down: isize =
--#cast(isize, #sizeof(Frame))`) and function names
+instruction takes one, such as `reflect.field_offset<Frame>("epc")`, or a `const` built
+from `#typeof(T).size`, `reflect.field_offset`, arithmetic and `#cast`, as in `const Down: isize =
+-#cast(isize, #typeof(Frame).size)`) and function names
 (for `call {}`). A constant where the instruction takes a register goes into
 one and picks the instruction's form by its type, as a variable does: x86
 `mul {}` with a `u64` constant is the 64-bit `mul`, with a literal (an `i32`)
@@ -891,22 +891,19 @@ operations, such as `#cast(*T, memory).field`. The old `#cast(T) value` and
 [migration guide](../migrations/cast-syntax.md).
 
 
-`#sizeof(type_or_value)` and `#alignof(type_or_value)` return `usize` constants without evaluating
+`#typeof(T).size` and `#typeof(T).alignment` return `usize` constants without evaluating
 value operands. `#cast(T, value)` performs explicit numeric conversion
 or compatible pointer conversion; explicit integer-pointer casts serve OS ABI boundaries. Narrowing follows destination representation. `#bitcast(T, value)`
 requires numbers of equal size; it never takes pointers.
-`#max(T)` and `#min(T)` are the largest and smallest values of integer type `T`, as constants of
-type `T`; `#max(usize)` is the target's. System calls are library code, not a builtin:
+`math.max_value<T>()` and `math.min_value<T>()` (`core/math`) return the largest and smallest values of integer type `T`, as CTFE constants of type `T`; `math.max_value<usize>()` is the target's. System calls are library code, not a builtin:
 `sys.syscall0(number)` to `sys.syscall6(number, a, b, c, d, e, f)` from `std/os/linux/sys` and
 `std/os/macos/sys` take integers or pointers, make the call with `#asm` and return the kernel's
 `isize` (a negative errno on failure, on macOS too). The modules name each call with the number
 of the build's architecture (`sys.Openat` is 257 on x86_64 and 56 on aarch64), and a call an
 architecture lacks has no constant there, so using it is a compile error on that architecture.
-`#offsetof(Type, field)` is a field's byte offset as a `usize` constant.
-`#init(pointer)` is a statement that sets `*T` to a fresh `T`, as a declaration without an
-initializer would: zero, then field defaults. It works for every type. `#take(&value)` returns
-`value` and then does `#init(&value)`; it is how a `nocopy` value changes owner.
-`#len(x)` and `#instance(f, T)` were removed; write `x.len` and `f<T>`.
+`reflect.field_offset<Type>("field")` (`core/reflect`) gives a field's byte offset as a `usize` CTFE constant.
+`#take(&value)` returns `value` and resets `value` in place to a fresh value (zero, then any struct field defaults); it is how a `nocopy` value changes owner.
+`#sizeof`, `#alignof`, `#offsetof`, `#min`, `#max`, `#variants`, `#init`, `#clone`, `#upsert`, `#simd_le`, `#len`, and `#instance` were removed; use `#typeof(T).size`, `#typeof(T).alignment`, `reflect.field_offset`, `math.min_value`/`max_value`, `enums.all`, `p.* = .{}` (or a fresh local), `core/mem` (`mem.clone`), `#get`/`#set`, `#simd_lt | #simd_eq`, `x.len`, and `f<T>`.
 `#assert(condition, "message")` fails compilation when a constant condition is false, at top level
 or in a function body.
 `#load("file")` embeds a file's bytes as a `[]const u8`; the path is relative to the module directory and may not contain `..`.
@@ -917,7 +914,7 @@ or in a function body.
 For a value of type `any` it is the boxed value's `TypeInfo`, found at run time: the compiler
 keeps a table of the types the program boxes into `any` and the types inside them.
 It requires no standard-library import. Metadata includes an ID (the same for a type and for an
-`any` holding it; unique in a program, not stable across builds), `TypeKind`, name, size,
+`any` holding it; unique in a program, not stable across builds), `TypeKind`, `name` (`str`), size,
 alignment, `signed` (an integer type that is signed), `element_id` (a
 pointer's pointee, an array's/slice's/dynarray's element, a map's value, a SIMD vector's lane,
 a function's result, or an enum's tag type), `key_id` (a map's key), `length` (an array's length or
@@ -941,7 +938,7 @@ a type with one of them.
 ```dyn
 const info := #typeof(T)
 #case info.kind {
-  .Slice => { elems := #alloc([]#type(info.element_id), count) }
+  .Slice => { elems := #alloc_many(#type(info.element_id), count) }
   .Map => {
     k: #type(info.key_id)
     v: #type(info.element_id)
@@ -957,9 +954,8 @@ const info := #typeof(T)
 constructs the enum variant named by a compile-time `TypeMember` `v` from `#for v in info.variants`
 (and `#variant(Enum, v)()` zero-initializes a payload variant).
 
-`#variants(Enum)` is every variant of an enum without payloads, in declaration order, as a
-`[]const Enum` in read-only data: `for dir in #variants(Dir)`. `enums.all<E>()` (`core/enums`) is the
-same slice for generic code. An enum with payloads is a compile error.
+`enums.all<E>()` (`core/enums`) returns every variant of an enum without payloads, in declaration order, as a
+`[]const Enum` in read-only data: `for dir in enums.all<Dir>()`. An enum with payloads is a compile error.
 
 ## Removed/deferred syntax
 
@@ -975,7 +971,7 @@ is not a supported-feature claim:
 | Syntax | Compiler status |
 | --- | --- |
 | Module-level transparent type alias | Supported |
-| Local type alias inside a function | Reserved; diagnosed as unsupported |
+| Local type alias inside a function (`type K = ...`) | Supported (block-scoped, no shadowing) |
 | Enum declaration-order tags | Supported |
 | Explicit enum values | Supported for enums without payloads |
 | `.Variant` and `.{ field: value }` where target type is known | Supported (`dyn fix` normalizes both) |

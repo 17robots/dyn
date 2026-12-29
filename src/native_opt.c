@@ -3839,9 +3839,9 @@ static void inline_merge_worker(void *raw, unsigned id, unsigned total) {
       DynIrExpr e = c->expressions[k];
       e.left = INLINE_SHIFT(e.left, be, de);
       e.right = INLINE_SHIFT(e.right, be, de);
-      if ((e.kind == DYN_EXPR_CATCH && e.boolean) || e.kind == DYN_EXPR_IF || e.kind == DYN_EXPR_CASE)
+      if (e.kind == DYN_EXPR_CATCH && e.boolean)
         e.item_start = INLINE_SHIFT(e.item_start, bc, dc);
-      else if (e.kind != DYN_EXPR_OFFSET)
+      else
         e.item_start = INLINE_SHIFT(e.item_start, bi, di);
       if (e.kind == DYN_EXPR_NAME) e.integer = INLINE_SHIFT((uint32_t)e.integer, bl, dl);
       else if (e.kind == DYN_EXPR_SLICE) e.integer = INLINE_SHIFT((uint32_t)e.integer, be, de);
@@ -4595,14 +4595,15 @@ static void summary_walk_expr(SummaryWalk *w, uint32_t fn_idx, DynExprId eid, un
   case DYN_EXPR_ASM_RESULT:
   case DYN_EXPR_TAKE:
   case DYN_EXPR_ALLOC:
-  case DYN_EXPR_TRY_ALLOC:
+  case DYN_EXPR_ALLOC_MANY:
   case DYN_EXPR_CLEAR:
-  case DYN_EXPR_CLONE:
   case DYN_EXPR_PUSH:
   case DYN_EXPR_POP:
   case DYN_EXPR_DELETE:
+  case DYN_EXPR_REMOVE:
   case DYN_EXPR_RESERVE:
-  case DYN_EXPR_UPSERT:
+  case DYN_EXPR_GET:
+  case DYN_EXPR_SET:
   case DYN_EXPR_TIE:
   case DYN_EXPR_RACE_SYNC:
   case DYN_EXPR_METAOF:
@@ -4768,16 +4769,13 @@ static void summary_struct_walk_expr(SummaryStructWalk *sw, uint32_t fn_idx, Dyn
     if (e->type == DYN_TYPE_ANY && e->left < ir->expression_count)
       summary_mark_type_structs_bad(ir, ir->expressions[e->left].type, sw->struct_ok, true, 0);
     break;
-  case DYN_EXPR_INIT:
-    summary_mark_type_structs_bad(ir, e->type, sw->struct_ok, false, 0);
-    break;
   case DYN_EXPR_ALLOC:
-  case DYN_EXPR_TRY_ALLOC:
-  case DYN_EXPR_CLONE:
+  case DYN_EXPR_ALLOC_MANY:
   case DYN_EXPR_CLEAR:
   case DYN_EXPR_PUSH:
   case DYN_EXPR_RESERVE:
-  case DYN_EXPR_UPSERT:
+  case DYN_EXPR_GET:
+  case DYN_EXPR_SET:
   case DYN_EXPR_ARRAY:
   case DYN_EXPR_TAKE:
   case DYN_EXPR_ASM:

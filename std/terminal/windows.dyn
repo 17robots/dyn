@@ -3,6 +3,7 @@ use native_windows "std/os/windows"
 use io "core/io"
 use "std/console"
 use utf16 "core/unicode/utf16"
+use "core/reflect"
 #target(kernel: windows)
 
 extern fn get_mode "dyn_terminal_get_mode"(handle: rawptr, mode: *u32) i32
@@ -267,7 +268,7 @@ fn pause() !io.IoErr {
   if control_handler(shell_control, 1) == 0 { fail failure() }
   defer _ = control_handler(shell_control, 0)
   // STARTUPINFOW: no attribute list.
-  startup := native_windows.StartupInformation{ size: #cast(u32, #offsetof(native_windows.StartupInformation, attributes)) }
+  startup := native_windows.StartupInformation{ size: #cast(u32, reflect.field_offset<native_windows.StartupInformation>("attributes")) }
   child := native_windows.ProcessInformation{}
   if native_windows.create_process_raw(nil, &command[0], nil, nil, 0, 0, nil, nil, &startup, &child) == 0 { fail failure() }
   _ = native_windows.close_handle_raw(child.thread)

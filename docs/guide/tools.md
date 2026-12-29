@@ -227,10 +227,10 @@ It also checks region usage and performance patterns:
 - A struct with a `region` field that has no pointer, slice, `str`, or container fields (drop the dead `region` field).
 - A tiny struct owning a `region` stored inside a `[..]T` or `map[K]V` (allocate in the parent region unless individual deletes must reclaim large RAM).
 - A function marked `in region` that never allocates in the caller's region (remove `in region`).
-- A loop-local allocation (`#alloc`, `#clone`, or `in region` call) living in an outer region without an inner `region scratch { ... }` (grows every iteration).
+- A loop-local allocation (`#alloc`, `#alloc_many`, or `in region` call) living in an outer region without an inner `region scratch { ... }` (grows every iteration).
 - An unconditional `#push` in a bounded loop on a fresh local `[..]T` without `#reserve(&xs, count)` before the loop.
-- A redundant map lookup: `if k in m { ... m[k] ... }` hashes twice; use `m[k] catch ...` or `#upsert(&m, k, init)`.
-- Whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions (prefer explicit struct literals with `#clone(...)`).
+- A redundant map lookup: `if k in m { ... #get(&m, k) ... }` hashes twice; use `#get(&m, k) catch ...`.
+- Whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions (prefer explicit struct literals with `mem.clone(...)`).
 - Unsynchronized reads or writes of mutable non-`thread_local` globals in multi-threaded programs (hard error in safe files; vet note in `#raw` files reachable from `thread.spawn*`, `thread.scope_spawn*`, `thread.parallel_for*`, `pool.submit*`, `posix.spawn*`).
 And it checks failure handling and handle ownership by shape:
 - A struct local declared without a value and only ever passed by pointer is

@@ -1,6 +1,7 @@
 // HTTP/1.1 message syntax: request and response heads, header fields,
 // chunked bodies, and http/https URLs.
 
+use "core/math"
 fn trim_ows(value: []const u8) []const u8 {
   first: usize = 0
   last := value.len
@@ -257,7 +258,7 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
       if input.len - end < 2 { return ScanResult{ offset: input.len, scan: .More } }
       if input[end] != '\r' { return ScanResult{ offset: end, scan: .Invalid } }
       if input[end + 1] != '\n' { return ScanResult{ offset: end + 1, scan: .Invalid } }
-      if state.size > #max(usize) - state.count {
+      if state.size > math.max_value<usize>() - state.count {
         return ScanResult{ offset: state.line_scan, scan: .Capacity }
       }
       state.count += state.size
@@ -273,7 +274,7 @@ fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
         byte := input[state.line_scan]
         if !state.extension && byte != ';' {
           value := hex(byte)
-          if value < 0 || state.size > (#max(usize) - #cast(usize, value)) / 16 {
+          if value < 0 || state.size > (math.max_value<usize>() - #cast(usize, value)) / 16 {
             return ScanResult{ offset: state.line_scan, scan: .Invalid }
           }
           state.size = state.size * 16 + #cast(usize, value)
@@ -348,7 +349,7 @@ fn scan_chunked(input: []const u8, destination: []u8, write: bool) ScanResult {
     digits: usize = 0
     for cursor < input.len && input[cursor] != '\r' && input[cursor] != ';' {
       value := hex(input[cursor])
-      if value < 0 || size > (#max(usize) - #cast(usize, value)) / 16 {
+      if value < 0 || size > (math.max_value<usize>() - #cast(usize, value)) / 16 {
         return ScanResult{ offset: cursor, scan: .Invalid }
       }
       size = size * 16 + #cast(usize, value)
@@ -394,7 +395,7 @@ fn scan_chunked(input: []const u8, destination: []u8, write: bool) ScanResult {
       }
     }
     if size > input.len - cursor { return ScanResult{ offset: input.len, scan: .More } }
-    if size > #max(usize) - output { return ScanResult{ offset: cursor, scan: .Capacity } }
+    if size > math.max_value<usize>() - output { return ScanResult{ offset: cursor, scan: .Capacity } }
     if write {
       if size > destination.len - output { return ScanResult{ offset: cursor, scan: .Capacity } }
       for i in 0..size {
@@ -450,7 +451,7 @@ pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.Parse
       .Size => {
         value := hex(byte)
         if value >= 0 {
-          if reader.size > (#max(usize) - #cast(usize, value)) / 16 {
+          if reader.size > (math.max_value<usize>() - #cast(usize, value)) / 16 {
             fail chunk_failed(reader, at)
           }
           reader.size = reader.size * 16 + #cast(usize, value)
@@ -476,7 +477,7 @@ pub fn chunk_step(reader: *ChunkReader, input: []const u8) ChunkStep!parse.Parse
         if reader.size == 0 {
           reader.phase = .TrailerStart
         } else {
-          if reader.size > #max(usize) - reader.total { fail chunk_failed(reader, at) }
+          if reader.size > math.max_value<usize>() - reader.total { fail chunk_failed(reader, at) }
           reader.phase = .Data
         }
       }
@@ -577,7 +578,7 @@ pub fn decode_chunked(input: []const u8) Chunked!parse.ParseErr in region {
   empty: []u8
   scanned := scan_chunked(input, empty, false)
   if scanned.scan != .Done { fail .Invalid(scanned.offset) }
-  destination := #alloc([]u8, scanned.count)
+  destination := #try_alloc_many(u8, scanned.count) catch { fail .TooLarge(scanned.consumed) }
   _ = scan_chunked(input[..scanned.consumed], destination, true)
   return Chunked{ value: destination, consumed: scanned.consumed }
 }

@@ -73,7 +73,7 @@ const nil_entry: Entry = Entry{}
 fn main() {
   region owned {
     table := chain.slots<Entry>(8)
-    entries := #alloc([]Entry, 128)
+    entries := #alloc_many(Entry, 128)
     first_free: *Entry
     for i in 0..128 {
       list.free_push(&first_free, &entries[127 - i])

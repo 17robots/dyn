@@ -95,7 +95,7 @@ fn main() {
  check(window_open(&reader,"clipboard reader",80,80).kind == Kind.Ok,28)
  defer { window.close(&reader) }
  region {
- large := #alloc([]u8, 1200000)
+ large := #alloc_many(u8, 1200000)
  for i in 0..large.len { large[i] = #cast(u8, 32 + i % 90) }
  check(window_try_set_clipboard(&owner,large).kind == Kind.Ok,34)
  window.request_paste(&owner)
@@ -140,7 +140,7 @@ fn main() {
  check(found_wake,1010)
  check(window_try_set_clipboard(&owner,"new offer").kind == Kind.Ok,57)
  // Rejection leaves current offer unchanged.
- oversized := #alloc([]u8, 16777217)
+ oversized := #alloc_many(u8, 16777217)
  check(window_try_set_clipboard(&owner,oversized).kind==Kind.Capacity,60)
  window.request_paste(&reader)
  complete(&owner,&reader)

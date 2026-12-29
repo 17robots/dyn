@@ -137,7 +137,7 @@ fn walk(xs: []u64, p: *Box, start: usize) u64 {
 
 fn main() {
   region {
-    t := Table{slots: #alloc([]Slot, 16), mask: 15}
+    t := Table{slots: #alloc_many(Slot, 16), mask: 15}
     for key in 0..12 {
       put(&t, #cast(u64, key) * 16 + 3)
     }

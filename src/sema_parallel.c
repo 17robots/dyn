@@ -162,7 +162,7 @@ static void sema_range_expr(SemaRanges *r, const DynAstProgram *a, DynExprId id,
   if (e->kind == DYN_EXPR_SLICE) sema_range_expr(r, a, (DynExprId)e->integer, depth + 1);
   if (dyn_expr_has_block(e)) {
     sema_range_block(r, a, e->item_start, e->item_count, depth + 1);
-  } else if (e->kind != DYN_EXPR_OFFSET && e->item_count) {
+  } else if (e->item_count) {
     if ((uint64_t)e->item_start + e->item_count > a->item_count) { r->failed = true; return; }
     for (uint32_t i = 0; i < e->item_count; ++i) {
       sema_range_add(r, SEMA_ITEMS, e->item_start + i);
@@ -270,9 +270,9 @@ static uint32_t sema_rewrite(const SemaShift *m, unsigned holds, uint32_t value)
   }
 }
 static bool sema_type_operand(const DynAstExpr *e) {
-  return e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_OFFSET ||
-         ((e->kind == DYN_EXPR_SIZE || e->kind == DYN_EXPR_ALIGN || e->kind == DYN_EXPR_TYPEOF ||
-           e->kind == DYN_EXPR_LIMIT || e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC) && e->boolean);
+  return e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST ||
+         ((e->kind == DYN_EXPR_TYPEOF || e->kind == DYN_EXPR_ALLOC ||
+           e->kind == DYN_EXPR_ALLOC_MANY) && e->boolean);
 }
 /* What integer holds in an expression, or UINT32_MAX when nothing to rewrite. */
 static unsigned sema_integer_holds(const DynAstExpr *e) {
@@ -303,8 +303,8 @@ static unsigned sema_fields(DynAstProgram *a, unsigned array, uint32_t index, Se
     if ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
         (e->kind == DYN_EXPR_BINARY && e->enum_match))
       out[n++] = (SemaField){&e->catch_local, SEMA_LOCAL_ID, false};
-    else if (e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE)
-      out[n++] = (SemaField){e->kind != DYN_EXPR_OFFSET ? &e->item_start : NULL, SEMA_ITEM_ID, false};
+    else
+      out[n++] = (SemaField){&e->item_start, SEMA_ITEM_ID, false};
     unsigned holds = sema_integer_holds(e);
     /* integer is 64 bits wide; the ids and types it holds fit 32. */
     out[n++] = (SemaField){holds != UINT32_MAX ? &e->integer : NULL, holds, true};
@@ -401,7 +401,7 @@ static void sema_rewrite_tree_expr(DynAstProgram *a, DynExprId id, const uint32_
   if (e->kind == DYN_EXPR_SLICE) sema_rewrite_tree_expr(a, (DynExprId)e->integer, appended, m, depth + 1);
   if (dyn_expr_has_block(e)) {
     sema_rewrite_tree_block(a, e->item_start, e->item_count, appended, m, depth + 1);
-  } else if (e->kind != DYN_EXPR_OFFSET && e->item_count &&
+  } else if (e->item_count &&
              !(e->item_start >= m->item_from && e->item_start - m->item_from < m->item_count) &&
              !(e->item_start >= m->item_to && e->item_start - m->item_to < m->item_count) &&
              (uint64_t)e->item_start + e->item_count <= a->item_count) {
@@ -447,9 +447,9 @@ static void sema_rewrite_tree_block(DynAstProgram *a, uint32_t start, uint32_t c
     }
   }
 }
-static void sema_rewrite_tree_all(DynAstProgram *a, uint32_t f, const uint32_t appended[3], const SemaShift *m) {
+static void sema_rewrite_tree_all(DynAstProgram *a, uint32_t f, const uint32_t appended[3], const SemaShift *m, bool was_checked) {
   const DynAstFn *fn = &a->functions[f];
-  if (!fn->foreign && !fn->interface_only && !fn->sema_checked)
+  if (!fn->foreign && !fn->interface_only && !was_checked)
     sema_rewrite_tree_block(a, fn->body_start, fn->body_count, appended, m, 0);
   uint32_t blocks[3][2] = {{SEMA_EXPRS, m->expr_to}, {SEMA_ITEMS, m->item_to}, {SEMA_KINDS, m->local_to}};
   uint32_t lengths[3] = {m->expr_count, m->item_count, m->local_count};
@@ -532,7 +532,7 @@ static bool sema_list_fixes(SemaChunk *c, DynAstProgram *w, const SemaRanges *r,
           (e->kind == DYN_EXPR_BINARY && e->enum_match)) {
         if (SEMA_IN(e->catch_local, m->local_from, m->local_count))
           SEMA_FIX(e, catch_local, SEMA_LOCAL_ID, false);
-      } else if (!dyn_expr_has_block(e) && e->kind != DYN_EXPR_OFFSET &&
+      } else if (!dyn_expr_has_block(e) &&
                  SEMA_IN(e->item_start, m->item_from, m->item_count)) {
         SEMA_FIX(e, item_start, SEMA_ITEM_ID, false);
       }
@@ -767,6 +767,7 @@ static void sema_apply_fixes(SemaPlan *plan, SemaChunk *c, const SemaPart *part)
 static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, uint32_t f) {
   DynAstProgram *a = plan->a;
   SemaRanges r;
+  bool was_checked = a->functions[f].sema_checked;
   bool dense = sema_ranges(&r, a, &a->functions[f]);
   size_t at[3], base[3], length[3];
   for (unsigned k = 0; k < 3; ++k) {
@@ -801,7 +802,7 @@ static bool sema_commit_serial(SemaPlan *plan, uint32_t ci, unsigned *errors, ui
                  (uint32_t)at[1], (uint32_t)base[2], (uint32_t)length[2], (uint32_t)at[2], plan, NULL};
   if (ok) {
     if (dense) sema_rewrite_all(a, &r, f, &m);
-    else sema_rewrite_tree_all(a, f, appended, &m);
+    else sema_rewrite_tree_all(a, f, appended, &m, was_checked);
   }
   size_t now[3] = {a->statement_count, a->case_arm_count, a->pattern_count};
   for (unsigned k = 0; ok && k < 3; ++k)

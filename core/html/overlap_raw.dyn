@@ -14,5 +14,5 @@ fn escape_regions_disjoint(buffer: *const fmt.Buffer, destination: []const u8, t
   if !disjoint { return false }
   state_address := #cast(usize, buffer)
   if state_address >= input_address { return state_address - input_address >= text.len }
-  return input_address - state_address >= #sizeof(fmt.Buffer)
+  return input_address - state_address >= #typeof(fmt.Buffer).size
 }

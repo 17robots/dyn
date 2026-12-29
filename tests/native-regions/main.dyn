@@ -11,7 +11,7 @@ struct Holder {
 fn make_holder(n: usize) Holder {
   h := Holder{}
   in h.mem {
-    h.values = #alloc([]u64, n)
+    h.values = #alloc_many(u64, n)
     for i in 0..n {
       h.values[i] = #cast(u64, i * 3 + 1)
     }
@@ -24,7 +24,7 @@ fn main() {
   backing: [4096]u8
   for _ in 0..2 {
     region scratch(backing[..]) {
-      bytes := #alloc([]u8, 128)
+      bytes := #alloc_many(u8, 128)
       expect(bytes[0] == 0 && bytes[127] == 0, "stack region zeroed")
       bytes[0] = 42
       wide := #alloc(u64)
@@ -38,7 +38,7 @@ fn main() {
     a := #alloc(u64)
     a.* = 20
     for _ in 0..64 {
-      chunk := #alloc([]u64, 512)
+      chunk := #alloc_many(u64, 512)
       expect(chunk[0] == 0 && chunk[511] == 0, "chained block zeroed")
       chunk[511] = 7
     }
@@ -52,7 +52,7 @@ fn main() {
   expect(owned.values.len == 32 && owned.values[0] == 1 && owned.values[31] == 94, "owned region contents")
   #clear(&owned.mem)
   in owned.mem {
-    fresh := #alloc([]u64, 32)
+    fresh := #alloc_many(u64, 32)
     expect(fresh[0] == 0 && fresh[31] == 0, "cleared owned region re-zeroed")
     owned.values = fresh
   }

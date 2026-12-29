@@ -8,6 +8,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 SOURCE = '''use strings "core/strings"
+use "core/mem"
 use "core/bytes"
 
 struct Holder {
@@ -33,7 +34,7 @@ fn main() {
     parts := strings.split("x,,y,", ",")
     if parts.len != 4 || parts[2] != "y" || parts[3].len != 0 { #panic("split") }
     if strings.join(parts, "-") != "x--y-" { #panic("join parts") }
-    copied := #clone("copy")
+    copied := mem.clone("copy")
     if copied != "copy" { #panic("clone") }
   }
   #clear(&h.mem)

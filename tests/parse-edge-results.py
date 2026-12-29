@@ -56,7 +56,7 @@ fn main() {
   if url_offset(":x") != 0 || url_offset("a!:x") != 1 { #panic("url offset") }
   backing: [256]u8
   region backing[..] {
-    _ = #alloc([]u8, 7)
+    _ = #alloc_many(u8, 7)
     for input in ["%", "%0", "%gg", "%0g"] {
       if decode_offset(input) != 0 { #panic("decode zero rollback") }
     }

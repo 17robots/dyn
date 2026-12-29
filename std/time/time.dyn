@@ -220,7 +220,7 @@ fn parse_iso8601_into(input: []const u8, output: *DateTime) bool {
 // a valid date in years 0 through 9999.
 pub fn format_iso8601(value: *const DateTime) []u8 in region {
   if !valid(value) || value.year < 0 || value.year > 9999 { return [] }
-  space := #alloc([]u8, 20)
+  space := #alloc_many(u8, 20)
   return format_iso8601_into(space, value)
 }
 

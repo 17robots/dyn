@@ -35,7 +35,7 @@ nocopy struct Owner { id: u64 }
 fn main() {
   region {
     count: usize = 100000
-    items := #alloc([]u64, count)
+    items := #alloc_many(u64, count)
     for i in 0..count {
       items[i] = #cast(u64, i)
     }

@@ -11,7 +11,7 @@ latest published preview.
 
 ## Fixed budgets and slice allocation
 
-`#alloc([]T, count)` checks the size multiplication and returns a zeroed `[]T` in the active
+`#alloc_many(T, count)` checks the size multiplication and returns a zeroed `[]T` in the active
 region. A fixed-buffer `region scratch(storage[..])` performs zero OS calls and panics if
 exhausted.
 
@@ -22,7 +22,7 @@ struct Item { value: u64 }
 fn main() {
   storage: [WorkspaceBytes]u8
   region scratch(storage[..]) {
-    items := #alloc([]Item, 10)
+    items := #alloc_many(Item, 10)
     items[9].value = 42
     if items[0].value != 0 || items[9].value != 42 { #panic("array contents") }
   }
@@ -39,19 +39,20 @@ execution. Its recursion limit is 64 and evaluation budget is 4096 expression vi
 ## Scratch and retained output
 
 A function that needs temporary memory alongside output kept by the caller declares `in region out`,
-opens an inner `region scratch(from: &out)`, and switches back with `in out { ... }` to `#clone`
+opens an inner `region scratch(from: &out)`, and switches back with `in out { ... }` to `mem.clone`
 or build the returned result. Everything in `scratch` is bulk-reclaimed at `}`, while the returned
 value lives in `out`.
 
 ```dyn
+use "core/mem"
 use "core/strings"
 
 fn make_label(name: str) str in region out {
   region scratch(from: &out) {
     tmp := strings.format("retained: {}", name)
-    _ = #alloc([]u8, 64)
+    _ = #alloc_many(u8, 64)
     in out {
-      return #clone(tmp)
+      return mem.clone(tmp)
     }
   }
 }
@@ -65,7 +66,7 @@ fn main() {
 ```
 
 The compiler enforces that values allocated in `scratch` cannot escape to `output` without
-`#clone` (or constructing them inside `in out { ... }`).
+`mem.clone` (or constructing them inside `in out { ... }`).
 
 ## Bounded text construction
 
@@ -132,18 +133,19 @@ fn main() {
 deleted from a container.
 
 ```dyn
+use "core/mem"
 use "core/strings"
 
 struct Document {
   title: str,
   lines: [..]str,
-  mem: region = region(limit: 64 * 1024),
+  mem: region,
 }
 
 fn make_doc(title: str) Document {
   doc := Document{ mem: region(label: "doc", limit: 64 * 1024) }
   in doc.mem {
-    doc.title = #clone(title)
+    doc.title = mem.clone(title)
     #push(&doc.lines, strings.format("header: {}", title))
     #push(&doc.lines, "body")
   }
@@ -157,7 +159,7 @@ fn main() {
   // Build in a staging struct and transfer ownership in O(1) with #take.
   staging: Document
   in staging.mem {
-    staging.title = #clone("staged")
+    staging.title = mem.clone("staged")
   }
   target := #take(&staging)
   if target.title != "staged" { #panic("staged") }
@@ -185,6 +187,7 @@ program:
 
 ```dyn
 use "core/container/pool"
+use "core/mem"
 use "core/strings"
 use "std/sync"
 use "std/thread"
@@ -192,13 +195,13 @@ use "std/thread"
 struct Document {
   url: str,
   lines: [..]str,
-  mem: region = region(limit: 64 * 1024),
+  mem: region,
 }
 
 struct Tab {
   history: [..]str,
   doc: Document,
-  mem: region = region(limit: 16 * 1024),
+  mem: region,
 }
 
 struct LoadedPage {
@@ -215,14 +218,14 @@ struct FetchJob {
 fn load_page(url: str, count: usize) Document {
   doc := Document{ mem: region(label: url, limit: 64 * 1024) }
   in doc.mem {
-    doc.url = #clone(url)
+    doc.url = mem.clone(url)
     #reserve(&doc.lines, count)
     for i in 0..count {
       // Throwaway parse/format scratch is reclaimed each iteration.
       region scratch {
         draft := strings.format("{}#{}", url, i + 1)
         in doc.mem {
-          #push(&doc.lines, #clone(draft))
+          #push(&doc.lines, mem.clone(draft))
         }
       }
     }
@@ -249,12 +252,12 @@ fn main() {
     done := sync.channel<LoadedPage>(4)
 
     // Open two tabs with initial documents.
-    t1 := Tab{ mem: region(label: "tab1"), doc: load_page("https://example.com/start", 1) }
-    in t1.mem { #push(&t1.history, #clone("https://example.com/start")) }
+    t1 := Tab{ mem: region(label: "tab1", limit: 16 * 1024), doc: load_page("https://example.com/start", 1) }
+    in t1.mem { #push(&t1.history, mem.clone("https://example.com/start")) }
     h1 := pool.add(&tabs, #take(&t1)) catch { #panic("add t1") }
 
-    t2 := Tab{ mem: region(label: "tab2"), doc: load_page("https://example.com/temp", 1) }
-    in t2.mem { #push(&t2.history, #clone("https://example.com/temp")) }
+    t2 := Tab{ mem: region(label: "tab2", limit: 16 * 1024), doc: load_page("https://example.com/temp", 1) }
+    in t2.mem { #push(&t2.history, mem.clone("https://example.com/temp")) }
     h2 := pool.add(&tabs, #take(&t2)) catch { #panic("add t2") }
 
     // Close tab 2 right away: auto-releases both t2.doc.mem and t2.mem.
@@ -281,7 +284,7 @@ fn main() {
       // Atomic navigation: overwriting `tab.doc` releases the entire old page in O(1).
       tab.doc = #take(&msg.doc)
       in tab.mem {
-        #push(&tab.history, #clone(tab.doc.url))
+        #push(&tab.history, mem.clone(tab.doc.url))
       }
       applied += 1
     }
@@ -303,7 +306,7 @@ fn main() {
 
 ## Choosing existing mechanisms
 
-- Use `#clone(val)` to copy `str`, `[]T`, `[..]T`, `map[K]V`, or plain structs into the active
+- Use `mem.clone(val)` to copy `str`, `[]T`, `[..]T`, `map[K]V`, or plain structs into the active
   region, and views only while their backing remains valid. `strings.split` allocates the slice
   table in the active region but borrows the input bytes for each element.
 - Use built-in `[..]T` and `map[K]V` for everyday dynamic lists, maps, and sets (`map[K]bool`).
@@ -337,9 +340,10 @@ compiler proofs; missing fields mean unspecified, not safe or allocation-free.
 
 ## Typed region allocation
 
-`#alloc(T)` returns a `*T` that is zeroed and then given the type's field defaults. `#alloc(val)`
-returns a `*T` initialized with `val`. `#alloc([]T, count)` returns a zeroed `[]T` with checked
-size multiplication. All three allocate in the active region and panic if the region is exhausted.
+`#alloc(T)` returns a `*T` that is zeroed and then given the type's compile-time field defaults.
+`#alloc_many(T, count)` returns a zeroed `[]T` with checked size multiplication (bulk elements stay
+zero with no hidden init loop). Both allocate in the active region and panic on OOM or region limit;
+use `#try_alloc(T) -> *T!` and `#try_alloc_many(T, count) -> []T!` when handling exhaustion.
 
 ## Threads
 

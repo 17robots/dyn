@@ -1,6 +1,8 @@
 use aes "core/crypto/aesgcm"
 use native "core/crypto/chacha20poly1305"
 use crypto "core/crypto/core"
+use "core/math"
+use "core/mem"
 pub enum Cipher { Aes256Gcm, Chacha20Poly1305 }
 pub struct Sealed { ciphertext: []u8, tag: []u8 }
 
@@ -21,9 +23,9 @@ fn valid(kind: Cipher, count: usize, additional: []const u8, key: []const u8, no
 // caller's region. A bad key, nonce or size fails.
 pub fn seal(kind: Cipher, plaintext: []const u8, additional: []const u8, key: []const u8, nonce: []const u8) Sealed! in region out {
   count := plaintext.len
-  if !valid(kind, count, additional, key, nonce) || count > #max(usize) - 16 { fail }
+  if !valid(kind, count, additional, key, nonce) || count > math.max_value<usize>() - 16 { fail }
   region scratch {
-    output := #alloc([]u8, count + 16)
+    output := #alloc_many(u8, count + 16)
     ciphertext := output[..count]
     tag := output[count..]
     sealed := true
@@ -37,7 +39,7 @@ pub fn seal(kind: Cipher, plaintext: []const u8, additional: []const u8, key: []
       fail
     }
     in out {
-      final_output := #clone(output)
+      final_output := mem.clone(output)
       crypto.zeroize(output)
       return Sealed{ ciphertext: final_output[..count], tag: final_output[count..] }
     }
@@ -52,7 +54,7 @@ pub fn open(kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: [
   count := ciphertext.len
   if !valid(kind, count, additional, key, nonce) || tag.len != 16 { fail }
   region scratch {
-    plaintext := #alloc([]u8, count)
+    plaintext := #alloc_many(u8, count)
     opened := true
     if kind == .Chacha20Poly1305 {
       native.open(plaintext, ciphertext, tag, additional, key, nonce) catch { opened = false }
@@ -64,7 +66,7 @@ pub fn open(kind: Cipher, ciphertext: []const u8, tag: []const u8, additional: [
       fail
     }
     in out {
-      final_plaintext := #clone(plaintext)
+      final_plaintext := mem.clone(plaintext)
       crypto.zeroize(plaintext)
       return final_plaintext
     }

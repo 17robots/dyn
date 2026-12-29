@@ -12,8 +12,8 @@ work only when semantics remain unchanged.
 | pointer dereference | none | nil/alignment checks plus access unless proven safe |
 | integer arithmetic | none | modular operation; division keeps its zero check |
 | float to integer `#cast` | none | two float compares and a branch, then the conversion |
-| `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)` | active region | O(1) bump in the current block plus zeroing/init proportional to bytes; growth adds a backing block (or panics on exhaustion) |
-| `#clone(val)` | active region | allocation + copy proportional to value/slice/container size |
+| `#alloc(T)`, `#alloc_many(T, n)` | active region | O(1) bump in the current block plus zeroing proportional to bytes; growth adds a backing block (panics on exhaustion; `#try_alloc`/`#try_alloc_many` return `!`) |
+| `mem.clone(val)` (`core/mem`) | active region | allocation + copy (`slice.copy` / `memcpy` for flat slices) proportional to value size (`mem.try_clone` returns `!`) |
 | `region { ... }` enter / exit | stack header + recycled OS block | ~5 ns via the thread-local block recycle cache; extra blocks released on exit |
 | `region scratch(buf[..])` | caller buffer | constant-time stack header init; zero OS calls |
 | `#clear(&r)` | none | releases extra blocks and resets primary block cursor; panics if pinned |

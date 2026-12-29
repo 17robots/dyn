@@ -91,7 +91,7 @@ fn main() {
 
     // A frame head is the start of the whole frame, for each length form.
     lengths: [5]usize = [0, 125, 126, 65535, 65536]
-    payload := #alloc([]u8, 65536)
+    payload := #alloc_many(u8, 65536)
     for length in lengths {
       for masked in [false, true] {
         head := websocket.write_frame_head(storage[..], 2, length, true, masked, 0x01020304)

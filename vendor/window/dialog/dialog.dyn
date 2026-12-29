@@ -1,5 +1,6 @@
 use io "core/io"
 use process "std/process"
+use "core/mem"
 
 // Native OS file and folder picker dialogs without extra link dependencies.
 // Uses zenity / kdialog on Linux (which integrate with XDG Desktop Portal /
@@ -21,7 +22,7 @@ fn run_dialog(args: []const str) str!io.IoErr in region out {
     if captured.exit.code != 0 { return "" }
     trimmed := trim_trailing_newlines(captured.output)
     in out {
-      return #clone(trimmed)
+      return mem.clone(trimmed)
     }
   }
 }

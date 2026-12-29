@@ -101,7 +101,7 @@ pub fn string_from_bytes(source: []const u8) string!io.IoErr in region {
   for byte in source {
     if byte == 0 { fail .InvalidInput }
   }
-  allocation := #alloc([]u8, source.len + 1)
+  allocation := #alloc_many(u8, source.len + 1)
   return try string_into(allocation, source)
 }
 

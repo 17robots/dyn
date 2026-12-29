@@ -110,9 +110,9 @@ fn profile_merge(counters: usize, count: usize, layout: []const u8, path: usize)
 }
 pub fn dyn_profile_write(header: usize) {
   counters := profile_word(header)
-  count := profile_word(header + #sizeof(usize))
-  layout := #slice(#cast(*const u8, profile_word(header + 2 * #sizeof(usize))), profile_word(header + 3 * #sizeof(usize)))
-  path := profile_word(header + 4 * #sizeof(usize))
+  count := profile_word(header + #typeof(usize).size)
+  layout := #slice(#cast(*const u8, profile_word(header + 2 * #typeof(usize).size)), profile_word(header + 3 * #typeof(usize).size))
+  path := profile_word(header + 4 * #typeof(usize).size)
   profile_merge(counters, count, layout, path)
   // openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644)
   descriptor := syscall_raw(openat_number(), -100, #cast(i64, path), 0x80241, 0x1a4, 0, 0)

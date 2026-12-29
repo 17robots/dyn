@@ -132,7 +132,7 @@ fn json_document(source: []const u8, expected: bool) {
   }
   backing: [4096]u8
   region backing[..] {
-    prefix := #alloc([]u8, 7)
+    prefix := #alloc_many(u8, 7)
     for i in 0..7 {
       prefix[i] = 91
     }

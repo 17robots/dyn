@@ -5,11 +5,13 @@ use "std/net/socket"
 use win "std/os/windows"
 use "std/dynlib"
 use atomic "core/sync/atomic"
+use "core/math"
+use "core/mem"
 
 // Windows readiness over IOCP (CreateIoCompletionPort + GetQueuedCompletionStatusEx
 // + AFD IOCTL_AFD_POLL), with automatic fallback to WSAPoll if AFD cannot be opened.
 
-const InvalidHandle: usize = #max(usize)
+const InvalidHandle: usize = math.max_value<usize>()
 const IoctlAfdPoll: u32 = 0x00012024
 const SioBaseHandle: u32 = 0x48000022
 const StatusPending: i32 = 0x00000103
@@ -123,7 +125,7 @@ fn open_afd_handle(api: *const IocpApi, iocp: usize) usize {
   // \Device\Afd\Dyn
   name_utf16: [15]u16 = [92, 68, 101, 118, 105, 99, 101, 92, 65, 102, 100, 92, 68, 121, 110]
   ustr := UnicodeString{ length: 30, max_length: 30, buffer: &name_utf16[0] }
-  oa := ObjectAttributes{ length: #cast(u32, #sizeof(ObjectAttributes)), name: &ustr, attributes: 0x40 }
+  oa := ObjectAttributes{ length: #cast(u32, #typeof(ObjectAttributes).size), name: &ustr, attributes: 0x40 }
   iosb := IoStatusBlock{}
   afd: usize = 0
   // SYNCHRONIZE | GENERIC_READ | GENERIC_WRITE; FILE_SHARE_READ | FILE_SHARE_WRITE; FILE_OPEN
@@ -140,7 +142,7 @@ fn open_afd_handle(api: *const IocpApi, iocp: usize) usize {
 fn base_socket_handle(api: *const IocpApi, sock: usize) usize {
   base: usize = sock
   out_bytes: u32 = 0
-  if api.wsa_ioctl(sock, SioBaseHandle, nil, 0, &base, #cast(u32, #sizeof(usize)), &out_bytes, nil, nil) == 0 && base != 0 {
+  if api.wsa_ioctl(sock, SioBaseHandle, nil, 0, &base, #cast(u32, #typeof(usize).size), &out_bytes, nil, nil) == 0 && base != 0 {
     return base
   }
   return sock
@@ -210,10 +212,10 @@ fn native_open() isize!io.IoErr {
 fn native_init(queue: *Queue) !io.IoErr in region {
   cap := queue.entries.len
   state := #alloc(WinState)
-  state.slots = #alloc([]WinSlot, cap)
-  state.dirty_list = #alloc([]u32, cap)
-  state.active_list = #alloc([]u32, cap)
-  state.active_pos = #alloc([]u32, cap)
+  state.slots = #alloc_many(WinSlot, cap)
+  state.dirty_list = #alloc_many(u32, cap)
+  state.active_list = #alloc_many(u32, cap)
+  state.active_pos = #alloc_many(u32, cap)
   if queue.handle != 0 {
     api := load_iocp_api()
     if api.ready {
@@ -340,7 +342,7 @@ fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
   region scratch {
     cap := state.active_count
     if cap < queue.batch { cap = queue.batch }
-    events := #alloc([]Event, cap)
+    events := #alloc_many(Event, cap)
     ready_count: usize = 0
 
     // Drain completions from any previously cancelled IRPs before submitting.
@@ -366,7 +368,7 @@ fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
       slot.generation += 1
       if slot.generation == 0 { slot.generation = 1 }
       slot.poll = AfdPollInfo{
-        timeout: #max(i64),
+        timeout: math.max_value<i64>(),
         handle_count: 1,
         exclusive: 0,
         info: AfdPollHandleInfo{
@@ -384,9 +386,9 @@ fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
         &slot.iosb,
         IoctlAfdPoll,
         &slot.poll,
-        #cast(u32, #sizeof(AfdPollInfo)),
+        #cast(u32, #typeof(AfdPollInfo).size),
         &slot.poll,
-        #cast(u32, #sizeof(AfdPollInfo)),
+        #cast(u32, #typeof(AfdPollInfo).size),
       )
       if status == 0 {
         if state.skip_on_success {
@@ -411,11 +413,11 @@ fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
 
     wait_ms: u32 = 0
     if ready_count == 0 && !sync_queued {
-      if timeout < 0 { wait_ms = #max(u32) } else { wait_ms = #cast(u32, timeout) }
+      if timeout < 0 { wait_ms = math.max_value<u32>() } else { wait_ms = #cast(u32, timeout) }
     }
     _ = drain_completions(queue, state, api, iocp, wait_ms, events, &ready_count)
     in out {
-      return #clone(events[..ready_count])
+      return mem.clone(events[..ready_count])
     }
   }
 }
@@ -433,8 +435,8 @@ fn wait_wsapoll(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
     }
   }
   region scratch {
-    native := #alloc([]socket.PollDescriptor, count)
-    indices := #alloc([]usize, count)
+    native := #alloc_many(socket.PollDescriptor, count)
+    indices := #alloc_many(usize, count)
     at: usize = 0
     if state != nil {
       for i in 0..state.active_count {
@@ -456,7 +458,7 @@ fn wait_wsapoll(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
     }
     ready := try socket.poll(native, #cast(i64, timeout) * clock.Millisecond)
     in out {
-      events := #alloc([]Event, ready)
+      events := #alloc_many(Event, ready)
       at = 0
       for i in 0..count {
         if native[i].returned != 0 {

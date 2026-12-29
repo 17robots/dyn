@@ -13,6 +13,7 @@ use "core/c"
 // InvalidInput, a failed certificate check with PermissionDenied, anything
 // else OpenSSL reports with Library and its error code.
 // Waiting for the socket is not a failure: the call returns a Want instead.
+use "core/math"
 pub type Context = rawptr
 pub type Connection = rawptr
 pub type Certificate = rawptr
@@ -105,7 +106,7 @@ pub fn server_context_create(certificate: []const u8, key: []const u8) Context!i
 }
 
 pub fn server_connection_create_owned(context: Context, descriptor: isize) Connection!io.IoErr {
-  if context == nil || descriptor < 0 || descriptor > #max(i32) { fail .InvalidInput }
+  if context == nil || descriptor < 0 || descriptor > math.max_value<i32>() { fail .InvalidInput }
   provider_clear_error()
   connection := ssl_new(context)
   if connection == nil { fail provider_failed() }
@@ -208,7 +209,7 @@ pub fn certificate_free_owned(certificate: Certificate) {
 
 // Configures both certificate hostname verification and SNI.
 pub fn connection_create_owned(context: Context, descriptor: isize, hostname: []const u8) Connection!io.IoErr {
-  if context == nil || descriptor < 0 || descriptor > #max(i32) || hostname.len == 0 { fail .InvalidInput }
+  if context == nil || descriptor < 0 || descriptor > math.max_value<i32>() || hostname.len == 0 { fail .InvalidInput }
   name_buffer: [512]u8
   name := try c.string_into(name_buffer[..], hostname)
   return try connection_from_name(context, #cast(i32, descriptor), name, hostname.len)
@@ -237,7 +238,7 @@ fn connection_from_name(context: Context, descriptor: i32, name: *const u8, leng
 }
 
 pub fn connection_create(context: Context, descriptor: isize, hostname: []const u8) Connection!io.IoErr {
-  if context == nil || descriptor < 0 || descriptor > #max(i32) || hostname.len == 0 { fail .InvalidInput }
+  if context == nil || descriptor < 0 || descriptor > math.max_value<i32>() || hostname.len == 0 { fail .InvalidInput }
   region scratch {
     name := try c.string_from_bytes(hostname)
     return try connection_from_name(context, #cast(i32, descriptor), name, hostname.len)

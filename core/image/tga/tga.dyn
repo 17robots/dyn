@@ -2,6 +2,7 @@ use parse "core/parse"
 use io "core/io"
 use binary "core/encoding/binary"
 use image "core/image"
+use "core/mem"
 // True-color and gray TGA, including RLE and all origin directions. Color-map
 // images, 15/16-bit true color, and interleaving return Unsupported.
 // Ownership: pixels are allocated in the active region; source is read only
@@ -29,8 +30,8 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   stride := #cast(usize, bits / 8)
   at := 18 + #cast(usize, source[0])
   if at > source.len { fail .Invalid(18) }
-  region scratch {
-    pixels := #alloc([]u8, count * 4)
+  region scratch(from: &out) {
+    pixels := #try_alloc_many(u8, count * 4) catch { fail .TooLarge(at) }
     produced: usize = 0
     for produced < count {
       repeat := false
@@ -80,7 +81,8 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
       produced += length
     }
     in out {
-      return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: #clone(pixels) }
+      cloned := mem.try_clone(pixels) catch { fail .TooLarge(at) }
+      return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: cloned }
     }
   }
 }
@@ -94,7 +96,7 @@ pub fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.Io
   if count > 16777216 { fail .Capacity }
   size := #cast(usize, count) * #cast(usize, channels)
   if pixels.len != size { fail .InvalidInput }
-  output := #alloc([]u8, 18 + size)
+  output := #try_alloc_many(u8, 18 + size) catch { fail .Capacity }
   output[2] = 2
   if channels < 3 {
     output[2] = 3

@@ -32,7 +32,7 @@ struct Tag {
 struct User {
   id: i64,
   name: str,
-  active: bool = true,
+  active: bool,
   role: Role,
   port: Port,
   scores: [3]i32,
@@ -94,9 +94,9 @@ fn main() {
     panic.assert(u2.tags.len == 2 && u2.tags[1].value == "core", "tags")
     panic.assert(u2.note != nil && u2.note.* == "line1\nline2", "note")
 
-    // Partial JSON keeps struct defaults and ignores extra keys
+    // Partial JSON keeps zero values and ignores extra keys
     u3 := json.unmarshal<User>(`{"id": 7, "name": "Lin", "extra": [1,2,3], "note": null}`) catch { #panic("partial") }
-    panic.assert(u3.id == 7 && u3.name == "Lin" && u3.active == true && u3.note == nil, "defaults")
+    panic.assert(u3.id == 7 && u3.name == "Lin" && u3.active == false && u3.note == nil, "defaults")
 
     // Type mismatch fails cleanly
     bad_ok := false
@@ -110,7 +110,7 @@ fn main() {
     panic.assert(bad_ok, "expected error on wrong field type")
 
     // Large payload (> 100 KiB) without fixed-buffer sizing
-    big := #alloc([]Tag, 3000)
+    big := #alloc_many(Tag, 3000)
     for i in 0..3000 {
       big[i] = Tag{ key: "k", value: "0123456789abcdef0123456789abcdef" }
     }

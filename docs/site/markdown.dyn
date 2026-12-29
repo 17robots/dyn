@@ -5,6 +5,7 @@
 
 use "core/bytes"
 use "core/strings"
+use "core/mem"
 
 struct Marker {
   found: bool,
@@ -189,7 +190,7 @@ fn code_block(r: *Render, o: *Out, language: str, code: str) in region {
     if entry.excerpt.len == 0 && first.len != 0 {
       keep := r.keep
       in keep {
-        entry.excerpt = #clone(excerpt(first))
+        entry.excerpt = mem.clone(excerpt(first))
       }
     }
   }

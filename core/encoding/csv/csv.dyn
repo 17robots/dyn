@@ -7,6 +7,7 @@
 use "core/io"
 use parse "core/parse"
 use "core/slice"
+use "core/math"
 // final_returned is set once the input's last field has been returned; the
 // next call returns false. item holds the current field when next returns true.
 pub struct Scanner { source: []const u8, offset: usize, final_returned: bool, item: Field }
@@ -292,7 +293,7 @@ fn buffered_fail(state: *BufferedScanner, err: io.IoErr) io.IoErr {
   return err
 }
 
-const Incomplete: usize = #max(usize)
+const Incomplete: usize = math.max_value<usize>()
 
 // The end of the record that starts at consumed, or Incomplete when storage
 // does not hold all of it yet. A line break outside quotes ends a record; \r\n counts

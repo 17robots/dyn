@@ -40,7 +40,7 @@ fn raw_spawn_worker(worker: *Worker, config: Config) !io.IoErr in region {
     // The spawner could not start a worker.
     if worker.native == nil { fail .System(0) }
   } else {
-    stack := #alloc([]u8, config.stack_size)
+    stack := #alloc_many(u8, config.stack_size)
     worker.thread = try threading.spawn_raw(#cast(fn(rawptr), worker_main), worker, threading.SpawnOptions{ stack: stack })
   }
 }
@@ -74,12 +74,12 @@ pub fn state<T>(request: *const http.Request) *T {
 // Zeroed, properly aligned storage for T inside a pre-allocated job slot.
 fn job_alloc<T>(storage: []u8) *T {
   if storage.len == 0 { return nil }
-  align := #alignof(T)
+  align := #typeof(T).alignment
   base := #cast(usize, &storage[0])
   aligned := (base + align - 1) & ~(align - 1)
   offset := aligned - base
-  if offset + #sizeof(T) > storage.len { return nil }
-  for i in 0..#sizeof(T) {
+  if offset + #typeof(T).size > storage.len { return nil }
+  for i in 0..#typeof(T).size {
     storage[offset + i] = 0
   }
   return #cast(*T, aligned)

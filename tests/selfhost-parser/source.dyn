@@ -264,76 +264,6 @@ fn src_if(p: *Parser) u32 {
   return mark(p, add_node(p, SrcIf, start, src_end(p, last, start), first), flags)
 }
 
-fn src_expr_block(p: *Parser) u32 {
-  start := p.token.start
-  prev_bd := p.bracket_depth
-  p.bracket_depth = 0
-  prev_no_struct := p.no_struct_literal
-  p.no_struct_literal = false
-  saved := p.*
-  count := p.tree.count
-  expect(p, "{")
-  if !p.tree.failed && !token_is(p, "}") && src_expression_start(p) {
-    is_decl := p.token.kind == .Name && (src_next_is(p, ":=") || src_next_is(p, ":"))
-    if !is_decl {
-      expr := expression(p, 0)
-      if !p.tree.failed && expr != None && token_is(p, "}") {
-        end := p.token.end
-        lex(p)
-        p.bracket_depth = prev_bd
-        p.no_struct_literal = prev_no_struct
-        brk := mark(p, add_node(p, SrcBreak, p.tree.nodes[expr].start, node_end(p, expr), expr), FlagPrimary)
-        return add_node(p, SrcBlock, start, end, brk)
-      }
-    }
-  }
-  if p.tree.error_kind == .Allocation || p.tree.error_kind == .Limit {
-    p.bracket_depth = prev_bd
-    p.no_struct_literal = prev_no_struct
-    return None
-  }
-  p.* = saved
-  p.tree.count = count
-  p.tree.failed = false
-  p.tree.error = ""
-  p.tree.error_kind = .Ok
-  blk := src_block(p)
-  p.bracket_depth = prev_bd
-  p.no_struct_literal = prev_no_struct
-  return blk
-}
-
-fn src_if_expr(p: *Parser) u32 {
-  start := p.token.start
-  first := None
-  last := None
-  expect(p, "if")
-  chain(p, &first, &last, src_condition(p))
-  chain(p, &first, &last, src_expr_block(p))
-  if p.tree.failed { return None }
-  if !token_is(p, "else") {
-    fail(p, p.token.start, "if expression requires an 'else' branch")
-    return None
-  }
-  begin := p.token.start
-  lex(p)
-  child := None
-  if token_is(p, "if") {
-    p.depth += 1
-    if p.depth > MaxDepth {
-      p.depth -= 1
-      fail(p, p.token.start, "source nesting limit exceeded")
-      return None
-    }
-    child = src_if_expr(p)
-    p.depth -= 1
-  } else {
-    child = src_expr_block(p)
-  }
-  chain(p, &first, &last, add_node(p, SrcElse, begin, src_end(p, child, begin), child))
-  return add_node(p, ExpIf, start, src_end(p, last, start), first)
-}
-
 // #step was removed: a condition loop says the same.
 fn src_step_removed(p: *Parser) u32 {
   fail(p, p.token.start, "#step was removed: write a condition loop, `i := first` then `for i < last { ...; i += step }`")
@@ -530,20 +460,18 @@ fn src_extract_case_binding(p: *Parser, comptime: bool, pattern: *u32, binding: 
   return true
 }
 
-fn src_case_body(p: *Parser, is_expr: bool) u32 {
+fn src_case(p: *Parser) u32 {
   start := p.token.start
   first := None
   last := None
   comptime := false
-  if !is_expr && take(p, "#case") {
+  if take(p, "#case") {
     comptime = true
   } else {
     expect(p, "case")
   }
   chain(p, &first, &last, src_condition(p))
   expect(p, "{")
-  prev_bd := p.bracket_depth
-  if is_expr { p.bracket_depth = 0 }
   for !token_is(p, "}") && !p.tree.failed {
     begin := p.token.start
     arm_first := None
@@ -637,20 +565,7 @@ fn src_case_body(p: *Parser, is_expr: bool) u32 {
     }
     expect(p, "=>")
     if token_is(p, "{") {
-      if is_expr {
-        chain(p, &arm_first, &arm_last, src_expr_block(p))
-      } else {
-        chain(p, &arm_first, &arm_last, src_block(p))
-      }
-    } else if is_expr {
-      prev_no_struct := p.no_struct_literal
-      p.no_struct_literal = false
-      expr := expression(p, 0)
-      p.no_struct_literal = prev_no_struct
-      if expr != None {
-        brk := mark(p, add_node(p, SrcBreak, p.tree.nodes[expr].start, node_end(p, expr), expr), FlagPrimary)
-        chain(p, &arm_first, &arm_last, add_node(p, SrcBlock, p.tree.nodes[expr].start, node_end(p, expr), brk))
-      }
+      chain(p, &arm_first, &arm_last, src_block(p))
     } else {
       sbegin := p.token.start
       single := src_statement(p)
@@ -670,17 +585,10 @@ fn src_case_body(p: *Parser, is_expr: bool) u32 {
   }
   end := p.token.end
   expect(p, "}")
-  if is_expr {
-    p.bracket_depth = prev_bd
-    return add_node(p, ExpCase, start, end, first)
-  }
   cflags: u16 = 0
   if comptime { cflags = FlagComptime }
   return mark(p, add_node(p, SrcCase, start, end, first), cflags)
 }
-
-fn src_case(p: *Parser) u32 { return src_case_body(p, false) }
-fn src_case_expr(p: *Parser) u32 { return src_case_body(p, true) }
 
 fn src_expression_start(p: *Parser) bool {
   if src_distinct_removed(p) { return false }
@@ -691,7 +599,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [61][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#type", "#field", "#variant", "#meta", "#metaof", "#target", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#try_alloc", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#reserve", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#clz", "#ctz", "#popcnt", "#simd_min", "#simd_max", "#simd_shuffle", "#simd_eq", "#simd_lt", "#simd_le", "#simd_movemask", "#volatile_load", "#volatile_store"]
+  starts: [_][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#type", "#field", "#variant", "#meta", "#has_meta", "#metaof", "#target", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#alloc_many", "#try_alloc", "#try_alloc_many", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#remove", "#reserve", "#try_reserve", "#get", "#set", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#clz", "#ctz", "#popcnt", "#simd_min", "#simd_max", "#simd_shuffle", "#simd_lookup", "#simd_eq", "#simd_lt", "#simd_le", "#simd_movemask", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -721,7 +629,7 @@ fn src_primary_kind(kind: u16) bool {
 }
 
 fn src_deferrable(kind: u16) bool {
-  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpReserve || kind == ExpUpsert || kind == ExpTie || kind == ExpRaceSync
+  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpRemove || kind == ExpReserve || kind == ExpSet || kind == ExpTie || kind == ExpRaceSync
 }
 
 fn region_config_start(p: *Parser) bool {
@@ -972,7 +880,7 @@ fn src_statement_body(p: *Parser) u32 {
     p.tree.nodes[value].next = right
     return add_node(p, SrcAssignment, start, node_end(p, right), value)
   }
-  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpUpsert && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync && !(p.tree.nodes[value].kind == ExpLen && at(p, start, "#init")) {
+  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpRemove && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpTryReserve && p.tree.nodes[value].kind != ExpSet && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync {
     fail(p, start, "expression is not a statement")
     return None
   }
@@ -1150,6 +1058,45 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
   function := add_node(p, kind, start, end, first)
   if exported { return mark(p, function, FlagExport) }
   return function
+}
+
+fn src_fn_literal(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  prev_no_struct := p.no_struct_literal
+  p.no_struct_literal = false
+  expect(p, "fn")
+  expect(p, "(")
+  p.bracket_depth += 1
+  for !token_is(p, ")") && !p.tree.failed {
+    chain(p, &first, &last, src_param(p, false))
+    if !take(p, ",") { break }
+  }
+  p.bracket_depth -= 1
+  end := p.token.end
+  expect(p, ")")
+  if !token_is(p, "{") && !token_is(p, "in") {
+    chain(p, &first, &last, parse_return_type(p, true))
+  }
+  if token_is(p, "in") {
+    cstart := p.token.start
+    lex(p)
+    cend := p.token.end
+    expect(p, "region")
+    rname := None
+    if p.token.kind == .Name && !token_is(p, "{") {
+      rname = parse_name(p)
+      if rname != None {
+        cend = node_end(p, rname)
+      }
+    }
+    chain(p, &first, &last, add_node(p, SrcRegionClause, cstart, cend, rname))
+  }
+  chain(p, &first, &last, src_block(p))
+  end = src_end(p, last, end)
+  p.no_struct_literal = prev_no_struct
+  return add_node(p, ExpFnLiteral, start, end, first)
 }
 
 fn src_constraint_atom(p: *Parser) u32 {

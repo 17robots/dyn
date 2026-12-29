@@ -415,7 +415,7 @@ fn main() !io.IoErr {
     state.router = http.router(routes[..], state)
     if state.router.failed { #panic("bad routes") }
 
-    workers := #alloc([]evented.Worker, 1)
+    workers := #alloc_many(evented.Worker, 1)
     try evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 32, config, dispatch_req, state)
     defer {
       evented.stop(workers)
@@ -564,8 +564,8 @@ fn main() ! {
     #panic("monthly HalfEven payment mismatch")
   }
 
-  // Edge case: format #min(i128) without negation overflow
-  min_d := decimal.from_parts(#min(i128), 2) catch { #panic("from_parts min") }
+  // Edge case: format math.min_value<i128>() without negation overflow
+  min_d := decimal.from_parts(math.min_value<i128>(), 2) catch { #panic("from_parts min") }
   mbuf_raw: [64]u8
   buf := fmt.buffer(mbuf_raw[..])
   decimal.write(&buf, min_d)

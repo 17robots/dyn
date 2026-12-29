@@ -153,10 +153,10 @@ fn main() {
   }
   expect(cbor_reader.failed && too_large(cbor_reader.failure) == 64 && too_large(cbor_failure(&cbor_reader)) == 64, "cbor reader error")
   pack_reader := msgpack.reader("\\xc1")
-  _ = msgpack.next(&pack_reader) catch false
+  _ = msgpack.next(&pack_reader) catch {}
   expect(pack_reader.failed && invalid(pack_reader.failure) == 0, "msgpack reader error")
   wire_reader := protobuf.reader("\\x08")
-  _ = protobuf.next(&wire_reader) catch false
+  _ = protobuf.next(&wire_reader) catch {}
   expect(wire_reader.failed && invalid(wire_reader.failure) == 1, "protobuf reader error")
   expect(utf8.valid_prefix("abc\\xc3\\xa9d") == 6 && utf8.valid_prefix("ab\\xffc") == 2 && utf8.valid_prefix("x\\xe2\\x82") == 1, "valid_prefix")
   expect(utf8.boundary("a\\xc3\\xa9", 1) && !utf8.boundary("a\\xc3\\xa9", 2) && utf8.boundary("a\\xc3\\xa9", 3) && !utf8.boundary("a", 2), "boundary")

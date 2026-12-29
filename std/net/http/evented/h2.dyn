@@ -30,6 +30,7 @@ use sync "std/sync"
 use tasks "std/thread/pool"
 use "core/slice"
 use "std/net/socket"
+use "core/math"
 
 const Preface: []const u8 = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
 const FrameHead: usize = 9
@@ -256,8 +257,8 @@ fn has_http2(config: Config) bool {
 
 fn h2_storage_size(config: Config) usize {
   if !has_http2(config) { return 0 }
-  size := config.http2_connections * (#sizeof(H2) + #alignof(H2) + #sizeof(usize))
-  size += config.http2_slots * (#sizeof(Slot) + config.receive_size + config.job_size + 64 + 2 * #sizeof(usize))
+  size := config.http2_connections * (#typeof(H2).size + #typeof(H2).alignment + #typeof(usize).size)
+  size += config.http2_slots * (#typeof(Slot).size + config.receive_size + config.job_size + 64 + 2 * #typeof(usize).size)
   size += 2 * config.receive_size + 2 * (MaxFrame + 1024) + h2_body_size(config) + 256
   return size
 }
@@ -276,17 +277,17 @@ fn h2_start(worker: *Worker) in region {
   raw_publish_h2_writer(h2_write_stream)
   config := worker.config
   pool := &worker.h2
-  pool.states = #alloc([]H2, config.http2_connections)
-  pool.free = #alloc([]usize, config.http2_connections)
+  pool.states = #alloc_many(H2, config.http2_connections)
+  pool.free = #alloc_many(usize, config.http2_connections)
   for i in 0..config.http2_connections {
     pool.free[i] = config.http2_connections - 1 - i
   }
   pool.free_count = config.http2_connections
-  pool.slots = #alloc([]Slot, config.http2_slots)
-  pool.slot_free = #alloc([]usize, config.http2_slots)
-  slot_bytes := #alloc([]u8, config.http2_slots * config.receive_size)
+  pool.slots = #alloc_many(Slot, config.http2_slots)
+  pool.slot_free = #alloc_many(usize, config.http2_slots)
+  slot_bytes := #alloc_many(u8, config.http2_slots * config.receive_size)
   job_stride := config.job_size + 64
-  slot_jobs := #alloc([]u8, config.http2_slots * job_stride)
+  slot_jobs := #alloc_many(u8, config.http2_slots * job_stride)
   for i in 0..config.http2_slots {
     pool.slots[i].bytes = slot_bytes[i * config.receive_size..(i + 1) * config.receive_size]
     pool.slots[i].job_slot = slot_jobs[i * job_stride..(i + 1) * job_stride]
@@ -294,11 +295,11 @@ fn h2_start(worker: *Worker) in region {
     pool.slot_free[i] = config.http2_slots - 1 - i
   }
   pool.slot_free_count = config.http2_slots
-  pool.block = #alloc([]u8, config.receive_size)
-  pool.fields = #alloc([]u8, config.receive_size)
-  pool.head = #alloc([]u8, MaxFrame + 1024)
-  pool.encoded = #alloc([]u8, MaxFrame + 1024)
-  pool.body = #alloc([]u8, h2_body_size(config))
+  pool.block = #alloc_many(u8, config.receive_size)
+  pool.fields = #alloc_many(u8, config.receive_size)
+  pool.head = #alloc_many(u8, MaxFrame + 1024)
+  pool.encoded = #alloc_many(u8, MaxFrame + 1024)
+  pool.body = #alloc_many(u8, h2_body_size(config))
 }
 
 // ---------------------------------------------------------------- frames
@@ -1258,7 +1259,7 @@ fn on_data(worker: *Worker, index: usize, flags: u8, id: u32, payload: []const u
     if stream.phase != .Receiving && stream.phase != .Large { return }
   }
   if stream.phase == .Large {
-    if data.len > #max(usize) - stream.large_received {
+    if data.len > math.max_value<usize>() - stream.large_received {
       large_end(worker, connection, found, .Invalid)
       reset_stream(worker, connection, found, ErrorProtocol)
       return

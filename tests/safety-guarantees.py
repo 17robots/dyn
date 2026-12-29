@@ -27,7 +27,7 @@ def check_src(src, expect_ok, expect_err=None):
 
 # 1. Safe heap allocation, regions, collections, ptr->usize, and opaque rawptr/cstr need NO #raw
 check_src('''
-struct Player { hp: i32 = 100 }
+struct Player { hp: i32 }
 nocopy struct World {
   mem: region,
   players: [..]Player,
@@ -38,14 +38,14 @@ fn take_raw(p: rawptr) { _ = p }
 fn main() ! {
   region r {
     p := #alloc(Player)
-    buf := #alloc([]u8, 32)
+    buf := #alloc_many(u8, 32)
     addr := #cast(usize, p)
     _ = addr + #cast(usize, buf.len)
   }
   w: World
   in w.mem {
     #push(&w.players, Player{ hp: 50 })
-    _ = #upsert(&w.by_id, 1, 99)
+    #set(&w.by_id, 1, 99)
   }
   take_cstr("ok")
   take_raw(nil)
@@ -499,12 +499,12 @@ fn pick_lhs() usize {
 fn make_rhs() Box {
   order = order * 10 + 2
   b := Box{}
-  in b.mem { b.xs = #alloc([]u8, 16) }
+  in b.mem { b.xs = #alloc_many(u8, 16) }
   return #take(&b)
 }
 fn main() {
   arr: [2]Box
-  in arr[0].mem { arr[0].xs = #alloc([]u8, 8) }
+  in arr[0].mem { arr[0].xs = #alloc_many(u8, 8) }
   arr[pick_lhs()] = make_rhs()
   if order != 12 { #panic("LHS not evaluated before RHS") }
 }
@@ -512,23 +512,24 @@ fn main() {
     run_res = subprocess.run([DYN, 'run', str(p)], capture_output=True, text=True, env=ENV)
     assert run_res.returncode == 0, f'owned-region LHS-before-RHS failed:\n{run_res.stdout}{run_res.stderr}'
 
-# #init(p) on uninitialized raw storage with owned region does not destroy garbage bytes
+# Zeroing raw storage before casting to a struct with owned region does not destroy garbage bytes
 with tempfile.TemporaryDirectory(prefix='dyn-init-region-') as tmp:
     p = Path(tmp) / 'main.dyn'
     p.write_text('''
 #raw
+use "core/slice"
 struct Holder { mem: region, xs: []u8 }
 fn main() {
   raw: [8]u64
   for i in 0..raw.len { raw[i] = 0xAAAAAAAAAAAAAAAA }
+  slice.zero(raw[..])
   ptr := #cast(*Holder, &raw[0])
-  #init(ptr)
-  in ptr.mem { ptr.xs = #alloc([]u8, 32) }
+  in ptr.mem { ptr.xs = #alloc_many(u8, 32) }
   ptr.* = Holder{}
 }
 ''')
     run_res = subprocess.run([DYN, 'run', str(p)], capture_output=True, text=True, env=ENV)
-    assert run_res.returncode == 0, f'#init on uninitialized region struct failed:\n{run_res.stdout}{run_res.stderr}'
+    assert run_res.returncode == 0, f'zeroed raw region struct failed:\n{run_res.stdout}{run_res.stderr}'
 
 # --fp-contract=fast requires --release (Rule 30)
 with tempfile.TemporaryDirectory(prefix='dyn-fp-contract-') as tmp:

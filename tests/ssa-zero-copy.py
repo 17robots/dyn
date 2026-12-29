@@ -52,8 +52,8 @@ pub fn overlap() {
     # deliberately permit every address residue.
     checks += ['''for i in 0..320 { backing[i]=171 }
   padded(#cast(*Padded,&backing[0]))
-  for i in 0..#sizeof(Padded) { expect(backing[i]==0) }
-  for i in #sizeof(Padded)..320 { expect(backing[i]==171) }
+  for i in 0..#typeof(Padded).size { expect(backing[i]==0) }
+  for i in #typeof(Padded).size..320 { expect(backing[i]==171) }
   partial(#cast(*Z64,&backing[1]))
   for i in 0..64 { expected:u8=0
 if i==31 { expected=91 }

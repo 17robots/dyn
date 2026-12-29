@@ -20,17 +20,17 @@ fn add_vecs(a, b: f32x4) f32x4 {
 }
 
 fn test_layout_and_reflection() {
-  expect(#sizeof(u8x16) == 16, "sizeof u8x16")
-  expect(#alignof(u8x16) == 16, "alignof u8x16")
-  expect(#sizeof(i8x16) == 16, "sizeof i8x16")
-  expect(#sizeof(u16x8) == 16, "sizeof u16x8")
-  expect(#sizeof(i16x8) == 16, "sizeof i16x8")
-  expect(#sizeof(u32x4) == 16, "sizeof u32x4")
-  expect(#sizeof(i32x4) == 16, "sizeof i32x4")
-  expect(#sizeof(u64x2) == 16, "sizeof u64x2")
-  expect(#sizeof(i64x2) == 16, "sizeof i64x2")
-  expect(#sizeof(f32x4) == 16, "sizeof f32x4")
-  expect(#sizeof(f64x2) == 16, "sizeof f64x2")
+  expect(#typeof(u8x16).size == 16, "sizeof u8x16")
+  expect(#typeof(u8x16).alignment == 16, "alignof u8x16")
+  expect(#typeof(i8x16).size == 16, "sizeof i8x16")
+  expect(#typeof(u16x8).size == 16, "sizeof u16x8")
+  expect(#typeof(i16x8).size == 16, "sizeof i16x8")
+  expect(#typeof(u32x4).size == 16, "sizeof u32x4")
+  expect(#typeof(i32x4).size == 16, "sizeof i32x4")
+  expect(#typeof(u64x2).size == 16, "sizeof u64x2")
+  expect(#typeof(i64x2).size == 16, "sizeof i64x2")
+  expect(#typeof(f32x4).size == 16, "sizeof f32x4")
+  expect(#typeof(f64x2).size == 16, "sizeof f64x2")
 
   expect(#typeof(f32x4).length == 4, "typeof f32x4.length")
   expect(#typeof(u8x16).length == 16, "typeof u8x16.length")

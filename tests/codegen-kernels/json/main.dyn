@@ -5,7 +5,7 @@ use "std/console"
 
 fn main() {
   region outer {
-    storage := #alloc([]u8, 2 * 1024 * 1024)
+    storage := #alloc_many(u8, 2 * 1024 * 1024)
     out := fmt.buffer(storage)
     fmt.write(&out, "[")
     for i in 0..12000 {

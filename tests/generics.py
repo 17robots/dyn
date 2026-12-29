@@ -16,7 +16,7 @@ fn helper(x: usize) usize {
 }
 
 pub fn double_size<T>() usize {
-  return helper(#sizeof(T))
+  return helper(#typeof(T).size)
 }
 
 pub fn fill<T>(items: []T, value: T) {
@@ -102,13 +102,13 @@ fn main() {
   backing: [4096]u8
   region backing[..] {
     node := #alloc(Node)
-    nodes := #alloc([]Node, 4)
+    nodes := #alloc_many(Node, 4)
     nodes[3].value = 7
     node.value = 9
-    #init(node)
+    node.* = .{}
     one := #alloc(i64)
-    many := #alloc([]u16, 3)
-    bytes := #alloc([]u8, 8)
+    many := #alloc_many(u16, 3)
+    bytes := #alloc_many(u8, 8)
     slice.fill(bytes, 5)
     io.println_to(out, "{} {} {} {} {}", node.value, nodes[3].value, one.*, many[2], bytes[7]) catch {}
     xs: [4]i32 = [1, 2, 3, 4]
@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generics-') as temporary:
         return subprocess.run([str(output)], capture_output=True, text=True, timeout=30).stdout.strip()
     assert build_and_run() == EXPECTED
     util = project/'util/util.dyn'
-    util.write_text(UTIL.replace('return helper(#sizeof(T))', 'return helper(#sizeof(T)) + 1'))
+    util.write_text(UTIL.replace('return helper(#typeof(T).size)', 'return helper(#typeof(T).size) + 1'))
     assert build_and_run().splitlines()[1] == '17 33 17'
     main = project/'main.dyn'
     main.write_text(MAIN.replace('util.min(2.5, 1.5)', 'util.min(#cast(i8, 2), 1)'))

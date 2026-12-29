@@ -58,8 +58,8 @@ with tempfile.TemporaryDirectory(prefix="dyn-p4-fmt-") as d:
 # 2. nocopy struct + #take(&x) with ZERO std imports
 nocopy_runtime_src = """
 nocopy struct Handle {
-  fd: i32 = -1,
-  tag: u32 = 7,
+  fd: i32,
+  tag: u32,
 }
 
 nocopy struct Box<T> {
@@ -92,23 +92,23 @@ fn close_handle(h: *Handle) {
 }
 
 fn main() {
-  // Basic creation, borrow, #take reset-to-defaults, and re-open
+  // Basic creation, borrow, #take reset-to-zero, and re-open
   h1 := open_handle(42)
   if inspect(&h1) != 42 { #panic("inspect failed") }
   h2 := #take(&h1)
-  if h1.fd != -1 || h1.tag != 7 { #panic("#take did not reset to defaults") }
+  if h1.fd != 0 || h1.tag != 0 { #panic("#take did not reset to zero") }
   if h2.fd != 42 || h2.tag != 99 { #panic("#take did not transfer value") }
 
   // Reassign h1 after take, then move into function
   h1 = open_handle(10)
   if consume(#take(&h1)) != 109 { #panic("consume #take failed") }
-  if h1.fd != -1 { #panic("h1 not reset after consume") }
+  if h1.fd != 0 { #panic("h1 not reset after consume") }
 
   // Generic nocopy struct
   b1 := Box<Handle>{ inner: #take(&h2) }
-  if h2.fd != -1 { #panic("h2 not reset") }
+  if h2.fd != 0 { #panic("h2 not reset") }
   b2 := #take(&b1)
-  if b1.inner.fd != -1 || b2.inner.fd != 42 { #panic("generic nocopy take failed") }
+  if b1.inner.fd != 0 || b2.inner.fd != 42 { #panic("generic nocopy take failed") }
 
   // Array pointer for-in over nocopy elements
   arr: [2]Handle = [open_handle(1), open_handle(2)]
@@ -211,12 +211,12 @@ struct Buf {
 fn main() {
   b: Buf
   in b.mem {
-    b1 := #alloc([]u8, 16384)
+    b1 := #alloc_many(u8, 16384)
     b1[8192] = 42
   }
   #clear(&b.mem)
   in b.mem {
-    b2 := #alloc([]u8, 16384)
+    b2 := #alloc_many(u8, 16384)
     b2[8192] = 99
     if b2[8192] != 99 { #panic("clear reuse failed") }
   }
@@ -226,7 +226,7 @@ run_dyn(region_clear_src, expect_rc=0)
 run_dyn(region_clear_src, extra_args=("--check-memory",), expect_rc=0)
 
 # Compile-time rejection of #clear on an active lexical region
-check_dyn("fn main() { region r { _ = #alloc([]u8, 16)\n #clear(&r) } }\n",
+check_dyn("fn main() { region r { _ = #alloc_many(u8, 16)\n #clear(&r) } }\n",
           expect_ok=False, expect_err="cannot #clear a region while it is active")
 
 # Active-borrow #clear panics at runtime
@@ -240,7 +240,7 @@ fn clear_doc(d: *Doc) {
 fn main() {
   d: Doc
   in d.mem {
-    _ = #alloc([]u8, 64)
+    _ = #alloc_many(u8, 64)
     clear_doc(&d)
   }
 }

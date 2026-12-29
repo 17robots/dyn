@@ -118,12 +118,12 @@ fn main() {
     if nums.len != 2 || nums[1] != 20 { #panic("array") }
 
     counts: map[str]u32
-    #upsert(&counts, "alpha", 0).* += 3
-    #upsert(&counts, "beta", 0).* += 7
-    got := counts["alpha"] catch 0
-    if got != 3 { #panic("map") }
+    #set(&counts, "alpha", 3)
+    #set(&counts, "beta", 7)
+    gp := #get(&counts, "alpha") catch nil
+    if gp == nil || gp.* != 3 { #panic("map") }
 
-    q := ring.make<u32>(#alloc([]u32, 4))
+    q := ring.make<u32>(#alloc_many(u32, 4))
     ring.push(&q, 11) catch { #panic("ring push") }
     ring.push(&q, 22) catch { #panic("ring push") }
     if (ring.pop(&q) catch 0) != 11 || (ring.pop(&q) catch 0) != 22 { #panic("ring pop") }

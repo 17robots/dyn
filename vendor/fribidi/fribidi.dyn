@@ -69,14 +69,14 @@ pub fn resolve(api: *const Api, text: []const u8, base: u32) Paragraph!io.IoErr 
   }
   if count == 0 { return Paragraph{ base: base } }
   if api.log2vis == nil || api.get_bidi_types == nil { fail .InvalidInput }
-  logical := #alloc([]u32, count)
-  visual := #alloc([]u32, count)
-  starts := #alloc([]usize, count)
-  ends := #alloc([]usize, count)
-  logical_to_visual := #alloc([]i32, count)
-  visual_to_logical := #alloc([]i32, count)
-  levels := #alloc([]i8, count)
-  types := #alloc([]u32, count)
+  logical := #alloc_many(u32, count)
+  visual := #alloc_many(u32, count)
+  starts := #alloc_many(usize, count)
+  ends := #alloc_many(usize, count)
+  logical_to_visual := #alloc_many(i32, count)
+  visual_to_logical := #alloc_many(i32, count)
+  levels := #alloc_many(i8, count)
+  types := #alloc_many(u32, count)
   offset = 0
   for i in 0..count {
     decoded := utf8.decode(text, offset)
@@ -115,8 +115,8 @@ pub fn reorder(api: *const Api, paragraph: *const Paragraph, start, end: usize) 
   for i in start..end {
     if paragraph.levels[i] < 0 { fail .InvalidInput }
   }
-  levels := #alloc([]i8, end - start)
-  map := #alloc([]i32, end - start)
+  levels := #alloc_many(i8, end - start)
+  map := #alloc_many(i32, end - start)
   for i in 0..end - start {
     levels[i] = paragraph.levels[start + i]
     map[i] = #cast(i32, start + i)
@@ -125,7 +125,7 @@ pub fn reorder(api: *const Api, paragraph: *const Paragraph, start, end: usize) 
     fail .Library(#cast(isize, 0))
   }
   region scratch {
-    seen := #alloc([]u8, map.len)
+    seen := #alloc_many(u8, map.len)
     for i in 0..map.len {
       if map[i] < 0 || #cast(usize, map[i]) < start || #cast(usize, map[i]) >= end || levels[i] < 0 {
         fail .InvalidInput

@@ -65,7 +65,7 @@ fn arguments_native() []str!io.IoErr in region {
   for at < #cast(usize, count) {
     source := vector[at]
     size := argument_length(source)
-    destination := #alloc([]u8, size)
+    destination := #alloc_many(u8, size)
     _ = slice.copy(destination, c.array(source, size))
     result[at] = #cast(str, destination)
     at += 1

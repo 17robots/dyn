@@ -19,7 +19,7 @@ fn zero_region() {
   in h.mem {
     first := #alloc(u64)
     first.* = 7
-    many := #alloc([]u64, 100000)
+    many := #alloc_many(u64, 100000)
     many[99999] = first.*
     if many[99999] != 7 {
       #panic("zero region alloc")

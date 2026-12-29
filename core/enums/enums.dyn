@@ -27,7 +27,7 @@ fn index_of<E>(tag: u64) usize {
 pub fn from_int<E>(value: u64) E! {
   #assert(#typeof(E).kind == TypeKind.Enum, "enums.from_int: E must be an enum without payloads")
   index := index_of<E>(value)
-  items := #variants(E)
+  items := all<E>()
   if index == items.len { fail }
   return items[index]
 }
@@ -37,12 +37,27 @@ pub fn name<E>(value: E) str {
   index := index_of<E>(#cast(u64, value))
   info := #typeof(E)
   if index == info.variants.len { return "" }
-  return #cast(str, info.variants[index].name)
+  return info.variants[index].name
 }
 
 // Every variant of E in declaration order, in read-only memory, for a loop
 // over them: for dir in enums.all<Dir>() { ... }. E must be an enum without
 // payloads.
 pub fn all<E: enum>() []const E {
-  return #variants(E)
+  #for v in #typeof(E).variants {
+    #assert(v.type_id == 0, "enums.all requires an enum without payloads")
+  }
+  #if #typeof(E).variants.len == 0 {
+    empty: []const E
+    return empty
+  } else {
+    const table := (fn() [#typeof(E).variants.len]E {
+      out: [#typeof(E).variants.len]E
+      #for v, i in #typeof(out[0]).variants {
+        out[i] = #variant(v)
+      }
+      return out
+    })()
+    return table[..]
+  }
 }

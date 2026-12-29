@@ -1,6 +1,8 @@
 use bytes "core/bytes"
 use parse "core/parse"
 use "core/slice"
+use "core/math"
+use "core/mem"
 
 // How a file path is written: Posix ("/home/a.txt") or Windows ("C:\a.txt",
 // "\\server\share\a.txt"). The conversions take it as a parameter, so a
@@ -82,11 +84,11 @@ pub fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in reg
       fail .Invalid(0)
     }
   }
-  if host.len > #max(usize) - rest.len { fail .TooLarge(0) }
+  if host.len > math.max_value<usize>() - rest.len { fail .TooLarge(0) }
   combined := host.len + rest.len
-  if combined > (#max(usize) - 9) / 3 { fail .TooLarge(0) }
+  if combined > (math.max_value<usize>() - 9) / 3 { fail .TooLarge(0) }
   region scratch {
-    space := #alloc([]u8, 9 + 3 * combined)
+    space := #alloc_many(u8, 9 + 3 * combined)
     at: usize = 0
     for byte in "file://" {
       space[at] = byte
@@ -102,7 +104,7 @@ pub fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in reg
     }
     escape(space, &at, rest, style)
     in out {
-      return #cast(str, #clone(space[..at]))
+      return #cast(str, mem.clone(space[..at]))
     }
   }
 }
@@ -155,9 +157,9 @@ pub fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in regi
   }
   if host.len > 0 && style == .Posix { fail .Unsupported(host_start) }
   rem_len := uri.len - at
-  if host.len > #max(usize) - 2 || rem_len > #max(usize) - (2 + host.len) { fail .TooLarge(at) }
+  if host.len > math.max_value<usize>() - 2 || rem_len > math.max_value<usize>() - (2 + host.len) { fail .TooLarge(at) }
   region scratch {
-    space := #alloc([]u8, 2 + host.len + rem_len)
+    space := #alloc_many(u8, 2 + host.len + rem_len)
     used: usize = 0
     if host.len > 0 {
       space[0] = '\\'
@@ -188,7 +190,7 @@ pub fn path_from_file_uri(uri: str, style: PathStyle) str!parse.ParseErr in regi
       }
     }
     in out {
-      return #cast(str, #clone(space[..used]))
+      return #cast(str, mem.clone(space[..used]))
     }
   }
 }

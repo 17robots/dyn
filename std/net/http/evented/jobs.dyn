@@ -7,8 +7,8 @@
 // request could change.
 pub fn job<T>(response: *http.Response) *T {
   connection := connection_of(response)
-  if connection != nil && #sizeof(T) > connection.worker.config.job_size {
-    job_too_large(#typeof(T).name, #sizeof(T), connection.worker.config.job_size)
+  if connection != nil && #typeof(T).size > connection.worker.config.job_size {
+    job_too_large(#typeof(T).name, #typeof(T).size, connection.worker.config.job_size)
   }
   if connection != nil && connection.h2 != nil {
     slot := connection.worker.config.http2.job(connection)
@@ -23,7 +23,7 @@ pub fn job<T>(response: *http.Response) *T {
     worker := connection.worker
     reg := raw_slot_reg(worker)
     in reg {
-      connection.job_slot = #alloc([]u8, worker.job_stride)
+      connection.job_slot = #alloc_many(u8, worker.job_stride)
     }
   }
   return job_alloc<T>(connection.job_slot)

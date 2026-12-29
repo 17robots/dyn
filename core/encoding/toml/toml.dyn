@@ -9,16 +9,33 @@ use strings "core/strings"
 pub enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }
 pub struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }
 pub const Nil: Value = Value{}
-struct Parser { source: []const u8, at: usize, failed: bool, depth: usize }
+struct Parser { source: []const u8, at: usize, failed: bool, oom: bool, depth: usize }
 fn copy(source: []const u8) []u8 in region {
-  result := #alloc([]u8, source.len)
+  result := #alloc_many(u8, source.len)
   for i in 0..source.len {
     result[i] = source[i]
   }
   return result
 }
-fn node(kind: Kind) *Value in region {
-  value := #alloc(Value)
+fn try_copy(parser: *Parser, source: []const u8) []u8 in region {
+  empty: []u8
+  if source.len == 0 { return empty }
+  result := #try_alloc_many(u8, source.len) catch {
+    parser.failed = true
+    parser.oom = true
+    return empty
+  }
+  for i in 0..source.len {
+    result[i] = source[i]
+  }
+  return result
+}
+fn try_node(parser: *Parser, kind: Kind) *Value in region {
+  value := #try_alloc(Value) catch {
+    parser.failed = true
+    parser.oom = true
+    return nil
+  }
   value.kind = kind
   return value
 }
@@ -107,7 +124,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 in region out {
     parser.at += 2
     _ = newline(parser)
   }
-  region scratch {
+  region scratch(from: &out) {
     output := strings.make_builder(0)
     for parser.at < parser.source.len {
       c := peek(parser)
@@ -119,7 +136,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 in region out {
         }
         if !multiline {
           parser.at -= count - 1
-          in out { return copy(strings.bytes(&output)) }
+          in out { return try_copy(parser, strings.bytes(&output)) }
         }
         if count >= 3 {
           if count > 5 {
@@ -129,7 +146,7 @@ fn quoted(parser: *Parser, key: bool) []const u8 in region out {
           for i in 3..count {
             strings.push_byte(&output, quote)
           }
-          in out { return copy(strings.bytes(&output)) }
+          in out { return try_copy(parser, strings.bytes(&output)) }
         }
         for i in 0..count {
           strings.push_byte(&output, quote)
@@ -232,7 +249,7 @@ fn keypart(parser: *Parser) []const u8 in region {
   if start == parser.at {
     parser.failed = true
   }
-  return copy(parser.source[start..parser.at])
+  return try_copy(parser, parser.source[start..parser.at])
 }
 fn digits(source: []const u8, at: *usize, base: i32) bool {
   start := at.*
@@ -379,13 +396,15 @@ fn value(parser: *Parser) *Value in region {
   }
   c := peek(parser)
   if c == 34 || c == 39 {
-    result := node(.String)
+    result := try_node(parser, .String)
+    if result == nil { return nil }
     result.text = quoted(parser, false)
     return result
   }
   if c == 91 {
     parser.at += 1
-    result := node(.Array)
+    result := try_node(parser, .Array)
+    if result == nil { return nil }
     spaces(parser)
     for peek(parser) != 93 && !parser.failed {
       child := value(parser)
@@ -409,7 +428,8 @@ fn value(parser: *Parser) *Value in region {
   }
   if c == 123 {
     parser.at += 1
-    result := node(.Table)
+    result := try_node(parser, .Table)
+    if result == nil { return nil }
     horizontal(parser)
     for peek(parser) != 125 && !parser.failed {
       assign(parser, result)
@@ -459,8 +479,9 @@ fn value(parser: *Parser) *Value in region {
     parser.failed = true
     return nil
   }
-  result := node(kind)
-  result.text = copy(token)
+  result := try_node(parser, kind)
+  if result == nil { return nil }
+  result.text = try_copy(parser, token)
   result.boolean = bytes.equal(token, "true")
   return result
 }
@@ -473,7 +494,8 @@ fn assign(parser: *Parser, table: *Value) in region {
     if peek(parser) == 46 {
       child := find(parent, key)
       if child == nil {
-        child = node(.Table)
+        child = try_node(parser, .Table)
+        if child == nil { return }
         child.key = key
         child.defined = true
         link(parent, child)
@@ -514,7 +536,8 @@ fn header(parser: *Parser, root: *Value) *Value in region {
     final := peek(parser) != 46
     if final && table_array {
       if child == nil {
-        child = node(.Array)
+        child = try_node(parser, .Array)
+        if child == nil { return root }
         child.table_array = true
         child.key = key
         link(parent, child)
@@ -523,13 +546,15 @@ fn header(parser: *Parser, root: *Value) *Value in region {
         parser.failed = true
         return root
       }
-      element := node(.Table)
+      element := try_node(parser, .Table)
+      if element == nil { return root }
       element.defined = true
       link(child, element)
       parent = element
     } else {
       if child == nil {
-        child = node(.Table)
+        child = try_node(parser, .Table)
+        if child == nil { return root }
         child.key = key
         link(parent, child)
       }
@@ -579,7 +604,8 @@ fn bounded(value: *const Value, depth: usize) bool {
 pub fn parse(source: []const u8) *const Value!parse.ParseErr in region {
   if !utf8.valid(source) { fail .Invalid(0) }
   parser := Parser{ source: source }
-  root := node(.Table)
+  root := try_node(&parser, .Table)
+  if root == nil { fail .TooLarge(0) }
   current := root
   spaces(&parser)
   for parser.at < source.len && !parser.failed {
@@ -594,6 +620,7 @@ pub fn parse(source: []const u8) *const Value!parse.ParseErr in region {
   if !parser.failed && !bounded(root, 0) {
     parser.failed = true
   }
+  if parser.oom { fail .TooLarge(parser.at) }
   if parser.failed { fail .Invalid(parser.at) }
   return root
 }

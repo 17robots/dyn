@@ -173,7 +173,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-volatile-') as temporary:
         assert result.returncode and message in result.stdout, (statement, result.stdout)
     for value, check in (('6', 'pointer.aligned.ok'), ('0', 'pointer.nonnull.ok')):
         (errors / 'main.dyn').write_text(f'#raw\nfn main() {{\n  base: usize = {value}\n  x := #volatile_load(u32, base)\n'
-                                         f'  #assert(#sizeof(u32) == 4)\n  _ = x\n}}\n')
+                                         f'  #assert(#typeof(u32).size == 4)\n  _ = x\n}}\n')
         for mode in ([], ['--release']):
             run(DYN, 'build', errors, '--quiet', '--no-cache', '--output', errors / 'out', *mode)
             result = run(errors / 'out', check=False)

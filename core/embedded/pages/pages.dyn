@@ -17,7 +17,7 @@ pub nocopy struct Pool {
 
 // The pages of [start, end) that are aligned to size, a power of two.
 pub fn pool(start: usize, end: usize, size: usize) Pool {
-  if size == 0 || (size & (size - 1)) != 0 || size < #sizeof(usize) {
+  if size == 0 || (size & (size - 1)) != 0 || size < #typeof(usize).size {
     #panic("pages: page size must be a power of two of at least one word")
   }
   first := (start + size - 1) & ~(size - 1)
@@ -63,7 +63,7 @@ pub fn available(p: *const Pool) usize {
 
 // Fills page with zero bytes, a word at a time.
 pub fn zero_page(p: *const Pool, page: usize) {
-  words := #slice(#cast(*usize, page), p.size / #sizeof(usize))
+  words := #slice(#cast(*usize, page), p.size / #typeof(usize).size)
   for i in 0..words.len {
     words[i] = 0
   }

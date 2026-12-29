@@ -27,7 +27,9 @@ enum Expr {
 }
 
 fn number(value: i64) *Expr in region {
-  return #alloc(Expr.Number(value))
+  p := #alloc(Expr)
+  p.* = .Number(value)
+  return p
 }
 
 fn eval(e: *const Expr) i64 {
@@ -40,14 +42,15 @@ fn eval(e: *const Expr) i64 {
 
 fn main() {
   region {
-    sum := #alloc(Expr.Add(.{ left: number(40), right: number(2) }))
+    sum := #alloc(Expr)
+    sum.* = .Add(.{ left: number(40), right: number(2) })
     console.println("40 + 2 = {}", eval(sum))
   }
 }
 ```
 
 # Walking through it
-Because an `Expr` can contain another `Expr`, embedding `Expr` by value inside `Add` would have infinite size. Storing pointers (`*Expr`) fixes the size of `Expr`, and `#alloc(...)` copies each node into the active region and returns its `*Expr`.
+Because an `Expr` can contain another `Expr`, embedding `Expr` by value inside `Add` would have infinite size. Storing pointers (`*Expr`) fixes the size of `Expr`, and `#alloc(Expr)` allocates a zeroed node in the active region (returning `*Expr`; use `#try_alloc(Expr)` when you want `*Expr!`).
 
 Inside `eval(e: *const Expr) i64`, `e.*` dereferences the read-only pointer so `case` can inspect the tag and bind `value`, `pair`, or `inner`. Because `Expr` is closed and `case` has no `_` arm, adding a new `Multiply(Pair)` variant automatically tells you every evaluator or printer function that needs updating.
 

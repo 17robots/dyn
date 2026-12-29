@@ -27,6 +27,7 @@ use edit_utf8 "core/unicode/utf8"
 // Clipboard owns reply chunks: x is byte offset, width is total reply bytes,
 // button is 1 on the final chunk (including an empty reply). No event borrows
 // mutable window storage; clipboard() remains a latest-snapshot convenience.
+use "core/reflect"
 pub enum Kind { None, KeyDown, KeyUp, Text, PointerMove, PointerDown, PointerUp, Wheel, FocusGained, FocusLost, Resize, Close, Wake, Overflow, Clipboard, Composition, Edit, FileDrop }
 pub const Shift: u32 = 1
 pub const Control: u32 = 2
@@ -58,7 +59,7 @@ pub const capacity: usize = 128
 pub const text_capacity: usize = 256
 // Shared snapshot ABI, also mirrored by dyn_window_composition in window.h.
 pub struct Composition { text: [256]u8, text_length: u32, cursor_begin: i32, cursor_end: i32, active: u32 }
-#assert(#sizeof(Composition) == 272)
+#assert(#typeof(Composition).size == 272)
 pub struct Event {
   kind: Kind,
   key: u32, scancode: u32, modifiers: u32,
@@ -72,12 +73,12 @@ pub struct Event {
   text_length: u32,
   text: [256]u8,
 }
-#assert(#sizeof(Event) == 312)
-#assert(#alignof(Event) == 4)
-#assert(#offsetof(Event, x) == 28)
-#assert(#offsetof(Event, scroll_x) == 44)
-#assert(#offsetof(Event, text_length) == 52)
-#assert(#offsetof(Event, text) == 56)
+#assert(#typeof(Event).size == 312)
+#assert(#typeof(Event).alignment == 4)
+#assert(reflect.field_offset<Event>("x") == 28)
+#assert(reflect.field_offset<Event>("scroll_x") == 44)
+#assert(reflect.field_offset<Event>("text_length") == 52)
+#assert(reflect.field_offset<Event>("text") == 56)
 pub fn text(event: *const Event) []const u8 {
   return event.text[..event.text_length]
 }

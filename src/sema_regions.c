@@ -1,7 +1,7 @@
 #include "sema_internal.h"
 
 /* Stage 1 lowering pass for built-in regions (`region`, `in`, `in region`,
-   `#alloc`, `#clear`, `#clone`, struct-owned `region` auto-release,
+   `#alloc`, `#alloc_many`, `#clear`, struct-owned `region` auto-release,
    and auto-pinning reads of `region`-owning structs).
 
    Runs after sema and before `sema_lower_errors_all`, rewriting every region
@@ -212,6 +212,17 @@ static DynExprId rl_make_string_lit(RegLower *rl, const char *text, size_t len, 
   return rl_push_expr(rl, (DynAstExpr){
       .kind = DYN_EXPR_STRING, .type = DYN_TYPE_STRING, .span = span,
       .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = sid});
+}
+
+void rl_emit_panic_if(RegLower *rl, ErrStmtBuf *pre, DynExprId cond, const char *msg, DynSpan span) {
+  DynExprId pmsg = rl_make_string_lit(rl, msg, strlen(msg), span);
+  uint32_t pstmt = rl_push_stmt(rl, (DynAstStmt){
+      .kind = DYN_STMT_PANIC, .span = span, .expression = pmsg,
+      .target = DYN_NO_EXPR, .local_id = UINT32_MAX});
+  ErrStmtBuf pb; el_buf_init(&pb);
+  el_buf_push(&pb, pstmt, rl->a);
+  el_buf_push(pre, rl_if_stmt(rl, cond, &pb, NULL, span), rl->a);
+  el_buf_free(&pb);
 }
 
 /* Extracts (ptr: *const u8, len: usize) from a str/[]const u8 expression,
@@ -442,104 +453,6 @@ static void rl_extract_options(RegLower *rl, ErrStmtBuf *pre, DynExprId cfg_id,
   }
 }
 
-/* Recursively lowers `#clone(val)` for any cloneable type into the active region. */
-DynExprId rl_emit_clone_value(RegLower *rl, ErrStmtBuf *pre, DynExprId src_expr,
-                                     DynType t, DynSpan span, unsigned depth) {
-  if (depth > 32) return src_expr;
-  DynType plain = sema_underlying_type(rl->a, t);
-  if (!sema_type_has_pointers(rl->a, plain, 0)) {
-    return src_expr;
-  }
-  if (plain == DYN_TYPE_STRING) {
-    DynExprId sptr = DYN_NO_EXPR, slen = DYN_NO_EXPR;
-    rl_emit_slice_parts(rl, pre, src_expr, DYN_TYPE_U8, true, span, &sptr, &slen);
-    uint32_t out_loc = rl_new_local(rl, t);
-    el_buf_push(pre, rl_stmt_local(rl, out_loc, t, DYN_NO_EXPR, span), rl->a);
-    DynExprId cond = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_BINARY, .op = DYN_OP_GT, .type = DYN_TYPE_BOOL, .span = span,
-        .left = slen, .right = rl_int(rl, DYN_TYPE_USIZE, 0, span)});
-    DynExprId cargs[3] = {rl_active_reg(rl, span), sptr, slen};
-    DynType u8ptr = sema_intern_pointer(rl->a, DYN_TYPE_U8, false);
-    DynExprId raw = rl_call(rl, rl->fn_clone_bytes, cargs, 3, u8ptr, span);
-    DynType u8slice = sema_intern_slice(rl->a, DYN_TYPE_U8, false);
-    DynExprId sliced = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_SLICE, .type = u8slice, .boolean = true, .span = span,
-        .left = raw, .right = DYN_NO_EXPR, .integer = slen});
-    DynExprId as_str = rl_cast(rl, sliced, t, span);
-    ErrStmtBuf tb; el_buf_init(&tb);
-    el_buf_push(&tb, rl_stmt_assign_local(rl, out_loc, as_str, span), rl->a);
-    uint32_t bstart = 0, bcount = 0;
-    rl_commit_children(rl, &tb, &bstart, &bcount);
-    el_buf_free(&tb);
-    el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-        .kind = DYN_STMT_IF, .span = span, .expression = cond,
-        .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
-        .body_start = bstart, .body_count = bcount}), rl->a);
-    return rl_name(rl, out_loc, t, span);
-  }
-  if (dyn_type_is_slice(plain)) {
-    DynAstSlice sl = rl->a->slices[plain - DYN_TYPE_SLICE_BASE];
-    DynType res_slice = sema_intern_slice(rl->a, sl.element, false);
-    uint32_t src_loc = rl_new_local(rl, plain);
-    el_buf_push(pre, rl_stmt_local(rl, src_loc, plain, src_expr, span), rl->a);
-    uint32_t len_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-    el_buf_push(pre, rl_stmt_local(rl, len_loc, DYN_TYPE_USIZE,
-                                   rl_len(rl, rl_name(rl, src_loc, plain, span), span), span), rl->a);
-    uint64_t esz = sema_type_layout(rl->sema, rl->a, sl.element, false);
-    uint64_t eal = sema_type_layout(rl->sema, rl->a, sl.element, true);
-    if (eal == 0) eal = 1;
-    DynExprId bytes = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-        .left = rl_name(rl, len_loc, DYN_TYPE_USIZE, span),
-        .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
-    DynExprId aargs[3] = {rl_active_reg(rl, span), bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span)};
-    DynExprId raw = rl_call(rl, rl->fn_alloc, aargs, 3, DYN_TYPE_RAWPTR, span);
-    DynType eptr = sema_intern_pointer(rl->a, sl.element, false);
-    DynExprId dst_sl = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_SLICE, .type = res_slice, .boolean = true, .span = span,
-        .left = rl_cast(rl, raw, eptr, span), .right = DYN_NO_EXPR,
-        .integer = rl_name(rl, len_loc, DYN_TYPE_USIZE, span)});
-    uint32_t out_loc = rl_new_local(rl, res_slice);
-    el_buf_push(pre, rl_stmt_local(rl, out_loc, res_slice, dst_sl, span), rl->a);
-    uint32_t idx_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-    ErrStmtBuf body; el_buf_init(&body);
-    DynExprId src_elem = rl_index(rl, rl_name(rl, src_loc, plain, span),
-                                  rl_name(rl, idx_loc, DYN_TYPE_USIZE, span), sl.element, span);
-    DynExprId cloned_elem = rl_emit_clone_value(rl, &body, src_elem, sl.element, span, depth + 1);
-    DynExprId dst_elem = rl_index(rl, rl_name(rl, out_loc, res_slice, span),
-                                  rl_name(rl, idx_loc, DYN_TYPE_USIZE, span), sl.element, span);
-    el_buf_push(&body, rl_stmt_assign_target(rl, dst_elem, cloned_elem, span), rl->a);
-    uint32_t bstart = 0, bcount = 0;
-    rl_commit_children(rl, &body, &bstart, &bcount);
-    el_buf_free(&body);
-    uint32_t lid = rl->a->loop_count++;
-    el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-        .kind = DYN_STMT_FOR, .for_range = true, .span = span,
-        .target = rl_int(rl, DYN_TYPE_USIZE, 0, span),
-        .expression = rl_name(rl, len_loc, DYN_TYPE_USIZE, span),
-        .local_id = idx_loc, .loop_id = lid,
-        .body_start = bstart, .body_count = bcount}), rl->a);
-    return rl_name(rl, out_loc, res_slice, span);
-  }
-  if (dyn_type_is_struct(plain)) {
-    DynAstStruct st = rl->a->structs[plain - DYN_TYPE_STRUCT_BASE];
-    uint32_t src_loc = rl_new_local(rl, t);
-    el_buf_push(pre, rl_stmt_local(rl, src_loc, t, src_expr, span), rl->a);
-    uint32_t out_loc = rl_new_local(rl, t);
-    el_buf_push(pre, rl_stmt_local(rl, out_loc, t, rl_name(rl, src_loc, t, span), span), rl->a);
-    for (uint32_t i = 0; i < st.field_count; ++i) {
-      DynType ft = rl->a->fields[st.field_start + i].type;
-      if (!sema_type_has_pointers(rl->a, ft, 0)) continue;
-      DynExprId sf = rl_field(rl, rl_name(rl, src_loc, t, span), i, ft, span);
-      DynExprId cf = rl_emit_clone_value(rl, pre, sf, ft, span, depth + 1);
-      DynExprId df = rl_field(rl, rl_name(rl, out_loc, t, span), i, ft, span);
-      el_buf_push(pre, rl_stmt_assign_target(rl, df, cf, span), rl->a);
-    }
-    return rl_name(rl, out_loc, t, span);
-  }
-  return src_expr;
-}
-
 /* Finds the field index of a direct `DYN_TYPE_REGION` field in struct `t`, or UINT32_MAX. */
 static uint32_t rl_struct_region_field(DynAstProgram *a, DynType t) {
   t = sema_underlying_type(a, t);
@@ -583,7 +496,7 @@ static bool rl_expr_mutates_local(const DynAstProgram *a, DynExprId id, uint32_t
   if ((e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) ||
       e->kind == DYN_EXPR_TAKE || e->kind == DYN_EXPR_CLEAR ||
       e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_DELETE ||
-      e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT) {
+      e->kind == DYN_EXPR_REMOVE || e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_SET) {
     if (rl_root_local(a, e->left) == loc) return true;
   }
   if (e->kind == DYN_EXPR_CALL && e->item_count) {
@@ -594,7 +507,7 @@ static bool rl_expr_mutates_local(const DynAstProgram *a, DynExprId id, uint32_t
   if (rl_expr_mutates_local(a, e->left, loc, depth + 1)) return true;
   if (rl_expr_mutates_local(a, e->right, loc, depth + 1)) return true;
   if (e->kind == DYN_EXPR_SLICE && rl_expr_mutates_local(a, (DynExprId)e->integer, loc, depth + 1)) return true;
-  if (e->kind != DYN_EXPR_OFFSET && e->kind != DYN_EXPR_REGION_CONFIG && !dyn_expr_has_block(e)) {
+  if (e->kind != DYN_EXPR_REGION_CONFIG && !dyn_expr_has_block(e)) {
     for (uint32_t i = 0; i < e->item_count; ++i)
       if (rl_expr_mutates_local(a, a->items[e->item_start + i].expression, loc, depth + 1)) return true;
   }
@@ -656,7 +569,7 @@ static void rl_collect_pins(RegLower *rl, DynExprId id, RegPinList *pins, unsign
       }
     }
   }
-  if (e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE || (e->kind == DYN_EXPR_CATCH && e->boolean)) {
+  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
     rl_collect_pins(rl, e->left, pins, depth + 1);
     return;
   }
@@ -664,7 +577,7 @@ static void rl_collect_pins(RegLower *rl, DynExprId id, RegPinList *pins, unsign
   rl_collect_pins(rl, e->right, pins, depth + 1);
   if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR)
     rl_collect_pins(rl, (DynExprId)e->integer, pins, depth + 1);
-  if (e->kind != DYN_EXPR_OFFSET && e->kind != DYN_EXPR_REGION_CONFIG) {
+  if (e->kind != DYN_EXPR_REGION_CONFIG) {
     for (uint32_t i = 0; i < e->item_count; ++i)
       rl_collect_pins(rl, rl->a->items[e->item_start + i].expression, pins, depth + 1);
   }
@@ -781,214 +694,40 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     return rl_cast(rl, raw, DYN_TYPE_REGION, span);
   }
 
-  if (e.kind == DYN_EXPR_TRY_ALLOC) {
+  if (e.kind == DYN_EXPR_ALLOC || e.kind == DYN_EXPR_ALLOC_MANY) {
     DynExprId reg = rl_active_reg(rl, span);
-    DynType res_t = e.type;
-    DynAstEnum ren = rl->a->enums[res_t - DYN_TYPE_ENUM_BASE];
-    uint32_t vstart = ren.variant_start;
-    DynType ok_t = ren.ok_type;
-    /* Initialize result local to Err (tag 1) so any failure leaves Err. */
-    DynExprId err_val = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
-        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-        .item_start = (uint32_t)rl->a->item_count, .item_count = 0, .integer = vstart + 1});
-    uint32_t rloc = rl_new_local(rl, res_t);
-    el_buf_push(pre, rl_stmt_local(rl, rloc, res_t, err_val, span), rl->a);
-    if (e.boolean && e.right != DYN_NO_EXPR) {
-      /* #try_alloc([]T, count) */
-      DynType slice_t = (DynType)e.integer;
-      DynAstSlice sl = rl->a->slices[slice_t - DYN_TYPE_SLICE_BASE];
-      DynExprId cnt_val = rl_lower_expr(rl, pre, e.right);
-      uint32_t cnt_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-      el_buf_push(pre, rl_stmt_local(rl, cnt_loc, DYN_TYPE_USIZE, cnt_val, span), rl->a);
-      uint64_t esz = sema_type_layout(rl->sema, rl->a, sl.element, false);
-      uint64_t eal = sema_type_layout(rl->sema, rl->a, sl.element, true);
-      if (eal == 0) eal = 1;
-      uint64_t max_usize = rl->sema->pointer_bytes == 4 ? UINT32_MAX : UINT64_MAX;
-      uint64_t max_cnt = esz > 0 ? (max_usize / esz) : max_usize;
-      DynExprId no_ovf = rl_bin(rl, DYN_OP_LE, DYN_TYPE_BOOL,
-                                rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
-                                rl_int(rl, DYN_TYPE_USIZE, max_cnt, span), false, span);
-      ErrStmtBuf outer_tb; el_buf_init(&outer_tb);
-      DynExprId bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+    if (!e.fallible) {
+      if (e.kind == DYN_EXPR_ALLOC_MANY) {
+        /* #alloc_many(T, count) -> []T (panics on overflow, OOM, or region limit) */
+        DynType elem_t = (DynType)e.integer;
+        DynType slice_t = e.type;
+        DynExprId cnt_val = rl_lower_expr(rl, pre, e.right);
+        uint32_t cnt_loc = rl_new_local(rl, DYN_TYPE_USIZE);
+        el_buf_push(pre, rl_stmt_local(rl, cnt_loc, DYN_TYPE_USIZE, cnt_val, span), rl->a);
+        uint64_t esz = sema_type_layout(rl->sema, rl->a, elem_t, false);
+        uint64_t eal = sema_type_layout(rl->sema, rl->a, elem_t, true);
+        if (eal == 0) eal = 1;
+        uint64_t max_usize = rl->sema->pointer_bytes == 4 ? UINT32_MAX : UINT64_MAX;
+        uint64_t max_cnt = esz > 0 ? (max_usize / esz) : max_usize;
+        DynExprId ovf = rl_bin(rl, DYN_OP_GT, DYN_TYPE_BOOL,
                                rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
-                               rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
-      DynExprId args[3] = {reg, bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span)};
-      uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
-      el_buf_push(&outer_tb, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
-                                           rl_call(rl, rl->fn_try_alloc, args, 3, DYN_TYPE_RAWPTR, span), span), rl->a);
-      DynExprId ok_cond = rl_bin(rl, DYN_OP_NE, DYN_TYPE_BOOL,
-                                 rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
-                                 rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
-      ErrStmtBuf tb; el_buf_init(&tb);
-      DynType eptr = sema_intern_pointer(rl->a, sl.element, false);
-      DynExprId sliced = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_SLICE, .type = slice_t, .boolean = true, .span = span,
-          .left = rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), eptr, span),
-          .right = DYN_NO_EXPR,
-          .integer = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span)});
-      uint32_t out_loc = rl_new_local(rl, slice_t);
-      el_buf_push(&tb, rl_stmt_local(rl, out_loc, slice_t, sliced, span), rl->a);
-      if (dyn_type_is_struct(sl.element) && sema_struct_has_defaults(rl->a, sl.element, 0)) {
-        uint32_t idx_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-        ErrStmtBuf body; el_buf_init(&body);
-        DynExprId def = sema_fresh_struct(rl->a, sl.element, span);
-        if (def != DYN_NO_EXPR) {
-          unsigned dummy_err = 0;
-          (void)sema_check_expr(rl->sema, rl->a, def, rl->s, &dummy_err, sl.element);
-          def = rl_lower_expr(rl, &body, def);
-          DynExprId dst = rl_index(rl, rl_name(rl, out_loc, slice_t, span),
-                                   rl_name(rl, idx_loc, DYN_TYPE_USIZE, span), sl.element, span);
-          el_buf_push(&body, rl_stmt_assign_target(rl, dst, def, span), rl->a);
-        }
-        uint32_t bstart = 0, bcount = 0;
-        rl_commit_children(rl, &body, &bstart, &bcount);
-        el_buf_free(&body);
-        uint32_t lid = rl->a->loop_count++;
-        el_buf_push(&tb, rl_push_stmt(rl, (DynAstStmt){
-            .kind = DYN_STMT_FOR, .for_range = true, .span = span,
-            .target = rl_int(rl, DYN_TYPE_USIZE, 0, span),
-            .expression = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
-            .local_id = idx_loc, .loop_id = lid,
-            .body_start = bstart, .body_count = bcount}), rl->a);
+                               rl_int(rl, DYN_TYPE_USIZE, max_cnt, span), false, span);
+        rl_emit_panic_if(rl, pre, ovf, "#alloc_many: size overflow", span);
+        DynExprId bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                                 rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
+                                 rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
+        DynExprId args[3] = {reg, bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span)};
+        uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
+        el_buf_push(pre, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
+                                       rl_call(rl, rl->fn_alloc, args, 3, DYN_TYPE_RAWPTR, span), span), rl->a);
+        DynType eptr = sema_intern_pointer(rl->a, elem_t, false);
+        return rl_push_expr(rl, (DynAstExpr){
+            .kind = DYN_EXPR_SLICE, .type = slice_t, .boolean = true, .span = span,
+            .left = rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), eptr, span),
+            .right = DYN_NO_EXPR,
+            .integer = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span)});
       }
-      uint32_t istart = (uint32_t)rl->a->item_count;
-      if (el_reserve_item(rl->a))
-        rl->a->items[rl->a->item_count++] = (DynAstItem){.expression = rl_name(rl, out_loc, slice_t, span)};
-      DynExprId ok_val = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
-          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-          .item_start = istart, .item_count = 1, .integer = vstart});
-      el_buf_push(&tb, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
-      el_buf_push(&outer_tb, rl_if_stmt(rl, ok_cond, &tb, NULL, span), rl->a);
-      el_buf_free(&tb);
-      el_buf_push(pre, rl_if_stmt(rl, no_ovf, &outer_tb, NULL, span), rl->a);
-      el_buf_free(&outer_tb);
-      return rl_name(rl, rloc, res_t, span);
-    }
-    if (e.boolean) {
-      /* #try_alloc(T) */
-      DynType target_t = (DynType)e.integer;
-      uint64_t sz = sema_type_layout(rl->sema, rl->a, target_t, false);
-      uint64_t al = sema_type_layout(rl->sema, rl->a, target_t, true);
-      if (al == 0) al = 1;
-      DynExprId args[3] = {reg, rl_int(rl, DYN_TYPE_USIZE, sz, span), rl_int(rl, DYN_TYPE_USIZE, al, span)};
-      uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
-      el_buf_push(pre, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
-                                     rl_call(rl, rl->fn_try_alloc, args, 3, DYN_TYPE_RAWPTR, span), span), rl->a);
-      DynExprId ok_cond = rl_bin(rl, DYN_OP_NE, DYN_TYPE_BOOL,
-                                 rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
-                                 rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
-      ErrStmtBuf tb; el_buf_init(&tb);
-      uint32_t ploc = rl_new_local(rl, ok_t);
-      el_buf_push(&tb, rl_stmt_local(rl, ploc, ok_t, rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), ok_t, span), span), rl->a);
-      if (dyn_type_is_struct(target_t) && sema_struct_has_defaults(rl->a, target_t, 0)) {
-        DynExprId def = sema_fresh_struct(rl->a, target_t, span);
-        if (def != DYN_NO_EXPR) {
-          unsigned dummy_err = 0;
-          (void)sema_check_expr(rl->sema, rl->a, def, rl->s, &dummy_err, target_t);
-          def = rl_lower_expr(rl, &tb, def);
-          el_buf_push(&tb, rl_stmt_assign_target(rl, rl_deref(rl, rl_name(rl, ploc, ok_t, span), target_t, span),
-                                                 def, span), rl->a);
-        }
-      }
-      uint32_t istart = (uint32_t)rl->a->item_count;
-      if (el_reserve_item(rl->a))
-        rl->a->items[rl->a->item_count++] = (DynAstItem){.expression = rl_name(rl, ploc, ok_t, span)};
-      DynExprId ok_val = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
-          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-          .item_start = istart, .item_count = 1, .integer = vstart});
-      el_buf_push(&tb, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
-      el_buf_push(pre, rl_if_stmt(rl, ok_cond, &tb, NULL, span), rl->a);
-      el_buf_free(&tb);
-      return rl_name(rl, rloc, res_t, span);
-    }
-    /* #try_alloc(val) */
-    DynExprId val = rl_lower_expr(rl, pre, e.left);
-    DynType val_t = rl->a->expressions[val].type;
-    uint32_t vloc = rl_new_local(rl, val_t);
-    el_buf_push(pre, rl_stmt_local(rl, vloc, val_t, val, span), rl->a);
-    uint64_t sz = sema_type_layout(rl->sema, rl->a, val_t, false);
-    uint64_t al = sema_type_layout(rl->sema, rl->a, val_t, true);
-    if (al == 0) al = 1;
-    DynExprId args[3] = {reg, rl_int(rl, DYN_TYPE_USIZE, sz, span), rl_int(rl, DYN_TYPE_USIZE, al, span)};
-    uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
-    el_buf_push(pre, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
-                                   rl_call(rl, rl->fn_try_alloc, args, 3, DYN_TYPE_RAWPTR, span), span), rl->a);
-    DynExprId ok_cond = rl_bin(rl, DYN_OP_NE, DYN_TYPE_BOOL,
-                               rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
-                               rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
-    ErrStmtBuf tb; el_buf_init(&tb);
-    uint32_t ploc = rl_new_local(rl, ok_t);
-    el_buf_push(&tb, rl_stmt_local(rl, ploc, ok_t, rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), ok_t, span), span), rl->a);
-    el_buf_push(&tb, rl_stmt_assign_target(rl, rl_deref(rl, rl_name(rl, ploc, ok_t, span), val_t, span),
-                                           rl_name(rl, vloc, val_t, span), span), rl->a);
-    uint32_t istart = (uint32_t)rl->a->item_count;
-    if (el_reserve_item(rl->a))
-      rl->a->items[rl->a->item_count++] = (DynAstItem){.expression = rl_name(rl, ploc, ok_t, span)};
-    DynExprId ok_val = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
-        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
-        .item_start = istart, .item_count = 1, .integer = vstart});
-    el_buf_push(&tb, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
-    el_buf_push(pre, rl_if_stmt(rl, ok_cond, &tb, NULL, span), rl->a);
-    el_buf_free(&tb);
-    return rl_name(rl, rloc, res_t, span);
-  }
-
-  if (e.kind == DYN_EXPR_ALLOC) {
-    DynExprId reg = rl_active_reg(rl, span);
-    if (e.boolean && e.right != DYN_NO_EXPR) {
-      /* #alloc([]T, count) */
-      DynType slice_t = (DynType)e.integer;
-      DynAstSlice sl = rl->a->slices[slice_t - DYN_TYPE_SLICE_BASE];
-      DynExprId cnt_val = rl_lower_expr(rl, pre, e.right);
-      uint32_t cnt_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-      el_buf_push(pre, rl_stmt_local(rl, cnt_loc, DYN_TYPE_USIZE, cnt_val, span), rl->a);
-      uint64_t esz = sema_type_layout(rl->sema, rl->a, sl.element, false);
-      uint64_t eal = sema_type_layout(rl->sema, rl->a, sl.element, true);
-      if (eal == 0) eal = 1;
-      DynExprId bytes = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-          .left = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
-          .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
-      DynExprId args[3] = {reg, bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span)};
-      DynExprId raw = rl_call(rl, rl->fn_alloc, args, 3, DYN_TYPE_RAWPTR, span);
-      DynType eptr = sema_intern_pointer(rl->a, sl.element, false);
-      DynExprId sliced = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_SLICE, .type = slice_t, .boolean = true, .span = span,
-          .left = rl_cast(rl, raw, eptr, span), .right = DYN_NO_EXPR,
-          .integer = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span)});
-      uint32_t out_loc = rl_new_local(rl, slice_t);
-      el_buf_push(pre, rl_stmt_local(rl, out_loc, slice_t, sliced, span), rl->a);
-      if (dyn_type_is_struct(sl.element) && sema_struct_has_defaults(rl->a, sl.element, 0)) {
-        uint32_t idx_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-        ErrStmtBuf body; el_buf_init(&body);
-        DynExprId def = sema_fresh_struct(rl->a, sl.element, span);
-        if (def != DYN_NO_EXPR) {
-          unsigned dummy_err = 0;
-          (void)sema_check_expr(rl->sema, rl->a, def, rl->s, &dummy_err, sl.element);
-          def = rl_lower_expr(rl, &body, def);
-          DynExprId dst = rl_index(rl, rl_name(rl, out_loc, slice_t, span),
-                                   rl_name(rl, idx_loc, DYN_TYPE_USIZE, span), sl.element, span);
-          el_buf_push(&body, rl_stmt_assign_target(rl, dst, def, span), rl->a);
-        }
-        uint32_t bstart = 0, bcount = 0;
-        rl_commit_children(rl, &body, &bstart, &bcount);
-        el_buf_free(&body);
-        uint32_t lid = rl->a->loop_count++;
-        el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-            .kind = DYN_STMT_FOR, .for_range = true, .span = span,
-            .target = rl_int(rl, DYN_TYPE_USIZE, 0, span),
-            .expression = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
-            .local_id = idx_loc, .loop_id = lid,
-            .body_start = bstart, .body_count = bcount}), rl->a);
-      }
-      return rl_name(rl, out_loc, slice_t, span);
-    }
-    if (e.boolean) {
-      /* #alloc(T) */
+      /* #alloc(T) -> *T (panics on OOM or region limit) */
       DynType target_t = (DynType)e.integer;
       uint64_t sz = sema_type_layout(rl->sema, rl->a, target_t, false);
       uint64_t al = sema_type_layout(rl->sema, rl->a, target_t, true);
@@ -1011,21 +750,102 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
       }
       return ptr;
     }
-    /* #alloc(val) */
-    DynExprId val = rl_lower_expr(rl, pre, e.left);
-    DynType val_t = rl->a->expressions[val].type;
-    uint32_t vloc = rl_new_local(rl, val_t);
-    el_buf_push(pre, rl_stmt_local(rl, vloc, val_t, val, span), rl->a);
-    uint64_t sz = sema_type_layout(rl->sema, rl->a, val_t, false);
-    uint64_t al = sema_type_layout(rl->sema, rl->a, val_t, true);
+    DynType res_t = e.type;
+    DynAstEnum ren = rl->a->enums[res_t - DYN_TYPE_ENUM_BASE];
+    uint32_t vstart = ren.variant_start;
+    DynType ok_t = ren.ok_type;
+    /* Initialize result local to Err (tag 1) so any failure leaves Err. */
+    DynExprId err_val = rl_push_expr(rl, (DynAstExpr){
+        .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
+        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+        .item_start = (uint32_t)rl->a->item_count, .item_count = 0, .integer = vstart + 1});
+    uint32_t rloc = rl_new_local(rl, res_t);
+    el_buf_push(pre, rl_stmt_local(rl, rloc, res_t, err_val, span), rl->a);
+    if (e.kind == DYN_EXPR_ALLOC_MANY) {
+      /* #try_alloc_many(T, count) -> []T! */
+      DynType elem_t = (DynType)e.integer;
+      DynType slice_t = ok_t;
+      DynExprId cnt_val = rl_lower_expr(rl, pre, e.right);
+      uint32_t cnt_loc = rl_new_local(rl, DYN_TYPE_USIZE);
+      el_buf_push(pre, rl_stmt_local(rl, cnt_loc, DYN_TYPE_USIZE, cnt_val, span), rl->a);
+      uint64_t esz = sema_type_layout(rl->sema, rl->a, elem_t, false);
+      uint64_t eal = sema_type_layout(rl->sema, rl->a, elem_t, true);
+      if (eal == 0) eal = 1;
+      uint64_t max_usize = rl->sema->pointer_bytes == 4 ? UINT32_MAX : UINT64_MAX;
+      uint64_t max_cnt = esz > 0 ? (max_usize / esz) : max_usize;
+      DynExprId no_ovf = rl_bin(rl, DYN_OP_LE, DYN_TYPE_BOOL,
+                                rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
+                                rl_int(rl, DYN_TYPE_USIZE, max_cnt, span), false, span);
+      ErrStmtBuf outer_tb; el_buf_init(&outer_tb);
+      DynExprId bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                               rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span),
+                               rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
+      DynExprId args[3] = {reg, bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span)};
+      uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
+      el_buf_push(&outer_tb, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
+                                           rl_call(rl, rl->fn_try_alloc, args, 3, DYN_TYPE_RAWPTR, span), span), rl->a);
+      DynExprId ok_cond = rl_bin(rl, DYN_OP_NE, DYN_TYPE_BOOL,
+                                 rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
+                                 rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
+      ErrStmtBuf tb; el_buf_init(&tb);
+      DynType eptr = sema_intern_pointer(rl->a, elem_t, false);
+      DynExprId sliced = rl_push_expr(rl, (DynAstExpr){
+          .kind = DYN_EXPR_SLICE, .type = slice_t, .boolean = true, .span = span,
+          .left = rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), eptr, span),
+          .right = DYN_NO_EXPR,
+          .integer = rl_name(rl, cnt_loc, DYN_TYPE_USIZE, span)});
+      uint32_t out_loc = rl_new_local(rl, slice_t);
+      el_buf_push(&tb, rl_stmt_local(rl, out_loc, slice_t, sliced, span), rl->a);
+      uint32_t istart = (uint32_t)rl->a->item_count;
+      if (el_reserve_item(rl->a))
+        rl->a->items[rl->a->item_count++] = (DynAstItem){.expression = rl_name(rl, out_loc, slice_t, span)};
+      DynExprId ok_val = rl_push_expr(rl, (DynAstExpr){
+          .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
+          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+          .item_start = istart, .item_count = 1, .integer = vstart});
+      el_buf_push(&tb, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
+      el_buf_push(&outer_tb, rl_if_stmt(rl, ok_cond, &tb, NULL, span), rl->a);
+      el_buf_free(&tb);
+      el_buf_push(pre, rl_if_stmt(rl, no_ovf, &outer_tb, NULL, span), rl->a);
+      el_buf_free(&outer_tb);
+      return rl_name(rl, rloc, res_t, span);
+    }
+    /* #try_alloc(T) -> *T! */
+    DynType target_t = (DynType)e.integer;
+    uint64_t sz = sema_type_layout(rl->sema, rl->a, target_t, false);
+    uint64_t al = sema_type_layout(rl->sema, rl->a, target_t, true);
     if (al == 0) al = 1;
     DynExprId args[3] = {reg, rl_int(rl, DYN_TYPE_USIZE, sz, span), rl_int(rl, DYN_TYPE_USIZE, al, span)};
-    DynExprId raw = rl_call(rl, rl->fn_alloc, args, 3, DYN_TYPE_RAWPTR, span);
-    uint32_t ploc = rl_new_local(rl, e.type);
-    el_buf_push(pre, rl_stmt_local(rl, ploc, e.type, rl_cast(rl, raw, e.type, span), span), rl->a);
-    el_buf_push(pre, rl_stmt_assign_target(rl, rl_deref(rl, rl_name(rl, ploc, e.type, span), val_t, span),
-                                           rl_name(rl, vloc, val_t, span), span), rl->a);
-    return rl_name(rl, ploc, e.type, span);
+    uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
+    el_buf_push(pre, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
+                                   rl_call(rl, rl->fn_try_alloc, args, 3, DYN_TYPE_RAWPTR, span), span), rl->a);
+    DynExprId ok_cond = rl_bin(rl, DYN_OP_NE, DYN_TYPE_BOOL,
+                               rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
+                               rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
+    ErrStmtBuf tb; el_buf_init(&tb);
+    uint32_t ploc = rl_new_local(rl, ok_t);
+    el_buf_push(&tb, rl_stmt_local(rl, ploc, ok_t, rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), ok_t, span), span), rl->a);
+    if (dyn_type_is_struct(target_t) && sema_struct_has_defaults(rl->a, target_t, 0)) {
+      DynExprId def = sema_fresh_struct(rl->a, target_t, span);
+      if (def != DYN_NO_EXPR) {
+        unsigned dummy_err = 0;
+        (void)sema_check_expr(rl->sema, rl->a, def, rl->s, &dummy_err, target_t);
+        def = rl_lower_expr(rl, &tb, def);
+        el_buf_push(&tb, rl_stmt_assign_target(rl, rl_deref(rl, rl_name(rl, ploc, ok_t, span), target_t, span),
+                                               def, span), rl->a);
+      }
+    }
+    uint32_t istart = (uint32_t)rl->a->item_count;
+    if (el_reserve_item(rl->a))
+      rl->a->items[rl->a->item_count++] = (DynAstItem){.expression = rl_name(rl, ploc, ok_t, span)};
+    DynExprId ok_val = rl_push_expr(rl, (DynAstExpr){
+        .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
+        .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+        .item_start = istart, .item_count = 1, .integer = vstart});
+    el_buf_push(&tb, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
+    el_buf_push(pre, rl_if_stmt(rl, ok_cond, &tb, NULL, span), rl->a);
+    el_buf_free(&tb);
+    return rl_name(rl, rloc, res_t, span);
   }
 
   if (e.kind == DYN_EXPR_CLEAR) {
@@ -1059,6 +879,9 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     uint64_t esz = sema_type_layout(rl->sema, rl->a, elem_t, false);
     uint64_t eal = sema_type_layout(rl->sema, rl->a, elem_t, true);
     if (eal == 0) eal = 1;
+    uint64_t max_usize = rl->sema->pointer_bytes == 4 ? UINT32_MAX : UINT64_MAX;
+    uint64_t max_cap = esz > 0 ? (max_usize / esz) : max_usize;
+    uint64_t max_half = max_cap / 2;
 
     uint32_t ploc = rl_new_local(rl, pt);
     el_buf_push(pre, rl_stmt_local(rl, ploc, pt, ptr_e, span), rl->a);
@@ -1068,67 +891,63 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     /* if p.reg == nil { p.reg = active_reg } */
     {
       DynExprId reg_f = rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span);
-      DynExprId cond = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_EQ, .type = DYN_TYPE_BOOL, .span = span,
-          .left = reg_f, .right = rl_nil(rl, DYN_TYPE_RAWPTR, span)});
+      DynExprId cond = rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL, reg_f, rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
       ErrStmtBuf tb; el_buf_init(&tb);
-      DynExprId reg_f2 = rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span);
-      el_buf_push(&tb, rl_stmt_assign_target(rl, reg_f2, rl_active_reg(rl, span), span), rl->a);
-      uint32_t bs = 0, bc = 0; rl_commit_children(rl, &tb, &bs, &bc); el_buf_free(&tb);
-      el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-          .kind = DYN_STMT_IF, .span = span, .expression = cond,
-          .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = bs, .body_count = bc}), rl->a);
+      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span),
+                                             rl_active_reg(rl, span), span), rl->a);
+      el_buf_push(pre, rl_if_stmt(rl, cond, &tb, NULL, span), rl->a);
+      el_buf_free(&tb);
     }
 
-    /* if p.len == p.cap { grow } */
+    /* if p.len == p.cap { grow or panic } */
     {
-      DynExprId cond = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_EQ, .type = DYN_TYPE_BOOL, .span = span,
-          .left = rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span),
-          .right = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span)});
+      DynExprId cond = rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL,
+                              rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span),
+                              rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span), false, span);
       ErrStmtBuf tb; el_buf_init(&tb);
       uint32_t nc_loc = rl_new_local(rl, DYN_TYPE_USIZE);
       el_buf_push(&tb, rl_stmt_local(rl, nc_loc, DYN_TYPE_USIZE, rl_int(rl, DYN_TYPE_USIZE, 8, span), span), rl->a);
-      /* if p.cap > 0 { nc = p.cap * 2 } */
       {
-        DynExprId c2 = rl_push_expr(rl, (DynAstExpr){
-            .kind = DYN_EXPR_BINARY, .op = DYN_OP_GT, .type = DYN_TYPE_BOOL, .span = span,
-            .left = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
-            .right = rl_int(rl, DYN_TYPE_USIZE, 0, span)});
-        DynExprId doubled = rl_push_expr(rl, (DynAstExpr){
-            .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-            .left = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
-            .right = rl_int(rl, DYN_TYPE_USIZE, 2, span)});
+        DynExprId c2 = rl_bin(rl, DYN_OP_GT, DYN_TYPE_BOOL,
+                              rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
+                              rl_int(rl, DYN_TYPE_USIZE, 0, span), false, span);
         ErrStmtBuf b2; el_buf_init(&b2);
-        el_buf_push(&b2, rl_stmt_assign_local(rl, nc_loc, doubled, span), rl->a);
-        uint32_t s2 = 0, k2 = 0; rl_commit_children(rl, &b2, &s2, &k2); el_buf_free(&b2);
-        el_buf_push(&tb, rl_push_stmt(rl, (DynAstStmt){
-            .kind = DYN_STMT_IF, .span = span, .expression = c2,
-            .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = s2, .body_count = k2}), rl->a);
+        DynExprId ovf = rl_bin(rl, DYN_OP_GT, DYN_TYPE_BOOL,
+                               rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
+                               rl_int(rl, DYN_TYPE_USIZE, max_half, span), false, span);
+        rl_emit_panic_if(rl, &b2, ovf, "#push: capacity overflow", span);
+        el_buf_push(&b2, rl_stmt_assign_local(rl, nc_loc,
+                                              rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                                                     rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
+                                                     rl_int(rl, DYN_TYPE_USIZE, 2, span), true, span), span), rl->a);
+        el_buf_push(&tb, rl_if_stmt(rl, c2, &b2, NULL, span), rl->a);
+        el_buf_free(&b2);
       }
-      DynExprId old_bytes = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-          .left = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
-          .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
-      DynExprId new_bytes = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-          .left = rl_name(rl, nc_loc, DYN_TYPE_USIZE, span),
-          .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
+      DynExprId old_bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                                   rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
+                                   rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
+      DynExprId new_bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                                   rl_name(rl, nc_loc, DYN_TYPE_USIZE, span),
+                                   rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
       DynExprId rargs[6] = {
           rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span),
           rl_cast(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 0, eptr_t, span), DYN_TYPE_RAWPTR, span),
           old_bytes, new_bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span), rl_int(rl, DYN_TYPE_U64, 0, span)};
-      DynExprId fresh = rl_cast(rl, rl_call(rl, rl->fn_realloc_buf, rargs, 6, DYN_TYPE_RAWPTR, span), eptr_t, span);
-      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 0, eptr_t, span), fresh, span), rl->a);
+      uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
+      el_buf_push(&tb, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
+                                     rl_call(rl, rl->fn_realloc_buf, rargs, 6, DYN_TYPE_RAWPTR, span), span), rl->a);
+      DynExprId failed = rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL,
+                                rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
+                                rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
+      rl_emit_panic_if(rl, &tb, failed, "out of memory", span);
+      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 0, eptr_t, span),
+                                             rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), eptr_t, span), span), rl->a);
       el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
                                              rl_name(rl, nc_loc, DYN_TYPE_USIZE, span), span), rl->a);
-      uint32_t bs = 0, bc = 0; rl_commit_children(rl, &tb, &bs, &bc); el_buf_free(&tb);
-      el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-          .kind = DYN_STMT_IF, .span = span, .expression = cond,
-          .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = bs, .body_count = bc}), rl->a);
+      el_buf_push(pre, rl_if_stmt(rl, cond, &tb, NULL, span), rl->a);
+      el_buf_free(&tb);
     }
 
-    /* (#slice(p.data, p.cap))[p.len] = v; p.len += 1 */
     DynType sl_t = sema_intern_slice(rl->a, elem_t, false);
     DynExprId sl = rl_push_expr(rl, (DynAstExpr){
         .kind = DYN_EXPR_SLICE, .type = sl_t, .boolean = true, .span = span,
@@ -1137,10 +956,9 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
         .integer = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span)});
     DynExprId dst = rl_index(rl, sl, rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span), elem_t, span);
     el_buf_push(pre, rl_stmt_assign_target(rl, dst, rl_name(rl, vloc, elem_t, span), span), rl->a);
-    DynExprId next_len = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_BINARY, .op = DYN_OP_ADD, .type = DYN_TYPE_USIZE, .span = span,
-        .left = rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span),
-        .right = rl_int(rl, DYN_TYPE_USIZE, 1, span)});
+    DynExprId next_len = rl_bin(rl, DYN_OP_ADD, DYN_TYPE_USIZE,
+                                rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span),
+                                rl_int(rl, DYN_TYPE_USIZE, 1, span), false, span);
     el_buf_push(pre, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span), next_len, span), rl->a);
     return rl_bool(rl, true, span);
   }
@@ -1150,6 +968,26 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     DynExprId cnt_e = rl_lower_expr(rl, pre, e.right);
     DynType pt = rl->a->expressions[ptr_e].type;
     DynType arr_t = rl->a->pointers[pt - DYN_TYPE_POINTER_BASE].pointee;
+    bool is_try = e.fallible;
+    DynType res_t = e.type;
+    uint32_t vstart = 0, rloc = UINT32_MAX;
+    DynExprId ok_val = DYN_NO_EXPR;
+    if (is_try) {
+      vstart = rl->a->enums[res_t - DYN_TYPE_ENUM_BASE].variant_start;
+      DynExprId err_val = rl_push_expr(rl, (DynAstExpr){
+          .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
+          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+          .item_start = (uint32_t)rl->a->item_count, .item_count = 0, .integer = vstart + 1});
+      ok_val = rl_push_expr(rl, (DynAstExpr){
+          .kind = DYN_EXPR_ENUM, .type = res_t, .span = span,
+          .left = DYN_NO_EXPR, .right = DYN_NO_EXPR,
+          .item_start = (uint32_t)rl->a->item_count, .item_count = 0, .integer = vstart});
+      rloc = rl_new_local(rl, res_t);
+      el_buf_push(pre, rl_stmt_local(rl, rloc, res_t, err_val, span), rl->a);
+    }
+    uint32_t ok_loc = rl_new_local(rl, DYN_TYPE_BOOL);
+    el_buf_push(pre, rl_stmt_local(rl, ok_loc, DYN_TYPE_BOOL, rl_bool(rl, true, span), span), rl->a);
+
     if (sema_map_info(rl->a, arr_t)) {
       DynAstStruct mp = rl->a->structs[arr_t - DYN_TYPE_STRUCT_BASE];
       uint32_t ploc = rl_new_local(rl, pt);
@@ -1160,9 +998,20 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
                            rl_name(rl, cloc, DYN_TYPE_USIZE, span),
                            rl_int(rl, DYN_TYPE_USIZE, 0, span), false, span);
       ErrStmtBuf tb; el_buf_init(&tb);
-      rl_map_ensure_cap(rl, &tb, ploc, pt, &mp, rl_name(rl, cloc, DYN_TYPE_USIZE, span), span);
+      rl_map_ensure_cap(rl, &tb, ploc, pt, &mp, rl_name(rl, cloc, DYN_TYPE_USIZE, span), ok_loc, span);
       el_buf_push(pre, rl_if_stmt(rl, c, &tb, NULL, span), rl->a);
       el_buf_free(&tb);
+      if (is_try) {
+        ErrStmtBuf ok_b; el_buf_init(&ok_b);
+        el_buf_push(&ok_b, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
+        el_buf_push(pre, rl_if_stmt(rl, rl_name(rl, ok_loc, DYN_TYPE_BOOL, span), &ok_b, NULL, span), rl->a);
+        el_buf_free(&ok_b);
+        return rl_name(rl, rloc, res_t, span);
+      }
+      DynExprId failed = rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL,
+                                rl_name(rl, ok_loc, DYN_TYPE_BOOL, span),
+                                rl_bool(rl, false, span), false, span);
+      rl_emit_panic_if(rl, pre, failed, "out of memory", span);
       return rl_bool(rl, true, span);
     }
     DynAstStruct da = rl->a->structs[arr_t - DYN_TYPE_STRUCT_BASE];
@@ -1171,51 +1020,77 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     uint64_t esz = sema_type_layout(rl->sema, rl->a, elem_t, false);
     uint64_t eal = sema_type_layout(rl->sema, rl->a, elem_t, true);
     if (eal == 0) eal = 1;
+    uint64_t max_usize = rl->sema->pointer_bytes == 4 ? UINT32_MAX : UINT64_MAX;
+    uint64_t max_cap = esz > 0 ? (max_usize / esz) : max_usize;
 
     uint32_t ploc = rl_new_local(rl, pt);
     el_buf_push(pre, rl_stmt_local(rl, ploc, pt, ptr_e, span), rl->a);
     uint32_t cloc = rl_new_local(rl, DYN_TYPE_USIZE);
     el_buf_push(pre, rl_stmt_local(rl, cloc, DYN_TYPE_USIZE, cnt_e, span), rl->a);
 
-    DynExprId cond = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_BINARY, .op = DYN_OP_GT, .type = DYN_TYPE_BOOL, .span = span,
-        .left = rl_name(rl, cloc, DYN_TYPE_USIZE, span),
-        .right = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span)});
+    DynExprId cond = rl_bin(rl, DYN_OP_GT, DYN_TYPE_BOOL,
+                            rl_name(rl, cloc, DYN_TYPE_USIZE, span),
+                            rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span), false, span);
     ErrStmtBuf tb; el_buf_init(&tb);
     /* if p.reg == nil { p.reg = active_reg } */
     {
-      DynExprId rcond = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_EQ, .type = DYN_TYPE_BOOL, .span = span,
-          .left = rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span),
-          .right = rl_nil(rl, DYN_TYPE_RAWPTR, span)});
+      DynExprId rcond = rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL,
+                               rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span),
+                               rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
       ErrStmtBuf rb; el_buf_init(&rb);
       el_buf_push(&rb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span),
                                              rl_active_reg(rl, span), span), rl->a);
-      uint32_t rs = 0, rc = 0; rl_commit_children(rl, &rb, &rs, &rc); el_buf_free(&rb);
-      el_buf_push(&tb, rl_push_stmt(rl, (DynAstStmt){
-          .kind = DYN_STMT_IF, .span = span, .expression = rcond,
-          .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = rs, .body_count = rc}), rl->a);
+      el_buf_push(&tb, rl_if_stmt(rl, rcond, &rb, NULL, span), rl->a);
+      el_buf_free(&rb);
     }
-    DynExprId old_bytes = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-        .left = rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
-        .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
-    DynExprId new_bytes = rl_push_expr(rl, (DynAstExpr){
-        .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-        .left = rl_name(rl, cloc, DYN_TYPE_USIZE, span),
-        .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
+    DynExprId no_ovf = rl_bin(rl, DYN_OP_LE, DYN_TYPE_BOOL,
+                              rl_name(rl, cloc, DYN_TYPE_USIZE, span),
+                              rl_int(rl, DYN_TYPE_USIZE, max_cap, span), false, span);
+    ErrStmtBuf ob; el_buf_init(&ob);
+    DynExprId old_bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                                 rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
+                                 rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
+    DynExprId new_bytes = rl_bin(rl, DYN_OP_MUL, DYN_TYPE_USIZE,
+                                 rl_name(rl, cloc, DYN_TYPE_USIZE, span),
+                                 rl_int(rl, DYN_TYPE_USIZE, esz, span), true, span);
     DynExprId rargs[6] = {
         rl_field(rl, rl_name(rl, ploc, pt, span), 3, DYN_TYPE_RAWPTR, span),
         rl_cast(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 0, eptr_t, span), DYN_TYPE_RAWPTR, span),
         old_bytes, new_bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span), rl_int(rl, DYN_TYPE_U64, 0, span)};
-    DynExprId fresh = rl_cast(rl, rl_call(rl, rl->fn_realloc_buf, rargs, 6, DYN_TYPE_RAWPTR, span), eptr_t, span);
-    el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 0, eptr_t, span), fresh, span), rl->a);
-    el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
-                                           rl_name(rl, cloc, DYN_TYPE_USIZE, span), span), rl->a);
-    uint32_t bs = 0, bc = 0; rl_commit_children(rl, &tb, &bs, &bc); el_buf_free(&tb);
-    el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-        .kind = DYN_STMT_IF, .span = span, .expression = cond,
-        .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = bs, .body_count = bc}), rl->a);
+    uint32_t raw_loc = rl_new_local(rl, DYN_TYPE_RAWPTR);
+    el_buf_push(&ob, rl_stmt_local(rl, raw_loc, DYN_TYPE_RAWPTR,
+                                   rl_call(rl, rl->fn_realloc_buf, rargs, 6, DYN_TYPE_RAWPTR, span), span), rl->a);
+    DynExprId got = rl_bin(rl, DYN_OP_NE, DYN_TYPE_BOOL,
+                           rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span),
+                           rl_nil(rl, DYN_TYPE_RAWPTR, span), false, span);
+    ErrStmtBuf g_ok; el_buf_init(&g_ok);
+    el_buf_push(&g_ok, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 0, eptr_t, span),
+                                             rl_cast(rl, rl_name(rl, raw_loc, DYN_TYPE_RAWPTR, span), eptr_t, span), span), rl->a);
+    el_buf_push(&g_ok, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, ploc, pt, span), 2, DYN_TYPE_USIZE, span),
+                                             rl_name(rl, cloc, DYN_TYPE_USIZE, span), span), rl->a);
+    ErrStmtBuf g_fail; el_buf_init(&g_fail);
+    el_buf_push(&g_fail, rl_stmt_assign_local(rl, ok_loc, rl_bool(rl, false, span), span), rl->a);
+    el_buf_push(&ob, rl_if_stmt(rl, got, &g_ok, &g_fail, span), rl->a);
+    el_buf_free(&g_ok);
+    el_buf_free(&g_fail);
+    ErrStmtBuf ovf_fail; el_buf_init(&ovf_fail);
+    el_buf_push(&ovf_fail, rl_stmt_assign_local(rl, ok_loc, rl_bool(rl, false, span), span), rl->a);
+    el_buf_push(&tb, rl_if_stmt(rl, no_ovf, &ob, &ovf_fail, span), rl->a);
+    el_buf_free(&ob);
+    el_buf_free(&ovf_fail);
+    el_buf_push(pre, rl_if_stmt(rl, cond, &tb, NULL, span), rl->a);
+    el_buf_free(&tb);
+    if (is_try) {
+      ErrStmtBuf ok_b; el_buf_init(&ok_b);
+      el_buf_push(&ok_b, rl_stmt_assign_local(rl, rloc, ok_val, span), rl->a);
+      el_buf_push(pre, rl_if_stmt(rl, rl_name(rl, ok_loc, DYN_TYPE_BOOL, span), &ok_b, NULL, span), rl->a);
+      el_buf_free(&ok_b);
+      return rl_name(rl, rloc, res_t, span);
+    }
+    DynExprId failed = rl_bin(rl, DYN_OP_EQ, DYN_TYPE_BOOL,
+                              rl_name(rl, ok_loc, DYN_TYPE_BOOL, span),
+                              rl_bool(rl, false, span), false, span);
+    rl_emit_panic_if(rl, pre, failed, "out of memory", span);
     return rl_bool(rl, true, span);
   }
 
@@ -1281,12 +1156,15 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
 
   if (e.kind == DYN_EXPR_DELETE) {
     DynExprId ptr_e = rl_lower_expr(rl, pre, e.left);
+    DynExprId key_e = rl_lower_expr(rl, pre, e.right);
+    return rl_map_delete(rl, pre, ptr_e, key_e, e.type, span);
+  }
+
+  if (e.kind == DYN_EXPR_REMOVE) {
+    DynExprId ptr_e = rl_lower_expr(rl, pre, e.left);
     DynExprId idx_e = rl_lower_expr(rl, pre, e.right);
     DynType pt = rl->a->expressions[ptr_e].type;
     DynType arr_t = rl->a->pointers[pt - DYN_TYPE_POINTER_BASE].pointee;
-    if (sema_map_info(rl->a, arr_t)) {
-      return rl_map_delete(rl, pre, ptr_e, idx_e, span);
-    }
     DynAstStruct da = rl->a->structs[arr_t - DYN_TYPE_STRUCT_BASE];
     DynType elem_t = da.elem_type;
     DynType eptr_t = sema_intern_pointer(rl->a, elem_t, false);
@@ -1304,7 +1182,7 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
           .kind = DYN_EXPR_BINARY, .op = DYN_OP_GE, .type = DYN_TYPE_BOOL, .span = span,
           .left = rl_name(rl, iloc, DYN_TYPE_USIZE, span),
           .right = rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span)});
-      DynExprId pmsg = rl_make_string_lit(rl, "#delete: index out of bounds", 28, span);
+      DynExprId pmsg = rl_make_string_lit(rl, "#remove: index out of bounds", 28, span);
       uint32_t pstmt = rl_push_stmt(rl, (DynAstStmt){
           .kind = DYN_STMT_PANIC, .span = span, .expression = pmsg,
           .target = DYN_NO_EXPR, .local_id = UINT32_MAX});
@@ -1323,11 +1201,10 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     uint32_t sloc = rl_new_local(rl, sl_t);
     el_buf_push(pre, rl_stmt_local(rl, sloc, sl_t, sl, span), rl->a);
 
-    if (sema_type_has_region_drop(rl->a, elem_t, 0)) {
-      DynExprId doomed = rl_index(rl, rl_name(rl, sloc, sl_t, span),
-                                  rl_name(rl, iloc, DYN_TYPE_USIZE, span), elem_t, span);
-      rl_emit_destroy_place(rl, pre, rl_addr(rl, doomed, span), elem_t, span, 0);
-    }
+    uint32_t rloc = rl_new_local(rl, elem_t);
+    DynExprId removed = rl_index(rl, rl_name(rl, sloc, sl_t, span),
+                                 rl_name(rl, iloc, DYN_TYPE_USIZE, span), elem_t, span);
+    el_buf_push(pre, rl_stmt_local(rl, rloc, elem_t, removed, span), rl->a);
 
     /* if idx + 1 < p.len { memmove(&sl[idx], &sl[idx+1], (p.len - idx - 1) * esz) } */
     {
@@ -1377,87 +1254,22 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     DynExprId tail_slot = rl_index(rl, rl_name(rl, sloc, sl_t, span),
                                    rl_field(rl, rl_name(rl, ploc, pt, span), 1, DYN_TYPE_USIZE, span), elem_t, span);
     el_buf_push(pre, rl_stmt_assign_target(rl, tail_slot, rl_name(rl, zloc, elem_t, span), span), rl->a);
-    return rl_bool(rl, true, span);
+    return rl_name(rl, rloc, elem_t, span);
   }
 
-  if (e.kind == DYN_EXPR_UPSERT) {
+  if (e.kind == DYN_EXPR_GET) {
     DynExprId ptr_e = rl_lower_expr(rl, pre, e.left);
     DynExprId key_e = rl_lower_expr(rl, pre, e.right);
-    DynExprId init_e = rl_lower_expr(rl, pre, rl->a->items[e.item_start].expression);
-    return rl_map_insert_or_upsert(rl, pre, ptr_e, key_e, init_e, true, span);
+    DynType pt = rl->a->expressions[ptr_e].type;
+    bool is_const = dyn_type_is_pointer(pt) && rl->a->pointers[pt - DYN_TYPE_POINTER_BASE].is_const;
+    return rl_map_lookup(rl, pre, ptr_e, key_e, e.type, 1, is_const, span);
   }
 
-  if (e.kind == DYN_EXPR_CLONE) {
-    DynExprId src = rl_lower_expr(rl, pre, e.left);
-    if (sema_dyn_array_info(rl->a, e.type)) {
-      DynType arr_t = e.type;
-      DynAstStruct da = rl->a->structs[arr_t - DYN_TYPE_STRUCT_BASE];
-      DynType elem_t = da.elem_type;
-      DynType eptr_t = sema_intern_pointer(rl->a, elem_t, false);
-      DynType sl_t = sema_intern_slice(rl->a, elem_t, false);
-      DynType src_pt = rl->a->expressions[src].type;
-      uint64_t esz = sema_type_layout(rl->sema, rl->a, elem_t, false);
-      uint64_t eal = sema_type_layout(rl->sema, rl->a, elem_t, true);
-      if (eal == 0) eal = 1;
-
-      uint32_t sloc_p = rl_new_local(rl, src_pt);
-      el_buf_push(pre, rl_stmt_local(rl, sloc_p, src_pt, src, span), rl->a);
-      uint32_t out_loc = rl_new_local(rl, arr_t);
-      el_buf_push(pre, rl_stmt_local(rl, out_loc, arr_t, DYN_NO_EXPR, span), rl->a);
-      DynExprId n_e = rl_field(rl, rl_name(rl, sloc_p, src_pt, span), 1, DYN_TYPE_USIZE, span);
-      DynExprId cond = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_GT, .type = DYN_TYPE_BOOL, .span = span,
-          .left = n_e, .right = rl_int(rl, DYN_TYPE_USIZE, 0, span)});
-      ErrStmtBuf tb; el_buf_init(&tb);
-      uint32_t nloc = rl_new_local(rl, DYN_TYPE_USIZE);
-      el_buf_push(&tb, rl_stmt_local(rl, nloc, DYN_TYPE_USIZE,
-                                     rl_field(rl, rl_name(rl, sloc_p, src_pt, span), 1, DYN_TYPE_USIZE, span), span), rl->a);
-      DynExprId bytes = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_BINARY, .op = DYN_OP_MUL, .type = DYN_TYPE_USIZE, .span = span,
-          .left = rl_name(rl, nloc, DYN_TYPE_USIZE, span), .right = rl_int(rl, DYN_TYPE_USIZE, esz, span)});
-      DynExprId aargs[3] = {rl_active_reg(rl, span), bytes, rl_int(rl, DYN_TYPE_USIZE, eal, span)};
-      DynExprId fresh = rl_cast(rl, rl_call(rl, rl->fn_alloc_buf, aargs, 3, DYN_TYPE_RAWPTR, span), eptr_t, span);
-      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, out_loc, arr_t, span), 0, eptr_t, span), fresh, span), rl->a);
-      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, out_loc, arr_t, span), 1, DYN_TYPE_USIZE, span),
-                                             rl_name(rl, nloc, DYN_TYPE_USIZE, span), span), rl->a);
-      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, out_loc, arr_t, span), 2, DYN_TYPE_USIZE, span),
-                                             rl_name(rl, nloc, DYN_TYPE_USIZE, span), span), rl->a);
-      el_buf_push(&tb, rl_stmt_assign_target(rl, rl_field(rl, rl_name(rl, out_loc, arr_t, span), 3, DYN_TYPE_RAWPTR, span),
-                                             rl_active_reg(rl, span), span), rl->a);
-      DynExprId src_sl = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_SLICE, .type = sl_t, .boolean = true, .span = span,
-          .left = rl_field(rl, rl_name(rl, sloc_p, src_pt, span), 0, eptr_t, span),
-          .right = DYN_NO_EXPR, .integer = rl_name(rl, nloc, DYN_TYPE_USIZE, span)});
-      DynExprId dst_sl = rl_push_expr(rl, (DynAstExpr){
-          .kind = DYN_EXPR_SLICE, .type = sl_t, .boolean = true, .span = span,
-          .left = rl_field(rl, rl_name(rl, out_loc, arr_t, span), 0, eptr_t, span),
-          .right = DYN_NO_EXPR, .integer = rl_name(rl, nloc, DYN_TYPE_USIZE, span)});
-      uint32_t s_sl = rl_new_local(rl, sl_t), d_sl = rl_new_local(rl, sl_t);
-      el_buf_push(&tb, rl_stmt_local(rl, s_sl, sl_t, src_sl, span), rl->a);
-      el_buf_push(&tb, rl_stmt_local(rl, d_sl, sl_t, dst_sl, span), rl->a);
-      uint32_t idx_loc = rl_new_local(rl, DYN_TYPE_USIZE);
-      ErrStmtBuf lb; el_buf_init(&lb);
-      DynExprId se = rl_index(rl, rl_name(rl, s_sl, sl_t, span), rl_name(rl, idx_loc, DYN_TYPE_USIZE, span), elem_t, span);
-      DynExprId ce = rl_emit_clone_value(rl, &lb, se, elem_t, span, 0);
-      DynExprId de = rl_index(rl, rl_name(rl, d_sl, sl_t, span), rl_name(rl, idx_loc, DYN_TYPE_USIZE, span), elem_t, span);
-      el_buf_push(&lb, rl_stmt_assign_target(rl, de, ce, span), rl->a);
-      uint32_t ls = 0, lc = 0; rl_commit_children(rl, &lb, &ls, &lc); el_buf_free(&lb);
-      uint32_t lid = rl->a->loop_count++;
-      el_buf_push(&tb, rl_push_stmt(rl, (DynAstStmt){
-          .kind = DYN_STMT_FOR, .for_range = true, .span = span,
-          .target = rl_int(rl, DYN_TYPE_USIZE, 0, span),
-          .expression = rl_name(rl, nloc, DYN_TYPE_USIZE, span),
-          .local_id = idx_loc, .loop_id = lid, .body_start = ls, .body_count = lc}), rl->a);
-      uint32_t bs = 0, bc = 0; rl_commit_children(rl, &tb, &bs, &bc); el_buf_free(&tb);
-      el_buf_push(pre, rl_push_stmt(rl, (DynAstStmt){
-          .kind = DYN_STMT_IF, .span = span, .expression = cond,
-          .target = DYN_NO_EXPR, .local_id = UINT32_MAX, .body_start = bs, .body_count = bc}), rl->a);
-      return rl_name(rl, out_loc, arr_t, span);
-    }
-    if (sema_map_info(rl->a, e.type)) {
-      return rl_map_clone(rl, pre, src, e.type, span);
-    }
-    return rl_emit_clone_value(rl, pre, src, e.type, span, 0);
+  if (e.kind == DYN_EXPR_SET) {
+    DynExprId ptr_e = rl_lower_expr(rl, pre, e.left);
+    DynExprId key_e = rl_lower_expr(rl, pre, e.right);
+    DynExprId val_e = rl_lower_expr(rl, pre, rl->a->items[e.item_start].expression);
+    return rl_map_set(rl, pre, ptr_e, key_e, val_e, span);
   }
 
   /* Lower `k in m` (map membership test). */
@@ -1470,19 +1282,7 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     return rl_map_lookup(rl, pre, map_e, key_e, DYN_TYPE_BOOL, 2, is_const, span);
   }
 
-  /* Lower `&m[k]` on `map[K]V` -> `*V!` or `*const V!`. */
-  if (e.kind == DYN_EXPR_UNARY && e.op == DYN_OP_ADDRESS && e.left != DYN_NO_EXPR &&
-      rl->a->expressions[e.left].boolean && sema_expr_map_index(rl->a, e.left)) {
-    DynAstExpr idx = rl->a->expressions[e.left];
-    DynExprId map_e = rl_lower_expr(rl, pre, idx.left);
-    DynExprId key_e = rl_lower_expr(rl, pre, idx.right);
-    DynType mt = rl->a->expressions[map_e].type;
-    bool is_const = (dyn_type_is_pointer(mt) && rl->a->pointers[mt - DYN_TYPE_POINTER_BASE].is_const) ||
-                    sema_lvalue_const(rl->a, map_e);
-    return rl_map_lookup(rl, pre, map_e, key_e, e.type, 1, is_const, span);
-  }
-
-  /* Lower indexing / slicing on `[..]T` (or `*[..]T`) and lookup `m[k]` on `map[K]V`. */
+  /* Lower indexing / slicing on `[..]T` (or `*[..]T`). */
   if ((e.kind == DYN_EXPR_INDEX || e.kind == DYN_EXPR_SLICE) && e.left != DYN_NO_EXPR) {
     DynType lt = rl->a->expressions[e.left].type;
     bool is_const = false;
@@ -1490,11 +1290,6 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     if (dyn_type_is_pointer(bt)) {
       is_const = rl->a->pointers[bt - DYN_TYPE_POINTER_BASE].is_const;
       bt = rl->a->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
-    }
-    if (e.kind == DYN_EXPR_INDEX && sema_map_info(rl->a, bt)) {
-      DynExprId map_e = rl_lower_expr(rl, pre, e.left);
-      DynExprId key_e = rl_lower_expr(rl, pre, e.right);
-      return rl_map_lookup(rl, pre, map_e, key_e, e.type, 0, is_const || sema_lvalue_const(rl->a, map_e), span);
     }
     if (sema_dyn_array_info(rl->a, bt)) {
       DynExprId nl = rl_lower_expr(rl, pre, e.left);
@@ -1513,7 +1308,7 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     DynExprId nl = rl_lower_expr(rl, pre, e.left);
     rl->a->expressions[id].left = nl;
   }
-  if (e.right != DYN_NO_EXPR && e.kind != DYN_EXPR_IF && e.kind != DYN_EXPR_CASE) {
+  if (e.right != DYN_NO_EXPR) {
     DynExprId nr = rl_lower_expr(rl, pre, e.right);
     rl->a->expressions[id].right = nr;
   }
@@ -1531,7 +1326,7 @@ DynExprId rl_lower_expr(RegLower *rl, ErrStmtBuf *pre, DynExprId id) {
     rl->a->expressions[id].item_count = c0;
     return id;
   }
-  if (e.kind != DYN_EXPR_OFFSET) {
+  {
     uint32_t istart = rl->a->expressions[id].item_start;
     uint32_t icount = rl->a->expressions[id].item_count;
     for (uint32_t i = 0; i < icount; ++i) {
@@ -1573,11 +1368,11 @@ static DynExprId rl_clone_expr(RegLower *rl, DynExprId id) {
   if (id == DYN_NO_EXPR || rl->oom) return DYN_NO_EXPR;
   DynAstExpr e = rl->a->expressions[id];
   if (e.left != DYN_NO_EXPR) e.left = rl_clone_expr(rl, e.left);
-  if (e.right != DYN_NO_EXPR && e.kind != DYN_EXPR_IF && e.kind != DYN_EXPR_CASE)
+  if (e.right != DYN_NO_EXPR)
     e.right = rl_clone_expr(rl, e.right);
   if (e.kind == DYN_EXPR_SLICE && (DynExprId)e.integer != DYN_NO_EXPR)
     e.integer = rl_clone_expr(rl, (DynExprId)e.integer);
-  if (!dyn_expr_has_block(&e) && e.kind != DYN_EXPR_OFFSET && e.item_count > 0) {
+  if (!dyn_expr_has_block(&e) && e.item_count > 0) {
     uint32_t old_start = e.item_start;
     uint32_t count = e.item_count;
     DynAstItem *cloned = (DynAstItem *)malloc(count * sizeof(DynAstItem));
@@ -1612,8 +1407,6 @@ static bool rl_expr_may_release(const DynAstProgram *a, DynExprId id, unsigned d
   case DYN_EXPR_TRY:
   case DYN_EXPR_CATCH:
   case DYN_EXPR_ASM:
-  case DYN_EXPR_IF:
-  case DYN_EXPR_CASE:
     return true;
   default:
     break;
@@ -1623,7 +1416,7 @@ static bool rl_expr_may_release(const DynAstProgram *a, DynExprId id, unsigned d
   if (e->right != DYN_NO_EXPR && rl_expr_may_release(a, e->right, depth + 1)) return true;
   if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR &&
       rl_expr_may_release(a, (DynExprId)e->integer, depth + 1)) return true;
-  if (e->kind != DYN_EXPR_OFFSET && e->item_count > 0) {
+  if (e->item_count > 0) {
     for (uint32_t i = 0; i < e->item_count; ++i) {
       if (rl_expr_may_release(a, a->items[e->item_start + i].expression, depth + 1)) return true;
     }
@@ -1636,12 +1429,12 @@ static bool rl_expr_uses_local(const DynAstProgram *a, DynExprId id, uint32_t li
   const DynAstExpr *e = &a->expressions[id];
   if (e->kind == DYN_EXPR_NAME) return (uint32_t)e->integer == lid;
   if (e->left != DYN_NO_EXPR && rl_expr_uses_local(a, e->left, lid, depth + 1)) return true;
-  if (e->right != DYN_NO_EXPR && e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
+  if (e->right != DYN_NO_EXPR &&
       rl_expr_uses_local(a, e->right, lid, depth + 1)) return true;
   if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR &&
       rl_expr_uses_local(a, (DynExprId)e->integer, lid, depth + 1)) return true;
   if (dyn_expr_has_block(e)) return true;
-  if (e->kind != DYN_EXPR_OFFSET && e->item_count > 0) {
+  if (e->item_count > 0) {
     for (uint32_t i = 0; i < e->item_count; ++i) {
       if (rl_expr_uses_local(a, a->items[e->item_start + i].expression, lid, depth + 1)) return true;
     }
@@ -2098,32 +1891,35 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
     return;
   }
 
-  if (st.kind == DYN_STMT_ASSIGN && st.assignment_op == DYN_OP_NONE) {
-    /* Map assignment `m[k] = v`: */
-    if (st.target != DYN_NO_EXPR && rl->a->expressions[st.target].boolean &&
-        sema_expr_map_index(rl->a, st.target)) {
-      DynAstExpr idx = rl->a->expressions[st.target];
-      DynExprId map_e = rl_lower_expr(rl, dst, idx.left);
-      DynExprId key_e = rl_lower_expr(rl, dst, idx.right);
-      DynExprId val_e = rl_lower_expr(rl, dst, st.expression);
-      (void)rl_map_insert_or_upsert(rl, dst, map_e, key_e, val_e, false, span);
-      if (pins.count > 0) {
-        for (uint32_t u = inline_unpins.count; u > 0; --u)
-          el_buf_push(dst, inline_unpins.data[u - 1], rl->a);
-        el_buf_push(out, rl_bare_block(rl, &pinned_block, span), rl->a);
-        el_buf_free(&pinned_block);
-      }
-      el_buf_free(&inline_unpins);
-      return;
+  if ((st.kind == DYN_STMT_EXPR ||
+       (st.kind == DYN_STMT_ASSIGN && st.assignment_op == DYN_OP_NONE &&
+        st.target == DYN_NO_EXPR && st.local_id == UINT32_MAX)) &&
+      st.expression != DYN_NO_EXPR &&
+      sema_type_has_region_drop(rl->a, rl->a->expressions[st.expression].type, 0)) {
+    DynType dt = rl->a->expressions[st.expression].type;
+    DynExprId val = rl_lower_expr(rl, dst, st.expression);
+    uint32_t dloc = rl_new_local(rl, dt);
+    el_buf_push(dst, rl_stmt_local(rl, dloc, dt, val, span), rl->a);
+    rl_emit_destroy_place(rl, dst, rl_addr(rl, rl_name(rl, dloc, dt, span), span), dt, span, 0);
+    rl->hoisted_count = hoisted_before;
+    if (pins.count > 0) {
+      for (uint32_t u = inline_unpins.count; u > 0; --u)
+        el_buf_push(dst, inline_unpins.data[u - 1], rl->a);
+      el_buf_push(out, rl_bare_block(rl, &pinned_block, span), rl->a);
+      el_buf_free(&pinned_block);
     }
+    el_buf_free(&inline_unpins);
+    return;
+  }
+
+  if (st.kind == DYN_STMT_ASSIGN && st.assignment_op == DYN_OP_NONE) {
     /* Check if overwriting a place with `has_region_drop` (destroy old before overwrite).
        Evaluate the assignment target before its value (Rule 15), then destroy the old
-       target value before storing the new value. Skip destruction for #init(p), which
-       initializes potentially uninitialized memory. */
+       target value before storing the new value. */
     DynType lhs_t = DYN_TYPE_VOID;
     if (st.target != DYN_NO_EXPR) lhs_t = rl->a->expressions[st.target].type;
     else if (st.local_id < rl->a->local_count) lhs_t = rl->a->locals[st.local_id].type;
-    if (!st.skip_region_drop && sema_type_has_region_drop(rl->a, lhs_t, 0)) {
+    if (sema_type_has_region_drop(rl->a, lhs_t, 0)) {
       if (st.target != DYN_NO_EXPR) {
         DynExprId lhs = rl_lower_expr(rl, dst, st.target);
         DynType p_type = sema_intern_pointer(rl->a, lhs_t, false);
@@ -2338,10 +2134,11 @@ static bool rl_block_needs_lowering(const DynAstProgram *a, const RlLowerCache *
 static bool rl_expr_needs_lowering(const DynAstProgram *a, const RlLowerCache *c, DynExprId id, unsigned depth) {
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 256) return false;
   const DynAstExpr *e = &a->expressions[id];
-  if (e->kind == DYN_EXPR_REGION_CONFIG || e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_TRY_ALLOC ||
-      e->kind == DYN_EXPR_CLEAR || e->kind == DYN_EXPR_CLONE ||
+  if (e->kind == DYN_EXPR_REGION_CONFIG || e->kind == DYN_EXPR_ALLOC || e->kind == DYN_EXPR_ALLOC_MANY ||
+      e->kind == DYN_EXPR_CLEAR ||
       e->kind == DYN_EXPR_PUSH || e->kind == DYN_EXPR_POP || e->kind == DYN_EXPR_DELETE ||
-      e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_UPSERT ||
+      e->kind == DYN_EXPR_REMOVE || e->kind == DYN_EXPR_RESERVE || e->kind == DYN_EXPR_GET ||
+      e->kind == DYN_EXPR_SET ||
       (e->kind == DYN_EXPR_BINARY && e->op == DYN_OP_IN))
     return true;
   if ((e->kind == DYN_EXPR_INDEX || e->kind == DYN_EXPR_SLICE) && e->left != DYN_NO_EXPR) {
@@ -2357,7 +2154,7 @@ static bool rl_expr_needs_lowering(const DynAstProgram *a, const RlLowerCache *c
       rl_has_region_field_cached((DynAstProgram *)a, c, a->expressions[e->left].type))
     return true;
   if (e->left != DYN_NO_EXPR && rl_expr_needs_lowering(a, c, e->left, depth + 1)) return true;
-  if (e->right != DYN_NO_EXPR && e->kind != DYN_EXPR_IF && e->kind != DYN_EXPR_CASE &&
+  if (e->right != DYN_NO_EXPR &&
       rl_expr_needs_lowering(a, c, e->right, depth + 1))
     return true;
   if (e->kind == DYN_EXPR_SLICE && (DynExprId)e->integer != DYN_NO_EXPR &&
@@ -2366,7 +2163,7 @@ static bool rl_expr_needs_lowering(const DynAstProgram *a, const RlLowerCache *c
   if (dyn_expr_has_block(e)) {
     return e->item_count && rl_block_needs_lowering(a, c, e->item_start, e->item_count, depth + 1);
   }
-  if (e->item_count && e->kind != DYN_EXPR_OFFSET) {
+  if (e->item_count) {
     for (uint32_t i = 0; i < e->item_count; ++i) {
       DynExprId sub = a->items[e->item_start + i].expression;
       if (sub != DYN_NO_EXPR && rl_expr_needs_lowering(a, c, sub, depth + 1)) return true;
@@ -2507,7 +2304,6 @@ void sema_lower_regions_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
       .fn_realloc_buf = sema_prelude_function(a, s, "dyn_region_realloc_buf"),
       .fn_free_buf = sema_prelude_function(a, s, "dyn_region_free_buf"),
       .fn_clear = sema_prelude_function(a, s, "dyn_region_clear"),
-      .fn_clone_bytes = sema_prelude_function(a, s, "dyn_region_clone_bytes"),
       .fn_memmove = sema_prelude_function(a, s, "dyn_region_memmove"),
       .fn_map_seed = sema_prelude_function(a, s, "dyn_region_map_seed"),
       .fn_hash_bytes = sema_prelude_function(a, s, "dyn_region_hash_bytes"),

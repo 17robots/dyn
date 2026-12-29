@@ -40,7 +40,7 @@ fn native_control(queue: *Queue, index: usize, entry: Entry) !io.IoErr {
   code := sys.syscall6(sys.Kevent, queue.handle, &changes[0], count, 0, 0, 0)
   if code < 0 { fail io.darwin_err(code) }
 }
-const NativeEventSize: usize = #sizeof(Kevent)
+const NativeEventSize: usize = #typeof(Kevent).size
 
 fn native_wait(queue: *Queue, milliseconds: i32) []Event!io.IoErr in region {
   native := bytes.view<Kevent>(bytes.of(queue.native))[..queue.batch]
@@ -53,7 +53,7 @@ fn native_wait(queue: *Queue, milliseconds: i32) []Event!io.IoErr in region {
   }
   code := sys.syscall6(sys.Kevent, queue.handle, 0, 0, &native[0], native.len, pointer)
   if code < 0 { fail io.darwin_err(code) }
-  events := #alloc([]Event, #cast(usize, code))
+  events := #alloc_many(Event, #cast(usize, code))
   for i in 0..events.len {
     entry := queue.entries[#cast(usize, native[i].user)]
     flags := Readable

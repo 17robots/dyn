@@ -5,7 +5,7 @@ struct Node<T> { next: *Node<T>, value: T }
 struct Chunk<T> { next: *Chunk<T>, count: usize, items: [4]T }
 struct List<T> { first: *Chunk<T>, last: *Chunk<T>, total: usize }
 type IntBox = Box<i32>
-#assert(#sizeof(Box<u8>) == 2, "layout")
+#assert(#typeof(Box<u8>).size == 2, "layout")
 fn make<T>(value: T) Box<T> {
   result: Box<T>
   result.value = value

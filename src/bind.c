@@ -1959,10 +1959,10 @@ static bool bind_verify_layout(const char *header_path, const char *source,
       bind_buf_init(&dexpr);
       if (k == 0) {
         bind_buf_printf(&cexpr, "sizeof(%s)", ctype);
-        bind_buf_printf(&dexpr, "#sizeof(%s)", lr->name);
+        bind_buf_printf(&dexpr, "#typeof(%s).size", lr->name);
       } else {
         bind_buf_printf(&cexpr, "_Alignof(%s)", ctype);
-        bind_buf_printf(&dexpr, "#alignof(%s)", lr->name);
+        bind_buf_printf(&dexpr, "#typeof(%s).alignment", lr->name);
       }
       bind_buf_printf(&c_src, "size_t dyn_binding_layout_%zu(void) { return %s; }\n", check_count, cexpr.data);
       bind_buf_printf(&decls, "extern fn dyn_binding_layout_%zu \"dyn_binding_layout_%zu\"() usize\n", check_count, check_count);

@@ -1172,6 +1172,7 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
   w->comptime_nodes = NULL; w->comptime_node_count = w->comptime_node_capacity = 0;
   w->comptime_vets = NULL; w->comptime_vet_count = w->comptime_vet_capacity = 0;
+  w->local_alias_count = 0; w->local_typeof_count = 0;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
   w->expression_capacity = w->item_capacity = w->statement_capacity = w->child_capacity = 0;
   w->pattern_count = w->case_arm_count = w->string_count = w->int128_count = 0;
@@ -1204,7 +1205,8 @@ static bool compact_names_instance(CompactNode n, unsigned depth) {
   if (depth > 1024 || k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
       k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY)) ||
       ((k == SRC_IF || k == SRC_FOR || k == SRC_CASE) && ast_compact_flag(n, EXP_COMPTIME)) ||
-      k == EXP_META || k == EXP_METAOF || k == EXP_FN_LITERAL || k == EXP_TYPE_FROM_ID) return true;
+      k == SRC_ALIAS ||
+      k == EXP_META || k == EXP_HAS_META || k == EXP_METAOF || k == EXP_FN_LITERAL || k == EXP_TYPE_FROM_ID) return true;
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
     if (compact_names_instance(c, depth + 1)) return true;
   return false;
@@ -1418,13 +1420,13 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
         if (e.boolean) e.integer = body_type(m, (DynType)e.integer);
       }
     } else if (dyn_expr_has_block(&e)) e.item_start = BODY_SHIFT(e.item_start, bc, dc);
-    else if (e.kind != DYN_EXPR_OFFSET) e.item_start = BODY_SHIFT(e.item_start, bi, di);
+    else e.item_start = BODY_SHIFT(e.item_start, bi, di);
     if (e.kind == DYN_EXPR_SLICE) e.integer = BODY_SHIFT((uint32_t)e.integer, be, de);
     else if (e.kind == DYN_EXPR_STRING || e.kind == DYN_EXPR_ASM) e.integer = (uint32_t)e.integer + dstr;
     else if (e.kind == DYN_EXPR_INT128) e.integer = (uint32_t)e.integer + di128;
-    else if (remap && (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST || e.kind == DYN_EXPR_OFFSET ||
-             ((e.kind == DYN_EXPR_SIZE || e.kind == DYN_EXPR_ALIGN || e.kind == DYN_EXPR_TYPEOF ||
-               e.kind == DYN_EXPR_LIMIT || e.kind == DYN_EXPR_ALLOC || e.kind == DYN_EXPR_TRY_ALLOC) && e.boolean)))
+    else if (remap && (e.kind == DYN_EXPR_CAST || e.kind == DYN_EXPR_BITCAST ||
+             ((e.kind == DYN_EXPR_TYPEOF || e.kind == DYN_EXPR_ALLOC ||
+               e.kind == DYN_EXPR_ALLOC_MANY) && e.boolean)))
       e.integer = body_type(m, (DynType)e.integer);
     out_e[k] = e;
   }
@@ -1671,6 +1673,25 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
 static void compact_create_instances(CompactNode n, const DynSource *s, DynAstProgram *a, unsigned depth) {
   if (compact_null(n) || depth > 2048 || !dyn_work_step(&s->context, 1)) return;
   uint16_t k = compact_kind(n);
+  if (k == SRC_BLOCK) {
+    uint32_t prev_la = a->local_alias_count;
+    for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
+      compact_create_instances(c, s, a, depth + 1);
+    a->local_alias_count = prev_la;
+    return;
+  }
+  if (k == SRC_ALIAS) {
+    CompactNode name_node = compact_child(n, 0);
+    CompactNode type_node = compact_child(n, 1);
+    compact_create_instances(type_node, s, a, depth + 1);
+    DynType resolved = ast_compact_type(type_node, s, a);
+    if (resolved != DYN_TYPE_ERROR && a->local_alias_count < 32) {
+      a->local_alias_names[a->local_alias_count] = compact_span(name_node);
+      a->local_alias_types[a->local_alias_count] = resolved;
+      ++a->local_alias_count;
+    }
+    return;
+  }
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
       k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && ast_compact_flag(n, EXP_DYN_ARRAY))) (void)ast_compact_type(n, s, a);
   for (CompactNode c = compact_first(n); !compact_null(c); c = compact_next(c))
@@ -1693,6 +1714,7 @@ static void instance_scan_id(InstanceScan *w, CompactNode base, const ExpNode *n
   if (id == UINT32_MAX || depth > 2048 || w->failed) return;
   const ExpNode *en = &nodes[id];
   uint16_t k = en->kind;
+  if (k == SRC_ALIAS) { w->failed = true; return; }
   if (k == EXP_GENERIC_TYPE || k == EXP_UNION_TYPE || k == EXP_FALLIBLE_TYPE ||
       k == EXP_MAP_TYPE || (k == EXP_ARRAY_TYPE && (en->flags & EXP_DYN_ARRAY))) {
     if (w->count == w->capacity) {

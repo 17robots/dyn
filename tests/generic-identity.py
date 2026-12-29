@@ -12,7 +12,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-generic-identity-') as directory:
     shared = work / 'alloc'
     shared.mkdir()
     (shared / 'main.dyn').write_text('''pub fn two<T>() []T in region {
-  return #alloc([]T, 2)
+  return #alloc_many(T, 2)
 }
 ''')
     for name, size in (('left', 1), ('right', 7)):
@@ -32,7 +32,7 @@ pub fn exercise() usize {
     functions := alloc.two<Transform>()
     modes := alloc.two<Mode>()
     ids := alloc.two<Id>()
-    return #sizeof(Event) + events.len + pointers.len + arrays.len + slices.len + functions.len + modes.len + ids.len
+    return #typeof(Event).size + events.len + pointers.len + arrays.len + slices.len + functions.len + modes.len + ids.len
   }
 }
 ''')

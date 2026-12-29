@@ -40,7 +40,7 @@ fn main() {
   region persistent {
     start := testing.alloc_begin()
     game := #alloc(breakout.Game)
-    pixels := #alloc([]u32, #cast(usize, breakout.Width * breakout.Height))
+    pixels := #alloc_many(u32, #cast(usize, breakout.Width * breakout.Height))
     retained := testing.alloc_used(start)
     after_setup := testing.alloc_begin()
     breakout.init(game)

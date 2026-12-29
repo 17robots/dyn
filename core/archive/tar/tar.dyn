@@ -1,4 +1,5 @@
 use "core/io"
+use "core/math"
 pub struct Entry {
   name: []const u8,
   prefix: []const u8,
@@ -96,7 +97,7 @@ fn read_exact(state: *StreamReader, destination: []u8) usize {
       return total
     }
     if count == 0 { return total }
-    if count > #max(usize) - state.offset {
+    if count > math.max_value<usize>() - state.offset {
       mark_failed(state, .Capacity)
       return total
     }

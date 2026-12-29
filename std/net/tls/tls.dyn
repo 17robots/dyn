@@ -609,7 +609,7 @@ fn recv_handshake_msg_stream(session: *Session, hr: *HandshakeReader, expected_t
   for hr.len - hr.pos < total {
     try hs_fill(session, hr)
   }
-  out := #alloc([]u8, total)
+  out := #alloc_many(u8, total)
   _ = slice.copy(out, hr.buf[hr.pos..hr.pos + total])
   hr.pos += total
   return out

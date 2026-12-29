@@ -1,5 +1,6 @@
 use sync "std/sync"
 use clock "std/time"
+use "core/math"
 
 // Token buckets keyed by a 64-bit client key (see ip_key), for rate limits
 // such as "5 logins per minute per address". Each key may spend burst
@@ -65,7 +66,7 @@ pub fn allow_at(limiter: *Limiter, key: u64, at: i64) bool {
   elapsed := now - bucket.updated
   if elapsed > 0 {
     if limiter.rate > 0 {
-      if elapsed > #max(i64) / limiter.rate {
+      if elapsed > math.max_value<i64>() / limiter.rate {
         bucket.tokens = limiter.burst
       } else {
         refill := elapsed * limiter.rate / limiter.period_milliseconds

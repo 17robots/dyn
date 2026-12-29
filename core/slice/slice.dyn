@@ -178,15 +178,17 @@ pub fn reverse<T>(items: []T) {
   }
 }
 
-// Removes the element at `index` from a dynamic array in O(1) time by moving
-// the last element into its slot. Panics if `index >= items.len`.
-pub fn swap_delete<T>(items: *[..]T, index: usize) {
+// Removes and returns the element at `index` from a dynamic array in O(1) time
+// by moving the last element into its slot. Panics if `index >= items.len`.
+pub fn swap_remove<T>(items: *[..]T, index: usize) T {
   if index >= items.len {
-    #panic("slice.swap_delete: index out of bounds")
+    #panic("slice.swap_remove: index out of bounds")
   }
+  removed := #take(&items.*[index])
   last := items.len - 1
   if index != last {
     items.*[index] = #take(&items.*[last])
   }
-  _ = #pop(items) catch { return }
+  _ = #pop(items) catch { return #take(&removed) }
+  return #take(&removed)
 }

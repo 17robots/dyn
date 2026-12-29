@@ -11,6 +11,7 @@ use "core/bufio"
 use "std/console"
 use "core/math"
 use "core/bytes"
+use "core/mem"
 
 // Prints the line with a caret under offset.
 fn point_at(offset: usize, message: str) {
@@ -27,7 +28,7 @@ fn main() {
   // own copy of each name. Each line's parse tree lives in a per-line region.
   region vars {
     names: map[str]f64
-    names["pi"] = 3.141592653589793
+    #set(&names, "pi", 3.141592653589793)
 
     input_storage: [4096]u8
     reader := bufio.reader(console.stdin(), input_storage[..])
@@ -50,9 +51,10 @@ fn main() {
         if value.problem != .None {
           point_at(value.offset, problem_text(value.problem))
         } else if statement.name.len > 0 {
-          // The name points into the reader's storage; map insert copies it.
+          // The name points into the reader's storage; clone it into vars explicitly.
           in vars {
-            names[statement.name] = value.number
+            key := mem.clone(statement.name)
+            #set(&names, key, value.number)
           }
           console.println("{} = {}", statement.name, value.number)
         } else {

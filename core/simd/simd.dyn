@@ -197,7 +197,7 @@ pub fn cmp_lt_f32x4(a, b: f32x4) u32x4 {
 }
 
 pub fn cmp_le_f32x4(a, b: f32x4) u32x4 {
-  return #simd_le(a, b)
+  return #simd_lt(a, b) | #simd_eq(a, b)
 }
 
 pub fn cmp_gt_f32x4(a, b: f32x4) u32x4 {
@@ -251,7 +251,7 @@ pub fn select_f64x2(mask: u64x2, a, b: f64x2) f64x2 {
 
 // Byte table shuffle (PSHUFB / NEON TBL semantics: high bit set -> 0, else table[idx & 15]).
 pub fn shuffle_u8x16(table, idx: u8x16) u8x16 {
-  return #simd_shuffle(table, idx)
+  return #simd_lookup(table, idx)
 }
 
 pub fn swizzle_f32x4(a: f32x4, i0, i1, i2, i3: u8) f32x4 {

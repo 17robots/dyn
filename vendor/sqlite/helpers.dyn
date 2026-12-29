@@ -6,6 +6,8 @@
 // Binds values to parameters 1, 2, ... (see bind_values), steps to the end
 // and gives the statement back. To react to a constraint (such as a UNIQUE
 // column), catch the failure and ask constraint(err).
+use "core/math"
+use "core/mem"
 pub fn run(statement: *Statement, values: ...any) !io.IoErr {
   try run_list(statement, values)
 }
@@ -79,7 +81,7 @@ pub fn bytes(statement: *const Statement, index: usize) []const u8 {
 pub fn text(statement: *const Statement, index: usize) []const u8 in region {
   value := bytes(statement, index)
   if value.len == 0 { return "" }
-  return #clone(value)
+  return mem.clone(value)
 }
 pub fn text_str(statement: *const Statement, index: usize) str in region {
   return #cast(str, text(statement, index))
@@ -246,7 +248,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
     i64 => { dst.* = sqlite_column_integer(statement.handle, col_i32) }
     i32 => {
       v := sqlite_column_integer(statement.handle, col_i32)
-      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) {
+      if v < #cast(i64, math.min_value<i32>()) || v > #cast(i64, math.max_value<i32>()) {
         record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .InvalidInput
       }
@@ -254,7 +256,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
     }
     i16 => {
       v := sqlite_column_integer(statement.handle, col_i32)
-      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) {
+      if v < #cast(i64, math.min_value<i16>()) || v > #cast(i64, math.max_value<i16>()) {
         record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .InvalidInput
       }
@@ -262,7 +264,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
     }
     i8 => {
       v := sqlite_column_integer(statement.handle, col_i32)
-      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) {
+      if v < #cast(i64, math.min_value<i8>()) || v > #cast(i64, math.max_value<i8>()) {
         record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .InvalidInput
       }
@@ -279,7 +281,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
     }
     u32 => {
       v := sqlite_column_integer(statement.handle, col_i32)
-      if v < 0 || v > #cast(i64, #max(u32)) {
+      if v < 0 || v > #cast(i64, math.max_value<u32>()) {
         record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .InvalidInput
       }
@@ -287,7 +289,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
     }
     u16 => {
       v := sqlite_column_integer(statement.handle, col_i32)
-      if v < 0 || v > #cast(i64, #max(u16)) {
+      if v < 0 || v > #cast(i64, math.max_value<u16>()) {
         record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .InvalidInput
       }
@@ -295,7 +297,7 @@ fn scan_field_typed<F>(statement: *const Statement, index: usize, dst: *F) !io.I
     }
     u8 => {
       v := sqlite_column_integer(statement.handle, col_i32)
-      if v < 0 || v > #cast(i64, #max(u8)) {
+      if v < 0 || v > #cast(i64, math.max_value<u8>()) {
         record_error_detail(InvalidArgument, InvalidArgument, col_i32, "sqlite.scan")
         fail .InvalidInput
       }
@@ -348,7 +350,7 @@ fn scan_row_mapped<T: struct>(statement: *const Statement, mapping: []const i32)
   result: T
   slot: usize = 0
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       if slot < mapping.len && mapping[slot] >= 0 {
         try scan_field_typed(statement, #cast(usize, mapping[slot]), &#field(result, f))
       }
@@ -368,9 +370,9 @@ pub fn scan_row<T: struct>(statement: *const Statement) T!io.IoErr in region {
   }
   result: T
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       col_name: str
-      #if #meta(f, Col) {
+      #if #has_meta(f, Col) {
         col_name = #metaof(f, Col).name
       } else {
         col_name = #cast(str, f.name)
@@ -393,10 +395,10 @@ pub fn query_all<T: struct>(statement: *Statement, values: ...any) []T!io.IoErr 
   mapping: [64]i32
   map_len: usize = 0
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       if map_len < 64 {
         col_name: str
-        #if #meta(f, Col) {
+        #if #has_meta(f, Col) {
           col_name = #metaof(f, Col).name
         } else {
           col_name = #cast(str, f.name)

@@ -10,7 +10,7 @@ const Ten := 10
 
 struct Account {
   balance: Cents,
-  limit: Cents = 500,
+  limit: Cents,
 }
 
 fn bump(c: Cents) Cents {
@@ -47,7 +47,7 @@ fn main() {
   s: Small = 255
   flags: Mask = 0x10 | 0x01
   flags = flags & ~0x01
-  account := Account{balance: 42}
+  account := Account{balance: 42, limit: 500}
   if b > 100 && account.balance != 0 && 0 < d + 4 {
     console.println("{} {} {} {} {} {}", #cast(i64, a), #cast(i64, b), #cast(i64, c), #cast(i64, d), #cast(i64, e), #cast(i64, account.limit))
   }

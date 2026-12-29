@@ -154,13 +154,13 @@ fn parse_buffers(
 // with ArgsErr without allocating in the caller's region.
 pub fn parse(options: []const Option, arguments: []const str) Parsed!ArgsErr in region out {
   region scratch {
-    values := #alloc([]Value, options.len)
-    positionals := #alloc([]str, arguments.len)
+    values := #alloc_many(Value, options.len)
+    positionals := #alloc_many(str, arguments.len)
     result := try parse_buffers(options, arguments, values, positionals)
     in out {
-      out_values := #alloc([]Value, result.values.len)
+      out_values := #alloc_many(Value, result.values.len)
       _ = slice.copy(out_values, result.values)
-      out_positionals := #alloc([]str, result.positionals.len)
+      out_positionals := #alloc_many(str, result.positionals.len)
       _ = slice.copy(out_positionals, result.positionals)
       return Parsed{ values: out_values, positionals: out_positionals }
     }
@@ -247,7 +247,7 @@ fn render_region(program: str, options: []const Option, is_usage: bool) str in r
   if measured.failed {
     #panic("flags: usage text size overflows")
   }
-  output := #alloc([]u8, measured.required)
+  output := #alloc_many(u8, measured.required)
   _ = render_checked(output, program, options, is_usage)
   return #cast(str, output)
 }
@@ -259,7 +259,7 @@ fn parses<T>(text: str) bool {
 }
 
 fn flag_name_from_field(name: []const u8) str in region {
-  out := #alloc([]u8, name.len)
+  out := #alloc_many(u8, name.len)
   for i in 0..name.len {
     if name[i] == '_' { out[i] = '-' } else { out[i] = name[i] }
   }
@@ -277,7 +277,7 @@ fn kind_for_type<F>() Kind {
 }
 
 fn clone_bytes(text: str) []u8 in region {
-  buf := #alloc([]u8, text.len)
+  buf := #alloc_many(u8, text.len)
   _ = slice.copy(buf, #cast([]const u8, text))
   return buf
 }
@@ -315,7 +315,6 @@ fn parse_field<F>(dst: *F, val: Value, opt_idx: usize) !ArgsErr in region {
 pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
   const info := #typeof(T)
   result: T
-  #init(&result)
   opt_count: usize = 0
   #for member in info.fields {
     #if member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id {
@@ -325,7 +324,7 @@ pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
     }
   }
   region scratch {
-    options := #alloc([]Option, opt_count)
+    options := #alloc_many(Option, opt_count)
     idx: usize = 0
     #for member in info.fields {
       #if member.type_id == #typeof([]str).id || member.type_id == #typeof([][]const u8).id {
@@ -350,7 +349,7 @@ pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
       #if member.type_id == #typeof([]str).id {
         if bytes.equal(member.name, "positionals") {
           in out {
-            out_pos := #alloc([]str, parsed.positionals.len)
+            out_pos := #alloc_many(str, parsed.positionals.len)
             for i in 0..parsed.positionals.len {
               out_pos[i] = #cast(str, clone_bytes(parsed.positionals[i]))
             }
@@ -367,7 +366,7 @@ pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
       } else #if member.type_id == #typeof([][]const u8).id {
         if bytes.equal(member.name, "positionals") {
           in out {
-            raw_pos := #alloc([][]const u8, parsed.positionals.len)
+            raw_pos := #alloc_many([]const u8, parsed.positionals.len)
             for i in 0..parsed.positionals.len {
               raw_pos[i] = clone_bytes(parsed.positionals[i])
             }

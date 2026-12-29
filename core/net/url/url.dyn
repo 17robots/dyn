@@ -1,5 +1,7 @@
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
+use "core/math"
+use "core/mem"
 pub struct URL {
   scheme: str,
   authority: str,
@@ -148,12 +150,12 @@ pub fn percent_encode(source: str) str in region {
     if unreserved(byte) {
       add = 1
     }
-    if add > #max(usize) - required {
+    if add > math.max_value<usize>() - required {
       #panic("percent_encode size overflows")
     }
     required += add
   }
-  space := #alloc([]u8, required)
+  space := #alloc_many(u8, required)
   encoded := percent_encode_into(space, source)
   return #cast(str, encoded.value)
 }
@@ -164,10 +166,10 @@ pub fn percent_encode(source: str) str in region {
 pub fn percent_decode(source: str) str!parse.ParseErr in region out {
   region scratch {
     // Decoding never grows text, so a TooLarge failure cannot happen.
-    decoded := try percent_decode_to(#alloc([]u8, source.len), source, false)
+    decoded := try percent_decode_to(#alloc_many(u8, source.len), source, false)
     if !utf8.valid(decoded) { fail .Invalid(0) }
     in out {
-      return #cast(str, #clone(decoded))
+      return #cast(str, mem.clone(decoded))
     }
   }
 }

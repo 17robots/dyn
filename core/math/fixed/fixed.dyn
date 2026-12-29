@@ -3,6 +3,7 @@
 // and riscv32-none-soft.
 
 // Signed Q16.16 fixed-point number (16 integer bits, 16 fractional bits, scale = 65536).
+use "core/math"
 pub struct Q16 { raw: i32 }
 
 // Signed Q1.15 fixed-point number in [-1, 1 - 2^-15] (scale = 32768).
@@ -17,32 +18,32 @@ pub const Q16_HALF := Q16{ raw: 32768 }
 pub const Q16_PI := Q16{ raw: 205887 }
 pub const Q16_HALF_PI := Q16{ raw: 102944 }
 pub const Q16_TAU := Q16{ raw: 411775 }
-pub const Q16_MIN := Q16{ raw: #min(i32) }
-pub const Q16_MAX := Q16{ raw: #max(i32) }
+pub const Q16_MIN := Q16{ raw: math.min_value<i32>() }
+pub const Q16_MAX := Q16{ raw: math.max_value<i32>() }
 
 pub const Q15_ZERO := Q15{ raw: 0 }
 pub const Q15_HALF := Q15{ raw: 16384 }
-pub const Q15_MIN := Q15{ raw: #min(i16) }
-pub const Q15_MAX := Q15{ raw: #max(i16) }
+pub const Q15_MIN := Q15{ raw: math.min_value<i16>() }
+pub const Q15_MAX := Q15{ raw: math.max_value<i16>() }
 
 pub const Q31_ZERO := Q31{ raw: 0 }
 pub const Q31_HALF := Q31{ raw: 1073741824 }
-pub const Q31_MIN := Q31{ raw: #min(i32) }
-pub const Q31_MAX := Q31{ raw: #max(i32) }
+pub const Q31_MIN := Q31{ raw: math.min_value<i32>() }
+pub const Q31_MAX := Q31{ raw: math.max_value<i32>() }
 
 fn sat_i32(v: i64) i32 {
-  lo := #cast(i64, #min(i32))
-  hi := #cast(i64, #max(i32))
-  if v < lo { return #min(i32) }
-  if v > hi { return #max(i32) }
+  lo := #cast(i64, math.min_value<i32>())
+  hi := #cast(i64, math.max_value<i32>())
+  if v < lo { return math.min_value<i32>() }
+  if v > hi { return math.max_value<i32>() }
   return #cast(i32, v)
 }
 
 fn sat_i16(v: i32) i16 {
-  lo := #cast(i32, #min(i16))
-  hi := #cast(i32, #max(i16))
-  if v < lo { return #min(i16) }
-  if v > hi { return #max(i16) }
+  lo := #cast(i32, math.min_value<i16>())
+  hi := #cast(i32, math.max_value<i16>())
+  if v < lo { return math.min_value<i16>() }
+  if v > hi { return math.max_value<i16>() }
   return #cast(i16, v)
 }
 
@@ -100,7 +101,7 @@ pub fn q16_div(a, b: Q16) Q16 {
 }
 
 pub fn q16_abs_sat(a: Q16) Q16 {
-  if a.raw == #min(i32) { return Q16_MAX }
+  if a.raw == math.min_value<i32>() { return Q16_MAX }
   if a.raw < 0 { return Q16{ raw: -a.raw } }
   return a
 }

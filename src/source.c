@@ -678,11 +678,13 @@ static const char region_prelude[] =
 static bool source_mentions_region(const char *text, size_t len) {
   if (!text || len < 4) return false;
   return strstr(text, "region") != NULL || strstr(text, "[..]") != NULL ||
-         strstr(text, "map[") != NULL || strstr(text, "#upsert") != NULL ||
-         strstr(text, "#alloc") != NULL || strstr(text, "#try_alloc") != NULL ||
-         strstr(text, "#clear") != NULL || strstr(text, "#clone") != NULL ||
+         strstr(text, "map[") != NULL || strstr(text, "#get") != NULL ||
+         strstr(text, "#set") != NULL ||
+         strstr(text, "#alloc") != NULL ||
+         strstr(text, "#clear") != NULL ||
          strstr(text, "#push") != NULL || strstr(text, "#pop") != NULL ||
-         strstr(text, "#delete") != NULL || strstr(text, "#reserve") != NULL;
+         strstr(text, "#delete") != NULL || strstr(text, "#remove") != NULL ||
+         strstr(text, "#reserve") != NULL;
 }
 static size_t compiler_prelude_length(void) {
   size_t total = 0;

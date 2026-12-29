@@ -59,14 +59,67 @@ pub fn narrow<T, U>(value: U) T {
   return result
 }
 
-// Integer type facts.
+// Integer type facts and bounds.
 pub fn is_signed<T>() bool {
-  zero: T = 0
-  return #wrapping(zero - 1) < zero
+  return #typeof(T).signed
+}
+
+// Smallest value of integer type T (0 for unsigned types).
+pub fn min_value<T>() T {
+  const info := #typeof(T)
+  #assert(info.kind == TypeKind.Integer, "math.min_value requires an integer type")
+  #if !info.signed {
+    return 0
+  } else {
+    #if info.size == 1 {
+      return #cast(T, #cast(u8, 1) << 7)
+    } else {
+      #if info.size == 2 {
+        return #cast(T, #cast(u16, 1) << 15)
+      } else {
+        #if info.size == 4 {
+          return #cast(T, #cast(u32, 1) << 31)
+        } else {
+          #if info.size == 8 {
+            return #cast(T, #cast(u64, 1) << 63)
+          } else {
+            return #cast(T, #cast(u128, 1) << 127)
+          }
+        }
+      }
+    }
+  }
+}
+
+// Largest value of integer type T.
+pub fn max_value<T>() T {
+  const info := #typeof(T)
+  #assert(info.kind == TypeKind.Integer, "math.max_value requires an integer type")
+  #if !info.signed {
+    return ~#cast(T, 0)
+  } else {
+    #if info.size == 1 {
+      return 127
+    } else {
+      #if info.size == 2 {
+        return 32767
+      } else {
+        #if info.size == 4 {
+          return 2147483647
+        } else {
+          #if info.size == 8 {
+            return 9223372036854775807
+          } else {
+            return #cast(T, (~#cast(u128, 0)) >> 1)
+          }
+        }
+      }
+    }
+  }
 }
 // The value's bits as an unsigned 64-bit number, without sign extension.
 fn bits_of<T>(value: T) u64 {
-  width := #cast(u64, #sizeof(T) * 8)
+  width := #cast(u64, #typeof(T).size * 8)
   raw := #cast(u64, value)
   if width == 64 { return raw }
   return raw & ((#cast(u64, 1) << width) - 1)
@@ -84,7 +137,7 @@ pub fn trailing_zeros<T>(value: T) u32 {
   return #ctz(value)
 }
 pub fn rotate_left<T>(value: T, amount: u32) T {
-  width := #cast(u64, #sizeof(T) * 8)
+  width := #cast(u64, #typeof(T).size * 8)
   shift := #cast(u64, amount) % width
   bits := bits_of(value)
   if shift == 0 { return value }
@@ -92,7 +145,7 @@ pub fn rotate_left<T>(value: T, amount: u32) T {
   return #cast(T, rotated)
 }
 pub fn rotate_right<T>(value: T, amount: u32) T {
-  width := #cast(u32, #sizeof(T) * 8)
+  width := #cast(u32, #typeof(T).size * 8)
   return rotate_left(value, (width - amount % width) % width)
 }
 pub fn is_pow2<T>(value: T) bool {
@@ -101,7 +154,7 @@ pub fn is_pow2<T>(value: T) bool {
 // The smallest power of two at least value. Panics when it does not fit in T.
 pub fn next_pow2<T>(value: T) T {
   result: T = 1
-  limit := #max(T) >> 1
+  limit := max_value<T>() >> 1
   for result < value {
     if result > limit {
       #panic("next_pow2 overflows")
@@ -141,8 +194,8 @@ fn magnitude<T>(value: T) u64 {
   zero: T = 0
   raw := bits_of(value)
   if is_signed<T>() && value < zero {
-    if #sizeof(T) == 8 { return #wrapping(#cast(u64, 0) - raw) }
-    return (#cast(u64, 1) << #cast(u64, #sizeof(T) * 8)) - raw
+    if #typeof(T).size == 8 { return #wrapping(#cast(u64, 0) - raw) }
+    return (#cast(u64, 1) << #cast(u64, #typeof(T).size * 8)) - raw
   }
   return raw
 }
@@ -159,7 +212,7 @@ fn gcd_magnitude(a_value, b_value: u64) u64 {
 // The nonnegative gcd; panics if it does not fit in T.
 pub fn gcd<T>(a, b: T) T {
   result := gcd_magnitude(magnitude(a), magnitude(b))
-  if result > #cast(u64, #max(T)) {
+  if result > #cast(u64, max_value<T>()) {
     #panic("gcd overflows")
   }
   return #cast(T, result)
@@ -170,7 +223,7 @@ pub fn lcm<T>(a, b: T) T {
   right := magnitude(b)
   if left == 0 || right == 0 { return 0 }
   reduced := left / gcd_magnitude(left, right)
-  if reduced > #cast(u64, #max(T)) / right {
+  if reduced > #cast(u64, max_value<T>()) / right {
     #panic("lcm overflows")
   }
   return #cast(T, reduced * right)
@@ -211,7 +264,7 @@ pub fn sub_overflows<T>(a, b: T) bool {
 pub fn mul_overflows<T>(a, b: T) bool {
   if a == 0 || b == 0 { return false }
   if is_signed<T>() {
-    minimum := #min(T)
+    minimum := min_value<T>()
     if (a == #cast(T, -1) && b == minimum) || (b == #cast(T, -1) && a == minimum) { return true }
   }
   result := #wrapping(a * b)
@@ -221,29 +274,29 @@ pub fn mul_overflows<T>(a, b: T) bool {
 pub fn saturating_add<T>(a, b: T) T {
   zero: T = 0
   if !add_overflows(a, b) { return a + b }
-  if is_signed<T>() && a < zero { return #min(T) }
-  return #max(T)
+  if is_signed<T>() && a < zero { return min_value<T>() }
+  return max_value<T>()
 }
 pub fn saturating_sub<T>(a, b: T) T {
   zero: T = 0
   if !sub_overflows(a, b) { return a - b }
-  if is_signed<T>() && b < zero { return #max(T) }
-  return #min(T)
+  if is_signed<T>() && b < zero { return max_value<T>() }
+  return min_value<T>()
 }
 pub fn saturating_mul<T>(a, b: T) T {
   zero: T = 0
   if !mul_overflows(a, b) { return a * b }
-  if is_signed<T>() && (a < zero) != (b < zero) { return #min(T) }
-  return #max(T)
+  if is_signed<T>() && (a < zero) != (b < zero) { return min_value<T>() }
+  return max_value<T>()
 }
 
 // Division that treats a zero divisor as a value: returns 0. The signed
 // minimum divided by -1 also returns 0. Use these where zero is valid input.
 pub fn div_or_zero<T>(a, b: T) T {
-  if b == 0 || (is_signed<T>() && a == #min(T) && b == #cast(T, -1)) { return 0 }
+  if b == 0 || (is_signed<T>() && a == min_value<T>() && b == #cast(T, -1)) { return 0 }
   return a / b
 }
 pub fn rem_or_zero<T>(a, b: T) T {
-  if b == 0 || (is_signed<T>() && a == #min(T) && b == #cast(T, -1)) { return 0 }
+  if b == 0 || (is_signed<T>() && a == min_value<T>() && b == #cast(T, -1)) { return 0 }
   return a % b
 }

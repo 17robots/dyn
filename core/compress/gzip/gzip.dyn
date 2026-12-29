@@ -4,6 +4,7 @@ use io "core/io"
 use hash "core/hash"
 use parse "core/parse"
 use "core/slice"
+use "core/mem"
 
 const MaxDecompressSize: usize = 256 * 1024 * 1024
 
@@ -22,22 +23,23 @@ pub fn decompress(source: []const u8) deflate.Inflated!parse.ParseErr in region 
   if capacity > 4 * 1024 * 1024 && source.len < 1024 * 1024 {
     capacity = 4 * 1024 * 1024
   }
-  region scratch {
-    space := #alloc([]u8, capacity)
+  region scratch(from: &out) {
+    space := #try_alloc_many(u8, capacity) catch { fail .TooLarge(0) }
     member := State{}
     for {
       member.engine.full = false
       progress := try resume(&member, space, source)
       if progress.ended {
         in out {
-          return deflate.Inflated{ value: #clone(space[..progress.written]), consumed: progress.consumed }
+          cloned := mem.try_clone(space[..progress.written]) catch { fail .TooLarge(progress.consumed) }
+          return deflate.Inflated{ value: cloned, consumed: progress.consumed }
         }
       }
       if !progress.full { fail .Invalid(progress.consumed) }
       if capacity >= MaxDecompressSize { fail .TooLarge(progress.consumed) }
       next_cap := capacity * 2
       if next_cap > MaxDecompressSize { next_cap = MaxDecompressSize }
-      next_space := #alloc([]u8, next_cap)
+      next_space := #try_alloc_many(u8, next_cap) catch { fail .TooLarge(progress.consumed) }
       _ = slice.copy(next_space[..progress.written], space[..progress.written])
       space = next_space
       capacity = next_cap
@@ -125,9 +127,11 @@ pub fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *
 // fail: the output is sized by compress_bound.
 pub fn compress(source: []const u8, level: i32) []u8 in region out {
   region scratch {
-    output := #alloc([]u8, compress_bound(source.len))
+    output := #alloc_many(u8, compress_bound(source.len))
     encoder := #alloc(deflate.Encoder)
     encoded := compress_to(output, source, level, encoder) catch { #panic("gzip.compress: output sized by compress_bound") }
-    in out { return #clone(encoded) }
+    in out {
+      return mem.clone(encoded)
+    }
   }
 }

@@ -50,7 +50,7 @@ fn chunk_at(address: u64) *UnwindChunk {
 // Appends a fresh chunk after the last one. A thread that loses the race
 // keeps searching; its chunk is released to the platform.
 fn unwind_grow() bool {
-  bytes := #cast(u64, #sizeof(UnwindChunk))
+  bytes := #cast(u64, #typeof(UnwindChunk).size)
   fresh := runtime_pages(bytes)
   if fresh == 0 { return false }
   link := &unwind_first

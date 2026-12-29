@@ -1,4 +1,5 @@
 #raw
+use "core/reflect"
 use "std/testing"
 
 const CACHE_LINE := 64
@@ -59,26 +60,26 @@ fn pass_aligned_by_value(c: CacheLineCounter) u64 {
 }
 
 fn test_align_layout() {
-  testing.expect(#alignof(CacheLineCounter) == 64, "CacheLineCounter alignof")
-  testing.expect(#sizeof(CacheLineCounter) == 64, "CacheLineCounter sizeof")
-  testing.expect(#alignof(AlignedHeader) == 16, "AlignedHeader alignof")
-  testing.expect(#sizeof(AlignedHeader) == 16, "AlignedHeader sizeof")
-  testing.expect(#offsetof(AlignedHeader, len) == 1, "packed field offset preserved")
-  testing.expect(#alignof(EmptyAligned) == 32, "EmptyAligned alignof")
-  testing.expect(#sizeof(EmptyAligned) == 32, "EmptyAligned sizeof")
-  testing.expect(#sizeof([4]CacheLineCounter) == 256, "array stride respects align(64)")
+  testing.expect(#typeof(CacheLineCounter).alignment == 64, "CacheLineCounter alignof")
+  testing.expect(#typeof(CacheLineCounter).size == 64, "CacheLineCounter sizeof")
+  testing.expect(#typeof(AlignedHeader).alignment == 16, "AlignedHeader alignof")
+  testing.expect(#typeof(AlignedHeader).size == 16, "AlignedHeader sizeof")
+  testing.expect(reflect.field_offset<AlignedHeader>("len") == 1, "packed field offset preserved")
+  testing.expect(#typeof(EmptyAligned).alignment == 32, "EmptyAligned alignof")
+  testing.expect(#typeof(EmptyAligned).size == 32, "EmptyAligned sizeof")
+  testing.expect(#typeof([4]CacheLineCounter).size == 256, "array stride respects align(64)")
 }
 
 fn test_union_layout_and_punning() {
-  testing.expect(#sizeof(Bits32) == 4, "Bits32 sizeof")
-  testing.expect(#alignof(Bits32) == 4, "Bits32 alignof")
-  testing.expect(#offsetof(Bits32, f) == 0, "union offset f")
-  testing.expect(#offsetof(Bits32, u) == 0, "union offset u")
-  testing.expect(#offsetof(Bits32, bytes) == 0, "union offset bytes")
+  testing.expect(#typeof(Bits32).size == 4, "Bits32 sizeof")
+  testing.expect(#typeof(Bits32).alignment == 4, "Bits32 alignof")
+  testing.expect(reflect.field_offset<Bits32>("f") == 0, "union offset f")
+  testing.expect(reflect.field_offset<Bits32>("u") == 0, "union offset u")
+  testing.expect(reflect.field_offset<Bits32>("bytes") == 0, "union offset bytes")
 
-  testing.expect(#sizeof(AlignedUnion) == 64, "AlignedUnion sizeof")
-  testing.expect(#alignof(AlignedUnion) == 64, "AlignedUnion alignof")
-  testing.expect(#offsetof(AlignedUnion, b) == 0, "AlignedUnion offset b")
+  testing.expect(#typeof(AlignedUnion).size == 64, "AlignedUnion sizeof")
+  testing.expect(#typeof(AlignedUnion).alignment == 64, "AlignedUnion alignof")
+  testing.expect(reflect.field_offset<AlignedUnion>("b") == 0, "AlignedUnion offset b")
 
   b := Bits32{f: 1.0}
   testing.expect(b.u == 0x3f800000, "f32 1.0 bits via union")

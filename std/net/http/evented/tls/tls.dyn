@@ -84,7 +84,7 @@ fn write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
 // the session.
 fn close(session: rawptr) {
   connection := session
-  _ = openssl.shutdown(connection) catch .Nothing
+  _ = openssl.shutdown(connection) catch {}
   openssl.connection_release(&connection)
 }
 

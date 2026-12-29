@@ -7,6 +7,7 @@ use io "core/io"
 use strings "core/strings"
 use bytes "core/bytes"
 use "core/slice"
+use "core/math"
 
 pub struct Skip {}
 pub struct Name { text: str }
@@ -128,10 +129,10 @@ fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr
       #if #typeof(T).kind == TypeKind.Struct {
         count: u64 = 0
         #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
+          #if !#has_meta(f, Skip) {
             _ = f.name
             should_write := true
-            #if #meta(f, OmitEmpty) {
+            #if #has_meta(f, OmitEmpty) {
               should_write = !is_cbor_empty(&#field(value, f))
             }
             if should_write { count += 1 }
@@ -139,17 +140,17 @@ fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr
         }
         cbor_put_head(b, 5, count)
         #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
+          #if !#has_meta(f, Skip) {
             should_write := true
-            #if #meta(f, OmitEmpty) {
+            #if #has_meta(f, OmitEmpty) {
               should_write = !is_cbor_empty(&#field(value, f))
             }
             if should_write {
               field_key: str
-              #if #meta(f, Name) {
+              #if #has_meta(f, Name) {
                 field_key = #metaof(f, Name).text
               } else {
-                field_key = #cast(str, f.name)
+                field_key = f.name
               }
               try cbor_put_text(b, field_key)
               try encode_typed(b, &#field(value, f), depth + 1)
@@ -173,10 +174,10 @@ fn encode_typed<T>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr
         #case value.* {
           _(p, v) => {
             #if v.type_id == 0 {
-              try cbor_put_text(b, #cast(str, v.name))
+              try cbor_put_text(b, v.name)
             } else {
               cbor_put_head(b, 5, 1)
-              try cbor_put_text(b, #cast(str, v.name))
+              try cbor_put_text(b, v.name)
               try encode_typed(b, &p, depth + 1)
             }
           }
@@ -199,7 +200,7 @@ pub fn marshal<T>(value: T) []u8!io.IoErr in region out {
         empty: []u8
         return empty
       }
-      result := #alloc([]u8, raw.len)
+      result := #alloc_many(u8, raw.len)
       _ = slice.copy(result, raw)
       return result
     }
@@ -279,11 +280,11 @@ fn cbor_read_bytes(r: *Reader, tok: Token) []u8!parse.ParseErr in region out {
       empty: []u8
       return empty
     }
-    copied := #alloc([]u8, tok.bytes.len)
+    copied := #try_alloc_many(u8, tok.bytes.len) catch { fail .TooLarge(r.start) }
     _ = slice.copy(copied, tok.bytes)
     return copied
   }
-  region scratch {
+  region scratch(from: &out) {
     b := strings.make_builder(64)
     for {
       chunk := try cbor_next(r)
@@ -296,7 +297,7 @@ fn cbor_read_bytes(r: *Reader, tok: Token) []u8!parse.ParseErr in region out {
         empty: []u8
         return empty
       }
-      copied := #alloc([]u8, raw.len)
+      copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(r.start) }
       _ = slice.copy(copied, raw)
       return copied
     }
@@ -310,11 +311,11 @@ fn cbor_read_text(r: *Reader, tok: Token) str!parse.ParseErr in region {
 
 fn cbor_decode_i64(tok: Token, at: usize) i64!parse.ParseErr {
   if tok.kind == .Unsigned {
-    if tok.value > #cast(u64, #max(i64)) { fail .TooLarge(at) }
+    if tok.value > #cast(u64, math.max_value<i64>()) { fail .TooLarge(at) }
     return #cast(i64, tok.value)
   }
   if tok.kind == .Negative {
-    if tok.value > #cast(u64, #max(i64)) { fail .TooLarge(at) }
+    if tok.value > #cast(u64, math.max_value<i64>()) { fail .TooLarge(at) }
     return #cast(i64, ~tok.value)
   }
   fail .Invalid(at)
@@ -329,7 +330,7 @@ fn cbor_decode_f64(tok: Token, at: usize) f64!parse.ParseErr {
   if tok.kind == .Float { return tok.real }
   if tok.kind == .Unsigned { return #cast(f64, tok.value) }
   if tok.kind == .Negative {
-    if tok.value <= #cast(u64, #max(i64)) { return #cast(f64, #cast(i64, ~tok.value)) }
+    if tok.value <= #cast(u64, math.max_value<i64>()) { return #cast(f64, #cast(i64, ~tok.value)) }
     return -1.0 - #cast(f64, tok.value)
   }
   fail .Invalid(at)
@@ -342,11 +343,10 @@ fn decode_slice_elems<E>(r: *Reader, tok: Token, depth: usize) []E!parse.ParseEr
       empty: []E
       return empty
     }
-    if tok.value > #cast(u64, #max(usize)) { fail .TooLarge(r.start) }
+    if tok.value > #cast(u64, math.max_value<usize>()) { fail .TooLarge(r.start) }
     n := #cast(usize, tok.value)
-    elems := #alloc([]E, n)
+    elems := #try_alloc_many(E, n) catch { fail .TooLarge(r.start) }
     for i in 0..n {
-      #init(&elems[i])
       item_tok := try cbor_next_untagged(r, depth + 1)
       try decode_typed(r, item_tok, &elems[i], depth + 1)
     }
@@ -354,19 +354,18 @@ fn decode_slice_elems<E>(r: *Reader, tok: Token, depth: usize) []E!parse.ParseEr
   }
   cap: usize = 8
   count: usize = 0
-  buf := #alloc([]E, cap)
+  buf := #try_alloc_many(E, cap) catch { fail .TooLarge(r.start) }
   for {
     item_tok := try cbor_next(r)
     if item_tok.kind == .End { break }
     if count == cap {
-      if cap > #max(usize) / 2 { fail .TooLarge(r.start) }
+      if cap > math.max_value<usize>() / 2 { fail .TooLarge(r.start) }
       next_cap := cap * 2
-      next_buf := #alloc([]E, next_cap)
+      next_buf := #try_alloc_many(E, next_cap) catch { fail .TooLarge(r.start) }
       for j in 0..count { next_buf[j] = buf[j] }
       buf = next_buf
       cap = next_cap
     }
-    #init(&buf[count])
     try decode_typed(r, item_tok, &buf[count], depth + 1)
     count += 1
   }
@@ -391,43 +390,43 @@ fn decode_typed<T>(r: *Reader, raw_tok: Token, dst: *T, depth: usize) !parse.Par
     i64 => { dst.* = try cbor_decode_i64(tok, at) }
     i32 => {
       v := try cbor_decode_i64(tok, at)
-      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<i32>()) || v > #cast(i64, math.max_value<i32>()) { fail .TooLarge(at) }
       dst.* = #cast(i32, v)
     }
     i16 => {
       v := try cbor_decode_i64(tok, at)
-      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<i16>()) || v > #cast(i64, math.max_value<i16>()) { fail .TooLarge(at) }
       dst.* = #cast(i16, v)
     }
     i8 => {
       v := try cbor_decode_i64(tok, at)
-      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<i8>()) || v > #cast(i64, math.max_value<i8>()) { fail .TooLarge(at) }
       dst.* = #cast(i8, v)
     }
     isize => {
       v := try cbor_decode_i64(tok, at)
-      if v < #cast(i64, #min(isize)) || v > #cast(i64, #max(isize)) { fail .TooLarge(at) }
+      if v < #cast(i64, math.min_value<isize>()) || v > #cast(i64, math.max_value<isize>()) { fail .TooLarge(at) }
       dst.* = #cast(isize, v)
     }
     u64 => { dst.* = try cbor_decode_u64(tok, at) }
     u32 => {
       v := try cbor_decode_u64(tok, at)
-      if v > #cast(u64, #max(u32)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<u32>()) { fail .TooLarge(at) }
       dst.* = #cast(u32, v)
     }
     u16 => {
       v := try cbor_decode_u64(tok, at)
-      if v > #cast(u64, #max(u16)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<u16>()) { fail .TooLarge(at) }
       dst.* = #cast(u16, v)
     }
     u8 => {
       v := try cbor_decode_u64(tok, at)
-      if v > #cast(u64, #max(u8)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<u8>()) { fail .TooLarge(at) }
       dst.* = #cast(u8, v)
     }
     usize => {
       v := try cbor_decode_u64(tok, at)
-      if v > #cast(u64, #max(usize)) { fail .TooLarge(at) }
+      if v > #cast(u64, math.max_value<usize>()) { fail .TooLarge(at) }
       dst.* = #cast(usize, v)
     }
     f64 => { dst.* = try cbor_decode_f64(tok, at) }
@@ -470,13 +469,13 @@ fn decode_typed<T>(r: *Reader, raw_tok: Token, dst: *T, depth: usize) !parse.Par
             val_tok := try cbor_next(r)
             matched := false
             #for f in info.fields {
-              #if !#meta(f, Skip) {
+              #if !#has_meta(f, Skip) {
                 if !matched {
                   field_key: str
-                  #if #meta(f, Name) {
+                  #if #has_meta(f, Name) {
                     field_key = #metaof(f, Name).text
                   } else {
-                    field_key = #cast(str, f.name)
+                    field_key = f.name
                   }
                   if bytes.equal(key_bytes, #cast([]const u8, field_key)) {
                     if val_tok.kind != .Null {
@@ -519,7 +518,7 @@ fn decode_typed<T>(r: *Reader, raw_tok: Token, dst: *T, depth: usize) !parse.Par
           if tok.kind == .Null {
             dst.* = nil
           } else {
-            ptr := #alloc(#type(info.element_id))
+            ptr := #try_alloc(#type(info.element_id)) catch { fail .TooLarge(r.start) }
             try decode_typed(r, tok, ptr, d + 1)
             dst.* = ptr
           }
@@ -535,7 +534,7 @@ fn decode_typed<T>(r: *Reader, raw_tok: Token, dst: *T, depth: usize) !parse.Par
             matched := false
             #for v in info.variants {
               #if v.type_id == 0 {
-                if !matched && bytes.equal(name_bytes, #cast([]const u8, v.name)) {
+                if !matched && bytes.equal(name_bytes, v.name) {
                   dst.* = #variant(T, v)
                   matched = true
                 }
@@ -556,7 +555,7 @@ fn decode_typed<T>(r: *Reader, raw_tok: Token, dst: *T, depth: usize) !parse.Par
             matched := false
             #for v in info.variants {
               #if v.type_id != 0 {
-                if !matched && bytes.equal(name_bytes, #cast([]const u8, v.name)) {
+                if !matched && bytes.equal(name_bytes, v.name) {
                   dst.* = #variant(T, v)()
                   matched = true
                 }

@@ -4,6 +4,7 @@ use box "core/ui/box"
 use math "core/math"
 use utf8 "core/unicode/utf8"
 use "core/slice"
+use "core/mem"
 
 // Text, editing keys, wheel, clipboard, cursors, DPI and event waiting.
 // Typed text uses an X input method when one is available, so dead keys and
@@ -777,7 +778,7 @@ fn clipboard_finish(window: *Window, deferred: bool) {
     empty: []u8
     if desktop.incoming_buf.len != 0 {
       in desktop.received_mem {
-        desktop.received = #clone(desktop.incoming_buf[..])
+        desktop.received = mem.clone(desktop.incoming_buf[..])
       }
     } else {
       desktop.received = empty
@@ -1023,7 +1024,7 @@ fn desktop_selection(window: *Window, event: *Event) {
             if transfer.requestor == 0 {
               #clear(&transfer.mem)
               in transfer.mem {
-                owned_copy := #alloc([]u8, desktop.owned_length)
+                owned_copy := #alloc_many(u8, desktop.owned_length)
                 _ = slice.copy(owned_copy, desktop.owned[..desktop.owned_length])
                 transfer.bytes = owned_copy
               }
@@ -1081,7 +1082,7 @@ fn desktop_selection(window: *Window, event: *Event) {
             if actual_format == 8 && count > 0 && count <= clipboard_limit && after == 0 {
               #clear(&desktop.received_image_mem)
               in desktop.received_image_mem {
-                buf := #alloc([]u8, count)
+                buf := #alloc_many(u8, count)
                 _ = slice.copy(buf, #slice(data, count))
                 desktop.received_image = buf
               }
@@ -1239,7 +1240,7 @@ pub fn try_set_clipboard_image(window: *Window, png_bytes: []const u8) !io.IoErr
   }
   #clear(&desktop.owned_image_mem)
   in desktop.owned_image_mem {
-    copy_buf := #alloc([]u8, png_bytes.len)
+    copy_buf := #alloc_many(u8, png_bytes.len)
     _ = slice.copy(copy_buf, png_bytes)
     desktop.owned_image = copy_buf
   }
@@ -1261,7 +1262,7 @@ pub fn request_paste_image(window: *Window) {
   if owner == window.handle && desktop.owns_image {
     #clear(&desktop.received_image_mem)
     in desktop.received_image_mem {
-      copy_buf := #alloc([]u8, desktop.owned_image.len)
+      copy_buf := #alloc_many(u8, desktop.owned_image.len)
       _ = slice.copy(copy_buf, desktop.owned_image)
       desktop.received_image = copy_buf
     }
@@ -1295,12 +1296,12 @@ pub fn try_set_clipboard(window: *Window, text: []const u8) !io.IoErr {
     fail .Library(#cast(isize, 0))
   }
   region staged {
-    staged_copy := #clone(text)
+    staged_copy := mem.clone(text)
     #clear(&desktop.owned_mem)
     empty: []u8
     if staged_copy.len != 0 {
       in desktop.owned_mem {
-        owned := #alloc([]u8, staged_copy.len)
+        owned := #alloc_many(u8, staged_copy.len)
         _ = slice.copy(owned, staged_copy)
         desktop.owned = owned
       }

@@ -22,6 +22,7 @@ use "core/parse"
 // --------------------------------------------------- Constants and globals ---
 // Constants and types are PascalCase; functions, locals and fields are
 // snake_case.
+use "core/reflect"
 const ScreenWidth := 320            // adapts like a literal: fits u16, i64, f32...
 const Greeting := "hello"           // []const u8
 const MaxHealth: i32 = 100          // or give a constant its type
@@ -72,8 +73,8 @@ struct Meters {
 type Grid = [Cells]u8
 
 // ---------------------------------------------------------------- Structs ---
-// A field may have a default; the rest start at zero. Literals, declarations
-// and #alloc all start from the defaults.
+// Struct fields always default to zero. Use a const template or constructor
+// function for non-zero defaults.
 struct Vec2 {
   x, y: f32,   // neighbouring fields of one type share it
 }
@@ -81,9 +82,11 @@ struct Vec2 {
 struct Player {
   name: []const u8,
   position: Vec2,
-  health: i32 = MaxHealth,
+  health: i32,
   target: *Player,   // pointers start as nil
 }
+
+const DefaultPlayer := Player{ health: MaxHealth }
 
 fn length_squared(v: Vec2) f32 {
   return v.x * v.x + v.y * v.y
@@ -101,8 +104,8 @@ fn describe(p: *const Player) {
 }
 
 fn structs() {
-  hero := Player{ name: "ada", health: 10 }   // omitted fields take defaults or zero
-  fresh: Player                               // health 100: declarations use defaults too
+  hero := Player{ name: "ada", health: 10 }   // omitted fields start at zero
+  fresh := DefaultPlayer                      // explicit template for non-zero defaults
   hero.position = .{ x: 3.0, y: 4.0 }      // a literal always names its type
   heal(&hero, 5)
   describe(&hero)
@@ -307,11 +310,12 @@ fn arrays() {
 // one object at a time.
 fn memory() {
   region {
-    p := #alloc(Player) // a *Player with health 100
+    p := #alloc(Player)
     p.name = "bob"
-    scores := #alloc([]u32, 8)
+    p.health = MaxHealth
+    scores := #alloc_many(u32, 8)
     scores[0] = 99
-    bytes := #alloc([]u8, 4)
+    bytes := #alloc_many(u8, 4)
     bytes[3] = 7
     // A slice of a slice is checked. #slice(pointer, count) makes one from a
     // raw pointer and a count you vouch for, for C and OS memory; dyn vet --raw
@@ -473,12 +477,18 @@ fn collections() {
     #push(&names, "ada")
     #push(&names, "grace")
     #push(&names, "ada")
-    // A built-in hash map in the active region, str keys copied in.
+    // A built-in hash map in the active region (keys are stored directly, no silent copy).
     counts: map[str]u32
     for name in names {
-      #upsert(&counts, name, 0).* += 1 // one lookup, adds when missing
+      p := #get(&counts, name) catch {
+        #set(&counts, name, 1)
+        continue
+      }
+      p.* += 1
     }
-    ada := counts["ada"] catch 0 // fails when absent
+    ada: u32 = 0
+    p := #get(&counts, "ada") catch nil
+    if p != nil { ada = p.* }
     console.println("ada appears {} times", ada)
     // `for key, value in counts` visits every entry in unspecified order.
     total_visits: u32 = 0
@@ -491,12 +501,12 @@ fn collections() {
 
 // ------------------------------------------------------- Compile time ---
 // #assert checks constants at compile time; #sizeof and friends are constants.
-#assert(#sizeof(Vec2) == 8, "Vec2 is two f32")
-#assert(#offsetof(Player, name) == 0, "name comes first")
+#assert(#typeof(Vec2).size == 8, "Vec2 is two f32")
+#assert(reflect.field_offset<Player>("name") == 0, "name comes first")
 
 fn layout() {
   const info := #typeof(Player)
-  console.println("layout {} {} {}", info.name, #sizeof(Player), #alignof(Player))
+  console.println("layout {} {} {}", info.name, #typeof(Player).size, #typeof(Player).alignment)
 }
 
 // ---------------------------------------------------- Foreign functions ---

@@ -83,14 +83,15 @@ For every returned pointer/slice or retained callback context, answer:
 Prefer bounded caller output slices when practical. For dynamic storage, enter a lexical
 `region { ... }` block (or `region scratch(buf[..]) { ... }` for fixed zero-syscall storage). A
 function that allocates into the caller's region declares `in region` (or `in region out`, opening
-an inner `region scratch(from: &out)` and using `in out { return #clone(tmp) }` for retained
+an inner `region scratch(from: &out)` and using `in out { return mem.clone(tmp) }` for retained
 output). Plain functions without `in region` or a `region` block cannot heap-allocate.
 
 Use `limit:` to cap backing bytes on a region, and `label:` to name it in `--region-stats`.
-Allocations (`#alloc`, `#clone`, `[..]T`, `map[K]V`) succeed or panic on exhaustion; check input
-sizes up front. Long-lived structs that own variable-sized memory carry a `mem: region` field,
-which is `nocopy`, moves with `#take`, and auto-releases on scope exit, overwrite, `#delete`, and
-`#clear`.
+By default, `#alloc`, `#alloc_many`, `#push`, `#reserve`, `#set`, and `mem.clone` panic safely on
+exhaustion; use `#try_alloc`, `#try_alloc_many`, `#try_reserve`, or `mem.try_clone` to handle OOM
+or `limit:` exhaustion with `try`/`catch`. Long-lived structs that own variable-sized
+memory carry a `mem: region` field, which is `nocopy`, moves with `#take`, and auto-releases on scope exit,
+overwrite, `#remove`/`#delete`, and `#clear`.
 
 An `in region` signature does not imply deep copying: `strings.split` allocates its slice table in
 the active region but borrows input bytes for every element. `json.parse` allocates nodes and
@@ -128,7 +129,7 @@ join threads.
 | Runtime `active_count` pin check | Deterministic panic if a borrowed `mem: region` is cleared or destroyed while pinned | Synchronization across threads |
 | Bounds/nil/alignment checks | Those checked access conditions | Raw foreign pointer validity |
 | Slot-map handle lookup | Index and live generation in the supplied slot array | Backing identity, forgery resistance or validity of retained raw views |
-| `#clone(val)` | Deep copy of `str`, `[]T`, `[..]T`, `map[K]V`, or plain non-`nocopy` struct into active region | Copying `nocopy` OS/provider handles or raw pointers (compile error) |
+| `mem.clone(val)` (`core/mem`) | Fallible deep copy of `str`, `[]T`, or plain non-`nocopy` struct into active region (`mem.clone_array`/`mem.clone_map` for containers) | Copying `nocopy` handles, raw pointers, or pointer-bearing payload enums (compile error) |
 | `--check-memory` | Disables container free-list reuse; faults on use of freed region pages and returned address-taken locals | Stale bytes in foreign/C allocations |
 | `--region-stats` | Per-region `entries`, `peak_bytes`, `total_bytes`, `os_maps`, and `resizes` at exit | Synchronization or foreign heap usage |
 | `std/profile` | Bounded timing events and overflow count | Unlimited retention or owned event-name strings |

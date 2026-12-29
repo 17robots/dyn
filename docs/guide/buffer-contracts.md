@@ -51,7 +51,7 @@ Failure of an `in region` producer leaves scratch reclaimed. Input that is not v
 
 | Producer (`in region`) | Result |
 | --- | --- |
-| `strings.join`, `split`, `replace`, `format`, `concat` | Slice in active region; `split` elements borrow the source (use `#clone(s)` to copy a string) |
+| `strings.join`, `split`, `replace`, `format`, `concat` | Slice in active region; `split` elements borrow the source (use `mem.clone(s)` to copy a string) |
 | `strings.format_u64`, `format_i64`, `format_f64`, `format_u64_base` | Text in active region |
 | Hex/Base32/Base64 `encode`, `decode` | Bytes in active region; `decode` fails with `Invalid` at the offending byte |
 | JSON `encode`, `encode_pretty`, `write_string` | Text in active region; empty when the value is not encodable |

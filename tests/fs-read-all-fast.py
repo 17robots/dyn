@@ -44,7 +44,7 @@ fn main() {
    arguments := process.arguments() catch { #panic("lazy arguments") }
    require(arguments.len>0,"lazy arguments")
   }
-  prefix := #alloc([]u8, 8)
+  prefix := #alloc_many(u8, 8)
   for i in 0..8 { prefix[i]=77 }
   mark := testing.alloc_begin()
   overflow_file := read_outcome("DIR/large", 65537)
@@ -67,9 +67,9 @@ fn main() {
   require(!bounded_small_file.failed && bytes.equal(bounded_small,"abcdef"),"bounded preferred capacity")
  }
  region chained(block: 64) {
-  first := #alloc([]u8, 16)
+  first := #alloc_many(u8, 16)
   for *byte in first { byte.*=71 }
-  forced := #alloc([]u8, 17)
+  forced := #alloc_many(u8, 17)
   for *byte in forced { byte.*=82 }
   chain_mark := testing.alloc_begin()
   chain_empty_file := read_outcome("DIR/empty", 100)
@@ -87,21 +87,21 @@ fn main() {
   require(!chain_large_file.failed && chain_large.len==131073,"chain large extent")
   for i in 0..chain_large.len { require(chain_large[i]==#cast(u8,i%251),"chain large payload") }
   // Another block must not move earlier output or overwrite independent data.
-  tail := #alloc([]u8, 4096)
+  tail := #alloc_many(u8, 4096)
   for *byte in tail { byte.*=99 }
   require(bytes.equal(chain_small,"abcdef"),"chain output lifetime")
   for byte in first { require(byte==71,"first block canary") }
   for byte in forced { require(byte==82,"prior block canary") }
  }
  region fifo(block: 160) {
-  fifo_prefix := #alloc([]u8, 16)
+  fifo_prefix := #alloc_many(u8, 16)
   for *byte in fifo_prefix { byte.*=83 }
-  _ = #alloc([]u8, 17)
+  _ = #alloc_many(u8, 17)
   pipe_file := read_outcome("DIR/pipe", 70003)
   pipe := pipe_file.data
   require(!pipe_file.failed && pipe.len==70003,"FIFO short reads")
   for i in 0..pipe.len { require(pipe[i]==#cast(u8,i%239),"FIFO payload") }
-  _ = #alloc([]u8, 4096)
+  _ = #alloc_many(u8, 4096)
   for i in 0..pipe.len { require(pipe[i]==#cast(u8,i%239),"FIFO output lifetime") }
   for byte in fifo_prefix { require(byte==83,"FIFO prefix canary") }
  }

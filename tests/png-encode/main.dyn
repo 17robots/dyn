@@ -38,7 +38,7 @@ fn main() {
   region {
     arguments := process.arguments() catch { #panic("arguments") }
     directory := arguments[1]
-    gradient := #alloc([]u8, 97 * 61 * 4)
+    gradient := #alloc_many(u8, 97 * 61 * 4)
     for y in 0..61 {
       for x in 0..97 {
         at := (y * 97 + x) * 4
@@ -49,11 +49,11 @@ fn main() {
       }
     }
     encode_all(directory, "gradient", gradient, 97, 61, 4)
-    noise := #alloc([]u8, 40 * 30 * 3)
+    noise := #alloc_many(u8, 40 * 30 * 3)
     state := rand.seeded(7)
     rand.fill(&state, noise)
     encode_all(directory, "noise", noise, 40, 30, 3)
-    gray := #alloc([]u8, 300 * 2)
+    gray := #alloc_many(u8, 300 * 2)
     for i in 0..gray.len {
       gray[i] = #cast(u8, (i / 7) & 255)
     }

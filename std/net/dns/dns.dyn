@@ -92,7 +92,7 @@ fn query_alloc(name: str, identifier: u16, kind: u16) []u8!io.IoErr in region {
   storage: [272]u8
   encoded := query(storage[..], name, identifier, kind)
   if encoded.len == 0 { fail .InvalidInput }
-  output := #alloc([]u8, encoded.len)
+  output := #alloc_many(u8, encoded.len)
   _ = slice.copy(output, encoded)
   return output
 }
@@ -138,7 +138,7 @@ pub fn parse_ipv4(packet: []const u8, identifier: u16, name: str) []Ipv4!io.IoEr
   empty4: []Ipv4
   empty6: []Ipv6
   count := try parse(packet, identifier, name, empty4, empty6, 1, false)
-  output := #alloc([]Ipv4, count)
+  output := #alloc_many(Ipv4, count)
   _ = try parse(packet, identifier, name, output, empty6, 1, true)
   return output
 }
@@ -146,7 +146,7 @@ pub fn parse_ipv6(packet: []const u8, identifier: u16, name: str) []Ipv6!io.IoEr
   empty4: []Ipv4
   empty6: []Ipv6
   count := try parse(packet, identifier, name, empty4, empty6, 28, false)
-  output := #alloc([]Ipv6, count)
+  output := #alloc_many(Ipv6, count)
   _ = try parse(packet, identifier, name, empty4, output, 28, true)
   return output
 }
@@ -408,11 +408,11 @@ fn exchange(name: str, server: *const socket.Ipv4Address,
     question_end := skip_name(response, 12)
     if question_end == 0 || question_end + 4 > stored || load_u16(response, question_end) != kind || load_u16(response, question_end + 2) != 1 { continue }
     if length > udp_buf.len || (load_u16(response, 2) & 512) != 0 {
-      tcp_buf := #alloc([]u8, 65535)
+      tcp_buf := #alloc_many(u8, 65535)
       pkt := try tcp(name, server, tcp_buf, identifier, kind, &deadline, finite)
       return ExchangeResult{ data: tcp_buf[..pkt.length], identifier: pkt.identifier }
     }
-    copy := #alloc([]u8, length)
+    copy := #alloc_many(u8, length)
     for i in 0..length { copy[i] = udp_buf[i] }
     return ExchangeResult{ data: copy, identifier: identifier }
   }
@@ -708,22 +708,22 @@ fn hosts_install(cache: *HostsCache, path_index: usize, meta: fs.Metadata, parse
   cache.alias_bytes = empty_bytes
   in cache.mem {
     if parsed.v4.len > 0 {
-      dst_v4 := #alloc([]HostsV4Record, parsed.v4.len)
+      dst_v4 := #alloc_many(HostsV4Record, parsed.v4.len)
       for i in 0..parsed.v4.len { dst_v4[i] = parsed.v4[i] }
       cache.v4 = dst_v4
     }
     if parsed.v6.len > 0 {
-      dst_v6 := #alloc([]HostsV6Record, parsed.v6.len)
+      dst_v6 := #alloc_many(HostsV6Record, parsed.v6.len)
       for i in 0..parsed.v6.len { dst_v6[i] = parsed.v6[i] }
       cache.v6 = dst_v6
     }
     if parsed.aliases.len > 0 {
-      dst_aliases := #alloc([]HostsAlias, parsed.aliases.len)
+      dst_aliases := #alloc_many(HostsAlias, parsed.aliases.len)
       for i in 0..parsed.aliases.len { dst_aliases[i] = parsed.aliases[i] }
       cache.aliases = dst_aliases
     }
     if parsed.alias_bytes.len > 0 {
-      dst_bytes := #alloc([]u8, parsed.alias_bytes.len)
+      dst_bytes := #alloc_many(u8, parsed.alias_bytes.len)
       _ = slice.copy(dst_bytes, parsed.alias_bytes)
       cache.alias_bytes = dst_bytes
     }
@@ -882,7 +882,7 @@ pub fn lookup_hosts_ipv4(name: str) []Ipv4!io.IoErr in region out {
   }
   if count == 0 { fail .NotFound }
   in out {
-    res := #alloc([]Ipv4, count)
+    res := #alloc_many(Ipv4, count)
     for i in 0..count { res[i] = found[i] }
     return res
   }
@@ -911,7 +911,7 @@ pub fn lookup_hosts_ipv6(name: str) []Ipv6!io.IoErr in region out {
   }
   if count == 0 { fail .NotFound }
   in out {
-    res := #alloc([]Ipv6, count)
+    res := #alloc_many(Ipv6, count)
     for i in 0..count { res[i] = found[i] }
     return res
   }
@@ -983,7 +983,7 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
   }
   if count == 0 { return empty }
   in out {
-    res := #alloc([]socket.Ipv4Address, count)
+    res := #alloc_many(socket.Ipv4Address, count)
     for i in 0..count { res[i] = found[i] }
     return res
   }
@@ -1000,7 +1000,7 @@ pub fn lookup_ipv4(name: str, timeout: i64) []Ipv4!io.IoErr in region out {
   parsed := parse_ipv4_literal(name) catch {
     if bytes.equal_ascii_fold(#cast([]const u8, name), "localhost") {
       in out {
-        one := #alloc([]Ipv4, 1)
+        one := #alloc_many(Ipv4, 1)
         one[0] = Ipv4{ a: 127, b: 0, c: 0, d: 1 }
         return one
       }
@@ -1024,7 +1024,7 @@ pub fn lookup_ipv4(name: str, timeout: i64) []Ipv4!io.IoErr in region out {
     }
   }
   in out {
-    one := #alloc([]Ipv4, 1)
+    one := #alloc_many(Ipv4, 1)
     one[0] = parsed
     return one
   }
@@ -1040,7 +1040,7 @@ pub fn lookup_ipv6(name: str, timeout: i64) []Ipv6!io.IoErr in region out {
   parsed := parse_ipv6_literal(name) catch {
     if bytes.equal_ascii_fold(#cast([]const u8, name), "localhost") {
       in out {
-        one := #alloc([]Ipv6, 1)
+        one := #alloc_many(Ipv6, 1)
         one[0] = Ipv6{}
         one[0].bytes[15] = 1
         return one
@@ -1065,7 +1065,7 @@ pub fn lookup_ipv6(name: str, timeout: i64) []Ipv6!io.IoErr in region out {
     }
   }
   in out {
-    one := #alloc([]Ipv6, 1)
+    one := #alloc_many(Ipv6, 1)
     one[0] = parsed
     return one
   }

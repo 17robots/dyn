@@ -57,7 +57,7 @@ static void cancellation(const char *source, bool complete) {
 }
 static void options_contract(void) {
   cancellation("a", false);
-  cancellation("#sizeof([1]*u8)+f([1,2],#typeof(a+b))", false);
+  cancellation("#typeof([1]*u8)+f([1,2],#typeof(a+b))", false);
   cancellation("fn f(){x:=1}", true);
   cancellation("fn f(){\n if foo(x){ return Point{x:1} }\n for i in 0..=3 { foo(i) }\n}", true);
   /* UTF-8 and escapes can skip exact 1024-byte offsets. */
@@ -74,7 +74,7 @@ static void options_contract(void) {
   cancellation(large, true);
   memset(large, ' ', 16384);
   cancellation(large, true);
-  memcpy(large, "#sizeof([1/*", 12);
+  memcpy(large, "#typeof([1/*", 12);
   memset(large + 12, 'a', 16000);
   memcpy(large + 16012, "*/]u8)", 7);
   cancellation(large, false);
@@ -125,8 +125,8 @@ int main(void) {
   assert(!exp_parse("a\0b", 3, &tree));
   assert(!exp_parse(NULL, 0, &tree));
   exp_free(&tree);
-  allocation_failures("#cast(fn([]const u8,[4]i32)*m.T,f<T>(Point{x:[1,2,3],y:#sizeof(a+b)}))", exp_parse);
-  allocation_failures("f([1,2,3],#sizeof([1,2]),#typeof(a+b),#sizeof([4]*const m.T))", exp_parse);
+  allocation_failures("#cast(fn([]const u8,[4]i32)*m.T,f<T>(Point{x:[1,2,3],y:#typeof(a+b)}))", exp_parse);
+  allocation_failures("f([1,2,3],#typeof([1,2]),#typeof(a+b),#typeof([4]*const m.T))", exp_parse);
   allocation_failures("use d \"dep\"\npub struct S {x:i32} pub fn f<T>(x:T) T { if true { return x } else { return x } }", exp_parse_source);
   allocation_failures("#target(os:linux) #link(\"c\") extern fn puts(x:*const u8)i32 fn f() { for i in 0..10 { defer foo() } }", exp_parse_source);
   const char *bad_sources[] = {"fn", "fn f(){", "struct S{x:", "use", "fn f(){if x{", "fn f(){return #cast()}"};
@@ -152,7 +152,7 @@ int main(void) {
   /* Exhaustion must survive speculative type/condition rollback. */
   uint64_t remaining = 3;
   tree.root = NONE;
-  Parser limited = {.text = "#sizeof([1]*u8)", .length = 15, .tree = &tree,
+  Parser limited = {.text = "#typeof([1]*u8)", .length = 15, .tree = &tree,
                     .work_remaining = &remaining};
   parser_lex(&limited);
   assert(parser_expression(&limited, 0) == NONE);

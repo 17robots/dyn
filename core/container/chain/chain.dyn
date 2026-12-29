@@ -15,7 +15,7 @@ pub fn slots<T>(count: usize) []*T in region {
   if count == 0 {
     #panic("hash table needs at least one slot")
   }
-  return #alloc([]*T, count)
+  return #alloc_many(*T, count)
 }
 
 fn slot_of<T>(slots: []*T, hash: u64) usize {

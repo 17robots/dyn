@@ -63,13 +63,13 @@ fn format_field_val<T>(v: T) i32 {
 fn sum_serialized<T: struct>(val: T) i32 {
   total: i32 = 0
   #for f, idx in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       // Untaken for `cached_mesh: *Mesh`, so format_field_val(*Mesh) is never checked!
       v := format_field_val(#field(val, f))
-      #if #meta(f, Range) && #metaof(f, Range).max <= 50 {
+      #if #has_meta(f, Range) && #metaof(f, Range).max <= 50 {
         // hp has overridden max=50; clamp bonus
         total += v * 10
-      } else #if #meta(f, Range) {
+      } else #if #has_meta(f, Range) {
         // mana inherits Health's Range{0, 100}
         total += v * 2
       } else {
@@ -152,8 +152,8 @@ fn test_ranges_and_arrays() i32 {
   #for w, idx in WEIGHTS {
     acc += w + #cast(i32, idx)
   }
-  #for c in #variants(Color) {
-    acc += #cast(i32, #cast(u32, c))
+  #for v in #typeof(Color).variants {
+    acc += #cast(i32, #cast(u32, #variant(Color, v)))
   }
   return acc
 }
@@ -198,7 +198,7 @@ fn main() {
   console.println("ranges: {}", test_ranges_and_arrays())
   console.println("target: {}", test_target_if())
 
-  #if #meta(Player, Scale) {
+  #if #has_meta(Player, Scale) {
     console.println("scale: {}", #metaof(Player, Scale).factor)
   }
 }

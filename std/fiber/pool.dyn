@@ -9,6 +9,7 @@
 use atomic "core/sync/atomic"
 use sync "std/sync"
 use thread "std/thread"
+use "core/math"
 
 const POOL_MAX_WORKERS: usize = 16
 const DEQUE_CAP: usize = 256
@@ -333,7 +334,7 @@ pub fn pool_open(options: PoolOptions) *WorkPool!FiberErr in region {
 }
 
 fn pool_start(worker_count: usize, stack_size: usize) *WorkPool!FiberErr in region {
-  if stack_size < 4096 || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
+  if stack_size < 4096 || stack_size > math.max_value<usize>() - StackGuard - 65536 { fail .InvalidInput }
   nw := worker_count
   if nw == 0 { nw = 1 }
   if nw > POOL_MAX_WORKERS { nw = POOL_MAX_WORKERS }

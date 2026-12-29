@@ -69,7 +69,7 @@ static bool visit_expr_body(InitGraph *g, DynExprId id) {
   if (dyn_expr_has_block(e)) {
     if (!visit_block(g, e->item_start, e->item_count))
       return false;
-  } else if (e->kind != DYN_EXPR_OFFSET) {
+  } else {
     for (uint32_t i = 0; i < e->item_count; ++i)
       if (!visit_expr(g, g->a->items[e->item_start + i].expression))
         return false;

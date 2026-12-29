@@ -1,4 +1,5 @@
 use parse "core/parse"
+use "core/math"
 // What stopped the compiler.
 // Where a group matched, as a half-open interval. A group that took no part in
 // the match is Span{}.
@@ -274,7 +275,7 @@ fn sequence(state: *CompileState, lo: usize, hi: usize) bool {
   return pieces > 0
 }
 
-const NoPatch: usize = #max(usize)
+const NoPatch: usize = math.max_value<usize>()
 struct Fragment { start: usize, out: usize }
 
 fn field(code: []Instruction, slot: usize) usize {
@@ -442,21 +443,21 @@ pub fn compile(pattern: []const u8) Program!parse.ParseErr in region {
     fail .Invalid(count.offset)
   }
   if count.used > MaxCompiledTokens { fail .TooLarge(count.offset) }
-  retained := #alloc([]u8, pattern.len)
+  retained := #alloc_many(u8, pattern.len)
   for i in 0..pattern.len {
     retained[i] = pattern[i]
   }
-  storage := #alloc([]Instruction, count.used + 1)
+  storage := #alloc_many(Instruction, count.used + 1)
   program: Program
   region scratch {
-    tokens := #alloc([]Instruction, count.used)
-    scratch_buf := #alloc([]usize, count.used * 2)
+    tokens := #alloc_many(Instruction, count.used)
+    scratch_buf := #alloc_many(usize, count.used * 2)
     program = compile_into(retained, storage, tokens, scratch_buf) catch { #panic("regex compiler sizing invariant") }
   }
   required := workspace_size(program, program.groups)
   if required == 0 { fail .TooLarge(0) }
-  program.workspace = #alloc([]usize, required)
-  program.captures = #alloc([]Span, program.groups)
+  program.workspace = #alloc_many(usize, required)
+  program.captures = #alloc_many(Span, program.groups)
   return program
 }
 

@@ -1,8 +1,9 @@
-// Aliases live at module scope.
+// Local type aliases are block-scoped and obey the no-shadowing rule.
 type Top = i32
 
 fn main() {
-  type Local = i32 // error: local type aliases are not supported
-  x: Top = 1
+  type Local = i32
+  type Top = i64 // error: local type alias cannot shadow
+  x: Local = 1
   _ = x
 }

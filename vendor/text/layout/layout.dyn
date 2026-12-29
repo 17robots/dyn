@@ -53,12 +53,12 @@ fn level(cluster: Cluster, adjusted: []i8, first_scalar: usize) i8 {
   return cluster.level
 }
 fn shape(api: *const hb.Api, hb_buf: rawptr, text: []const u8, clusters: []Cluster, first, last: usize, adjusted: []i8, first_scalar: usize, show_soft: bool) Span in region {
-  runs := #alloc([]Run, last - first)
+  runs := #alloc_many(Run, last - first)
   capacity: usize = 0
   if last > first {
     capacity = clusters[last - 1].end - clusters[first].start
   }
-  units := #alloc([]Unit, capacity)
+  units := #alloc_many(Unit, capacity)
   context_start: usize = 0
   context_end: usize = 0
   if last > first {
@@ -68,7 +68,7 @@ fn shape(api: *const hb.Api, hb_buf: rawptr, text: []const u8, clusters: []Clust
   context_text := text[context_start..context_end]
   soft := show_soft && context_text.len >= 2 && context_text[context_text.len - 2] == 194 && context_text[context_text.len - 1] == 173
   if soft {
-    visible := #alloc([]u8, context_text.len - 1)
+    visible := #alloc_many(u8, context_text.len - 1)
     _ = slice.copy(visible[..visible.len - 1], context_text[..context_text.len - 2])
     visible[visible.len - 1] = 45
     context_text = visible
@@ -219,8 +219,8 @@ fn levels_unchanged(clusters: []Cluster, first, last: usize, adjusted: []i8, fir
 }
 fn emit_span(output: *Output, paragraph: *const bidi.Paragraph, reordered: *const bidi.Line, span: *const Span, start, end, base: usize, font: Font, tab: f64) Problem in region out {
   region work {
-    order := #alloc([]usize, span.runs.len)
-    seen := #alloc([]u8, span.runs.len)
+    order := #alloc_many(usize, span.runs.len)
+    seen := #alloc_many(u8, span.runs.len)
     count: usize = 0
     for scalar in reordered.visual_to_logical {
       byte := paragraph.starts[scalar]
@@ -315,7 +315,7 @@ fn paragraph(output: *Output, api: *const hb.Api, hb_buf: rawptr, bidi_api: *con
   region work {
     resolved := bidi.resolve(bidi_api, text, options.base) catch err { return problem_of(err) }
     count := utf8.codepoint_count(text)
-    clusters := #alloc([]Cluster, count)
+    clusters := #alloc_many(Cluster, count)
     used: usize = 0
     scalar: usize = 0
     iterator := unicode.graphemes(text)
@@ -544,10 +544,10 @@ pub fn build(source: []const u8, font: Font, api: *const hb.Api, bidi_api: *cons
     kind := paragraph(&output, api, hb_buf, bidi_api, source[begin..], begin, font, options)
     if kind != .None { fail problem_err(kind) }
     in out {
-      text := #alloc([]u8, source.len)
+      text := #alloc_many(u8, source.len)
       _ = slice.copy(text, source)
-      glyphs := #alloc([]Glyph, output.glyph_count)
-      lines := #alloc([]Line, output.line_count)
+      glyphs := #alloc_many(Glyph, output.glyph_count)
+      lines := #alloc_many(Line, output.line_count)
       node := output.first
       index: usize = 0
       for node != nil {
@@ -777,9 +777,9 @@ pub fn selection(layout: *const Layout, start, end: usize) []SelectionRect!io.Io
   }
   none: [0]SelectionRect
   count := selection_walk(layout, start, end, none[..])
-  if count > #max(usize) / #sizeof(SelectionRect) { fail .Capacity }
+  if count > math.max_value<usize>() / #typeof(SelectionRect).size { fail .Capacity }
   if count == 0 { return empty }
-  rects := #alloc([]SelectionRect, count)
+  rects := #alloc_many(SelectionRect, count)
   _ = selection_walk(layout, start, end, rects)
   return rects
 }

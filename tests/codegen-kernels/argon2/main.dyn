@@ -5,7 +5,7 @@ use "std/console"
 fn main() {
   region {
     parameters := password.Argon2Recommended
-    workspace := #alloc([]u64, password.argon2id_workspace_words(parameters))
+    workspace := #alloc_many(u64, password.argon2id_workspace_words(parameters))
     out: [32]u8
     check: u64 = 0
     for i in 0..20 {

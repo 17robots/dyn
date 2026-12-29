@@ -1,6 +1,7 @@
 // What the codecs under core/image share: the decoded Image, strided pixel
 // views, and RGBA color (color.dyn).
 
+use "core/math"
 pub enum Format { Unknown, Gray8, GrayAlpha8, Rgb8, Rgba8 }
 
 pub struct View {
@@ -42,7 +43,7 @@ pub struct Image { info: Info, pixels: []u8 }
 // when that overflows usize: checked before a codec allocates.
 pub fn pixel_bytes(width: usize, height: usize, channels: usize) usize {
   if width == 0 || height == 0 || channels == 0 { return 0 }
-  limit := #max(usize)
+  limit := math.max_value<usize>()
   if width > limit / height { return 0 }
   count := width * height
   if count > limit / channels { return 0 }

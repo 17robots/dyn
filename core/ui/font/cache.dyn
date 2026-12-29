@@ -94,7 +94,7 @@ fn cache_reset(cache: *Cache) {
     }
   }
   region scratch {
-    saved := #alloc([]CacheEntry, rgba_count)
+    saved := #alloc_many(CacheEntry, rgba_count)
     at: usize = 0
     for i in 0..cache_slots {
       if cache.entries[i].used && cache.entries[i].glyph.rgba {

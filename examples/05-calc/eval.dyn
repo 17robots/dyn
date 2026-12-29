@@ -79,10 +79,10 @@ fn evaluate_depth(e: *const Expr, names: *const map[str]f64, depth: usize) Value
       return .{ number: n }
     }
     .Variable(v) => {
-      number := names.*[v.name] catch {
+      number := #get(names, v.name) catch {
         return failure(.UnknownName, v.offset)
       }
-      return .{ number: number }
+      return .{ number: number.* }
     }
     .Negate(inner) => {
       value := evaluate_depth(inner, names, depth + 1)

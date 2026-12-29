@@ -344,7 +344,7 @@ class Generator:
    if name not in self.records or name in self.incomplete:continue
    size,align=self.layout[name]
    if align not in (1,2,4,8):continue
-   target=ident(name);checks.append(f'  if #sizeof({target}) != {size} || #alignof({target}) != {align} {{ return false }}')
+   target=ident(name);checks.append(f'  if #typeof({target}).size != {size} || #typeof({target}).alignment != {align} {{ return false }}')
    if name not in self.opaque:
     checks.append(f'  v_{target} := {target}{{}}')
     for f in children(self.records[name],'FieldDecl'):

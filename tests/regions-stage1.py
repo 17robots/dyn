@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Stage 1 end-to-end tests for built-in regions:
+"""use "core/mem"
+Stage 1 end-to-end tests for built-in regions:
 - lexical `region { ... }`, `region name { ... }`, `region buf[..] { ... }`, `region name(opts) { ... }`
 - `in r { ... }` and `in doc.mem { ... }`
 - `fn ... in region` and `fn ... in region out`, function pointers, generic `in region`
-- `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)` (with defaults & 0-count)
-- `#clear(&r)`, `#clone(val)` (str, []T, Point, NamedPoint)
+- `#alloc(T)`, `#alloc(val)`, `#alloc_many(T, n)` (with defaults & 0-count)
+- `#clear(&r)`, `mem.clone(val)` (str, []T, Point, NamedPoint)
 - struct-owned `mem: region` + `#take` + auto-release + auto-pin + `active_count` panic
 - compile-time escape, active-#clear, nocopy-#clone, and missing-region errors
 """
@@ -52,10 +53,11 @@ def run_dyn(source: str, *, compiler: str = DYN_DEBUG, extra_build: list[str] | 
 #    #alloc (T, val, []T, defaults), #clone (str, []T, Point, NamedPoint), #clear, #adopt,
 #    struct-owned `mem: region`, `#take`, auto-release, and auto-pinning reads.
 HAPPY = r'''
+use "core/mem"
 use "std/console"
 
 struct Node {
-  value: i64 = 7,
+  value: i64,
   next: *Node,
 }
 
@@ -72,30 +74,30 @@ struct NamedPoint {
 
 struct Document {
   title: str,
-  mem: region = region(limit: 1024 * 1024),
+  mem: region,
 }
 
 fn make_greeting(name: str) str in region {
-  return #clone(name)
+  return mem.clone(name)
 }
 
 fn parse_with_scratch(raw: str) str in region out {
   region scratch(from: &out) {
-    tmp := #clone(raw)
+    tmp := mem.clone(raw)
     in out {
-      return #clone(tmp)
+      return mem.clone(tmp)
     }
   }
 }
 
 fn dup_generic<T>(val: T) T in region {
-  return #clone(val)
+  return mem.clone(val)
 }
 
 fn doc_open(name: str) Document {
-  doc: Document
+  doc := Document{ mem: region(limit: 1024 * 1024) }
   in doc.mem {
-    doc.title = #clone(name)
+    doc.title = mem.clone(name)
   }
   return #take(&doc)
 }
@@ -104,13 +106,14 @@ fn main() {
   // 1. Lexical OS region + #alloc(T), #alloc(val), #alloc([]T, n)
   region app {
     n0 := #alloc(Node)
-    n1 := #alloc(Node{ value: 42, next: n0 })
-    arr := #alloc([]Node, 3)
+    n1 := #alloc(Node)
+    n1.* = Node{ value: 42, next: n0 }
+    arr := #alloc_many(Node, 3)
     arr[1].value = 99
     console.println("nodes:{},{},{},{},{}", n0.value, n1.value, n1.next.value, arr[0].value, arr[1].value)
 
     // 2. Zero-length slice allocation
-    empty := #alloc([]u8, 0)
+    empty := #alloc_many(u8, 0)
     console.println("empty:{}", empty.len)
 
     // 3. in region [out] functions, function pointer, and generic in region
@@ -124,7 +127,7 @@ fn main() {
 
     // 4. #clone on slices
     nums: [3]i64 = [10, 20, 30]
-    cloned := #clone(nums[..])
+    cloned := mem.clone(nums[..])
     cloned[1] = 200
     console.println("slice:{},{}", nums[1], cloned[1])
   }
@@ -132,8 +135,8 @@ fn main() {
   // 5. Stack-backed fixed buffer region (0 OS calls)
   buf: [512]u8
   region buf[..] {
-    s := #clone("stack-ok")
-    sl := #alloc([]u8, 4)
+    s := mem.clone("stack-ok")
+    sl := #alloc_many(u8, 4)
     sl[0] = 65
     console.println("buf:{},{}", s, sl[0])
   }
@@ -142,12 +145,12 @@ fn main() {
   region outer {
     kept: str
     region staging {
-      tmp := #clone("adopted")
+      tmp := mem.clone("adopted")
       // cannot adopt while staging is active; test #adopt via struct-owned regions below
       _ = tmp
     }
     in outer {
-      kept = #clone("outer-ok")
+      kept = mem.clone("outer-ok")
     }
     console.println("outer:{}", kept)
   }
@@ -156,27 +159,27 @@ fn main() {
   doc := doc_open("notes.md")
   // Auto-pinned read of doc.title outside `in doc.mem`!
   region req {
-    copied := #clone(doc.title)
+    copied := mem.clone(doc.title)
     console.println("doc:{}", copied)
   }
   // Overwrite doc (triggers auto-release of old doc.mem)
   doc = doc_open("second.md")
   region req2 {
-    console.println("doc2:{}", #clone(doc.title))
+    console.println("doc2:{}", mem.clone(doc.title))
   }
   // #clear on non-active doc.mem, then reuse
   #clear(&doc.mem)
   in doc.mem {
-    doc.title = #clone("reused.md")
+    doc.title = mem.clone("reused.md")
   }
   region req3 {
-    console.println("doc3:{}", #clone(doc.title))
+    console.println("doc3:{}", mem.clone(doc.title))
   }
 }
 '''
 
 EXPECTED_HAPPY = (
-    'nodes:7,42,7,7,99\n'
+    'nodes:0,42,0,0,99\n'
     'empty:0\n'
     'fn:hello,world,fnptr,7,3,origin\n'
     'slice:20,200\n'
@@ -195,27 +198,42 @@ for name, comp, flags in [
     run_dyn(HAPPY, compiler=comp, extra_build=flags, expect_stdout=EXPECTED_HAPPY, label=name)
     print(f'PASS {name}')
 
-# 2. Runtime panic tests
+# 2. Runtime limit / fixed-buffer failure (explicit #try_alloc_many) + active-pin panic
 run_dyn(r'''
+use "std/console"
 fn main() {
   region r(limit: 64) {
-    _ = #alloc([]u8, 128)
+    failed := false
+    empty: []u8
+    _ = #try_alloc_many(u8, 128) catch {
+      failed = true
+      console.println("limit_failed={}", failed)
+      return
+    }
+    _ = empty
   }
 }
-''', expect_runtime_fail='exceeded region limit', label='panic-limit')
-print('PASS panic-limit')
+''', expect_stdout='limit_failed=true\n', label='fallible-limit')
+print('PASS fallible-limit')
 
 run_dyn(r'''
+use "std/console"
 fn main() {
   buf: [32]u8
   region buf[..] {
-    _ = #alloc([]u8, 64)
+    failed := false
+    _ = #try_alloc_many(u8, 64) catch {
+      failed = true
+      console.println("fixed_failed={}", failed)
+      return
+    }
   }
 }
-''', expect_runtime_fail='fixed buffer capacity exceeded', label='panic-fixed-overflow')
-print('PASS panic-fixed-overflow')
+''', expect_stdout='fixed_failed=true\n', label='fallible-fixed-overflow')
+print('PASS fallible-fixed-overflow')
 
 run_dyn(r'''#raw
+use "core/mem"
 struct Doc {
   title: str,
   mem: region,
@@ -226,7 +244,7 @@ fn wipe(d: *Doc, s: str) {
 }
 fn main() {
   d: Doc
-  in d.mem { d.title = #clone("hello") }
+  in d.mem { d.title = mem.clone("hello") }
   // Auto-pin pins d.mem across wipe(&d, d.title) -> #clear sees active_count == 1 -> PANIC!
   wipe(&d, d.title)
 }
@@ -236,24 +254,24 @@ print('PASS panic-active-pin-clear')
 # 3. Compile-time negative tests
 NEGATIVES = [
     ('alloc-no-region', 'fn main() {\n  _ = #alloc(i64)\n}\n', '#alloc requires an active region'),
-    ('clone-no-region', 'fn main() {\n  _ = #clone("hi")\n}\n', '#clone requires an active region'),
-    ('call-in-region-no-region', 'fn f() str in region {\n  return #clone("a")\n}\nfn main() {\n  _ = f()\n}\n',
+    ('clone-no-region', 'use "core/mem"\nfn main() {\n  _ = mem.clone("hi")\n}\n', "cannot call 'in region' function without an active region"),
+    ('call-in-region-no-region', 'use "core/mem"\nfn f() str in region {\n  return mem.clone("a")\n}\nfn main() {\n  _ = f()\n}\n',
      "cannot call 'in region' function without an active region"),
     ('return-escape-lexical', 'fn bad() *i64 {\n  region {\n    p := #alloc(i64)\n    return p\n  }\n}\nfn main() {\n  _ = bad()\n}\n',
      'escapes its enclosing region'),
-    ('return-escape-scratch', 'fn bad() str in region out {\n  region scratch {\n    s := #clone("x")\n    return s\n  }\n}\nfn main() {\n  region {\n    _ = bad()\n  }\n}\n',
+    ('return-escape-scratch', 'use "core/mem"\nfn bad() str in region out {\n  region scratch {\n    s := mem.clone("x")\n    return s\n  }\n}\nfn main() {\n  region {\n    _ = bad()\n  }\n}\n',
      'escapes its enclosing region'),
     ('assign-escape-outer', 'fn main() {\n  p: *i64\n  region {\n    p = #alloc(i64)\n  }\n  _ = p\n}\n',
      'escapes its enclosing region'),
-    ('cross-entity', 'struct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  a: Doc\n  b: Doc\n  in a.mem {\n    b.title = #clone("x")\n  }\n}\n',
+    ('cross-entity', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  a: Doc\n  b: Doc\n  in a.mem {\n    b.title = mem.clone("x")\n  }\n}\n',
      "one entity's region into another target"),
     ('clear-active', 'fn main() {\n  region r {\n    #clear(&r)\n  }\n}\n',
      'cannot #clear a region while it is active'),
     ('take-active', 'fn main() {\n  region r {\n    x := #take(&r)\n    _ = &x\n  }\n}\n',
      'cannot #take an active lexical'),
-    ('clone-nocopy', 'struct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  region {\n    _ = #clone(d)\n  }\n}\n',
-     'cannot #clone type'),
-    ('borrow-doc-to-local', 'struct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  in d.mem {\n    d.title = #clone("x")\n  }\n  s := d.title\n  _ = s\n}\n',
+    ('clone-nocopy', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  region {\n    _ = mem.clone(d)\n  }\n}\n',
+     'mem.clone cannot clone a nocopy struct'),
+    ('borrow-doc-to-local', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  in d.mem {\n    d.title = mem.clone("x")\n  }\n  s := d.title\n  _ = s\n}\n',
      'cannot store borrowed reference from a region-owning struct'),
     ('thread-spawn-inner-region-ctx', '''#raw
 use "std/thread"
@@ -292,7 +310,7 @@ fn main() {
   region outer {
     t: *thread.Thread = nil
     region inner {
-      stk := #alloc([]u8, 65536)
+      stk := #alloc_many(u8, 65536)
       in outer {
         t = thread.spawn_raw(#cast(fn(rawptr), worker), nil, thread.SpawnOptions{ stack: stk }) catch { return }
       }
@@ -373,20 +391,22 @@ fn main() {
   }
 }
 ''', 'references function-local storage passed into a caller'),
-    ('deref-escape-outer', '''struct Node { text: str }
+    ('deref-escape-outer', '''use "core/mem"
+struct Node { text: str }
 fn main() {
   region outer {
     dst := #alloc(Node)
     region scratch {
       src := #alloc(Node)
-      src.text = #clone("ephemeral")
+      src.text = mem.clone("ephemeral")
       dst.* = src.*
     }
     _ = dst.text
   }
 }
 ''', 'value escapes its enclosing region into an outer target'),
-    ('inferred-tie-shallow-clone-escape', '''struct Ext { dummy: i64 }
+    ('inferred-tie-shallow-clone-escape', '''use "core/mem"
+struct Ext { dummy: i64 }
 struct Node {
   kind: i32,
   text: str,
@@ -395,7 +415,7 @@ struct Node {
 fn bad_clone(src: *const Node) *Node in region {
   out := #alloc(Node)
   out.* = src.*
-  out.text = #clone(src.text)
+  out.text = mem.clone(src.text)
   return out
 }
 fn main() {
@@ -403,7 +423,7 @@ fn main() {
     saved: *Node = nil
     region scratch {
       n := #alloc(Node)
-      n.text = #clone("hi")
+      n.text = mem.clone("hi")
       n.ext = #alloc(Ext)
       in keep { saved = bad_clone(n) }
     }
@@ -411,7 +431,8 @@ fn main() {
   }
 }
 ''', 'value escapes its enclosing region into an outer target'),
-    ('inferred-tie-view-escape', '''struct Node { key: str }
+    ('inferred-tie-view-escape', '''use "core/mem"
+struct Node { key: str }
 fn borrow_key(n: *const Node) str {
   return n.key
 }
@@ -420,7 +441,7 @@ fn main() {
     out: str = ""
     region scratch {
       n := #alloc(Node)
-      n.key = #clone("k")
+      n.key = mem.clone("k")
       out = borrow_key(n)
     }
     _ = out
@@ -455,15 +476,16 @@ fn main() {
   region { _ = launch() catch { return } }
 }
 ''', 'escapes its enclosing'),
-    ('inferred-tie-per-field-borrowed-escape', '''struct Pair { borrowed: str, fresh: str }
+    ('inferred-tie-per-field-borrowed-escape', '''use "core/mem"
+struct Pair { borrowed: str, fresh: str }
 fn split_pair(src: str) Pair in region {
-  return .{ borrowed: src, fresh: #clone(src) }
+  return .{ borrowed: src, fresh: mem.clone(src) }
 }
 fn main() {
   region keep {
     out: str = ""
     region scratch {
-      s := #clone("hello")
+      s := mem.clone("hello")
       in keep {
         p := split_pair(s)
         out = p.borrowed
@@ -480,15 +502,17 @@ fn stash(p: *Node) {
 }
 fn main() {
   region scratch {
-    n := #alloc(Node{ x: 42 })
+    n := #alloc(Node)
+    n.x = 42
     stash(n)
   }
   _ = g_node
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('inferred-tie-owner-field-inner-region-read', '''struct Obj { name: str }
+    ('inferred-tie-owner-field-inner-region-read', '''use "core/mem"
+struct Obj { name: str }
 fn set_name(o: *Obj) in region {
-  o.name = #clone("ephemeral")
+  o.name = mem.clone("ephemeral")
 }
 fn main() {
   obj: Obj
@@ -498,10 +522,11 @@ fn main() {
   _ = obj.name
 }
 ''', 'inner-region allocation whose region has already ended'),
-    ('inferred-tie-owner-field-global-escape', '''struct Obj { name: str }
+    ('inferred-tie-owner-field-global-escape', '''use "core/mem"
+struct Obj { name: str }
 g_obj: Obj
 fn set_name(o: *Obj) in region {
-  o.name = #clone("ephemeral")
+  o.name = mem.clone("ephemeral")
 }
 fn main() {
   region scratch {
@@ -509,9 +534,10 @@ fn main() {
   }
 }
 ''', 'cannot store region-allocated value into a global'),
-    ('inferred-tie-owner-field-param-escape', '''struct Obj { name: str }
+    ('inferred-tie-owner-field-param-escape', '''use "core/mem"
+struct Obj { name: str }
 fn set_name(o: *Obj) in region {
-  o.name = #clone("ephemeral")
+  o.name = mem.clone("ephemeral")
 }
 fn bad(o: *Obj) {
   region scratch {
@@ -563,7 +589,8 @@ for label, src, expected in NEGATIVES:
 # 1. Fixed deep clone across regions (all pointer fields overwritten / cloned)
 # 2. View helper consumed via #clone inside `in keep`
 # 3. Struct-returning helper where only the freshly-cloned field escapes
-INFERRED_TIE_OK = '''use "std/console"
+INFERRED_TIE_OK = '''use "core/mem"
+use "std/console"
 
 struct Ext { dummy: i64 }
 struct Node {
@@ -580,7 +607,7 @@ fn good_clone(src: *const Node) *Node in region {
   out := #alloc(Node)
   text: str = ""
   if src.text.len > 0 {
-    text = #clone(src.text)
+    text = mem.clone(src.text)
   }
   out.* = .{
     kind: src.kind,
@@ -595,7 +622,7 @@ fn borrow_text(n: *const Node) str {
 }
 
 fn split_pair(src: str) Pair in region {
-  return .{ borrowed: src, fresh: #clone(src) }
+  return .{ borrowed: src, fresh: mem.clone(src) }
 }
 
 fn main() {
@@ -606,11 +633,11 @@ fn main() {
     region scratch {
       n := #alloc(Node)
       n.kind = 7
-      n.text = #clone("ok")
+      n.text = mem.clone("ok")
       n.ext = #alloc(Ext)
       in keep {
         saved = good_clone(n)
-        cloned_view = #clone(borrow_text(n))
+        cloned_view = mem.clone(borrow_text(n))
         p := split_pair(n.text)
         fresh_only = p.fresh
       }
@@ -625,7 +652,8 @@ print('PASS pos:inferred-tie-positive-check-memory')
 
 # Positive regression cases for inferred #tie precision with region-owning structs,
 # explicit *region parameters, and locals declared inside `in x.mem`:
-INFERRED_TIE_OWNER_PRECISION_OK = '''use "std/console"
+INFERRED_TIE_OWNER_PRECISION_OK = '''use "core/mem"
+use "std/console"
 
 struct Doc {
   text: str,
@@ -640,7 +668,7 @@ g_cache: GlobalCache
 
 fn copy_from_cache(src: *const Doc) *Doc in region {
   out := #alloc(Doc)
-  out.text = #clone(src.text)
+  out.text = mem.clone(src.text)
   return out
 }
 
@@ -658,23 +686,23 @@ fn find_doc(s: *Server) *Doc {
 }
 
 fn update_doc(d: *Doc, text: str) in region {
-  d.text = #clone(text)
+  d.text = mem.clone(text)
 }
 
 fn write_diag(out_msg: *str, msg: str) in region {
-  out_msg.* = #clone(msg)
+  out_msg.* = mem.clone(msg)
 }
 
 fn cache_with_req_mem(s: *Server, out_msg: *str, req_mem: *region) in region {
   in req_mem {
     write_diag(out_msg, "ok")
   }
-  s.doc.text = #clone("cached")
+  s.doc.text = mem.clone("cached")
 }
 
 fn fetch_with_out(out_name: *str) str in region {
-  out_name.* = #clone("inner")
-  return #clone("val")
+  out_name.* = mem.clone("inner")
+  return mem.clone("val")
 }
 
 nocopy struct BoxCache {
@@ -685,7 +713,7 @@ nocopy struct BoxCache {
 
 fn make_doc(text: str) *Doc in region {
   d := #alloc(Doc)
-  d.* = .{ text: #clone(text) }
+  d.* = .{ text: mem.clone(text) }
   return d
 }
 

@@ -1,5 +1,6 @@
 use parse "core/parse"
 use bytes "core/bytes"
+use "core/math"
 // Hexadecimal: two digits per byte. Decoding accepts either case.
 //
 // The _to functions write into caller storage, which must be at least the
@@ -13,7 +14,7 @@ const Upper: []const u8 = "0123456789ABCDEF"
 
 // The encoded size of source_len bytes. Panics when it overflows usize.
 pub fn encoded_len(source_len: usize) usize {
-  if source_len > #max(usize) / 2 {
+  if source_len > math.max_value<usize>() / 2 {
     #panic("hex: size overflows")
   }
   return source_len * 2
@@ -75,7 +76,7 @@ pub fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
 
 // Encodes source into the active region in lowercase hex. Size overflow panics.
 pub fn encode(source: []const u8) []u8 in region {
-  return encode_alphabet_to(#alloc([]u8, encoded_len(source.len)), source, Lower)
+  return encode_alphabet_to(#alloc_many(u8, encoded_len(source.len)), source, Lower)
 }
 
 // Encodes source into the active region in lowercase hex as str. Size overflow panics.
@@ -85,7 +86,7 @@ pub fn encode_str(source: []const u8) str in region {
 
 // Encodes source into the active region in uppercase hex.
 pub fn encode_upper(source: []const u8) []u8 in region {
-  return encode_alphabet_to(#alloc([]u8, encoded_len(source.len)), source, Upper)
+  return encode_alphabet_to(#alloc_many(u8, encoded_len(source.len)), source, Upper)
 }
 
 // Encodes source into the active region in uppercase hex as str.
@@ -95,10 +96,10 @@ pub fn encode_upper_str(source: []const u8) str in region {
 
 // Decodes validated input into the active region. Failures preserve source and
 // allocate nothing: malformed input fails with Invalid at an offending byte, or
-// at the end of a truncated group. Region exhaustion panics.
+// at the end of a truncated group. Region exhaustion fails with TooLarge.
 pub fn decode(source: []const u8) []u8!parse.ParseErr in region {
   size := try decoded_len(source)
-  output := #alloc([]u8, size)
+  output := #try_alloc_many(u8, size) catch { fail .TooLarge(0) }
   decode_valid(output, source)
   return output
 }

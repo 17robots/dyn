@@ -6,6 +6,7 @@ use "core/encoding/binary"
 use fmt "core/fmt"
 use urls "core/net/url"
 use clock "std/time"
+use "core/math"
 
 pub enum Framing { None, Length, Chunked, Close }
 // Parser offsets are byte positions in the supplied input; zero also denotes an
@@ -40,7 +41,7 @@ fn parse_decimal(input: []const u8, start: usize, end: usize) Decimal {
   for i < end {
     if input[i] < '0' || input[i] > '9' { return Decimal{ offset: i } }
     digit := #cast(usize, (input[i] - '0'))
-    if value > (#max(usize) - digit) / 10 { return Decimal{ offset: i } }
+    if value > (math.max_value<usize>() - digit) / 10 { return Decimal{ offset: i } }
     value = value * 10 + digit
     i += 1
   }

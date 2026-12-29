@@ -67,7 +67,7 @@ fn sort_desc<T>(xs: []T) {
 
 fn make_pair(a: i32, b: i32) []i32 in region {
   f := fn(x, y: i32) []i32 in region {
-    s := #alloc([]i32, 2)
+    s := #alloc_many(i32, 2)
     s[0] = x
     s[1] = y
     return s
@@ -79,7 +79,7 @@ fn main() {
   // Callback with grouped params
   xs: [5]i32 = [4, 1, 5, 2, 3]
   sort_by(xs[..], fn(a, b: i32) bool { return a < b })
-  #assert(#sizeof(fn(i32) i32) == #sizeof(rawptr))
+  #assert(#typeof(fn(i32) i32).size == #typeof(rawptr).size)
   console.println("{},{},{},{},{}", xs[0], xs[1], xs[2], xs[3], xs[4])
 
   // Inside generic function using T

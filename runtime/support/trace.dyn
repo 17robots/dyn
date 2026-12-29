@@ -35,7 +35,7 @@ fn trace_u32(at: usize) u32 {
 // The table, or 0 before dyn_trace_start or in release builds.
 fn trace_table() usize {
   if trace_header == 0 { return 0 }
-  table := trace_word(trace_header + #sizeof(usize))
+  table := trace_word(trace_header + #typeof(usize).size)
   if table == 0 || trace_u32(table) != 0x544e5944 || trace_u32(table + 4) != 1 { return 0 }
   return table
 }
@@ -47,7 +47,7 @@ fn trace_code(table: usize, address: usize) usize {
 fn trace_offset(table: usize, address: usize) usize {
   text := trace_code(table, trace_word(trace_header)) - trace_u32(table + 20)
   code := trace_code(table, address)
-  if code < text { return #max(usize) }
+  if code < text { return ~#cast(usize, 0) }
   return code - text
 }
 // The function record holding address, or 0.
@@ -111,7 +111,7 @@ fn trace_walk(pc: usize, fp: usize, exact: bool, frames: []usize) u64 {
     } else {
       skipped += 1
     }
-    if frame == 0 || frame % #sizeof(usize) != 0 { return total }
+    if frame == 0 || frame % #typeof(usize).size != 0 { return total }
     // Callers' frames sit at higher addresses.
     previous := trace_word(frame + previous_offset)
     // A zero return address (the end of the chain, or a frame the walk

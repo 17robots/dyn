@@ -8,6 +8,7 @@
 use "core/encoding/binary"
 use fmt "core/fmt"
 use io "core/io"
+use "core/math"
 
 // Each byte's escaped form as a little-endian word, with its length in the
 // top byte: the byte itself for ordinary bytes, an entity for & < > " '.
@@ -180,7 +181,7 @@ pub struct Template { text: str, pieces: [TemplatePieces]Piece, count: usize }
 // TemplatePieces pieces or is longer than 4 GiB: templates are program text.
 pub fn template(text: str) Template {
   raw := #cast([]const u8, text)
-  if raw.len > #cast(usize, #max(u32)) { #panic("html.template: template longer than 4 GiB") }
+  if raw.len > #cast(usize, math.max_value<u32>()) { #panic("html.template: template longer than 4 GiB") }
   result := Template{ text: text }
   start: usize = 0
   at: usize = 0

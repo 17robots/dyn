@@ -1,6 +1,8 @@
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
+use "core/math"
+use "core/mem"
 pub const UnicodeVersion: []const u8 = "17.0.0"
 // error: true for invalid input, false for output that did not fit.
 struct Result { written: usize, error: bool, ok: bool }
@@ -253,12 +255,14 @@ pub fn case_fold(source: []const u8) []u8!parse.ParseErr in region out {
   invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail .Invalid(invalid) }
   capacity := 2 * source.len + 16
-  for capacity <= #max(usize) / 4 {
+  for capacity <= math.max_value<usize>() / 4 {
     region scratch {
-      space := #alloc([]u8, capacity)
+      space := #alloc_many(u8, capacity)
       result := case_fold_into(space, source)
       if result.ok {
-        in out { return #clone(space[..result.written]) }
+        in out {
+          return mem.clone(space[..result.written])
+        }
       }
       if result.error { fail .Invalid(result.written) }
     }
@@ -274,17 +278,19 @@ pub fn normalize(source: []const u8, form: Form) []u8!parse.ParseErr in region o
   invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail .Invalid(invalid) }
   capacity := 2 * source.len + 16
-  for capacity <= #max(usize) / 4 {
+  for capacity <= math.max_value<usize>() / 4 {
     region scratch {
-      if capacity > #max(usize) / 16 {
+      if capacity > math.max_value<usize>() / 16 {
         #panic("output size overflows")
       }
-      work := #alloc([]u32, 2 * capacity)
-      space := #alloc([]u8, capacity)
+      work := #alloc_many(u32, 2 * capacity)
+      space := #alloc_many(u8, capacity)
       result := normalize_into(space, source, form, work)
       if result.ok {
         if result.written == 0 { return empty }
-        in out { return #clone(space[..result.written]) }
+        in out {
+          return mem.clone(space[..result.written])
+        }
       }
       if result.error { fail .Invalid(result.written) }
     }

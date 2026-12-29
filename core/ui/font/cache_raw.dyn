@@ -8,7 +8,7 @@ fn cache_stash_region() rawptr in region out {
 
 fn cache_alloc_slab_in(raw: rawptr, slab_cap: usize) in region {
   cache := #cast(*Cache, raw)
-  cache.slab = #alloc([]u8, slab_cap)
+  cache.slab = #alloc_many(u8, slab_cap)
 }
 
 fn cache_alloc_slab(cache: *Cache, slab_cap: usize) {

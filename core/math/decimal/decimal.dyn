@@ -3,6 +3,7 @@
 // digits) and scale in 0..=28. Zero heap allocation; overflow fails cleanly.
 
 use fmt "core/fmt"
+use "core/math"
 
 pub const MaxScale: u8 = 28
 
@@ -48,15 +49,15 @@ fn checked_mul_i128(a, b: i128, out: *i128) !DecimalErr {
     out.* = 0
     return
   }
-  max_val: i128 = #max(i128)
+  max_val: i128 = math.max_value<i128>()
   ua: i128 = a
   if ua < 0 {
-    if a == #min(i128) { fail .Overflow }
+    if a == math.min_value<i128>() { fail .Overflow }
     ua = -ua
   }
   ub: i128 = b
   if ub < 0 {
-    if b == #min(i128) { fail .Overflow }
+    if b == math.min_value<i128>() { fail .Overflow }
     ub = -ub
   }
   if ua > max_val / ub { fail .Overflow }
@@ -64,8 +65,8 @@ fn checked_mul_i128(a, b: i128, out: *i128) !DecimalErr {
 }
 
 fn checked_add_i128(a, b: i128, out: *i128) !DecimalErr {
-  if b > 0 && a > #max(i128) - b { fail .Overflow }
-  if b < 0 && a < #min(i128) - b { fail .Overflow }
+  if b > 0 && a > math.max_value<i128>() - b { fail .Overflow }
+  if b < 0 && a < math.min_value<i128>() - b { fail .Overflow }
   out.* = a + b
 }
 
@@ -81,7 +82,7 @@ fn align_scales(a, b: Decimal) Decimal!DecimalErr {
 }
 
 pub fn neg(d: Decimal) Decimal!DecimalErr {
-  if d.mantissa == #min(i128) { fail .Overflow }
+  if d.mantissa == math.min_value<i128>() { fail .Overflow }
   return Decimal{ mantissa: -d.mantissa, scale: d.scale }
 }
 
@@ -182,7 +183,7 @@ pub fn div_round(a, b: Decimal, target_scale: u8, mode: RoundMode) Decimal!Decim
   num := a.mantissa
   den := b.mantissa
   if den < 0 {
-    if num == #min(i128) || den == #min(i128) { fail .Overflow }
+    if num == math.min_value<i128>() || den == math.min_value<i128>() { fail .Overflow }
     num = -num
     den = -den
   }
@@ -278,7 +279,7 @@ pub fn parse(text: str) Decimal!DecimalErr {
     } else if ch >= '0' && ch <= '9' {
       seen_digit = true
       d := #cast(i128, ch - '0')
-      if mant > (#max(i128) - d) / 10 { fail .Overflow }
+      if mant > (math.max_value<i128>() - d) / 10 { fail .Overflow }
       mant = mant * 10 + d
       if seen_dot {
         if scale >= MaxScale { fail .Invalid }
@@ -307,7 +308,7 @@ pub fn write(dst: *fmt.Buffer, d: Decimal) {
     digits[0] = '0'
     count = 1
   } else {
-    // Extract unsigned digits without negating #min(i128).
+    // Extract unsigned digits without negating math.min_value<i128>().
     for m != 0 {
       rem := m % 10
       if rem < 0 { rem = -rem }

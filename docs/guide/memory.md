@@ -18,10 +18,10 @@ Memory stays predictable and checked when code follows four language-enforced ru
 
 1. **Scope dynamic memory to a `region`.** Enter `region { ... }` for bulk-reclaimed work, or
    give a long-lived struct a `mem: region` field that auto-releases when the struct ends.
-2. **Never let inner memory escape.** Return or store values, or `#clone` into an outer region;
+2. **Never let inner memory escape.** Return or store values, or `mem.clone` into an outer region;
    never store an inner pointer, slice, or `str` in an outer variable, global, or container.
-3. **Do not keep container borrows across mutation.** Reacquire `&xs[i]`, `xs[..]`, or `&m[k]`
-   after `#push`, `#pop`, `#delete`, `#clear`, `#reserve`, `m[k] = v`, or `#upsert`.
+3. **Do not keep container borrows across mutation.** Reacquire `&xs[i]`, `xs[..]`, or `#get(&m, k)`
+   after `#push`, `#pop`, `#remove`, `#delete`, `#clear`, `#reserve`, or `#set`.
 4. **Close native resources before their backing ends.** Files, sockets, threads, and provider
    handles are released explicitly with `defer`.
 
@@ -46,7 +46,7 @@ The compiler and runtime enforce the structural rules automatically:
   field releases it automatically on scope exit (including `return`, `break`, `continue`, and
   `try`/`fail`), assignment overwrite, `#delete`, and `#clear`.
 - **Container invalidation & aliasing (compile time):** within a function, using a local borrow
-  (`p := &xs[i]`, `s := xs[..]`, `v := &m[k]`) after mutating that container is a compile error,
+  (`p := &xs[i]`, `s := xs[..]`, `v := #get(&m, k) catch ...`) after mutating that container is a compile error,
   as is passing a mutable container alongside a borrow into it in the same call.
 - **Pin checking (runtime):** reading a pointer, slice, or `str` from a struct owning `mem: region`
   or entering `in doc.mem { ... }` pins that region (`active_count`). Calling `#clear(&r)` or
@@ -81,11 +81,13 @@ several of these tiers:
    work in a T0 `region boot` that exits before long-lived serving starts.
 2. **Separate scratch from retained output.** Functions that allocate caller-retained output
    declare `in region out`, put temporaries in `region scratch(from: &out)`, and switch back with
-   `in out { return #clone(...) }`. Plain scalar helpers omit `in region` and use
+   `in out { return mem.clone(...) }`. Plain scalar helpers omit `in region` and use
    internal scratch if needed.
 3. **Bound untrusted inputs and fixed stack buffers.** Give every tier-boundary region a `label:`
-   and `limit:`; use `#try_alloc` (not panicking `#alloc`) at untrusted input boundaries. Keep
-   fixed stack buffers small (`< 64 KiB`) with a size proof, `#try_alloc`, or `core/fmt.Buffer`.
+   and `limit:`; `#alloc`, `#alloc_many`, `#push`, `#reserve`, and `#set` panic safely on exhaustion,
+   while `#try_alloc`, `#try_alloc_many`, and `#try_reserve` return `!` so callers can handle
+   exhaustion cleanly on untrusted sizes or capped regions. Keep
+   fixed stack buffers small (`< 64 KiB`) with a size proof, `#alloc_many`, or `core/fmt.Buffer`.
 4. **Choose owned vs. borrowed parsers deliberately.** Use `json.parse` / `json.parse_bytes` and
    `strings.split_owned` whenever results cross region boundaries (100% self-contained). Use
    `json.parse_borrowed` or `strings.split` only when the input buffer stays alive and bounded
@@ -103,7 +105,7 @@ several of these tiers:
 7. **Prefer built-in containers and pools over hand-rolled slabs.** Use `[..]T`, `map[K]V`,
    `pool.Pool<T>`, and `strings.Builder` instead of fixed `[N]Slot` arrays, manual buffer doubling,
    or multi-slab structs. Call `#reserve` before bounded `#push` / map-insert loops, and use
-   `m[k] catch ...` or `#upsert` instead of `if k in m { m[k] }`.
+   `#get(&m, k) catch ...` instead of `if k in m { #get(&m, k) }`.
 8. **Transfer cross-thread ownership via `sync.Channel<T>` + `#take`.** Move `mem: region` structs
    across threads with `#take` rather than copying fields manually or sharing unsynchronized
    globals. Always join spawned threads before any borrowed context or stack frame exits.
@@ -152,7 +154,7 @@ Region options:
 | --- | --- |
 | `buf[..]` (positional `[]u8`) | Fixed caller/stack buffer (0 OS calls, hard cap = `buf.len`; lexical `region` blocks only; may combine with `label:` and `zero_on_exit:`, forbidden in struct field initializers) |
 | `from: *region` | Carve blocks from a parent region instead of the OS |
-| `limit: usize` | Cap total backing bytes (`0` = uncapped); exceeding panics (`#try_alloc` fails cleanly) |
+| `limit: usize` | Cap total backing bytes (`0` = uncapped); `#alloc`/`#alloc_many`/`#push`/`#reserve`/`#set` panic safely on exhaustion while `#try_alloc`/`#try_alloc_many`/`#try_reserve` fail cleanly (`!`) |
 | `block: usize` | Preferred block size in bytes (`0` = target default: 64 KiB on 64-bit, 16 KiB on 32-bit); must not exceed `limit:` |
 | `label: str` | Name shown in `--region-stats` and limit/pin panics (defaults to `"file.dyn:line (fn)"`, or `"<name>"` for named regions) |
 | `zero_on_exit: bool` | Volatile-scrub all touched bytes (`#volatile_store`) on block exit, `#clear`, and container buffer free |
@@ -183,7 +185,7 @@ region outer {
   region scratch {
     tmp := strings.format("item-{}", id)
     in outer {
-      kept = #clone(tmp) // copied into outer; survives scratch exit
+      kept = mem.clone(tmp) // copied into outer; survives scratch exit
     }
   }
 }
@@ -201,14 +203,14 @@ pointer-sized `nocopy` handle, `nil` when empty):
 struct Document {
   title: str,
   lines: [..]str,
-  mem: region = region(limit: 32 * 1024 * 1024),
+  mem: region,
 }
 
 fn load(path: str) Document!io.IoErr {
-  doc := Document{ mem: region(label: path) }
+  doc := Document{ mem: region(label: path, limit: 32 * 1024 * 1024) }
   in doc.mem {
     raw := try fs.read_text(path)
-    doc.title = #clone(path)
+    doc.title = mem.clone(path)
     lines := bytes.lines(raw)
     for bytes.next_line(&lines) {
       #push(&doc.lines, #cast(str, lines.item))
@@ -222,9 +224,10 @@ fn load(path: str) Document!io.IoErr {
   with `&doc`; move it with `#take(&doc)` (a zeroing move that clears `doc` and sets `doc.mem` to
   `nil`, so double-frees are impossible and the old binding releases nothing).
 - Overwriting a struct owning a `mem: region` (such as `tab.doc = #take(&next)` during a reload),
-  removing it with `#delete(&xs, i)` / `#delete(&m, k)` / `pool.remove(&p, h)`, or calling
-  `#clear` automatically releases that struct's region (and any nested `mem: region` fields) in
-  bulk. For entities deleted out of order, prefer `pool.Pool<T>` or `map[u64]T` over raw `[..]T`
+  discarding a removed value from `#remove(&xs, i)` / `_ = #delete(&m, k) catch {}` / `_ = expr`,
+  calling `pool.remove(&p, h)` or `#clear` automatically releases that struct's region (and any
+  nested `mem: region` fields) in bulk. For entities deleted out of order, prefer `pool.Pool<T>` or
+  `map[u64]T` over raw `[..]T`
   indices so stale handles fail cleanly. See
   [Putting it all together](memory-patterns.md#putting-it-all-together-multi-tier-lifetimes-and-background-loading).
 - Plain scalar fields (`doc.lines.len`) are readable anywhere. Reading a pointer, slice, or `str`
@@ -268,17 +271,19 @@ type Formatter = fn(str) str in region
 
 | Builtin | What it does |
 | --- | --- |
-| `#alloc(T) -> *T` | Allocate one zeroed+defaulted `T` in the active region |
-| `#alloc(val) -> *T` | Allocate one `T` initialized with `val` in the active region |
-| `#alloc([]T, count) -> []T` | Allocate a zeroed slice of `count` `T`s in the active region (checked multiplication) |
-| `#try_alloc(...) -> *T! / []T!` | Fallible form of `#alloc`: fails cleanly instead of panicking on `limit:`, fixed-buffer full, size overflow, or OOM |
-| `#clone(val)` | Deep-copy `str`, `[]T`, `[..]T`, `map[K]V`, or plain non-`nocopy` value/struct (without raw pointers) into the active region |
+| `#alloc(T) -> *T` | Allocate one zeroed `T` in the active region (panics safely on OOM or region limit) |
+| `#alloc_many(T, count) -> []T` | Allocate a zeroed slice of `count` `T`s in the active region (checked multiplication; panics safely on overflow, OOM, or region limit) |
+| `#try_alloc(T) -> *T!` | Fallibly allocate one zeroed `T` in the active region (returns `!` on OOM or region limit) |
+| `#try_alloc_many(T, count) -> []T!` | Fallibly allocate a zeroed slice of `count` `T`s in the active region (returns `!` on overflow, OOM, or region limit) |
+| `#try_reserve(&c, count) -> !` | Fallibly reserve capacity on `[..]T` or `map[K]V` (returns `!` on overflow, OOM, or region limit) |
 | `#clear(&r)` | Reset a `region` while keeping its primary backing block (panics with `[<label>]` if pinned; compile error if active in current `in` scope); also empties `[..]T` and `map[K]V` |
 
-Every `#alloc` either succeeds or panics (like an out-of-bounds index) when a fixed buffer is
-full, a `limit` is reached, a size overflows, or the OS refuses memory. Use `#try_alloc` when a
-caller needs to recover from exhaustion or oversized inputs without panicking (for example under a
-per-request `limit:` or inside a stack-backed fixed region).
+By default, `#alloc`, `#alloc_many`, `#push`, `#reserve`, and `#set` panic safely (never UB) when
+a fixed buffer is full, a `limit` is reached, a size overflows, or the OS refuses memory — matching
+out-of-bounds indexing and integer overflow. Use `#try_alloc`, `#try_alloc_many`, and `#try_reserve`
+when allocating from untrusted sizes or capped `region(limit: N)` budgets where exhaustion is
+recoverable. For explicit deep-cloning into the active region, use `mem.clone(val)`,
+`mem.clone_array(&xs)`, and `mem.clone_map(&m)` (or `mem.try_clone*`) from `core/mem`.
 
 ## Growing data and patterns
 
@@ -299,8 +304,7 @@ per-request `limit:` or inside a stack-backed fixed region).
 
 ```dyn
 spark := list.free_pop(&state.first_free) catch #alloc(Particle)
-#init(spark)
-spark.life = 30
+spark.* = Particle{ life: 30 }
 list.free_push(&state.first_free, spark)
 ```
 
@@ -328,7 +332,7 @@ resource handle declared as a `nocopy struct`.
 | Result | Storage that must stay alive |
 | --- | --- |
 | String trim, strip and scanner views (`core/bytes`, `core/strings`) | Input bytes |
-| `#clone(s)`, `strings.join`, `strings.format`, `strings.concat`, `strings.replace`, `strings.split_owned` | Active region (self-contained) |
+| `mem.clone(s)`, `strings.join`, `strings.format`, `strings.concat`, `strings.replace`, `strings.split_owned` | Active region (self-contained) |
 | `strings.split` | Active region for the slice table; input for each element (enforced by compile-time tie check) |
 | `json.parse` / `json.parse_bytes` | Active region (nodes, keys, strings, and number text; self-contained) |
 | `json.parse_borrowed` / `json.parse_borrowed_bytes` | Active region for nodes/escaped strings; input for unescaped strings, keys, and numbers (enforced by compile-time tie check) |
@@ -353,7 +357,7 @@ resource handle declared as a `nocopy struct`.
   - Dead `mem: region` fields, tiny `mem: region` structs inside collections, unused `in region`
     signatures, and large (`>= 1 MiB`) static globals
   - Loop-local allocations/containers leaking into outer regions, `O(N²)` loop string growth,
-    missing `#reserve` in bounded `#push`/map-insert loops, and `k in m` + `m[k]` double lookups
+    missing `#reserve` in bounded `#push`/map-insert loops, and `k in m` + `#get` double lookups
   - Allocating, opening a `region`, or doing blocking I/O / sleep while holding a mutex lock
   - Shallow-copying pointer-bearing structs from parameters into a region
   - `zero_on_exit: true` on large regions (`>= 1 MiB`), with

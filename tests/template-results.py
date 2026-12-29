@@ -140,5 +140,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-template-results-') as directory:
             output = work / ('exhaust-' + package + '-' + mode + ('.exe' if os.name == 'nt' else ''))
             subprocess.run([str(DYN), 'build', str(work), '--' + mode, '--quiet', '--no-cache', '--output', str(output)], cwd=ROOT, env=dict(os.environ, DYN_SDK=str(ROOT)), check=True, timeout=120)
             result = subprocess.run([str(output)], capture_output=True, timeout=15)
-            assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr, (package, mode, result)
+            assert result.returncode != 0 and b'region:' in result.stderr, (package, mode, result)
             print('PASS template region exhaustion ' + package + ' ' + mode, flush=True)

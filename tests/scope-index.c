@@ -72,7 +72,7 @@ int main(void) {
     "enum Choice { Item(i32), None }\nfn helper(value: Choice) {\ncase value {\nChoice.Item(item) => { _ = item }\nChoice.None => {}\n}\n}",
     "// 😀\nfn helper(m: i32) { /* comment */ _ = m }",
     "fn helper(m: i32) { _ = m\n x := )\n _ = m }", // Recovered statements bind nothing.
-    "fn main() { // comments do not define locals\n m := 1 // next use\n _ = #sizeof(m)\n _ = #typeof(m)\n}",
+    "fn main() { // comments do not define locals\n m := 1 // next use\n _ = #typeof(m).size\n _ = #typeof(m)\n}",
     "fn helper(m: i32) {\nif true {\nvalue := 1\n_ = value\n}\nif true { _ = value }\n}\nfn main() { _ = m }"
   };
   for (size_t c = 0; c < sizeof(cases)/sizeof(cases[0]); ++c) {

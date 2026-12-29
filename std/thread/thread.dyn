@@ -6,6 +6,7 @@ use io "core/io"
 use "std/os/linux/sys"
 use os "std/os/linux"
 use atomic "core/sync/atomic"
+use "core/math"
 
 // stack is the mapping spawn made for the thread, or empty.
 // When libc is linked (directly or transitively through any shared library),
@@ -68,7 +69,7 @@ fn spawn_pthread_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr) 
   if effective_size < PthreadMinimumStack {
     effective_size = PthreadMinimumStack
   }
-  if effective_size > #max(usize) - (PthreadPageSize - 1) { fail .InvalidInput }
+  if effective_size > math.max_value<usize>() - (PthreadPageSize - 1) { fail .InvalidInput }
   rounded := (effective_size + PthreadPageSize - 1) & ~(PthreadPageSize - 1)
 
   attributes := PthreadAttributes{}
@@ -134,7 +135,7 @@ fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!
 // Same stable region node and context lifetime as spawn. Owns a mapped
 // stack until successful join; failed creation releases it.
 fn spawn_with_size_untyped(size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
-  if size < 256 || entry == nil || size > #max(usize) - os.StackGuard - 4096 { fail .InvalidInput }
+  if size < 256 || entry == nil || size > math.max_value<usize>() - os.StackGuard - 4096 { fail .InvalidInput }
   if weak_pthread_create() != nil && weak_pthread_join() != nil {
     return try spawn_pthread_untyped(size, entry, context)
   }

@@ -8,6 +8,7 @@ use slice "core/slice"
 use net "std/net"
 use socket "std/net/socket"
 use tls13 "std/net/tls"
+use "core/math"
 
 pub enum RespKind {
   SimpleString,
@@ -71,16 +72,16 @@ const RESP_ARRAY_INIT_CAP: usize = 1024
 pub fn encode_command(args: []const str) []u8 in region {
   size: usize = 32
   for arg in args {
-    if arg.len > #max(usize) - 24 {
+    if arg.len > math.max_value<usize>() - 24 {
       #panic("redis command size overflows")
     }
     add := 24 + arg.len
-    if add > #max(usize) - size {
+    if add > math.max_value<usize>() - size {
       #panic("redis command size overflows")
     }
     size += add
   }
-  storage := #alloc([]u8, size)
+  storage := #alloc_many(u8, size)
   out := fmt.buffer(storage)
   fmt.write(&out, "*")
   fmt.write_u64(&out, args.len)
@@ -177,7 +178,7 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
   if prefix == '+' || prefix == '-' {
     if line.len > byte_budget.* { fail .Capacity }
     byte_budget.* -= line.len
-    out_buf := #alloc([]u8, line.len)
+    out_buf := #alloc_many(u8, line.len)
     _ = slice.copy(out_buf, line)
     if prefix == '+' { return Value{ kind: .SimpleString, text: #cast(str, out_buf) } }
     record_last_error(c, line)
@@ -199,7 +200,7 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
     blen := #cast(usize, n)
     if blen > MAX_RESP_BULK_LEN || blen > byte_budget.* { fail .Capacity }
     if blen <= RESP_BULK_CHUNK {
-      data := #alloc([]u8, blen)
+      data := #alloc_many(u8, blen)
       try read_exact_into(c, data)
       cr := try read_byte(c)
       lf := try read_byte(c)
@@ -209,13 +210,13 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
     }
     region bulk_scratch {
       cap := RESP_BULK_CHUNK
-      tmp := #alloc([]u8, cap)
+      tmp := #alloc_many(u8, cap)
       got: usize = 0
       for got < blen {
         if got == cap {
           next_cap := cap * 2
           if next_cap > blen { next_cap = blen }
-          grown := #alloc([]u8, next_cap)
+          grown := #alloc_many(u8, next_cap)
           _ = slice.copy(grown[..got], tmp[..got])
           tmp = grown
           cap = next_cap
@@ -230,7 +231,7 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
       if cr != '\r' || lf != '\n' { fail .InvalidInput }
       byte_budget.* -= blen
       in out {
-        data := #alloc([]u8, blen)
+        data := #alloc_many(u8, blen)
         _ = slice.copy(data, tmp[..blen])
         return Value{ kind: .BulkString, text: #cast(str, data) }
       }
@@ -241,9 +242,9 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
     if n == -1 { return Value{ kind: .Null } }
     if n < 0 { fail .InvalidInput }
     count := #cast(usize, n)
-    if count > MAX_RESP_ARRAY_LEN || count > elem_budget.* || count > #max(usize) / #sizeof(Value) { fail .Capacity }
+    if count > MAX_RESP_ARRAY_LEN || count > elem_budget.* || count > math.max_value<usize>() / #typeof(Value).size { fail .Capacity }
     if count <= RESP_ARRAY_INIT_CAP {
-      items := #alloc([]Value, count)
+      items := #alloc_many(Value, count)
       for i in 0..count {
         items[i] = try read_value_depth(c, depth + 1, line_buf, elem_budget, byte_budget)
       }
@@ -418,26 +419,26 @@ pub nocopy struct Pipeline {
 }
 
 pub fn pipeline_make() Pipeline in region {
-  p := Pipeline{ wire: #alloc([]u8, 256), wire_len: 0, count: 0 }
+  p := Pipeline{ wire: #alloc_many(u8, 256), wire_len: 0, count: 0 }
   return #take(&p)
 }
 
 fn pipeline_grow(p: *Pipeline, add: usize) in region {
-  if add > #max(usize) - p.wire_len {
+  if add > math.max_value<usize>() - p.wire_len {
     #panic("redis pipeline size overflows")
   }
   need := p.wire_len + add
   if need <= p.wire.len { return }
   cap: usize = 256
   if p.wire.len > 0 {
-    if p.wire.len > #max(usize) / 2 {
+    if p.wire.len > math.max_value<usize>() / 2 {
       cap = need
     } else {
       cap = p.wire.len * 2
     }
   }
   if cap < need { cap = need }
-  next := #alloc([]u8, cap)
+  next := #alloc_many(u8, cap)
   if p.wire_len > 0 {
     _ = slice.copy(next[..p.wire_len], p.wire[..p.wire_len])
   }
@@ -461,9 +462,9 @@ fn pipeline_append_u64(p: *Pipeline, value: u64) in region {
 pub fn pipeline_push(p: *Pipeline, args: []const str) in region {
   need: usize = 32
   for arg in args {
-    if arg.len > #max(usize) - 24 { #panic("redis pipeline size overflows") }
+    if arg.len > math.max_value<usize>() - 24 { #panic("redis pipeline size overflows") }
     add := 24 + arg.len
-    if add > #max(usize) - need { #panic("redis pipeline size overflows") }
+    if add > math.max_value<usize>() - need { #panic("redis pipeline size overflows") }
     need += add
   }
   pipeline_grow(p, need)
@@ -493,7 +494,7 @@ pub fn pipeline_exec(c: *Client, p: *Pipeline) []Value!io.IoErr in region {
     p.count = 0
   }
   try io.write(c.output, p.wire[..wire_len])
-  replies := #alloc([]Value, count)
+  replies := #alloc_many(Value, count)
   for i in 0..count {
     replies[i] = try read_value(c)
   }
@@ -582,7 +583,7 @@ pub fn xadd(
 ) str!io.IoErr in region out {
   if fields.len == 0 || (fields.len & 1) != 0 { fail .InvalidInput }
   region scratch {
-    args := #alloc([]str, 3 + fields.len)
+    args := #alloc_many(str, 3 + fields.len)
     args[0] = "XADD"
     args[1] = stream
     args[2] = id
@@ -704,7 +705,7 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
     close_b := bytes.find_byte(#cast([]const u8, hostport), ']') catch hostport.len
     if close_b <= 1 || close_b >= hostport.len { fail .InvalidInput }
     if close_b + 1 == hostport.len {
-      buf := #alloc([]u8, hostport.len + 5)
+      buf := #alloc_many(u8, hostport.len + 5)
       w := fmt.buffer(buf)
       fmt.write_str(&w, hostport)
       fmt.write_str(&w, ":6379")
@@ -717,7 +718,7 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
   } else {
     port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
     if port_colon == hostport.len {
-      buf := #alloc([]u8, hostport.len + 5)
+      buf := #alloc_many(u8, hostport.len + 5)
       w := fmt.buffer(buf)
       fmt.write_str(&w, hostport)
       fmt.write_str(&w, ":6379")

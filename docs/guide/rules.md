@@ -16,10 +16,12 @@ behavior (std, vendor) is not language and is documented with each module.
    `const` names a compile-time constant. Parameters are mutable copies. Neighbouring parameters
    or struct fields of one type may share it: `fn elapsed(start, end: Instant)`,
    `struct Vec3 { x, y, z: f32 }`.
-4. **Zero is a valid value of every type.** A declaration without a value is zero, or its
-   struct's field defaults. `#init(p)` makes `*p` that same fresh value.
-5. **Types are written in full, with two shorthands.** There are no local type aliases, and
-   generic types are inferred only from call arguments, or from the function type a generic
+4. **Zero is a valid value of every type.** Every declaration without an initializer, every omitted
+   struct field, and every allocated element starts at zero — or, for single struct values, at its
+   compile-time field defaults (`struct Player { health: i32 = 100 }`). Bulk memory (`[N]T`,
+   `#alloc_many`, `#try_alloc_many`) stays zeroed.
+5. **Types are written in full, with two shorthands.** Local `type` aliases (`type K = #type(info.key_id)`)
+   are block-scoped and follow the no-shadowing rule; generic types are inferred only from call arguments, or from the function type a generic
    function is used as. Where an expected type is known (annotation, argument, return, field,
    assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
    (named fields only).
@@ -48,8 +50,7 @@ behavior (std, vendor) is not language and is documented with each module.
 9. **Mixed number operands meet at the wider type** when one widens to the other without loss.
 10. **Arithmetic is target-typed.** Where a value goes into a wider number type of the same kind
    (integer or float), the operators compute in that type. `#cast` and `:=` give no target.
-11. **Signed and unsigned integers compare by value.** One operand is read twice, so at least one
-    side must contain no calls.
+11. **Signed and unsigned integers compare by value.** Each operand is evaluated once, left to right.
 12. **Three operators narrow without a cast** where their range fits: `x & M`, unsigned `x >> k`
     and unsigned `x % M` with a constant `M` or `k`.
 13. **Integer overflow panics.** Overflow of `+ - * <<` and negation panics in every build,
@@ -62,9 +63,8 @@ behavior (std, vendor) is not language and is documented with each module.
 ## Evaluation
 
 15. **Everything evaluates left to right, once, in written order:** arguments, struct literal
-    fields, operands (except Rule 11's mixed-sign comparison, which reads one call-free operand
-    twice), range bounds and steps, the target of an assignment before its value, and the
-    subject of a `case`.
+    fields, operands (including struct `==` and mixed-sign comparisons), range bounds and steps,
+    the target of an assignment before its value, and the subject of a `case`.
 16. **`&&` and `||` short-circuit.**
 
 ## Control flow
@@ -93,14 +93,16 @@ behavior (std, vendor) is not language and is documented with each module.
     return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
     and `catch err { ... }` handles it in a block; a block on a value-returning call must exit
-    with `return`, `fail`, `break`, `continue`, or `#panic`. `errdefer` runs only when the
+    with `return`, `fail`, `break`, `continue`, or `#panic` unless the value is discarded with
+    `_ = call() catch { ... }` (discarding forbids value fallbacks). `errdefer` runs only when the
     function fails.
 
 ## Memory
 
 25. **No hidden allocation.** Normal locals live on the stack; dynamic storage (`#alloc`, `[..]T`,
     `map[K]V`, `in region` helpers) lives in an explicit `region { ... }` block (or a struct-owned
-    `mem: region` that auto-releases on scope exit, overwrite, `#delete`, and `#clear`) and is
+    `mem: region` that auto-releases on scope exit, overwrite, `#clear`, or discarded `#remove` /
+    `#delete` / `_ =`) and is
     reclaimed in bulk at `}`. Returning a local's address, escaping an inner region, mutating a
     container while a local borrow (including one stored in a local struct) is live, passing
     overlapping mutable borrows of the same local or global at a call site, or storing a local
@@ -114,22 +116,22 @@ behavior (std, vendor) is not language and is documented with each module.
     against that count; prefer `bytes.at`, `bytes.view` and `c.array`, which check the range too.
 27. **A `nocopy` type is never copied.** Built-in `region`, `[..]T`, and `map[K]V` are `nocopy`,
     along with any `nocopy struct` (including OS resource handles like `fs.File` and `net.Connection`)
-    or aggregate containing one. Borrow it with `&value`; `#take(&value)` moves it out and leaves
-    `value` fresh.
+    or aggregate containing one. Borrow it with `&value`; `#take(&value)` moves it out and resets
+    `value` to its fresh default value (zero, then any struct field defaults).
 
 ## The compiler
 
 28. **No code is special.** The compiler treats every module the same, whatever its name or path.
     `core/` and `std/` are ordinary Dyn code that anyone could write.
 29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
-    `#bitcast`, `#wrapping`, `#sizeof`, `#alignof`, `#offsetof`, `#typeof`, `#type`, `#field`,
-    `#variant`, `#meta`, `#metaof`, `#variants`,
-    `#if`, `#for`, `#case`, `#slice`, `#init`,
-    `#take`, `#alloc`, `#try_alloc`, `#clear`, `#clone`, `#push`, `#pop`, `#delete`, `#reserve`, `#upsert`,
-    `#tie`, `#race_sync`, `#assert`, `#panic`, `#max`, `#min`, `#load`,
+    `#bitcast`, `#wrapping`, `#typeof`, `#type`, `#field`,
+    `#variant`, `#meta`, `#has_meta`, `#metaof`,
+    `#if`, `#for`, `#case`, `#slice`,
+    `#take`, `#alloc`, `#alloc_many`, `#try_alloc`, `#try_alloc_many`, `#clear`, `#push`, `#pop`, `#delete`, `#remove`, `#get`, `#set`, `#reserve`, `#try_reserve`,
+    `#tie`, `#race_sync`, `#assert`, `#panic`, `#load`,
     `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`,
-    `#simd_min`, `#simd_max`, `#simd_shuffle`,
-    `#simd_eq`, `#simd_lt`, `#simd_le`,
+    `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_lookup`,
+    `#simd_eq`, `#simd_lt`,
     `#simd_movemask` where hardware has the
     instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
     instructions. File directives: `#target`, `#link`, `#no_race_check`, and `#raw`.

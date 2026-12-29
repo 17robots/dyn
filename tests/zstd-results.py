@@ -158,7 +158,7 @@ fn main() {
   encoded := fs.read_all("DIRECTORY/encoded", 2000000) catch { #panic("cannot read a fixture") }
   concatenated := fs.read_all("DIRECTORY/concatenated", 4000000) catch { #panic("cannot read a fixture") }
   unknown := fs.read_all("DIRECTORY/unknown", 2000000) catch { #panic("cannot read a fixture") }
-  workspace := #alloc([]u8, z.decoder_workspace_size(21))
+  workspace := #alloc_many(u8, z.decoder_workspace_size(21))
   results(encoded, unknown, workspace)
   verify(raw, unknown, workspace, 13, 21, false, 1)
   verify(raw, encoded, workspace, 1, 21, false, 1)
@@ -202,7 +202,7 @@ fn main() {
             subprocess.run([str(DYN), 'build', str(project), '--quiet', '--no-cache', '--output', str(project / 'run'), *mode], cwd=ROOT, check=True, timeout=120)
             result = subprocess.run([str(project / 'run')], cwd=ROOT, capture_output=True, timeout=30)
             if panic:
-                assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr.lower(), result
+                assert result.returncode != 0 and b'region:' in result.stderr.lower(), result
             else:
                 assert result.returncode == 0, result.stderr.decode(errors='replace')
 print('PASS zstd-results: native fixtures, portable kinds, unknown size, rollback, retained codes, sticky callbacks, concatenation, arena panic; debug/release')

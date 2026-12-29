@@ -14,7 +14,7 @@ fn marshal_region<T>(value: T, indent: usize) []u8!io.IoErr in region {
     empty: []u8
     return empty
   }
-  output := #alloc([]u8, size)
+  output := #try_alloc_many(u8, size) catch { fail .Capacity }
   target := writer(output)
   target.indent = indent
   value_of(&target, value)
@@ -65,7 +65,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
     }
     []u8 => {
       if value.kind != .String { fail .Invalid(0) }
-      copied := #alloc([]u8, value.text.len)
+      copied := #try_alloc_many(u8, value.text.len) catch { fail .TooLarge(0) }
       for i in 0..value.text.len { copied[i] = value.text[i] }
       dst.* = copied
     }
@@ -90,12 +90,12 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
         .Struct => {
           if value.kind != .Object { fail .Invalid(0) }
           #for f in info.fields {
-            #if !#meta(f, Skip) {
+            #if !#has_meta(f, Skip) {
               field_key: str
-              #if #meta(f, Name) {
+              #if #has_meta(f, Name) {
                 field_key = #metaof(f, Name).text
               } else {
-                field_key = #cast(str, f.name)
+                field_key = f.name
               }
               child := object_get(value, field_key)
               if child.kind != .Missing && child.kind != .Null {
@@ -122,11 +122,10 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
             empty: T
             dst.* = empty
           } else {
-            elems := #alloc([]#type(info.element_id), n)
+            elems := #try_alloc_many(#type(info.element_id), n) catch { fail .TooLarge(0) }
             idx: usize = 0
             child := value.first
             for child != nil {
-              #init(&elems[idx])
               try decode_typed(child, &elems[idx], depth + 1)
               idx += 1
               child = child.next
@@ -138,7 +137,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
           if value.kind == .Null {
             dst.* = nil
           } else {
-            ptr := #alloc(#type(info.element_id))
+            ptr := #try_alloc(#type(info.element_id)) catch { fail .TooLarge(0) }
             try decode_typed(value, ptr, depth + 1)
             dst.* = ptr
           }
@@ -148,13 +147,13 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
           payload_node: *const Value = nil
           #for v in info.variants {
             #if v.type_id == 0 {
-              if !matched && value.kind == .String && value.text == #cast(str, v.name) {
+              if !matched && value.kind == .String && value.text == v.name {
                 dst.* = #variant(T, v)
                 matched = true
               }
             } else {
               if !matched && value.kind == .Object {
-                child := object_get(value, #cast(str, v.name))
+                child := object_get(value, v.name)
                 if child.kind != .Missing {
                   dst.* = #variant(T, v)()
                   payload_node = child

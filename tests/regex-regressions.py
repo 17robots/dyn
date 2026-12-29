@@ -55,7 +55,7 @@ fn main(){
     require(compile_invalid("a{18446744073709551616}"),"count overflow")
     require(compile_invalid("a{1,18446744073709551616}"),"maximum overflow")
     program:=compile("(a)*")
-    input:=#alloc([]u8, 100000)
+    input:=#alloc_many(u8, 100000)
     for i in 0..input.len{input[i]='a'}
     result:=find(program,input)
     require(result.end==100000,"long repetition")

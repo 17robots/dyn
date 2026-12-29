@@ -2,7 +2,7 @@
 """End-to-end multi-domain stress test combining:
 - dyn bind (anonymous nested structs/unions + float #define constants)
 - Explicit parallel arrays + SIMD f32x4 + core/math (reverse-Z, Quat slerp, Frustum, f16, FFT, Decimal)
-- Caller-slice stack containers (BitSet with #popcnt/#ctz, Ring<u64>, slice.swap_delete)
+- Caller-slice stack containers (BitSet with #popcnt/#ctz, Ring<u64>, slice.swap_remove)
 - std/thread/pool parallel_for + std/profile Chrome Trace JSON + std/sync CancelToken
 - std/dynlib/reload recursive abi_hash + core/encoding/json #meta(Skip/Name/OmitEmpty)
 """
@@ -143,7 +143,7 @@ fn main() {
   ev.pos.y = 4.0
   ev.anon_1.code = 42
   panic.assert(ev.kind == 7 && ev.pos.x == 3.0 && ev.anon_1.code == 42, "bind anon nested struct+union")
-  panic.assert(#sizeof(cbind.EngineEvent) == 16, "bind EngineEvent C ABI size")
+  panic.assert(#typeof(cbind.EngineEvent).size == 16, "bind EngineEvent C ABI size")
 
   region r {
     // 2. Explicit parallel arrays + parallel_for + SIMD + Frustum culling + f16 + BitSet + Ring
@@ -196,7 +196,7 @@ fn main() {
     }
     panic.assert(visible > 0, "frustum culling")
 
-    // Caller-slice zero-alloc stack containers: BitSet (256 bits) + Ring<u64> + slice.swap_delete
+    // Caller-slice zero-alloc stack containers: BitSet (256 bits) + Ring<u64> + slice.swap_remove
     arch_words: [4]u64
     arch := bitset.make(arch_words[..])
     bitset.set(&arch, 1)
@@ -209,8 +209,8 @@ fn main() {
     #push(&neighbors, 11)
     #push(&neighbors, 22)
     #push(&neighbors, 33)
-    slice.swap_delete(&neighbors, 0)
-    panic.assert(neighbors.len == 2 && neighbors[0] == 33, "slice.swap_delete")
+    removed_n := slice.swap_remove(&neighbors, 0)
+    panic.assert(removed_n == 11 && neighbors.len == 2 && neighbors[0] == 33, "slice.swap_remove")
     ring_buf: [64]u64
     q := ring.make<u64>(ring_buf[..])
     ring.push(&q, 9001) catch { #panic("ring push") }

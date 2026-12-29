@@ -54,6 +54,7 @@ cases = [
 ]
 source = '''use dns "std/net/dns"
 use io "core/io"
+use "core/mem"
 use testing "std/testing"
 use "std/net/socket"
 fn require(ok: bool) { if !ok { #panic("DNS result contract") } }
@@ -140,7 +141,7 @@ for label, family, data, count, offset in cases:
   data: [{len(data)}]u8 = {literal(data)}
   backing: [1024]u8
   region backing[..] {{
-    prefix := #alloc([]u8, 3)
+    prefix := #alloc_many(u8, 3)
     prefix[0] = 42
     mark := testing.alloc_begin()
     status: Status
@@ -179,7 +180,7 @@ source += f'''fn aliases() {{
     _ = resolve6(&invalid6, "", &server, 0)
     require(invalid4.failed && invalid6.failed && testing.alloc_used(mark0) == 0)
     // Borrowing a live prefix in the region is safe; output is after it.
-    name_copy := #clone("example.test")
+    name_copy := mem.clone("example.test")
     borrowed: Status
     result := parse4(&borrowed, data[..], 7, name_copy)
     require(!borrowed.failed && result.len == 2)
@@ -220,5 +221,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-dns-results-') as temporary:
                 assert result.returncode == 0, (mode, result.stdout, result.stderr)
             else:
                 assert result.returncode != 0, (mode, 'region exhaustion did not panic')
-                assert b'fixed buffer capacity exceeded' in result.stderr.lower(), (mode, result.stderr)
+                assert b'region:' in result.stderr.lower(), (mode, result.stderr)
     print('PASS DNS region wire goldens/rollback/aliases/zero/exhaustion (debug/release)')

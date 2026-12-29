@@ -168,6 +168,27 @@ static void ctfe_write_u64(Ctfe *c, uint32_t off, DynType t, uint64_t v) {
   else if (sz == 2) { uint16_t x = (uint16_t)v; memcpy(c->mem + off, &x, 2); }
   else if (sz == 4) { uint32_t x = (uint32_t)v; memcpy(c->mem + off, &x, 4); }
   else if (sz == 8) { memcpy(c->mem + off, &v, 8); }
+  else if (sz == 16) {
+    uint64_t hi = (t == DYN_TYPE_I128 && (int64_t)v < 0) ? ~UINT64_C(0) : 0;
+    memcpy(c->mem + off, &v, 8);
+    memcpy(c->mem + off + 8, &hi, 8);
+  }
+}
+
+static DynU128 ctfe_read_u128(Ctfe *c, uint32_t off) {
+  DynU128 v = {0, 0};
+  if (off && off + 16 <= c->mem_used) {
+    memcpy(&v.lo, c->mem + off, 8);
+    memcpy(&v.hi, c->mem + off + 8, 8);
+  }
+  return v;
+}
+
+static void ctfe_write_u128(Ctfe *c, uint32_t off, DynU128 v) {
+  if (off && off + 16 <= c->mem_used) {
+    memcpy(c->mem + off, &v.lo, 8);
+    memcpy(c->mem + off + 8, &v.hi, 8);
+  }
 }
 
 static double ctfe_read_f64(Ctfe *c, uint32_t off, DynType t) {
@@ -371,6 +392,41 @@ static bool ctfe_eval_lvalue(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t *out
   return true;
 }
 
+static bool ctfe_values_equal(Ctfe *c, DynType t, uint32_t lo, uint32_t ro, unsigned depth) {
+  if (depth > 64) return false;
+  t = sema_underlying_type(c->a, t);
+  if (t == DYN_TYPE_STRING) {
+    uint32_t lp = 0, rp = 0; uint64_t ll = 0, rl = 0;
+    ctfe_read_slice(c, lo, &lp, &ll);
+    ctfe_read_slice(c, ro, &rp, &rl);
+    return (ll == rl) && (ll == 0 || (lp && rp && memcmp(c->mem + lp, c->mem + rp, (size_t)ll) == 0));
+  }
+  if (t == DYN_TYPE_F32 || t == DYN_TYPE_F64)
+    return ctfe_read_f64(c, lo, t) == ctfe_read_f64(c, ro, t);
+  if (t == DYN_TYPE_BOOL)
+    return (c->mem[lo] != 0) == (c->mem[ro] != 0);
+  if (dyn_type_is_pointer(t) || t == DYN_TYPE_RAWPTR || t == DYN_TYPE_CSTR)
+    return ctfe_read_ptr(c, lo) == ctfe_read_ptr(c, ro);
+  if (dyn_type_is_enum(t)) {
+    DynType tt = c->a->enums[t - DYN_TYPE_ENUM_BASE].tag_type;
+    return ctfe_read_u64(c, lo, tt) == ctfe_read_u64(c, ro, tt);
+  }
+  if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) {
+    DynU128 a = ctfe_read_u128(c, lo), b = ctfe_read_u128(c, ro);
+    return a.lo == b.lo && a.hi == b.hi;
+  }
+  if (dyn_type_is_struct(t)) {
+    const DynAstStruct *st = &c->a->structs[t - DYN_TYPE_STRUCT_BASE];
+    for (uint32_t i = 0; i < st->field_count; ++i) {
+      DynAstField f = c->a->fields[st->field_start + i];
+      if (!ctfe_values_equal(c, f.type, lo + (uint32_t)f.offset, ro + (uint32_t)f.offset, depth + 1))
+        return false;
+    }
+    return true;
+  }
+  return ctfe_read_u64(c, lo, t) == ctfe_read_u64(c, ro, t);
+}
+
 static bool ctfe_check_int_op(Ctfe *c, DynType t, DynOperator op, bool wrap,
                               uint64_t lu, uint64_t ru, uint64_t *res, DynSpan span) {
   unsigned bits = ctfe_int_bits(c, t);
@@ -516,7 +572,10 @@ static bool ctfe_eval_expr(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t dst_of
     if (dst_off && dst_off < c->mem_used) c->mem[dst_off] = e.boolean ? 1 : 0;
     return true;
   case DYN_EXPR_NIL:
-    if (dst_off) ctfe_write_ptr(c, dst_off, 0);
+    if (dst_off) {
+      if (dyn_type_is_slice(t) || t == DYN_TYPE_STRING) ctfe_write_slice(c, dst_off, 0, 0);
+      else ctfe_write_ptr(c, dst_off, 0);
+    }
     return true;
   case DYN_EXPR_STRING: {
     if (e.integer >= c->a->string_count) return false;
@@ -662,6 +721,11 @@ static bool ctfe_eval_expr(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t dst_of
       return true;
     }
     if (e.op == DYN_OP_BIT_NOT) {
+      if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) {
+        DynU128 v = ctfe_read_u128(c, lo);
+        ctfe_write_u128(c, dst_off, (DynU128){~v.lo, ~v.hi});
+        return true;
+      }
       uint64_t v = ctfe_read_u64(c, lo, lt);
       ctfe_write_u64(c, dst_off, t, (~v) & ctfe_mask_u64(ctfe_int_bits(c, t)));
       return true;
@@ -669,6 +733,17 @@ static bool ctfe_eval_expr(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t dst_of
     if (e.op == DYN_OP_NEG) {
       if (t == DYN_TYPE_F32 || t == DYN_TYPE_F64) {
         ctfe_write_f64(c, dst_off, t, -ctfe_read_f64(c, lo, lt));
+        return true;
+      }
+      if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) {
+        DynU128 v = ctfe_read_u128(c, lo);
+        if (!e.wrap && t == DYN_TYPE_I128 && v.lo == 0 && v.hi == (UINT64_C(1) << 63)) {
+          ctfe_fail(c, e.span, "integer negation overflow in compile-time evaluation");
+          return false;
+        }
+        uint64_t lo_neg = 0 - v.lo;
+        uint64_t hi_neg = 0 - v.hi - (v.lo != 0 ? 1 : 0);
+        ctfe_write_u128(c, dst_off, (DynU128){lo_neg, hi_neg});
         return true;
       }
       uint64_t v = ctfe_read_u64(c, lo, lt);
@@ -737,6 +812,56 @@ static bool ctfe_eval_expr(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t dst_of
       DynType tt = c->a->enums[lt - DYN_TYPE_ENUM_BASE].tag_type;
       uint64_t a = ctfe_read_u64(c, lo, tt), b = ctfe_read_u64(c, ro, tt);
       c->mem[dst_off] = (e.op == DYN_OP_EQ ? (a == b) : (a != b)) ? 1 : 0;
+      return true;
+    }
+    if (dyn_type_is_struct(lt) && (e.op == DYN_OP_EQ || e.op == DYN_OP_NE)) {
+      bool eq = ctfe_values_equal(c, lt, lo, ro, 0);
+      c->mem[dst_off] = (e.op == DYN_OP_EQ ? eq : !eq) ? 1 : 0;
+      return true;
+    }
+    if (lt == DYN_TYPE_I128 || lt == DYN_TYPE_U128) {
+      DynU128 a = ctfe_read_u128(c, lo);
+      bool is_s = lt == DYN_TYPE_I128;
+      if (e.op == DYN_OP_SHL || e.op == DYN_OP_SHR) {
+        uint64_t sh = (rt == DYN_TYPE_I128 || rt == DYN_TYPE_U128) ? ctfe_read_u128(c, ro).lo : ctfe_read_u64(c, ro, rt);
+        if (sh >= 128) { ctfe_fail(c, e.span, "shift count out of range in compile-time evaluation"); return false; }
+        DynU128 out = {0, 0};
+        if (e.op == DYN_OP_SHL) {
+          if (sh == 0) out = a;
+          else if (sh < 64) { out.lo = a.lo << sh; out.hi = (a.hi << sh) | (a.lo >> (64 - sh)); }
+          else { out.lo = 0; out.hi = a.lo << (sh - 64); }
+        } else {
+          if (sh == 0) out = a;
+          else if (sh < 64) {
+            out.lo = (a.lo >> sh) | (a.hi << (64 - sh));
+            out.hi = is_s ? (uint64_t)((int64_t)a.hi >> sh) : (a.hi >> sh);
+          } else {
+            out.lo = is_s ? (uint64_t)((int64_t)a.hi >> (sh - 64)) : (a.hi >> (sh - 64));
+            out.hi = is_s && ((int64_t)a.hi < 0) ? ~UINT64_C(0) : 0;
+          }
+        }
+        ctfe_write_u128(c, dst_off, out);
+        return true;
+      }
+      DynU128 b = ctfe_read_u128(c, ro);
+      if (e.op >= DYN_OP_EQ && e.op <= DYN_OP_GE) {
+        int cmp;
+        if (a.hi != b.hi) cmp = is_s ? ((int64_t)a.hi < (int64_t)b.hi ? -1 : 1) : (a.hi < b.hi ? -1 : 1);
+        else cmp = a.lo < b.lo ? -1 : (a.lo > b.lo ? 1 : 0);
+        bool r = e.op == DYN_OP_EQ ? cmp == 0 : e.op == DYN_OP_NE ? cmp != 0 :
+                 e.op == DYN_OP_LT ? cmp < 0 : e.op == DYN_OP_LE ? cmp <= 0 :
+                 e.op == DYN_OP_GT ? cmp > 0 : cmp >= 0;
+        c->mem[dst_off] = r ? 1 : 0;
+        return true;
+      }
+      DynU128 out = {0, 0};
+      if (e.op == DYN_OP_BIT_AND) { out.lo = a.lo & b.lo; out.hi = a.hi & b.hi; }
+      else if (e.op == DYN_OP_BIT_OR) { out.lo = a.lo | b.lo; out.hi = a.hi | b.hi; }
+      else if (e.op == DYN_OP_BIT_XOR) { out.lo = a.lo ^ b.lo; out.hi = a.hi ^ b.hi; }
+      else if (e.op == DYN_OP_ADD) { out.lo = a.lo + b.lo; out.hi = a.hi + b.hi + (out.lo < a.lo ? 1 : 0); }
+      else if (e.op == DYN_OP_SUB) { out.lo = a.lo - b.lo; out.hi = a.hi - b.hi - (a.lo < b.lo ? 1 : 0); }
+      else { ctfe_fail(c, e.span, "unsupported 128-bit operator in compile-time evaluation"); return false; }
+      ctfe_write_u128(c, dst_off, out);
       return true;
     }
     uint64_t lu = ctfe_read_u64(c, lo, lt), ru = ctfe_read_u64(c, ro, rt);
@@ -826,6 +951,21 @@ static bool ctfe_eval_expr(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t dst_of
     if ((ctfe_is_signed_int(st) || ctfe_is_unsigned_int(st) || st == DYN_TYPE_BOOL || dyn_type_is_enum(st)) &&
         (ctfe_is_signed_int(t) || ctfe_is_unsigned_int(t) || t == DYN_TYPE_BOOL || dyn_type_is_enum(t))) {
       DynType rt = dyn_type_is_enum(st) ? c->a->enums[st - DYN_TYPE_ENUM_BASE].tag_type : st;
+      if (rt == DYN_TYPE_I128 || rt == DYN_TYPE_U128 || t == DYN_TYPE_I128 || t == DYN_TYPE_U128) {
+        DynU128 v = {0, 0};
+        if (rt == DYN_TYPE_I128 || rt == DYN_TYPE_U128) {
+          v = ctfe_read_u128(c, so);
+        } else {
+          uint64_t u = rt == DYN_TYPE_BOOL ? (uint64_t)(c->mem[so] != 0) : ctfe_read_u64(c, so, rt);
+          v.lo = u;
+          v.hi = (ctfe_is_signed_int(rt) && (int64_t)u < 0) ? ~UINT64_C(0) : 0;
+        }
+        if (t == DYN_TYPE_I128 || t == DYN_TYPE_U128) ctfe_write_u128(c, dst_off, v);
+        else if (t == DYN_TYPE_BOOL) c->mem[dst_off] = (v.lo | v.hi) != 0 ? 1 : 0;
+        else if (dyn_type_is_enum(t)) ctfe_write_u64(c, dst_off, c->a->enums[t - DYN_TYPE_ENUM_BASE].tag_type, v.lo);
+        else ctfe_write_u64(c, dst_off, t, v.lo & ctfe_mask_u64(ctfe_int_bits(c, t)));
+        return true;
+      }
       uint64_t u = rt == DYN_TYPE_BOOL ? (uint64_t)(c->mem[so] != 0) : ctfe_read_u64(c, so, rt);
       if (t == DYN_TYPE_BOOL) c->mem[dst_off] = u != 0 ? 1 : 0;
       else if (dyn_type_is_enum(t)) ctfe_write_u64(c, dst_off, c->a->enums[t - DYN_TYPE_ENUM_BASE].tag_type, u);
@@ -874,26 +1014,6 @@ static bool ctfe_eval_expr(Ctfe *c, CtfeFrame *fr, DynExprId id, uint32_t dst_of
     if (ok) ok = ctfe_call_fn(c, fn_id, arg_offs, argc, dst_off, e.span);
     if (arg_offs != arg_offs_stack) free(arg_offs);
     return ok;
-  }
-  case DYN_EXPR_SIZE:
-  case DYN_EXPR_ALIGN:
-  case DYN_EXPR_OFFSET:
-  case DYN_EXPR_LIMIT:
-    ctfe_write_u64(c, dst_off, t, e.integer);
-    return true;
-  case DYN_EXPR_INIT: {
-    uint32_t pslot = ctfe_alloc(c, c->ptr_size, c->ptr_size, e.span);
-    if (!pslot || !ctfe_eval_expr(c, fr, e.left, pslot)) return false;
-    uint32_t p = ctfe_read_ptr(c, pslot);
-    DynType pt = sema_underlying_type(c->a, c->a->expressions[e.left].type);
-    if (!p || !dyn_type_is_pointer(pt)) {
-      ctfe_fail(c, e.span, "invalid pointer in #init during compile-time evaluation");
-      return false;
-    }
-    DynType elem = c->a->pointers[pt - DYN_TYPE_POINTER_BASE].pointee;
-    uint64_t sz = ctfe_type_size(c, elem);
-    if (p + sz <= c->mem_used) memset(c->mem + p, 0, (size_t)sz);
-    return true;
   }
   default:
     ctfe_fail(c, e.span, "unsupported expression in compile-time evaluation");
@@ -1163,6 +1283,7 @@ static bool ctfe_eval_stmt(Ctfe *c, CtfeFrame *fr, uint32_t stmt_id) {
     if (fr->defer_count < CTFE_MAX_DEFER) fr->defers[fr->defer_count++] = stmt_id;
     return true;
   case DYN_STMT_ASSERT:
+  case DYN_STMT_TYPE_ALIAS:
     return true;
   case DYN_STMT_PANIC:
     ctfe_fail(c, st.span, "#panic reached during compile-time evaluation");
@@ -1219,9 +1340,71 @@ static bool ctfe_call_fn(Ctfe *c, uint32_t fn_id, const uint32_t *arg_offs, uint
   }
   if (!fn->sema_checked) {
     unsigned before = *c->errors;
-    uint32_t saved_fn = c->sema->current_function;
+    Sema saved = *c->sema;
+    uint32_t caller_id = saved.current_function;
+    uint32_t caller_lstart = (caller_id != UINT32_MAX && caller_id < c->a->function_count)
+                                 ? c->a->functions[caller_id].local_start : 0;
+    uint32_t caller_lcur = (uint32_t)c->a->local_count;
+    c->sema->hoists = NULL;
+    c->sema->hoist_count = 0;
+    c->sema->hoist_capacity = 0;
+    c->sema->active_loops = NULL;
+    c->sema->active_loop_count = 0;
+    c->sema->active_loop_capacity = 0;
+    c->sema->locals = (SemaNames){0};
+    c->sema->indexed_locals = 0;
     sema_check_function(c->sema, c->a, c->s, c->errors, fn_id);
-    c->sema->current_function = saved_fn;
+    free(c->sema->hoists);
+    free(c->sema->active_loops);
+    free(c->sema->locals.buckets);
+    free(c->sema->locals.next);
+    SemaNames updated_fns = c->sema->functions, updated_globs = c->sema->globals;
+    *c->sema = saved;
+    c->sema->functions = updated_fns;
+    c->sema->globals = updated_globs;
+    if (caller_id != UINT32_MAX && caller_id < c->a->function_count) {
+      uint32_t old_count = caller_lcur - caller_lstart;
+      if (old_count == 0) {
+        c->a->functions[caller_id].local_start = (uint32_t)c->a->local_count;
+      } else if (c->a->local_count > caller_lcur) {
+        uint32_t new_start = (uint32_t)c->a->local_count;
+        c->a->functions[caller_id].local_count = old_count;
+        if (el_relocate_fn_locals(c->a, caller_id)) {
+          uint32_t delta = new_start - caller_lstart;
+          for (uint32_t i = 0; i < c->sema->region_depth; ++i) {
+            if (c->sema->region_stack[i].local_id >= caller_lstart &&
+                c->sema->region_stack[i].local_id - caller_lstart < old_count)
+              c->sema->region_stack[i].local_id += delta;
+            if (c->sema->region_stack[i].owner_local != UINT32_MAX &&
+                c->sema->region_stack[i].owner_local >= caller_lstart &&
+                c->sema->region_stack[i].owner_local - caller_lstart < old_count)
+              c->sema->region_stack[i].owner_local += delta;
+          }
+          for (uint32_t i = 0; i < c->sema->borrow_count; ++i) {
+            if (c->sema->borrows[i].borrow_local >= caller_lstart &&
+                c->sema->borrows[i].borrow_local - caller_lstart < old_count)
+              c->sema->borrows[i].borrow_local += delta;
+            if (c->sema->borrows[i].source_local >= caller_lstart &&
+                c->sema->borrows[i].source_local - caller_lstart < old_count)
+              c->sema->borrows[i].source_local += delta;
+          }
+          for (uint32_t i = 0; i < c->sema->cond_local_count; ++i) {
+            if (c->sema->cond_locals[i] >= caller_lstart &&
+                c->sema->cond_locals[i] - caller_lstart < old_count)
+              c->sema->cond_locals[i] += delta;
+          }
+          for (size_t i = 0; i < c->sema->hoist_count; ++i) {
+            if (c->sema->hoists[i].local >= caller_lstart &&
+                c->sema->hoists[i].local - caller_lstart < old_count)
+              c->sema->hoists[i].local += delta;
+          }
+          free(c->sema->locals.buckets);
+          free(c->sema->locals.next);
+          c->sema->locals = (SemaNames){0};
+          c->sema->indexed_locals = 0;
+        }
+      }
+    }
     fn = &c->a->functions[fn_id];
     if (*c->errors > before) {
       ctfe_fail(c, call_span, "compile-time callee contains errors");
@@ -1351,6 +1534,41 @@ static DynExprId ctfe_materialize(Ctfe *c, uint32_t off, DynType t, DynSpan span
     }
     return sema_push_expr(c->a, (DynAstExpr){
         .kind = DYN_EXPR_ENUM, .type = t, .span = span, .left = payload, .integer = vid});
+  }
+  if (dyn_type_is_slice(u)) {
+    DynAstSlice sl = c->a->slices[u - DYN_TYPE_SLICE_BASE];
+    if (!sl.is_const) {
+      ctfe_fail(c, span, "compile-time constant cannot materialize a mutable slice");
+      return DYN_NO_EXPR;
+    }
+    uint32_t ptr = 0; uint64_t len = 0;
+    ctfe_read_slice(c, off, &ptr, &len);
+    if (len == 0)
+      return sema_push_expr(c->a, (DynAstExpr){.kind = DYN_EXPR_NIL, .type = t, .span = span});
+    uint64_t esz = ctfe_type_size(c, sl.element);
+    if (!ptr || (esz && (uint64_t)ptr + len * esz > c->mem_used)) {
+      ctfe_fail(c, span, "out-of-bounds slice in compile-time constant");
+      return DYN_NO_EXPR;
+    }
+    DynExprId *elems = calloc((size_t)len, sizeof(DynExprId));
+    if (!elems) { c->a->allocation_failed = true; return DYN_NO_EXPR; }
+    for (uint64_t i = 0; i < len; ++i) {
+      elems[i] = ctfe_materialize(c, ptr + (uint32_t)(i * esz), sl.element, span, depth + 1);
+      if (elems[i] == DYN_NO_EXPR) { free(elems); return DYN_NO_EXPR; }
+    }
+    if (!ast_reserve_items(c->a, (size_t)len)) { free(elems); return DYN_NO_EXPR; }
+    uint32_t istart = (uint32_t)c->a->item_count;
+    for (uint64_t i = 0; i < len; ++i)
+      c->a->items[c->a->item_count++] = (DynAstItem){.expression = elems[i], .field_index = (uint32_t)i};
+    free(elems);
+    DynType arr_t = sema_intern_array(c->a, sl.element, len);
+    DynExprId arr = sema_push_expr(c->a, (DynAstExpr){
+        .kind = DYN_EXPR_ARRAY, .type = arr_t, .span = span,
+        .item_start = istart, .item_count = (uint32_t)len});
+    if (arr == DYN_NO_EXPR) return DYN_NO_EXPR;
+    return sema_push_expr(c->a, (DynAstExpr){
+        .kind = DYN_EXPR_SLICE, .type = t, .span = span,
+        .left = arr, .right = DYN_NO_EXPR, .integer = DYN_NO_EXPR});
   }
   if (dyn_type_is_array(u)) {
     DynAstArray ar = c->a->arrays[u - DYN_TYPE_ARRAY_BASE];

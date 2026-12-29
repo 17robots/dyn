@@ -89,7 +89,7 @@ fn main() i32 {
       return 1
     }
     app := #alloc(App)
-    app.big = #alloc([]u8, BigSize)
+    app.big = #alloc_many(u8, BigSize)
     for i in 0..BigSize {
       app.big[i] = #cast(u8, 'a' + i % 26)
     }
@@ -127,7 +127,7 @@ fn main() i32 {
     }
     // Without a libc-thread spawner, start refuses the OpenSSL transport.
     refused := false
-    evented.start_shared(#alloc([]evented.Worker, 1), socket.ipv4(127, 0, 0, 1, 0), 1,
+    evented.start_shared(#alloc_many(evented.Worker, 1), socket.ipv4(127, 0, 0, 1, 0), 1,
       config, handle, app) catch err {
       case err {
         .InvalidInput => { refused = true }
@@ -140,7 +140,7 @@ fn main() i32 {
     }
     spawner := posix.spawner()
     config.spawner = &spawner
-    workers := #alloc([]evented.Worker, 2)
+    workers := #alloc_many(evented.Worker, 2)
     evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, app) catch {
       console.eprintln("cannot start workers")
       return 1

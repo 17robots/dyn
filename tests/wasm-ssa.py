@@ -177,7 +177,7 @@ pub fn simd_ext_ops(x: f32) u32 {
   m_f := #simd_movemask(#simd_lt(#cast(f32x4, 1.5), sel))
   tbl: u8x16 = [ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 ]
   idx: u8x16 = [ 3, 2, 1, 0, 128, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
-  sh := #simd_shuffle(tbl, idx)
+  sh := #simd_lookup(tbl, idx)
   exp: u8x16 = [ 40, 30, 20, 10, 0, 160, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10 ]
   eq := #simd_eq(sh, exp)
   m_b := #simd_movemask(eq)

@@ -28,7 +28,7 @@ for t, n in [('u8',16), ('i8',16), ('u16',8), ('i16',8), ('u32',4), ('i32',4), (
     vtype = f'{t}x{n}'
     source.append(f'if true {{\n  a: {vtype}\n  b: {vtype}')
     source.append(f'  for i in 0..{n} {{\n    a[i] = #cast({t}, i + 1)\n    b[i] = #cast({t}, i + 2)\n  }}')
-    source.append(f'  check(#sizeof({vtype}) == 16 && #alignof({vtype}) == 16)')
+    source.append(f'  check(#typeof({vtype}).size == 16 && #typeof({vtype}).alignment == 16)')
     for operation, symbol in [('add','+'), ('sub','-'), ('mul','*')]+([('div','/')] if t[0]=='f' else [('and','&'), ('or','|'), ('xor','^')]):
         oracle = f'a[i] {symbol} b[i]'
         if operation in ('and','or','xor'):

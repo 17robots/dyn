@@ -8,7 +8,7 @@ fn stash_active_region() rawptr in region out {
 
 fn grow_writer_in(raw: rawptr, cap: usize) in region {
   target := #cast(*Writer, raw)
-  next := #alloc([]u8, cap)
+  next := #alloc_many(u8, cap)
   if target.buffer.length > 0 {
     _ = slice.copy(next[..target.buffer.length], target.buffer.data[..target.buffer.length])
   }
@@ -25,7 +25,7 @@ fn grow_writer_in_stashed_region(target: *Writer, cap: usize) {
 
 fn grow_sink_in(raw: rawptr, cap: usize) in region {
   s := #cast(*RegionSink, raw)
-  next := #alloc([]u8, cap)
+  next := #alloc_many(u8, cap)
   if s.len > 0 {
     _ = slice.copy(next[..s.len], s.buf[..s.len])
   }

@@ -20,8 +20,7 @@ static bool compact_ref_value_type(const ExpSnapshotTree *tree, uint32_t id) {
   uint32_t parent = tree->nodes[id].parent;
   while (parent != UINT32_MAX && tree->nodes[parent].kind == EXP_TYPE)
     parent = tree->nodes[parent].parent;
-  return parent != UINT32_MAX && (tree->nodes[parent].kind == EXP_TYPEOF ||
-    tree->nodes[parent].kind == EXP_SIZE || tree->nodes[parent].kind == EXP_ALIGN);
+  return parent != UINT32_MAX && tree->nodes[parent].kind == EXP_TYPEOF;
 }
 /* Names reserved for built-in vector types, so they cannot be shadowed
    by an ordinary identifier. */
@@ -166,7 +165,7 @@ static int validate_compact_ref(Resolver *r, const DynSource *s, const ExpSnapsh
     char *name = compact_ref_text(&name_text, s, tree, first);
     if (!name) return 1;
     int errors = 0;
-    if (!(value && dyn_scope_local_at(locals, node->start, name))) {
+    if (!dyn_scope_local_at(locals, node->start, name)) {
       char message[512];
       snprintf(message, sizeof(message), "imported type '%s' must be module-qualified", name);
       if (!source_gap_report(s, node->start, node->end))

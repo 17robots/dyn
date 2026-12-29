@@ -53,7 +53,7 @@ dyn = ['use "core/c"', '#raw\nextern fn c_char_value "c_char_value"() c.char',
 # Widen before comparing: plain char is unsigned on some targets, where an
 # unsigned comparison against zero is correctly rejected as always false.
 body = ['plain_char := c_char_value()',
-        'if #sizeof(c.char) != 1 || (#cast(i64, plain_char) < 0) != (c_char_negative() != 0) { #panic("C char signedness") }']
+        'if #typeof(c.char).size != 1 || (#cast(i64, plain_char) < 0) != (c_char_negative() != 0) { #panic("C char signedness") }']
 for name, cf, df, init, field, expected in cases:
     packed = name == 'Packed'
     increment = '1.0' if '.' in expected else '1'

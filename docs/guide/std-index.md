@@ -129,7 +129,7 @@ needs an operating system.
 - `fn trap_entry() usize`: The trap entry's address: what the vector table's entries jump to.
 - `fn install_traps()`: Sends every trap on this core to trap_entry: VBAR_EL1 at vectors().
 - `fn cpu_entry() usize`: A second core's start address for PSCI CPU_ON (psci.cpu_on), with the core's stack top as the context word: it leaves EL2 if entered there ...
-- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: after a ...
+- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #typeof(TrapFrame).size is the top), and returns from the trap ...
 
 ## core/arch/aarch64/gic
 
@@ -349,7 +349,7 @@ needs an operating system.
 - `const RegisterA7: usize = 17`
 - `fn trap_entry() usize`: The trap entry's address, for stvec/mtvec in direct mode.
 - `fn hart_entry() usize`: A second hart's start address for SBI hart_start, with the hart's stack top as the opaque word: it calls the program's export fn secondary ...
-- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #sizeof(TrapFrame) is the top), and returns from the trap: after a ...
+- `fn trap_return(frame: *TrapFrame)`: Restores frame, which must sit right below a kernel stack's top (frame + #typeof(TrapFrame).size is the top), and returns from the trap ...
 
 ## core/arch/riscv64/sbi
 
@@ -388,7 +388,7 @@ needs an operating system.
 ## core/arch/x86_64
 
 - `isr_table: [256]u64 = [ #cast(u64, isr_group_0) + 0, #cast(u64, isr_group_0) + 16, #cast(u64, isr_group_0) + 32, #cast(u64, isr_group_0) + 48, #cast(u64, isr_group_0) + 64, #cast(u64, isr_group_0) + 80, #cast(u64, isr_group_0) + 96, #cast(u64, isr_group_0) + 112, #cast(u64, isr_group_0) + 128, #cast(u64, isr_group_0) + 144, #cast(u64, isr_group_0) + 160, #cast(u64, isr_group_0) + 176, #cast(u64, isr_group_0) + 192, #cast(u64, isr_group_0) + 208, #cast(u64, isr_group_0) + 224, #cast(u64, isr_group_0) + 240, #cast(u64, isr_group_0) + 256, #cast(u64, isr_group_0) + 272, #cast(u64, isr_group_0) + 288, #cast(u64, isr_group_0) + 304, #cast(u64, isr_group_0) + 320, #cast(u64, isr_group_0) + 336, #cast(u64, isr_group_0) + 352, #cast(u64, isr_group_0) + 368, #cast(u64, isr_group_0) + 384, #cast(u64, isr_group_0) + 400, #cast(u64, isr_group_0) + 416, #cast(u64, isr_group_0) + 432, #cast(u64, isr_group_0) + 448, #cast(u64, isr_group_0) + 464, #cast(u64, isr_group_0) + 480, #cast(u64, isr_group_0) + 496, #cast(u64, isr_group_1) + 0, #cast(u64, isr_group_1) + 16, #cast(u64, isr_group_1) + 32, #cast(u64, isr_group_1) + 48, #cast(u64, isr_group_1) + 64, #cast(u64, isr_group_1) + 80, #cast(u64, isr_group_1) + 96, #cast(u64, isr_group_1) + 112, #cast(u64, isr_group_1) + 128, #cast(u64, isr_group_1) + 144, #cast(u64, isr_group_1) + 160, #cast(u64, isr_group_1) + 176, #cast(u64, isr_group_1) + 192, #cast(u64, isr_group_1) + 208, #cast(u64, isr_group_1) + 224, #cast(u64, isr_group_1) + 240, #cast(u64, isr_group_1) + 256, #cast(u64, isr_group_1) + 272, #cast(u64, isr_group_1) + 288, #cast(u64, isr_group_1) + 304, #cast(u64, isr_group_1) + 320, #cast(u64, isr_group_1) + 336, #cast(u64, isr_group_1) + 352, #cast(u64, isr_group_1) + 368, #cast(u64, isr_group_1) + 384, #cast(u64, isr_group_1) + 400, #cast(u64, isr_group_1) + 416, #cast(u64, isr_group_1) + 432, #cast(u64, isr_group_1) + 448, #cast(u64, isr_group_1) + 464, #cast(u64, isr_group_1) + 480, #cast(u64, isr_group_1) + 496, #cast(u64, isr_group_2) + 0, #cast(u64, isr_group_2) + 16, #cast(u64, isr_group_2) + 32, #cast(u64, isr_group_2) + 48, #cast(u64, isr_group_2) + 64, #cast(u64, isr_group_2) + 80, #cast(u64, isr_group_2) + 96, #cast(u64, isr_group_2) + 112, #cast(u64, isr_group_2) + 128, #cast(u64, isr_group_2) + 144, #cast(u64, isr_group_2) + 160, #cast(u64, isr_group_2) + 176, #cast(u64, isr_group_2) + 192, #cast(u64, isr_group_2) + 208, #cast(u64, isr_group_2) + 224, #cast(u64, isr_group_2) + 240, #cast(u64, isr_group_2) + 256, #cast(u64, isr_group_2) + 272, #cast(u64, isr_group_2) + 288, #cast(u64, isr_group_2) + 304, #cast(u64, isr_group_2) + 320, #cast(u64, isr_group_2) + 336, #cast(u64, isr_group_2) + 352, #cast(u64, isr_group_2) + 368, #cast(u64, isr_group_2) + 384, #cast(u64, isr_group_2) + 400, #cast(u64, isr_group_2) + 416, #cast(u64, isr_group_2) + 432, #cast(u64, isr_group_2) + 448, #cast(u64, isr_group_2) + 464, #cast(u64, isr_group_2) + 480, #cast(u64, isr_group_2) + 496, #cast(u64, isr_group_3) + 0, #cast(u64, isr_group_3) + 16, #cast(u64, isr_group_3) + 32, #cast(u64, isr_group_3) + 48, #cast(u64, isr_group_3) + 64, #cast(u64, isr_group_3) + 80, #cast(u64, isr_group_3) + 96, #cast(u64, isr_group_3) + 112, #cast(u64, isr_group_3) + 128, #cast(u64, isr_group_3) + 144, #cast(u64, isr_group_3) + 160, #cast(u64, isr_group_3) + 176, #cast(u64, isr_group_3) + 192, #cast(u64, isr_group_3) + 208, #cast(u64, isr_group_3) + 224, #cast(u64, isr_group_3) + 240, #cast(u64, isr_group_3) + 256, #cast(u64, isr_group_3) + 272, #cast(u64, isr_group_3) + 288, #cast(u64, isr_group_3) + 304, #cast(u64, isr_group_3) + 320, #cast(u64, isr_group_3) + 336, #cast(u64, isr_group_3) + 352, #cast(u64, isr_group_3) + 368, #cast(u64, isr_group_3) + 384, #cast(u64, isr_group_3) + 400, #cast(u64, isr_group_3) + 416, #cast(u64, isr_group_3) + 432, #cast(u64, isr_group_3) + 448, #cast(u64, isr_group_3) + 464, #cast(u64, isr_group_3) + 480, #cast(u64, isr_group_3) + 496, #cast(u64, isr_group_4) + 0, #cast(u64, isr_group_4) + 16, #cast(u64, isr_group_4) + 32, #cast(u64, isr_group_4) + 48, #cast(u64, isr_group_4) + 64, #cast(u64, isr_group_4) + 80, #cast(u64, isr_group_4) + 96, #cast(u64, isr_group_4) + 112, #cast(u64, isr_group_4) + 128, #cast(u64, isr_group_4) + 144, #cast(u64, isr_group_4) + 160, #cast(u64, isr_group_4) + 176, #cast(u64, isr_group_4) + 192, #cast(u64, isr_group_4) + 208, #cast(u64, isr_group_4) + 224, #cast(u64, isr_group_4) + 240, #cast(u64, isr_group_4) + 256, #cast(u64, isr_group_4) + 272, #cast(u64, isr_group_4) + 288, #cast(u64, isr_group_4) + 304, #cast(u64, isr_group_4) + 320, #cast(u64, isr_group_4) + 336, #cast(u64, isr_group_4) + 352, #cast(u64, isr_group_4) + 368, #cast(u64, isr_group_4) + 384, #cast(u64, isr_group_4) + 400, #cast(u64, isr_group_4) + 416, #cast(u64, isr_group_4) + 432, #cast(u64, isr_group_4) + 448, #cast(u64, isr_group_4) + 464, #cast(u64, isr_group_4) + 480, #cast(u64, isr_group_4) + 496, #cast(u64, isr_group_5) + 0, #cast(u64, isr_group_5) + 16, #cast(u64, isr_group_5) + 32, #cast(u64, isr_group_5) + 48, #cast(u64, isr_group_5) + 64, #cast(u64, isr_group_5) + 80, #cast(u64, isr_group_5) + 96, #cast(u64, isr_group_5) + 112, #cast(u64, isr_group_5) + 128, #cast(u64, isr_group_5) + 144, #cast(u64, isr_group_5) + 160, #cast(u64, isr_group_5) + 176, #cast(u64, isr_group_5) + 192, #cast(u64, isr_group_5) + 208, #cast(u64, isr_group_5) + 224, #cast(u64, isr_group_5) + 240, #cast(u64, isr_group_5) + 256, #cast(u64, isr_group_5) + 272, #cast(u64, isr_group_5) + 288, #cast(u64, isr_group_5) + 304, #cast(u64, isr_group_5) + 320, #cast(u64, isr_group_5) + 336, #cast(u64, isr_group_5) + 352, #cast(u64, isr_group_5) + 368, #cast(u64, isr_group_5) + 384, #cast(u64, isr_group_5) + 400, #cast(u64, isr_group_5) + 416, #cast(u64, isr_group_5) + 432, #cast(u64, isr_group_5) + 448, #cast(u64, isr_group_5) + 464, #cast(u64, isr_group_5) + 480, #cast(u64, isr_group_5) + 496, #cast(u64, isr_group_6) + 0, #cast(u64, isr_group_6) + 16, #cast(u64, isr_group_6) + 32, #cast(u64, isr_group_6) + 48, #cast(u64, isr_group_6) + 64, #cast(u64, isr_group_6) + 80, #cast(u64, isr_group_6) + 96, #cast(u64, isr_group_6) + 112, #cast(u64, isr_group_6) + 128, #cast(u64, isr_group_6) + 144, #cast(u64, isr_group_6) + 160, #cast(u64, isr_group_6) + 176, #cast(u64, isr_group_6) + 192, #cast(u64, isr_group_6) + 208, #cast(u64, isr_group_6) + 224, #cast(u64, isr_group_6) + 240, #cast(u64, isr_group_6) + 256, #cast(u64, isr_group_6) + 272, #cast(u64, isr_group_6) + 288, #cast(u64, isr_group_6) + 304, #cast(u64, isr_group_6) + 320, #cast(u64, isr_group_6) + 336, #cast(u64, isr_group_6) + 352, #cast(u64, isr_group_6) + 368, #cast(u64, isr_group_6) + 384, #cast(u64, isr_group_6) + 400, #cast(u64, isr_group_6) + 416, #cast(u64, isr_group_6) + 432, #cast(u64, isr_group_6) + 448, #cast(u64, isr_group_6) + 464, #cast(u64, isr_group_6) + 480, #cast(u64, isr_group_6) + 496, #cast(u64, isr_group_7) + 0, #cast(u64, isr_group_7) + 16, #cast(u64, isr_group_7) + 32, #cast(u64, isr_group_7) + 48, #cast(u64, isr_group_7) + 64, #cast(u64, isr_group_7) + 80, #cast(u64, isr_group_7) + 96, #cast(u64, isr_group_7) + 112, #cast(u64, isr_group_7) + 128, #cast(u64, isr_group_7) + 144, #cast(u64, isr_group_7) + 160, #cast(u64, isr_group_7) + 176, #cast(u64, isr_group_7) + 192, #cast(u64, isr_group_7) + 208, #cast(u64, isr_group_7) + 224, #cast(u64, isr_group_7) + 240, #cast(u64, isr_group_7) + 256, #cast(u64, isr_group_7) + 272, #cast(u64, isr_group_7) + 288, #cast(u64, isr_group_7) + 304, #cast(u64, isr_group_7) + 320, #cast(u64, isr_group_7) + 336, #cast(u64, isr_group_7) + 352, #cast(u64, isr_group_7) + 368, #cast(u64, isr_group_7) + 384, #cast(u64, isr_group_7) + 400, #cast(u64, isr_group_7) + 416, #cast(u64, isr_group_7) + 432, #cast(u64, isr_group_7) + 448, #cast(u64, isr_group_7) + 464, #cast(u64, isr_group_7) + 480, #cast(u64, isr_group_7) + 496 ]`: isr_table[vector] is the address of that vector's stub, for an IDT gate.
-- `fn inb(port: u16) u8`: Port I/O: in and out with the port in dx and the value in al, ax or eax.
+- `fn inb(port: u16) u8`
 - `fn inw(port: u16) u16`
 - `fn inl(port: u16) u32`
 - `fn outb(port: u16, value: u8)`
@@ -526,7 +526,7 @@ needs an operating system.
 - `fn glob_match(pattern: []const u8, text: []const u8) bool`: Byte wildcard matching: * matches any sequence, ? one byte, backslash escapes.
 - `fn overlaps(left: []const u8, right: []const u8) bool`: Empty slices never overlap.
 - `fn at<T>(data: []const u8, offset: usize) *const T`: The T at offset in data, read-only.
-- `fn view<T>(data: []u8) []T`: data as whole Ts, writable: data.len / #sizeof(T) of them, any bytes past the last whole T left out.
+- `fn view<T>(data: []u8) []T`: data as whole Ts, writable: data.len / #typeof(T).size of them, any bytes past the last whole T left out.
 - `fn of<T>(items: []T) []u8`: The bytes of items, writable.
 
 ## core/bytes/search
@@ -1332,7 +1332,7 @@ needs an operating system.
 - `const HeaderLimit: usize = 40`: The longest header that header makes: "Content-Length: ", 20 digits and "\r\n\r\n".
 - `struct Header { bytes: [40]u8, length: usize }`: A message header, in bytes[..length].
 - `fn header(body_length: usize) Header`: The header for a body of body_length bytes: "Content-Length: N\r\n\r\n".
-- `struct Decoder { // The most bytes a header may take, its final empty line included. max_header: usize = 8192, // The largest Content-Length accepted. max_body: usize = 8388608, // Bytes already searched for the end of the header. scanned: usize, // Header and body sizes once the header has been read, else 0. header_length: usize, body_length: usize, failed: bool, failure: parse.ParseErr, }`: Finds frames at the start of a buffer of received bytes.
+- `struct Decoder { // The most bytes a header may take, its final empty line included (0 = 8192). max_header: usize, // The largest Content-Length accepted (0 = 8388608). max_body: usize, // Bytes already searched for the end of the header. scanned: usize, // Header and body sizes once the header has been read, else 0. header_length: usize, body_length: usize, failed: bool, failure: parse.ParseErr, }`: Finds frames at the start of a buffer of received bytes.
 - `struct Frame { ready: bool, body: []const u8, length: usize, needed: usize }`: The result of decode.
 - `fn decode(decoder: *Decoder, buffered: []const u8) Frame!parse.ParseErr`: The frame at the start of buffered, the bytes received and not yet consumed.
 
@@ -1648,7 +1648,7 @@ needs an operating system.
 
 ## core/io
 
-- `fn linux_err(code: isize) IoErr`: The IoErr for a native error code.
+- `fn linux_err(code: isize) IoErr`
 - `fn windows_err(code: isize) IoErr`
 - `fn wasi_err(code: isize) IoErr`
 - `fn darwin_err(code: isize) IoErr`
@@ -1803,7 +1803,9 @@ needs an operating system.
 - `fn abs<T>(value: T) T`: Integers and floats.
 - `fn sign<T>(value: T) T`: -1, 0 or 1 for signed integers;
 - `fn narrow<T, U>(value: U) T`: Converts value to T and panics if it does not fit;
-- `fn is_signed<T>() bool`: Integer type facts.
+- `fn is_signed<T>() bool`: Integer type facts and bounds.
+- `fn min_value<T>() T`: Smallest value of integer type T (0 for unsigned types).
+- `fn max_value<T>() T`: Largest value of integer type T.
 - `fn count_ones<T>(value: T) u32`
 - `fn leading_zeros<T>(value: T) u32`: Zero bits above the highest set bit, within T's width.
 - `fn trailing_zeros<T>(value: T) u32`: Zero bits below the lowest set bit;
@@ -2045,7 +2047,7 @@ needs an operating system.
 
 ## core/math/fixed
 
-- `struct Q16 { raw: i32 }`: Signed Q16.16 fixed-point number (16 integer bits, 16 fractional bits, scale = 65536).
+- `struct Q16 { raw: i32 }`
 - `struct Q15 { raw: i16 }`: Signed Q1.15 fixed-point number in [-1, 1 - 2^-15] (scale = 32768).
 - `struct Q31 { raw: i32 }`: Signed Q1.31 fixed-point number in [-1, 1 - 2^-31] (scale = 2147483648).
 - `const Q16_ZERO := Q16{ raw: 0 }`
@@ -2054,16 +2056,16 @@ needs an operating system.
 - `const Q16_PI := Q16{ raw: 205887 }`
 - `const Q16_HALF_PI := Q16{ raw: 102944 }`
 - `const Q16_TAU := Q16{ raw: 411775 }`
-- `const Q16_MIN := Q16{ raw: #min(i32) }`
-- `const Q16_MAX := Q16{ raw: #max(i32) }`
+- `const Q16_MIN := Q16{ raw: math.min_value<i32>() }`
+- `const Q16_MAX := Q16{ raw: math.max_value<i32>() }`
 - `const Q15_ZERO := Q15{ raw: 0 }`
 - `const Q15_HALF := Q15{ raw: 16384 }`
-- `const Q15_MIN := Q15{ raw: #min(i16) }`
-- `const Q15_MAX := Q15{ raw: #max(i16) }`
+- `const Q15_MIN := Q15{ raw: math.min_value<i16>() }`
+- `const Q15_MAX := Q15{ raw: math.max_value<i16>() }`
 - `const Q31_ZERO := Q31{ raw: 0 }`
 - `const Q31_HALF := Q31{ raw: 1073741824 }`
-- `const Q31_MIN := Q31{ raw: #min(i32) }`
-- `const Q31_MAX := Q31{ raw: #max(i32) }`
+- `const Q31_MIN := Q31{ raw: math.min_value<i32>() }`
+- `const Q31_MAX := Q31{ raw: math.max_value<i32>() }`
 - `fn q16_from_int(v: i32) Q16`: Saturating conversion from integer to Q16.16.
 - `fn q16_from_ratio(num, den: i32) Q16`: Saturating conversion of exact rational num / den to Q16.16.
 - `fn q16_to_int(a: Q16) i32`: Truncates Q16.16 toward zero to an integer.
@@ -2142,6 +2144,15 @@ needs an operating system.
 - `fn welford_stddev(w: *const Welford) f64`: Sample standard deviation from a Welford accumulator.
 - `fn welford_merge(a, b: Welford) Welford`: Merges two independent Welford accumulators (Chan's parallel algorithm).
 - `fn linear_regression(xs, ys: []const f64) LinearFit`: Ordinary least-squares simple linear regression: y = slope * x + intercept.
+
+## core/mem
+
+- `fn clone<T>(src: T) T in region`
+- `fn clone_array<T>(src: *const [..]T) [..]T in region`
+- `fn clone_map<K, V>(src: *const map[K]V) map[K]V in region`
+- `fn try_clone<T>(src: T) T! in region`
+- `fn try_clone_array<T>(src: *const [..]T) [..]T! in region`
+- `fn try_clone_map<K, V>(src: *const map[K]V) map[K]V! in region`
 
 ## core/net/grpc
 
@@ -2305,6 +2316,7 @@ needs an operating system.
 
 ## core/reflect
 
+- `fn field_offset<T>(name: str) usize`: Byte offset of field `name` inside struct or union type T.
 - `fn address(value: any) usize`: The address of the value an any holds.
 - `fn point(target: *any, type_id: u64, address: usize)`: Makes target an any for the value of type type_id at address, borrowed, not copied.
 
@@ -2472,7 +2484,7 @@ needs an operating system.
 - `fn zero<T>(destination: []T)`: Sets every element of destination to its zero value.
 - `fn fill<T>(destination: []T, value: T)`: Sets every element of destination to value.
 - `fn reverse<T>(items: []T)`: Reverses `items` in place.
-- `fn swap_delete<T>(items: *[..]T, index: usize)`: Removes the element at `index` from a dynamic array in O(1) time by moving the last element into its slot.
+- `fn swap_remove<T>(items: *[..]T, index: usize) T`: Removes and returns the element at `index` from a dynamic array in O(1) time by moving the last element into its slot.
 
 ## core/sort
 
@@ -2838,7 +2850,7 @@ needs an operating system.
 - `fn hit(state: *const State, x, y: f32) u64`: The key of the topmost clickable box under a point in the last layout, or zero.
 - `fn needs_frame(state: *const State, input: Input) bool`: Whether input since the last frame can change what is drawn.
 - `fn scroll_into_view(target: *Box, top, bottom: f32)`: Scrolls a scrolling box so the span top..bottom of its content is visible.
-- `fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Signal in region`: A tab button.
+- `fn tab(state: *State, label: []const u8, index: usize, selected: *usize) Signal in region`
 - `struct Menu { open: bool, anchor: [2]f32 }`: One open popup, anchored to its trigger's last layout.
 - `fn menu_button(state: *State, label: []const u8, menu: *Menu) Signal in region`
 - `fn menu_begin(state: *State, label: []const u8, menu: *Menu) bool in region`: On true, build menu_item calls (or custom content), then call menu_end.

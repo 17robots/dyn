@@ -13,6 +13,7 @@
 // bound on edits. Memory comes from the active region and internal scratch.
 use bytes "core/bytes"
 use hash "core/hash"
+use "core/mem"
 
 pub enum HunkKind { Insert, Delete, Change }
 
@@ -59,7 +60,7 @@ pub fn line_count(text: []const u8) usize {
 }
 
 fn split(text: []const u8) Side in region {
-  table := #alloc([]Line, line_count(text))
+  table := #alloc_many(Line, line_count(text))
   start: usize = 0
   for index in 0..table.len {
     found := bytes.find_byte(text[start..], '\n') catch text.len - start
@@ -123,7 +124,7 @@ pub fn lines(old: []const u8, new: []const u8, max_edits: usize) Diff in region 
     } else if prefix == old_end || prefix == new_end || old_end - prefix > 0x7fffffff || new_end - prefix > 0x7fffffff {
       // Only insertions or only deletions: one hunk, and it is the shortest
       // script. (A middle too long for the trace also lands here.)
-      single := #alloc([]Hunk, 1)
+      single := #alloc_many(Hunk, 1)
       single[0] = hunk(prefix, old_end, prefix, new_end)
       found = single
       result.edits = old_end - prefix + new_end - prefix
@@ -133,7 +134,7 @@ pub fn lines(old: []const u8, new: []const u8, max_edits: usize) Diff in region 
     }
     if found.len > 0 {
       in out {
-        result.hunks = #clone(found)
+        result.hunks = mem.clone(found)
       }
     }
   }
@@ -156,7 +157,7 @@ fn myers(old: *const Side, new: *const Side, low: usize, old_end: usize, new_end
   for d in 0..limit + 1 {
     next := #alloc(Row)
     next.previous = row
-    next.values = #alloc([]u32, d + 1)
+    next.values = #alloc_many(u32, d + 1)
     span := #cast(isize, d)
     k := -span
     for k <= span {
@@ -189,7 +190,7 @@ fn myers(old: *const Side, new: *const Side, low: usize, old_end: usize, new_end
     }
   }
   if !found {
-    single := #alloc([]Hunk, 1)
+    single := #alloc_many(Hunk, 1)
     single[0] = hunk(low, old_end, low, new_end)
     result.edits = old_end - low + new_end - low
     result.exact = false
@@ -199,7 +200,7 @@ fn myers(old: *const Side, new: *const Side, low: usize, old_end: usize, new_end
   // Walk back from the end. Each step undoes one edit and the run of equal
   // lines after it; edits with no equal line between them share a hunk,
   // filled from the back of the table.
-  table := #alloc([]Hunk, edits)
+  table := #alloc_many(Hunk, edits)
   top := edits
   x := width
   y := height
@@ -262,8 +263,8 @@ pub fn scratch_bytes(old: []const u8, new: []const u8, max_edits: usize) usize {
     limit = old_lines + new_lines
   }
   rows := limit + 1
-  total := (old_lines + new_lines) * #sizeof(Line) + 64
-  total += rows * (#sizeof(Row) + 32) + 2 * rows * (rows + 1)
-  total += (limit + 1) * #sizeof(Hunk) + 32
+  total := (old_lines + new_lines) * #typeof(Line).size + 64
+  total += rows * (#typeof(Row).size + 32) + 2 * rows * (rows + 1)
+  total += (limit + 1) * #typeof(Hunk).size + 32
   return total
 }

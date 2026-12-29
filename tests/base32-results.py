@@ -17,7 +17,7 @@ fn good(raw,encoded:[]const u8) {
   backing:[2048]u8
   slice.fill(backing[..],99)
   region backing[..] {
-    _= #alloc([]u8,7)
+    _= #alloc_many(u8,7)
     decoded:=codec.decode(encoded) catch { #panic("base32 oracle") }
     if !bytes.equal(decoded,raw) { #panic("base32 oracle") }
     if !bytes.equal(codec.encode(raw),encoded) { #panic("base32 encode") }
@@ -27,7 +27,7 @@ fn bad(encoded:[]const u8,offset:usize) {
   backing:[256]u8
   slice.fill(backing[..],99)
   region backing[..] {
-    prefix:=#alloc([]u8,7)
+    prefix:=#alloc_many(u8,7)
     prefix[0]=91
     at:usize=0
     _=codec.decode(encoded) catch err {

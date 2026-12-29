@@ -3,6 +3,7 @@
 
 use io "core/io"
 use parse "core/parse"
+use "core/math"
 
 // Field metadata tags for binary struct packing and unpacking:
 //   struct Header {
@@ -244,7 +245,7 @@ pub fn read_f64_be(c: *Cursor) f64!parse.ParseErr {
 const BinaryMaxDepth: usize = 64
 
 fn add_size(total: usize, extra: usize) usize!io.IoErr {
-  if extra > #max(usize) - total { fail .Capacity }
+  if extra > math.max_value<usize>() - total { fail .Capacity }
   return total + extra
 }
 
@@ -268,8 +269,8 @@ fn packed_value_size<T>(value: *const T, depth: usize) usize!io.IoErr {
       #if #typeof(T).kind == TypeKind.Struct {
         total: usize = 0
         #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
-            #if #meta(f, BigEndian) && #meta(f, LittleEndian) { fail .InvalidInput }
+          #if !#has_meta(f, Skip) {
+            #if #has_meta(f, BigEndian) && #has_meta(f, LittleEndian) { fail .InvalidInput }
             part := try packed_value_size(&#field(value, f), depth + 1)
             total = try add_size(total, part)
           }
@@ -359,12 +360,12 @@ fn pack_typed<T>(destination: []u8, at: *usize, value: *const T, big_endian: boo
     _ => {
       #if #typeof(T).kind == TypeKind.Struct {
         #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
-            #if #meta(f, BigEndian) && #meta(f, LittleEndian) { fail .InvalidInput }
+          #if !#has_meta(f, Skip) {
+            #if #has_meta(f, BigEndian) && #has_meta(f, LittleEndian) { fail .InvalidInput }
             field_be := big_endian
-            #if #meta(f, BigEndian) {
+            #if #has_meta(f, BigEndian) {
               field_be = true
-            } else #if #meta(f, LittleEndian) {
+            } else #if #has_meta(f, LittleEndian) {
               field_be = false
             }
             try pack_typed(destination, at, &#field(value, f), field_be, depth + 1)
@@ -431,25 +432,25 @@ fn unpack_typed<T>(c: *Cursor, dst: *T, big_endian: bool, depth: usize) !parse.P
       start := c.pos
       v: u64
       if big_endian { v = try read_u64_be(c) } else { v = try read_u64_le(c) }
-      if v > #cast(u64, #max(usize)) { fail .TooLarge(start) }
+      if v > #cast(u64, math.max_value<usize>()) { fail .TooLarge(start) }
       dst.* = #cast(usize, v)
     }
     isize => {
       start := c.pos
       v: i64
       if big_endian { v = try read_i64_be(c) } else { v = try read_i64_le(c) }
-      if v < #cast(i64, #min(isize)) || v > #cast(i64, #max(isize)) { fail .TooLarge(start) }
+      if v < #cast(i64, math.min_value<isize>()) || v > #cast(i64, math.max_value<isize>()) { fail .TooLarge(start) }
       dst.* = #cast(isize, v)
     }
     _ => {
       #if #typeof(T).kind == TypeKind.Struct {
         #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
-            #if #meta(f, BigEndian) && #meta(f, LittleEndian) { fail .Invalid(c.pos) }
+          #if !#has_meta(f, Skip) {
+            #if #has_meta(f, BigEndian) && #has_meta(f, LittleEndian) { fail .Invalid(c.pos) }
             field_be := big_endian
-            #if #meta(f, BigEndian) {
+            #if #has_meta(f, BigEndian) {
               field_be = true
-            } else #if #meta(f, LittleEndian) {
+            } else #if #has_meta(f, LittleEndian) {
               field_be = false
             }
             try unpack_typed(c, &#field(dst, f), field_be, depth + 1)
@@ -486,7 +487,7 @@ fn pack_struct<T: struct>(value: T, big_endian: bool) []u8!io.IoErr in region {
     empty: []u8
     return empty
   }
-  result := #alloc([]u8, size)
+  result := #try_alloc_many(u8, size) catch { fail .Capacity }
   at: usize = 0
   try pack_typed(result, &at, &value, big_endian, 0)
   return result

@@ -98,7 +98,7 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
   console.println("free memory {}", free.end - free.start > 16 * 1024 * 1024)
   set_heap(free.start, free.end)
   region {
-    bytes := #alloc([]u8, 64)
+    bytes := #alloc_many(u8, 64)
     bytes[5] = 7
     console.println("arena byte {}", bytes[5])
   }
@@ -115,7 +115,7 @@ use uefi "core/arch/x86_64/uefi"
 fn main() {
   console.println("hello from the Dyn UEFI runtime")
   region {
-    bytes := #alloc([]u8, 64)
+    bytes := #alloc_many(u8, 64)
     bytes[5] = 7
     console.println("arena byte {}", bytes[5])
   }
@@ -197,7 +197,7 @@ greeting: []const u8 = "hello from the UEFI console\\r\\n"
 fn main() {
   console.println("hello from the Dyn UEFI runtime")
   region {
-    bytes := #alloc([]u8, 64)
+    bytes := #alloc_many(u8, 64)
     bytes[5] = 7
     console.println("arena byte {}", bytes[5])
   }
@@ -228,7 +228,7 @@ export fn entry "efi_main"(image: usize, table: usize) usize {
   free := uefi.largest_free(&firmware)
   set_heap(free.start, free.end)
   region {
-    bytes := #alloc([]u8, 64)
+    bytes := #alloc_many(u8, 64)
     bytes[5] = 9
     console.println("arena byte {}\\r", bytes[5])
   }

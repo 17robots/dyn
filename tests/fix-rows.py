@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 MOVES = '\n'.join([
     'pattern|core/math|old_wrap|2|#wrapping($1 + $2)|use #wrapping(a + b)|',
-    'pattern|core/math|old_max|0|#max($T)|use #max(T)|',
+    'pattern|core/math|old_max|0|$Q.max_value<$T>()|use math.max_value<T>()|',
     'pattern|core/text/scanner|old_done|1|$&1.ended|read scanner.ended|',
     'field|core/encoding/json|Value|oldkind|kind',
     'variant|core/encoding/json|Kind|Gone|Missing',
@@ -115,7 +115,7 @@ fn work(n: i32) !io.IoErr {
 fn main() {
   a: u32 = 4
   b := #wrapping(a + #cast(u32, 9))
-  c := #max(i64)
+  c := math.max_value<i64>()
   text := scanner.scanner("x")
   ended := text.ended
   v: json.Value
@@ -153,12 +153,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     for expected in (
             "error: 'math.old_wrap' was removed: use #wrapping(a + b)",
             " fix: replace 'math.old_wrap(a, #cast(u32, 9))' with '#wrapping(a + #cast(u32, 9))'",
-            " fix: replace 'math.old_max<i64>()' with '#max(i64)'",
+            " fix: replace 'math.old_max<i64>()' with 'math.max_value<i64>()'",
             " fix: replace 'scanner.old_done(&text)' with 'text.ended'"):
         assert expected in checked.stderr, (expected, checked.stderr)
     # Type errors come once the module references resolve.
     staged = SOURCE.replace('math.old_wrap(a, #cast(u32, 9))', '#wrapping(a + #cast(u32, 9))')
-    staged = staged.replace('math.old_max<i64>()', '#max(i64)').replace('scanner.old_done(&text)', 'text.ended')
+    staged = staged.replace('math.old_max<i64>()', 'math.max_value<i64>()').replace('scanner.old_done(&text)', 'text.ended')
     main.write_text(staged)
     checked = run('check', str(directory))
     assert checked.returncode == 1, checked.stderr
@@ -198,7 +198,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
                     '  c := math.max_value<u8>()\n  _ = b\n  _ = c\n}\n')
     fixed = run('fix', str(directory))
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
-    assert '  b := #wrapping(a * (a + 1))\n  c := #max(u8)\n' in main.read_text(), main.read_text()
+    assert '  b := #wrapping(a * (a + 1))\n  c := math.max_value<u8>()\n' in main.read_text(), main.read_text()
 
     # A pattern row applies only to a call with the arguments it names.
     main.write_text('use "core/math"\n\nfn main() {\n  _ = math.old_wrap(1)\n}\n')
@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     for expected in (
             "error: module 'heap/container/map' was removed: use built-in hash maps 'map[K]V'",
             "error: module 'heap/container/array' was removed: use built-in dynamic arrays '[..]T'",
-            "error: module 'heap/mem' was removed: use built-in regions ('region { ... }', 'in region', '#alloc', '#clone')"):
+            "error: module 'heap/mem' was removed: use built-in regions ('region { ... }', 'in region', '#alloc', '#alloc_many') and 'core/mem'"):
         assert expected in checked.stderr, (expected, checked.stderr)
     assert checked.stderr.count('error:') == 3, checked.stderr
 print('PASS fix rows')

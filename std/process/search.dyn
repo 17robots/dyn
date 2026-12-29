@@ -1,5 +1,6 @@
 use io "core/io"
 use "core/slice"
+use "core/mem"
 // Finding a program on the search path, as `which` does.
 
 // What Windows tries when PATHEXT is unset or empty.
@@ -58,11 +59,11 @@ fn find_program(name: []const u8, given: []const u8, from_environment: bool) []u
     }
     // The longest candidate: an entry, a separator, name, an extension, NUL.
     bound := search.len + name.len + extensions.len + 2
-    result := #alloc([]u8, bound)
+    result := #alloc_many(u8, bound)
     found := search_entries(result, name, search, extensions)
     if found == 0 { fail .NotFound }
     in out {
-      return #clone(result[..found])
+      return mem.clone(result[..found])
     }
   }
 }

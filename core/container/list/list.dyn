@@ -109,7 +109,7 @@ pub fn free_push<T>(first_free: **T, node: *T) {
 }
 
 // Takes a node back from the free list, or fails when it is empty.
-// The node keeps its old contents; clear it (#init or slot_map.reset).
+// The node keeps its old contents; clear it (node.* = .{} or slot_map.reset).
 pub fn free_pop<T>(first_free: **T) *T! {
   node := first_free.*
   if node == nil { fail }

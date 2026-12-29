@@ -94,7 +94,7 @@ pub fn apply(buffer: *Buffer, replacement: *const Replacement) !EditErr {
   retained := buffer.length - (replacement.end - replacement.start)
   if replacement.text.len > buffer.storage.len - retained { fail .Capacity }
   region scratch {
-    copied := #alloc([]u8, replacement.text.len)
+    copied := #alloc_many(u8, replacement.text.len)
     _ = slice.move(copied, replacement.text)
     suffix := buffer.length - replacement.end
     destination := replacement.start + copied.len

@@ -120,7 +120,7 @@ pub fn format_traceparent_to(dst: []u8, tp: TraceParent) usize!io.IoErr {
 
 // Allocates a 55-byte formatted W3C `traceparent` string in the active region.
 pub fn format_traceparent(tp: TraceParent) str!io.IoErr in region {
-  buf := #alloc([]u8, TraceParentLen)
+  buf := #alloc_many(u8, TraceParentLen)
   _ = try format_traceparent_to(buf, tp)
   return #cast(str, buf)
 }

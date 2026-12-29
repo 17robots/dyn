@@ -202,7 +202,7 @@ class Contracts(unittest.TestCase):
             root = Path(directory)
             (root / 'main.dyn').write_text('struct /* padding */ Natural { a: u8, b: u64 }\n'
                 'packed struct /* padding */ Tight { a: u8, b: u64 }\n'
-                'fn main() { if #sizeof(Natural) != 16 || #sizeof(Tight) != 9 { #panic("layout") } }\n')
+                'fn main() { if #typeof(Natural).size != 16 || #typeof(Tight).size != 9 { #panic("layout") } }\n')
             result = subprocess.run([DYN, 'build', directory, '--quiet', '--no-cache', '--output', str(root / 'program')], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(subprocess.run([str(root / 'program')]).returncode, 0)
@@ -334,7 +334,7 @@ class Contracts(unittest.TestCase):
     def test_trace_uses_original_file_and_line(self):
         with tempfile.TemporaryDirectory(prefix='dyn-trace-') as directory:
             root = Path(directory)
-            (root / 'main.dyn').write_text('fn main() {\n  storage: [128]u8\n  region storage[..] {\n    _ = #alloc([]u8, 16)\n  }\n  fail()\n}\n')
+            (root / 'main.dyn').write_text('fn main() {\n  storage: [128]u8\n  region storage[..] {\n    _ = #alloc_many(u8, 16)\n  }\n  fail()\n}\n')
             helper = root / 'helper.dyn'
             helper.write_text('fn fail() { #panic("expected failure") }\n')
             output = root / 'program'

@@ -41,7 +41,7 @@ pub fn channel_borrowing<T>(capacity: usize) *Channel<T> in region {
   c.lock = mutex()
   c.readable = condition()
   c.writable = condition()
-  c.items = #alloc([]T, capacity)
+  c.items = #alloc_many(T, capacity)
   return c
 }
 

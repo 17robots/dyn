@@ -2,6 +2,7 @@ use fs "std/fs"
 use io "core/io"
 use process "std/process"
 use "core/slice"
+use "core/mem"
 
 // Zone files are small; a larger file is not a zone.
 const tzif_limit: usize = 1048576
@@ -20,7 +21,7 @@ fn read_zone(name: str, path: str) Zone!io.IoErr in region out {
 
 fn posix_load(name: str) Zone!io.IoErr in region out {
   region scratch {
-    path := #alloc([]u8, zoneinfo_root.len + 1 + name.len)
+    path := #alloc_many(u8, zoneinfo_root.len + 1 + name.len)
     _ = slice.copy(path, #cast([]const u8, zoneinfo_root))
     path[zoneinfo_root.len] = '/'
     _ = slice.copy(path[zoneinfo_root.len + 1..], #cast([]const u8, name))
@@ -39,7 +40,7 @@ fn local_name() str in region {
     target := storage[..#cast(usize, length)]
     marker: []const u8 = "zoneinfo/"
     at := bytes.find(target, marker) catch target.len
-    if at != target.len { return #clone(#cast(str, target[at + marker.len..])) }
+    if at != target.len { return mem.clone(#cast(str, target[at + marker.len..])) }
   }
   return "localtime"
 }

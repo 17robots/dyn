@@ -4,6 +4,8 @@ use deflate "core/compress/deflate"
 use hashing "core/hash"
 use binary "core/encoding/binary"
 use image "core/image"
+use "core/math"
+use "core/mem"
 
 // Decoding fails with Invalid for malformed data, at its offset when known, and
 // TooLarge for an impossible size or data past the codec's working limits.
@@ -306,17 +308,18 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   info := inspect_info(source)
   if info.width == 0 { fail .Invalid(0) }
   size := image.pixel_bytes(info.width, info.height, info.channels)
-  limit := #max(usize)
+  limit := math.max_value<usize>()
   if size == 0 || size > limit - info.height { fail .TooLarge(0) }
   scan := size + info.height
   if size > limit - scan || source.len > limit - size - scan { fail .TooLarge(0) }
-  region scratch {
-    pixels := #alloc([]u8, size)
-    compressed := #alloc([]u8, source.len)
-    scanlines := #alloc([]u8, scan)
+  region scratch(from: &out) {
+    pixels := #try_alloc_many(u8, size) catch { fail .TooLarge(0) }
+    compressed := #try_alloc_many(u8, source.len) catch { fail .TooLarge(0) }
+    scanlines := #try_alloc_many(u8, scan) catch { fail .TooLarge(0) }
     try decode_into(info, pixels, compressed, scanlines, source)
     in out {
-      return image.Image{ info: info, pixels: #clone(pixels) }
+      cloned := mem.try_clone(pixels) catch { fail .TooLarge(0) }
+      return image.Image{ info: info, pixels: cloned }
     }
   }
 }
@@ -335,7 +338,7 @@ pub fn encode_level(pixels: []const u8, width: usize, height: usize, channels: u
   level: i32) []u8!io.IoErr in region out {
   if width == 0 || height == 0 || channels < 1 || channels > 4 { fail .InvalidInput }
   size := image.pixel_bytes(width, height, channels)
-  limit := #max(usize)
+  limit := math.max_value<usize>()
   if size == 0 || size > limit - height { fail .Capacity }
   if size != pixels.len || width > 2147483647 || height > 2147483647 { fail .InvalidInput }
   scan := size + height
@@ -345,16 +348,18 @@ pub fn encode_level(pixels: []const u8, width: usize, height: usize, channels: u
   output := deflate.compress_bound(scan) + Overhead
   if scan > limit - output { fail .Capacity }
   region scratch {
-    destination := #alloc([]u8, output)
-    scanlines := #alloc([]u8, scan)
+    destination := #try_alloc_many(u8, output) catch { fail .Capacity }
+    scanlines := #try_alloc_many(u8, scan) catch { fail .Capacity }
     encoder: *deflate.Encoder
     zeros := pixels[..0]
     row_size := size / height
     if level > 0 {
-      encoder = #alloc(deflate.Encoder)
-      zeros = #alloc([]u8, row_size)
+      encoder = #try_alloc(deflate.Encoder) catch { fail .Capacity }
+      zeros = #try_alloc_many(u8, row_size) catch { fail .Capacity }
     }
     encoded := try encode_into(destination, scanlines, zeros, encoder, level, pixels, width, height, channels)
-    in out { return #clone(encoded) }
+    in out {
+      return mem.try_clone(encoded) catch { fail .Capacity }
+    }
   }
 }

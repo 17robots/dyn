@@ -2,6 +2,7 @@ use "core/enums"
 use parse "core/parse"
 use binary "core/encoding/binary"
 use "core/slice"
+use "core/math"
 pub enum Wire { Varint, Fixed64, Bytes, StartGroup, EndGroup, Fixed32 }
 pub struct Field { number: u32, wire: Wire, value: u64, bytes: []const u8 }
 // Input and field bytes are borrowed. Groups are emitted as explicit start/end
@@ -101,7 +102,7 @@ pub fn encoded_len(fields: []const Field) usize!parse.ParseErr {
       extra += 8
     } else if field.wire == .Bytes {
       length_size := binary.uleb128_len(field.bytes.len)
-      if field.bytes.len > #max(usize) - extra - length_size { fail .TooLarge(i) }
+      if field.bytes.len > math.max_value<usize>() - extra - length_size { fail .TooLarge(i) }
       extra += length_size + field.bytes.len
     } else if field.wire == .StartGroup {
       if depth == groups.len { fail .TooLarge(i) }
@@ -113,7 +114,7 @@ pub fn encoded_len(fields: []const Field) usize!parse.ParseErr {
     } else {
       fail .Invalid(i)
     }
-    if extra > #max(usize) - size { fail .TooLarge(i) }
+    if extra > math.max_value<usize>() - size { fail .TooLarge(i) }
     size += extra
   }
   if depth != 0 { fail .Invalid(fields.len) }
@@ -160,7 +161,7 @@ pub fn encode_to(destination: []u8, fields: []const Field) []u8!parse.ParseErr {
 // usize) at the index of the offending field.
 pub fn encode(fields: []const Field) []u8!parse.ParseErr in region {
   size := try encoded_len(fields)
-  output := #alloc([]u8, size)
+  output := #try_alloc_many(u8, size) catch { fail .TooLarge(0) }
   write_fields(output, fields)
   return output
 }

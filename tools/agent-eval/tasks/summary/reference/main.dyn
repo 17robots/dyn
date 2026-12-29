@@ -20,7 +20,7 @@ fn main() i32 {
         console.eprintln("summary: {}: {}", source, err)
         return 1
       }
-      text := #alloc([]u8, 64 * 1024)
+      text := #alloc_many(u8, 64 * 1024)
       lines := fmt.buffer(text)
       total: usize = 0
       for entry in entries {

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """End-to-end tests for Phase 4:
-- slice.swap_delete(&arr, idx) O(1) unordered removal on [..]T
+- slice.swap_remove(&arr, idx) -> T O(1) unordered removal on [..]T
 - Hardware SIMD builtins (#simd_min, #simd_max, #simd_shuffle, #simd_movemask,
-  #simd_eq, #simd_lt, #simd_le, #sqrt on f32x4/f64x2, #fma on f32x4/f64x2)
+  #simd_eq, #simd_lt, #sqrt/#floor/#ceil/#trunc/#round/#fma on f32x4/f64x2)
   and core/simd integration (abs, select, sum, hmin, hmax, dot)."""
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ SOURCE = '''use "core/simd"
 use "core/slice"
 use "std/console"
 
-fn test_swap_delete() {
+fn test_swap_remove() {
   region r {
     xs: [..]i32
     #push(&xs, 10)
@@ -26,17 +26,17 @@ fn test_swap_delete() {
     #push(&xs, 30)
     #push(&xs, 40)
     // Remove middle: 20 replaced by 40 -> [10, 40, 30]
-    slice.swap_delete(&xs, 1)
-    console.println("sd1: {} {} {} {}", xs.len, xs[0], xs[1], xs[2])
+    r1 := slice.swap_remove(&xs, 1)
+    console.println("sd1: {} {} {} {} | {}", xs.len, xs[0], xs[1], xs[2], r1)
     // Remove last: [10, 40]
-    slice.swap_delete(&xs, 2)
-    console.println("sd2: {} {} {}", xs.len, xs[0], xs[1])
+    r2 := slice.swap_remove(&xs, 2)
+    console.println("sd2: {} {} {} | {}", xs.len, xs[0], xs[1], r2)
     // Remove first: [40]
-    slice.swap_delete(&xs, 0)
-    console.println("sd3: {} {}", xs.len, xs[0])
+    r3 := slice.swap_remove(&xs, 0)
+    console.println("sd3: {} {} | {}", xs.len, xs[0], r3)
     // Remove only element: []
-    slice.swap_delete(&xs, 0)
-    console.println("sd4: {}", xs.len)
+    r4 := slice.swap_remove(&xs, 0)
+    console.println("sd4: {} | {}", xs.len, r4)
   }
 }
 
@@ -58,9 +58,9 @@ fn test_simd_builtins() {
   c_gt: f32x4 = [ 0.0, 2.0, 2.0, 5.0 ]
   c_ge: f32x4 = [ 1.0, 3.0, 3.0, 4.0 ]
   eq := #simd_eq(b, c_eq)
-  le := #simd_le(b, c_le)
+  le := #simd_lt(b, c_le) | #simd_eq(b, c_le)
   gt := #simd_lt(c_gt, b)
-  ge := #simd_le(c_ge, b)
+  ge := #simd_lt(c_ge, b) | #simd_eq(c_ge, b)
   console.println("min: {} {} {} {}", mn[0], mn[1], mn[2], mn[3])
   console.println("max: {} {} {} {}", mx[0], mx[1], mx[2], mx[3])
   console.println("abs: {} {} {} {}", ab[0], ab[1], ab[2], ab[3])
@@ -101,7 +101,7 @@ fn test_simd_builtins() {
   // Hardware movemask, byte-table shuffle, two-vector constant shuffle, u8x16 eq, horizontal reductions, dot
   tbl: u8x16 = [ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 ]
   idx: u8x16 = [ 15, 0, 0x80, 3, 16, 17, 0xff, 7, 8, 9, 10, 11, 12, 13, 14, 1 ]
-  sb := #simd_shuffle(tbl, idx)
+  sb := #simd_lookup(tbl, idx)
   eqb := #simd_eq(tbl, tbl)
   eqb2 := simd.cmp_eq_u8x16(tbl, idx)
   mm_u8 := #simd_movemask(eqb)
@@ -130,19 +130,43 @@ fn test_simd_builtins() {
   console.println("mm: {} {} {} {} {} {}", mm_u8, mm_u8_2, mm_u32, mm_f32, mm_f64, eqb2[0])
   console.println("sh2: {} {} {} {}", sh2[0], sh2[1], sh2[2], sh2[3])
   console.println("red: {} {} {} {} | {} {} {} {} | {} {} {} {} | {} {}", ha_f, ha_d, ha_i, ha_u, hmn_f, hmx_f, hmn_d, hmx_d, hmn_i, hmx_i, hmn_u, hmx_u, dt_f, dt_d)
+
+  // Uniform #simd_eq and #simd_lt across all 10 SIMD types
+  s_u8: u8x16 = [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
+  s_u8b: u8x16 = [ 2, 2, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
+  if #simd_lt(s_u8, s_u8b)[0] != 0xff || #simd_lt(s_u8, s_u8b)[2] != 0 { #panic("u8x16 lt") }
+  s_i8: i8x16 = [ -5, 0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+  s_i8b: i8x16 = [ -1, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+  if #simd_eq(s_i8, s_i8b)[1] != 0xff || #simd_lt(s_i8, s_i8b)[0] != 0xff || #simd_lt(s_i8, s_i8b)[2] != 0 { #panic("i8x16 cmp") }
+  s_u16: u16x8 = [ 10, 20, 30, 40, 50, 60, 70, 80 ]
+  s_u16b: u16x8 = [ 20, 20, 10, 40, 50, 60, 70, 80 ]
+  if #simd_eq(s_u16, s_u16b)[1] != 0xffff || #simd_lt(s_u16, s_u16b)[0] != 0xffff || #simd_lt(s_u16, s_u16b)[2] != 0 { #panic("u16x8 cmp") }
+  s_i16: i16x8 = [ -10, 20, 30, 40, 50, 60, 70, 80 ]
+  s_i16b: i16x8 = [ -5, 20, 10, 40, 50, 60, 70, 80 ]
+  if #simd_eq(s_i16, s_i16b)[1] != 0xffff || #simd_lt(s_i16, s_i16b)[0] != 0xffff || #simd_lt(s_i16, s_i16b)[2] != 0 { #panic("i16x8 cmp") }
+  s_u64: u64x2 = [ 100, 300 ]
+  s_u64b: u64x2 = [ 200, 300 ]
+  if #simd_eq(s_u64, s_u64b)[1] != 0xffffffffffffffff || #simd_lt(s_u64, s_u64b)[0] != 0xffffffffffffffff || #simd_lt(s_u64, s_u64b)[1] != 0 { #panic("u64x2 cmp") }
+  s_i64: i64x2 = [ -100, 300 ]
+  s_i64b: i64x2 = [ 50, 300 ]
+  if #simd_eq(s_i64, s_i64b)[1] != 0xffffffffffffffff || #simd_lt(s_i64, s_i64b)[0] != 0xffffffffffffffff || #simd_lt(s_i64, s_i64b)[1] != 0 { #panic("i64x2 cmp") }
+  s_f64: f64x2 = [ 1.5, 3.0 ]
+  s_f64b: f64x2 = [ 2.5, 3.0 ]
+  if #simd_eq(s_f64, s_f64b)[1] != 0xffffffffffffffff || #simd_lt(s_f64, s_f64b)[0] != 0xffffffffffffffff || #simd_lt(s_f64, s_f64b)[1] != 0 { #panic("f64x2 cmp") }
+  if #simd_eq(ua, ub)[0] != 0 || #simd_lt(ua, ub)[0] != 0xffffffff || #simd_lt(ua, ub)[1] != 0 { #panic("u32x4 cmp") }
 }
 
 fn main() {
-  test_swap_delete()
+  test_swap_remove()
   test_simd_builtins()
 }
 '''
 
 EXPECTED = (
-    'sd1: 3 10 40 30\n'
-    'sd2: 2 10 40\n'
-    'sd3: 1 40\n'
-    'sd4: 0\n'
+    'sd1: 3 10 40 30 | 20\n'
+    'sd2: 2 10 40 | 30\n'
+    'sd3: 1 40 | 10\n'
+    'sd4: 0 | 40\n'
     'min: -4 2 -16 4\n'
     'max: 1 9 3 25\n'
     'abs: 4 9 16 25\n'
@@ -166,7 +190,7 @@ fn main() {
   region r {
     xs: [..]i32
     #push(&xs, 1)
-    slice.swap_delete(&xs, 5)
+    _ = slice.swap_remove(&xs, 5)
   }
 }
 '''
@@ -200,7 +224,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-p4-') as temporary:
         ).stdout
         assert 'pshufb' in native_listing, 'expected hardware pshufb/vpshufb in --cpu native binary'
 
-    # Verify out-of-bounds slice.swap_delete panics cleanly
+    # Verify out-of-bounds slice.swap_remove panics cleanly
     oob = work / 'oob'
     oob.mkdir()
     (oob / 'main.dyn').write_text(OOB_SOURCE)
@@ -210,6 +234,6 @@ with tempfile.TemporaryDirectory(prefix='dyn-p4-') as temporary:
         check=True, timeout=180,
     )
     oob_run = subprocess.run([str(oob_exe)], capture_output=True, text=True, timeout=60)
-    assert oob_run.returncode != 0, 'out-of-bounds slice.swap_delete should panic'
+    assert oob_run.returncode != 0, 'out-of-bounds slice.swap_remove should panic'
 
-print('PASS hardware SIMD builtins and slice.swap_delete')
+print('PASS hardware SIMD builtins and slice.swap_remove')

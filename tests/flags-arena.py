@@ -33,7 +33,7 @@ fn main() {
   check(zero_result.values.len == 0 && zero_result.positionals.len == 0, "zero result")
   backing: [4096]u8
   region backing[..] {
-    prefix := #alloc([]u8, 3)
+    prefix := #alloc_many(u8, 3)
     prefix[0] = 91
     choices: [2]str = ["fast", "slow"]
     options: [5]flags.Option = [flags.bool_option("verbose", 'v'), flags.integer_option("count", 'n'), flags.float_option("ratio", 'r'), flags.choice_option("mode", 'm', choices[..]), flags.string_option("output", 'o')]
@@ -116,7 +116,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-flags-arena-') as temporary:
                             *(['--release'] if release else [])], cwd=ROOT, check=True, timeout=120)
             result = subprocess.run([str(output)], capture_output=True, text=True, timeout=20)
             if panic:
-                assert result.returncode == 101 and 'fixed buffer capacity exceeded' in result.stderr, result.stderr
+                assert result.returncode == 101 and 'region:' in result.stderr, result.stderr
             else:
                 assert result.returncode == 0, result.stderr
 print('PASS flags region: typed/default/required/order/borrowing/ownership/rollback/exhaustion (debug/release)')

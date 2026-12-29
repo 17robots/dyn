@@ -3,6 +3,7 @@
 use "core/bytes"
 use "core/strings"
 use slices "core/slice"
+use "core/mem"
 
 const None: u32 = 0xFFFFFFFF
 const MaxDepth: u32 = 1024
@@ -46,7 +47,7 @@ fn append_grow<T>(items: *[]T, count: *usize, value: T) usize in region {
     if capacity == 0 {
       capacity = 8
     }
-    grown := #alloc([]T, capacity)
+    grown := #alloc_many(T, capacity)
     _ = slices.copy(grown, items.*[..count.*])
     items.* = grown
   }
@@ -102,7 +103,7 @@ fn propagate_error(p: *Parser, from: *const Tree) {
   if !p.tree.failed && from.failed {
     p.tree.failed = true
     in p.tree.mem {
-      p.tree.error = #clone(from.error)
+      p.tree.error = mem.clone(from.error)
     }
     p.tree.error_offset = from.error_offset
     p.tree.error_kind = from.error_kind

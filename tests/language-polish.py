@@ -36,8 +36,8 @@ def test_catch_struct_literal_and_fix():
     with tempfile.TemporaryDirectory(prefix='dyn-catch-lit-') as td:
         d = Path(td)
         (d / 'main.dyn').write_text('''enum Err { Missing, Bad }
-struct Config { port: u16 = 8080, host: str = "localhost" }
-struct tiny { v: i32 = 7 }
+struct Config { port: u16, host: str }
+struct tiny { v: i32 }
 
 fn load(ok: bool) Config!Err {
   if !ok { fail .Missing }
@@ -72,8 +72,8 @@ fn main() {
   c3 := load(true) catch Config{}
   t1 := load_tiny(false) catch tiny{}
   t2 := load_tiny(false) catch tiny{ v: 9 }
-  if c1.port != 8080 || c2.port != 3000 || c3.port != 9000 { #panic("Config catch") }
-  if t1.v != 7 || t2.v != 9 { #panic("tiny catch") }
+  if c1.port != 0 || c2.port != 3000 || c3.port != 9000 { #panic("Config catch") }
+  if t1.v != 0 || t2.v != 9 { #panic("tiny catch") }
   if check_handler() != 42 || check_empty_handler() != 7 { #panic("handler catch") }
 }
 ''')
@@ -87,7 +87,7 @@ fn main() {
         fix_dir.mkdir()
         src_path = fix_dir / 'main.dyn'
         src_path.write_text('''enum Err { Missing }
-struct Config { port: u16 = 8080 }
+struct Config { port: u16 }
 
 fn load(ok: bool) Config!Err {
   if !ok { fail .Missing }
@@ -157,7 +157,7 @@ fn main() {
         r = run_cmd([DYN, 'vet', str(bad), '--no-cache'], expect_ok=False)
         assert "after '#take(&a)'" in r.stderr and 'moved and zeroed here' in r.stderr, r.stderr
 
-        # Good: reassigned before read, or #init(&a), or only referenced in defer
+        # Good: reassigned before read, or zeroed before read, or only referenced in defer
         good = d / 'good'
         good.mkdir()
         (good / 'main.dyn').write_text('''struct Box { val: i32 }
@@ -168,7 +168,7 @@ fn main() {
   a = Box{ val: 20 }
   _ = a.val + b.val
   c := #take(&a)
-  #init(&a)
+  a = Box{}
   _ = a.val + c.val
 }
 ''')
@@ -225,34 +225,34 @@ fn main() {
 def test_region_limit_panic_details_and_release_trace():
     with tempfile.TemporaryDirectory(prefix='dyn-region-panic-') as td:
         d = Path(td)
-        # 1. Fixed buffer overflow panic shows [label] (requested X bytes, used Y / Z bytes)
+        # 1. Fixed buffer overflow returns fallible error cleanly on #try_alloc_many
         m1 = d / 'fixed'
         m1.mkdir()
         (m1 / 'main.dyn').write_text('''fn main() {
   buf: [64]u8
   region scratch(buf[..], label: "my.scratch") {
-    _ = #alloc([]u8, 128)
+    _ = #try_alloc_many(u8, 128) catch { #panic("fixed-oom") }
   }
 }
 ''')
         exe1 = d / 'fixed_bin'
         run_cmd([DYN, 'build', str(m1), '--no-cache', '--quiet', '--output', str(exe1)])
         r1 = run_cmd([str(exe1)], expect_ok=False)
-        assert '[my.scratch]' in r1.stderr and 'requested' in r1.stderr and 'used' in r1.stderr, r1.stderr
+        assert 'fixed-oom' in r1.stderr, r1.stderr
 
-        # 2. Region limit panic shows [label] (requested X bytes, used Y / Z bytes)
+        # 2. Region limit overflow returns fallible error cleanly on #try_alloc_many
         m2 = d / 'limit'
         m2.mkdir()
         (m2 / 'main.dyn').write_text('''fn main() {
   region req(label: "http.req", limit: 1024) {
-    _ = #alloc([]u8, 4096)
+    _ = #try_alloc_many(u8, 4096) catch { #panic("limit-oom") }
   }
 }
 ''')
         exe2 = d / 'limit_bin'
         run_cmd([DYN, 'build', str(m2), '--no-cache', '--quiet', '--output', str(exe2)])
         r2 = run_cmd([str(exe2)], expect_ok=False)
-        assert '[http.req]' in r2.stderr and 'requested' in r2.stderr and 'used' in r2.stderr, r2.stderr
+        assert 'limit-oom' in r2.stderr, r2.stderr
 
         # 3. --release --debug-info prints symbolized stack trace on panic
         m3 = d / 'trace'
@@ -277,12 +277,12 @@ def test_region_stats_autolabel_and_sort():
         d = Path(td)
         (d / 'main.dyn').write_text('''fn small_work() {
   region {
-    _ = #alloc([]u8, 256)
+    _ = #alloc_many(u8, 256)
   }
 }
 fn big_work() {
   region {
-    _ = #alloc([]u8, 65536)
+    _ = #alloc_many(u8, 65536)
   }
 }
 fn main() {

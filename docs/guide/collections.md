@@ -55,16 +55,16 @@ fn main() {
 ```
 
 - **Operations:**
-  - `#push(&xs, value)` appends `value` (use `#push(&xs, #take(&item))` for `nocopy` elements).
+  - `#push(&xs, value)` appends `value`, growing in its region and panicking safely on OOM/limit (use `#push(&xs, #take(&item))` for `nocopy` elements).
   - `#pop(&xs)` removes and returns the last element as `T!`, failing when empty (`#pop(&xs) catch fallback`).
-  - `#delete(&xs, index)` removes the element at `index` (panics out of bounds; auto-releases removed elements owning a `region`).
-  - `#reserve(&xs, count)` ensures capacity for at least `count` elements up front.
+  - `#remove(&xs, index)` removes and returns the element at `index` as `T` (panics out of bounds; discarding a `region`-owning element auto-releases its region; use `slice.swap_remove(&xs, index) -> T` for O(1) unordered removal).
+  - `#reserve(&xs, count)` ensures capacity for at least `count` elements up front (panicking on OOM/limit; use `#try_reserve(&xs, count) -> !` to handle exhaustion).
   - `#clear(&xs)` empties the array while keeping capacity (auto-releases elements owning a `region`).
-  - `#clone(&xs)` copies `xs` into the active region.
+  - `mem.clone_array(&xs)` (`core/mem`) deep-copies `xs` into the active region (`[..]T`, or `mem.try_clone_array(&xs)` for `[..]T!`).
 - **Indexing, slicing, and iteration:** `xs[i]` indexes with bounds checking, `xs[..]` / `xs[a..b]`
   produces a `[]T` slice view, and `xs.len` / `xs.cap` are read-only `usize` fields. `for x in xs`,
   `for *x in xs` and `for x, i in xs` work directly on `[..]T`.
-- **Borrow invalidation:** within a function, mutating `xs` (`#push`, `#pop`, `#delete`, `#clear`,
+- **Borrow invalidation:** within a function, mutating `xs` (`#push`, `#pop`, `#remove`, `#clear`,
   `#reserve`, or passing `&xs` mutably) invalidates local borrows (`p := &xs[i]`, `s := xs[..]`);
   using an invalidated borrow is a compile error.
 - **Growth:** small tables reuse an 8-bucket power-of-two free list inside the region; on 64-bit OS
@@ -84,42 +84,42 @@ use "std/console"
 fn main() {
   region {
     ages: map[str]i32
-    ages["ada"] = 36
-    age := ages["ada"] catch 0
+    #set(&ages, "ada", 36)
+    p := #get(&ages, "ada") catch nil
+    age: i32 = 0
+    if p != nil { age = p.* }
     console.println("ada: {}", age)
 
     visits: map[str]u64
-    #upsert(&visits, "ada", 0).* += 1
-    #upsert(&visits, "ada", 0).* += 1
-    for k, v in visits {
-      console.println("{}: {}", k, v)
+    v := #get(&visits, "ada") catch nil
+    if v != nil { v.* += 1 } else { #set(&visits, "ada", 1) }
+    for k, count in visits {
+      console.println("{}: {}", k, count)
     }
-    _ = #delete(&visits, "ada")
+    _ = #delete(&visits, "ada") catch {}
   }
 }
 ```
 
 - **Key types:** integers, enums, `bool`, pointers, `str`, and plain structs or fixed arrays of
   hashable fields work out of the box—including structs with padding bytes (hashed and compared
-  field-by-field so padding never affects lookup). `str` keys are cloned into the map's region when
-  inserted so temporary key buffers can be reused safely. For custom equivalence or hashing, supply
-  named functions or non-capturing inline `fn` literals in the type:
-  `map[K, hash_fn, eq_fn]V` with `fn(K) u64` and `fn(K, K) bool`.
+  field-by-field so padding never affects lookup). Keys are stored without silent cloning; when
+  inserting a `str` key from an inner scratch region, explicitly `mem.clone(key)` into the map's
+  region. For custom equivalence or hashing, supply named functions or non-capturing inline `fn`
+  literals in the type: `map[K, hash_fn, eq_fn]V` with `fn(K) u64` and `fn(K, K) bool`.
 - **Operations:**
-  - `m[k] = v` inserts or overwrites `v` (auto-releasing an overwritten value owning a `region`).
-  - `m[k]` returns `V!`, failing when `k` is absent (`m[k] catch default` or `try m[k]`).
-  - `&m[k]` returns `*V!` (or `*const V!` on a `*const` map), failing when absent.
-  - `k in m` returns `bool` membership. Avoid `if k in m { x := m[k] catch ... }` (which hashes
-    twice; `dyn vet` warns and suggests `m[k] catch ...` or `#upsert`).
-  - `#upsert(&m, k, initial)` inserts `initial` if `k` is absent and returns `*V` in a single lookup
-    (compound updates like `m[k] += 1` are rejected; write `#upsert(&m, k, 0).* += 1`).
-  - `#delete(&m, k)` removes `k` and returns `bool` (auto-releasing a removed value owning a `region`).
-  - `#reserve(&m, count)` pre-sizes the table; `#clear(&m)` empties it; `#clone(&m)` clones it into
-    the active region. `m.len` and `m.cap` are read-only `usize` fields.
+  - `#set(&m, k, v)` inserts or overwrites `v` and returns `*V` to the stored slot, growing in its region and panicking safely on OOM/limit (auto-releases an overwritten value owning a `region`; use `#try_reserve` first to handle exhaustion).
+  - `#get(&m, k)` returns `*V!` (or `*const V!` on a `*const` map), failing when `k` is absent.
+  - `k in m` returns `bool` membership. Avoid `if k in m { p := #get(&m, k) catch ... }` (which hashes
+    twice; `dyn vet` warns and suggests `#get(&m, k) catch ...`).
+  - `#delete(&m, k)` removes `k` and returns `V!`, moving out the stored value or failing if absent (discarding with `_ = #delete(&m, k) catch {}` auto-releases a removed value owning a `region`).
+  - `#reserve(&m, count)` pre-sizes the table (panics on OOM/limit; use `#try_reserve(&m, count) -> !` to handle exhaustion); `#clear(&m)` empties it;
+    `mem.clone_map(&m)` (`core/mem`) deep-copies it into the active region (`map[K]V`, or `mem.try_clone_map(&m)` for `map[K]V!`).
+    `m.len` and `m.cap` are read-only `usize` fields.
 - **Iteration:** `for k in m`, `for k, v in m`, and `for k, *v in m` visit every entry in
   unspecified order. For `nocopy` value types (such as structs
   owning `mem: region`), bind by pointer (`for k, *doc in docs`).
-- **Borrow invalidation:** mutating `m` invalidates local `&m[k]` and `#upsert` pointers within the
+- **Borrow invalidation:** mutating `m` invalidates local `#get(&m, k)` pointers within the
   function at compile time.
 - **Sets:** represent a set as `map[K]bool` (or `map[K]Empty` with `struct Empty {}`):
 
@@ -131,7 +131,7 @@ fn main() {
     visited: map[Point]bool
     p := Point{ x: 1, y: 2 }
     if !(p in visited) {
-      visited[p] = true
+      #set(&visited, p, true)
     }
     for pt in visited {
       _ = pt.x
@@ -219,7 +219,7 @@ fn reuse(first_free: **Node, root: *Node) *Node in region {
     list.tree_push_child(root, fresh)
     return fresh
   }
-  #init(node)
+  node.* = .{}
   list.tree_push_child(root, node)
   return node
 }

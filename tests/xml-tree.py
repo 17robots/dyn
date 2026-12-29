@@ -92,7 +92,7 @@ source += '''
     input[6] = 'w'
     check(bytes.equal(element.name, "z") && bytes.equal(element.attributes, " x=\\"w\\""))
   }
-  deep := #alloc([]u8, 70000)
+  deep := #alloc_many(u8, 70000)
   for i in 0..10000 {
     deep[i * 3] = '<'
     deep[i * 3 + 1] = 'a'
@@ -119,7 +119,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-xml-tree-') as temporary:
 fn main() {
   backing: [8]u8
   region backing[..] {
-    _ = xml.parse("<a/>") catch { return }
+    _ = xml.parse("<a/>") catch err {
+      if err == .TooLarge(_) { return }
+      #panic("expected TooLarge")
+    }
+    #panic("expected failure")
   }
 }
 ''')]:
@@ -131,7 +135,5 @@ fn main() {
             output = work / f'{name}-out'
             subprocess.run([str(DYN), 'build', str(work / name), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)
             result = subprocess.run([str(output)], capture_output=True, timeout=30)
-            assert (result.returncode == 0) == (name == 'main'), (mode, name, result.stdout, result.stderr)
-            if name == 'capacity':
-                assert b'fixed buffer capacity exceeded' in result.stderr.lower(), result.stderr
+            assert result.returncode == 0, (mode, name, result.stdout, result.stderr)
 print('PASS XML tree goldens, navigation, offsets, rollback, borrowing, arena ownership, dirty arena, depth 10000, exhaustion (debug/release)')

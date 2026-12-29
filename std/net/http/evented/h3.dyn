@@ -18,6 +18,7 @@ use http "std/net/http"
 use qpack "core/net/http/qpack"
 use "core/slice"
 use "std/net/socket"
+use "core/math"
 
 pub enum QuicStatus { Ok, WouldBlock, End }
 pub struct QuicIo { count: usize, status: QuicStatus }
@@ -162,7 +163,7 @@ fn h3_valid(config: Config) bool {
 }
 
 fn h3_storage_size(config: Config) usize {
-  return MaxFrame + 1024 + config.http2_connections * #sizeof(usize) + 64
+  return MaxFrame + 1024 + config.http2_connections * #typeof(usize).size + 64
 }
 
 // Opens the worker's UDP socket and QUIC listener on the TCP listener's
@@ -170,8 +171,8 @@ fn h3_storage_size(config: Config) usize {
 // A QUIC listener that does not start fails with System(0).
 fn h3_start(worker: *Worker) !io.IoErr in region {
   config := worker.config
-  worker.h2.read = #alloc([]u8, MaxFrame + 1024)
-  worker.h3_connections = #alloc([]usize, config.http2_connections)
+  worker.h2.read = #alloc_many(u8, MaxFrame + 1024)
+  worker.h3_connections = #alloc_many(usize, config.http2_connections)
   address := socket.Address{}
   try socket.local_address(worker.listener.descriptor, &address)
   family := #cast(usize, address.bytes[0]) | (#cast(usize, address.bytes[1]) << 8)
@@ -614,7 +615,7 @@ fn h3_body(worker: *Worker, index: usize, stream_index: usize, data: []const u8)
     if stream.phase != .Receiving && stream.phase != .Large { return }
   }
   if stream.phase == .Large {
-    if data.len > #max(usize) - stream.large_received {
+    if data.len > math.max_value<usize>() - stream.large_received {
       large_end(worker, connection, stream_index, .Invalid)
       reset_stream(worker, connection, stream_index, ErrorProtocol)
       return

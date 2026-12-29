@@ -1167,6 +1167,11 @@ DynType ast_parse_type_name(DynSpan p, const DynSource *s, DynAstProgram *a) {
    T as type parameter k; while lowering an instance, T is a concrete type. */
 DynType ast_scope_type(DynAstProgram *a, DynSpan name, const DynSource *s,
                           bool introduce) {
+  if (!introduce) {
+    for (uint32_t i = a->local_alias_count; i > 0; --i)
+      if (dyn_span_text_equal(a->local_alias_names[i - 1], name, s))
+        return a->local_alias_types[i - 1];
+  }
   for (uint32_t i = 0; i < a->scope_count; ++i)
     if (dyn_span_text_equal(a->scope_names[i], name, s))
       return introduce ? DYN_TYPE_ERROR : a->scope_types[i];

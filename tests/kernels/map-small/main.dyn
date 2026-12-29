@@ -5,10 +5,11 @@ fn main() {
     t: u64 = 0
     for r in 0..20000 {
       for i in 0..1000 {
-        m[#cast(u64, i) * 7] = #cast(u64, i)
+        #set(&m, #cast(u64, i) * 7, #cast(u64, i))
       }
       for i in 0..1000 {
-        t += m[#cast(u64, i) * 7] catch 0
+        p := #get(&m, #cast(u64, i) * 7) catch nil
+        if p != nil { t += p.* }
       }
     }
     console.println("{}", t)

@@ -414,25 +414,61 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
         }
       }
       if (phi_id < 0) continue;
-      /* Scan `db` along sole-predecessor SB_PLAIN chains (plus an optional
-         `size_v != 0` branch) for an exact full overwrite of [phi_id, phi_id + size)
-         before any read or escape of `phi_id` or any address derived from it. */
+      /* Scan `db` along control-flow chains (including `phi_id != 0` nil-check,
+         fallible Result tag-check after `phi_id != 0`, and `size_v != 0` branch)
+         for an exact full overwrite of [phi_id, phi_id + size) before any read or
+         escape of `phi_id` or any address derived from it. */
       bool overwritten = false;
       uint32_t scan_b = db_id;
+      uint32_t prev_b = zb_id;
+      int32_t cur_ptr = phi_id;
       int32_t derived[16];
       uint32_t derived_n = 0;
       derived[derived_n++] = phi_id;
       if (aligned != phi_id) derived[derived_n++] = aligned;
       bool used_nz_branch = false;
-      for (unsigned hop = 0; hop < 8 && !overwritten; ++hop) {
+      bool used_nonnull_branch = false;
+      for (unsigned hop = 0; hop < 24 && !overwritten; ++hop) {
         SsaBlock *sb = &s->blocks[scan_b];
+        int32_t pred_idx = -1;
+        if (hop > 0) {
+          for (uint32_t p = 0; p < sb->preds.count; ++p)
+            if (sb->preds.items[p] == prev_b) { pred_idx = (int32_t)p; break; }
+          if (pred_idx < 0) break;
+          /* Track phi forwarding of `cur_ptr` (or a zero-offset LEA/COPY of it) across a merge block. */
+          SSA_FOR_VAL(s, sb, pid) {
+            SsaValue *pv = &s->values[pid];
+            if (pv->op != SO_PHI) break;
+            if (pv->dead || (uint32_t)pred_idx >= ssa_val_count(s, pv)) continue;
+            int32_t in_v = (int32_t)s->lists[ssa_val_list(s, pv) + pred_idx];
+            int32_t base_v = in_v;
+            for (int st = 0; st < 4 && base_v >= 0; ++st) {
+              SsaValue *bv = &s->values[base_v];
+              if (bv->op == SO_COPY) { base_v = bv->a; continue; }
+              if (bv->op == SO_LEA && ssa_aux(s, bv) == 0) {
+                uint64_t ic = 1;
+                if (bv->b < 0 || (ssa_is_const(s, bv->b, &ic) && ic == 0)) {
+                  base_v = bv->a;
+                  continue;
+                }
+              }
+              break;
+            }
+            if (in_v == cur_ptr || base_v == cur_ptr || base_v == phi_id) {
+              cur_ptr = pid;
+              if (derived_n < 16) derived[derived_n++] = pid;
+              break;
+            }
+          }
+        }
         bool blocked = false;
         SSA_FOR_VAL(s, sb, uid) {
           SsaValue *u = &s->values[uid];
           if (u->dead || u->op == SO_PHI) continue;
-          bool dst_matches = u->a == phi_id;
+          bool dst_matches = (u->a == cur_ptr || u->a == phi_id);
           if (!dst_matches && u->a >= 0 && s->values[u->a].op == SO_LEA &&
-              s->values[u->a].a == phi_id && ssa_aux(s, &s->values[u->a]) == 0) {
+              (s->values[u->a].a == cur_ptr || s->values[u->a].a == phi_id) &&
+              ssa_aux(s, &s->values[u->a]) == 0) {
             uint64_t ic = 1;
             if (s->values[u->a].b < 0 || (ssa_is_const(s, s->values[u->a].b, &ic) && ic == 0))
               dst_matches = true;
@@ -457,6 +493,13 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
             break;
           }
           if (u->op == SO_CHECK) continue;
+          /* Allow null-checks (`cur_ptr == 0` / `cur_ptr != 0`) which do not dereference or escape. */
+          if (u->op == SO_CMP) {
+            uint64_t zc = 1;
+            if (((u->a == cur_ptr || u->a == phi_id) && ssa_is_const(s, u->b, &zc) && zc == 0) ||
+                ((u->b == cur_ptr || u->b == phi_id) && ssa_is_const(s, u->a, &zc) && zc == 0))
+              continue;
+          }
           bool uses_derived = false;
           uint32_t oc = ssa_operands(s, (uint32_t)uid, ssa_slots, SSA_MAX_OPERANDS);
           for (uint32_t q = 0; q < oc && !uses_derived; ++q) {
@@ -475,26 +518,119 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
         if (overwritten || blocked) break;
         if (sb->kind == SB_PLAIN) {
           uint32_t nxt = sb->succ[0];
-          if (nxt == scan_b || nxt == db_id || nxt >= s->block_count ||
-              s->blocks[nxt].preds.count != 1) break;
+          if (nxt == scan_b || nxt == db_id || nxt >= s->block_count) break;
+          if (s->blocks[nxt].preds.count != 1 && !used_nonnull_branch) break;
+          prev_b = scan_b;
           scan_b = nxt;
           continue;
         }
-        if (!is_fill || used_nz_branch || sb->kind != SB_IF || sb->control < 0) break;
-        /* Allow `if size_v != 0 goto copy_b` (when size_v == 0, SO_FILLMEM is a no-op). */
+        if (sb->kind != SB_IF || sb->control < 0) break;
         SsaValue *cv = &s->values[sb->control];
         uint64_t zero_c = 1;
-        uint32_t nz_succ = UINT32_MAX;
-        if (cv->op == SO_CMP && cv->a == size_v && ssa_is_const(s, cv->b, &zero_c) && zero_c == 0) {
-          if (cv->cond == CC_NE || cv->cond == CC_A || cv->cond == CC_G) nz_succ = sb->succ[0];
-          else if (cv->cond == CC_E) nz_succ = sb->succ[1];
-        } else if (sb->control == size_v) {
-          nz_succ = sb->succ[0];
+        /* Case A: `if cur_ptr != 0 goto ok_b` (fast-path bump pointer `aligned` is always non-null). */
+        if (!used_nonnull_branch) {
+          uint32_t nn_succ = UINT32_MAX;
+          if (cv->op == SO_CMP && (cv->a == cur_ptr || cv->a == phi_id) &&
+              ssa_is_const(s, cv->b, &zero_c) && zero_c == 0) {
+            if (cv->cond == CC_NE) nn_succ = sb->succ[0];
+            else if (cv->cond == CC_E) nn_succ = sb->succ[1];
+          } else if (sb->control == cur_ptr || sb->control == phi_id) {
+            nn_succ = sb->succ[0];
+          }
+          if (nn_succ != UINT32_MAX && nn_succ != scan_b && nn_succ != db_id &&
+              nn_succ < s->block_count && s->blocks[nn_succ].preds.count == 1) {
+            used_nonnull_branch = true;
+            prev_b = scan_b;
+            scan_b = nn_succ;
+            continue;
+          }
         }
-        if (nz_succ == UINT32_MAX || nz_succ == scan_b || nz_succ == db_id ||
-            nz_succ >= s->block_count || s->blocks[nz_succ].preds.count != 1) break;
-        used_nz_branch = true;
-        scan_b = nz_succ;
+        /* Case B: fallible Result tag check on a phi whose value from `prev_b` is a known constant. */
+        if (pred_idx >= 0) {
+          uint32_t known_succ = UINT32_MAX;
+          int32_t tag_v = sb->control;
+          bool cmp_mode = false;
+          uint8_t cmp_cc = 0;
+          uint64_t cmp_rhs = 0;
+          if (cv->op == SO_CMP) {
+            if (cv->a >= 0 && ssa_is_const(s, cv->b, &cmp_rhs)) {
+              tag_v = cv->a;
+              cmp_mode = true;
+              cmp_cc = cv->cond;
+            } else if (cv->b >= 0 && ssa_is_const(s, cv->a, &cmp_rhs)) {
+              tag_v = cv->b;
+              cmp_mode = true;
+              cmp_cc = cv->cond;
+            }
+          }
+          for (int strip = 0; strip < 4 && tag_v >= 0; ++strip) {
+            uint8_t top = s->values[tag_v].op;
+            if (top == SO_EXT || top == SO_COPY) tag_v = s->values[tag_v].a;
+            else break;
+          }
+          if (tag_v >= 0 && s->values[tag_v].op == SO_PHI &&
+              (uint32_t)pred_idx < ssa_val_count(s, &s->values[tag_v])) {
+            int32_t in_v = (int32_t)s->lists[ssa_val_list(s, &s->values[tag_v]) + pred_idx];
+            uint64_t in_c = 0;
+            if (ssa_is_const(s, in_v, &in_c)) {
+              bool take_true = false;
+              bool ok_cc = true;
+              if (!cmp_mode) take_true = (in_c != 0);
+              else if (cmp_cc == CC_E) take_true = (in_c == cmp_rhs);
+              else if (cmp_cc == CC_NE) take_true = (in_c != cmp_rhs);
+              else ok_cc = false;
+              if (ok_cc) known_succ = take_true ? sb->succ[0] : sb->succ[1];
+            }
+          }
+          if (known_succ != UINT32_MAX && known_succ != scan_b && known_succ != db_id &&
+              known_succ < s->block_count && s->blocks[known_succ].preds.count == 1) {
+            prev_b = scan_b;
+            scan_b = known_succ;
+            continue;
+          }
+        }
+        /* Case C: allow `if size_v != 0 goto copy_b` (when size_v == 0, SO_FILLMEM is a no-op). */
+        if (is_fill && !used_nz_branch) {
+          uint32_t nz_succ = UINT32_MAX;
+          if (cv->op == SO_CMP && cv->a == size_v && ssa_is_const(s, cv->b, &zero_c) && zero_c == 0) {
+            if (cv->cond == CC_NE || cv->cond == CC_A || cv->cond == CC_G) nz_succ = sb->succ[0];
+            else if (cv->cond == CC_E) nz_succ = sb->succ[1];
+          } else if (sb->control == size_v) {
+            nz_succ = sb->succ[0];
+          }
+          if (nz_succ != UINT32_MAX && nz_succ != scan_b && nz_succ != db_id &&
+              nz_succ < s->block_count && s->blocks[nz_succ].preds.count == 1) {
+            used_nz_branch = true;
+            prev_b = scan_b;
+            scan_b = nz_succ;
+            continue;
+          }
+        }
+        /* Case D: one successor is a pure panic/trap block (e.g. slice.copy length guard)
+           that never reads `cur_ptr`; follow the non-trapping successor. */
+        uint32_t cont_b = UINT32_MAX;
+        for (int side = 0; side < 2; ++side) {
+          uint32_t tb = sb->succ[side];
+          uint32_t ob = sb->succ[1 - side];
+          if (tb >= s->block_count || ob >= s->block_count || ob == scan_b || ob == db_id) continue;
+          if (s->blocks[ob].preds.count != 1) continue;
+          SsaBlock *tr = &s->blocks[tb];
+          if (tr->kind != SB_EXIT) continue;
+          bool trap_clean = true;
+          SSA_FOR_VAL(s, tr, tid) {
+            SsaValue *tv = &s->values[tid];
+            if (tv->dead) continue;
+            if (tv->op != SO_CONST && tv->op != SO_SYMBOL && tv->op != SO_PANIC &&
+                tv->op != SO_TRAP && tv->op != SO_CHECK && tv->op != SO_COPY) {
+              trap_clean = false;
+              break;
+            }
+          }
+          if (trap_clean) { cont_b = ob; break; }
+        }
+        if (cont_b == UINT32_MAX) break;
+        prev_b = scan_b;
+        scan_b = cont_b;
       }
       if (!overwritten) continue;
       fill->dead = true;

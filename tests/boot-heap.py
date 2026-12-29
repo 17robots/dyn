@@ -42,7 +42,7 @@ fn main() {
   free := fdt.largest_free(&tree, taken[..]) catch { #panic("no ram") }
   set_heap(#cast(usize, free.address), #cast(usize, free.address + free.size))
   region {
-    bytes := #alloc([]u8, 96 * 1024 * 1024)
+    bytes := #alloc_many(u8, 96 * 1024 * 1024)
     bytes[3] = 40
     console.println("hello {} at {x} after {x}", bytes[3] + 2, #cast(usize, &bytes[0]), end_addr)
   }
@@ -60,9 +60,73 @@ fn main() {
   start := #cast(usize, &backing[0])
   set_heap(start, start + backing.len)
   region {
-    bytes := #alloc([]u8, 16)
+    bytes := #alloc_many(u8, 16)
     console.println("inside {}", #cast(usize, &bytes[0]) >= start && #cast(usize, &bytes[0]) < start + backing.len)
   }
+}
+'''
+
+PROVIDER = '''#raw
+use "std/console"
+
+extern fn set_page_provider "dyn_region_set_page_provider"(
+  alloc_fn: fn(usize) usize,
+  free_fn: fn(usize, usize),
+)
+
+const SlotSize: usize = 32768
+slot_mem: [3][32768]u8
+slot_used: [3]bool
+alloc_calls: usize
+free_calls: usize
+
+fn kalloc_pages(bytes: usize) usize {
+  if bytes > SlotSize { return 0 }
+  for i in 0..3 {
+    if !slot_used[i] {
+      slot_used[i] = true
+      alloc_calls += 1
+      return #cast(usize, &slot_mem[i][0])
+    }
+  }
+  return 0
+}
+
+fn kfree_pages(addr: usize, _bytes: usize) {
+  for i in 0..3 {
+    if addr == #cast(usize, &slot_mem[i][0]) {
+      slot_used[i] = false
+      free_calls += 1
+      return
+    }
+  }
+}
+
+struct Entity {
+  data: []u8,
+  mem: region,
+}
+
+fn main() {
+  set_page_provider(kalloc_pages, kfree_pages)
+  a := Entity{ mem: region(block: 32768) }
+  in a.mem { a.data = #alloc_many(u8, 4096) }
+  b := Entity{ mem: region(block: 32768) }
+  in b.mem { b.data = #alloc_many(u8, 4096) }
+  before_free := free_calls
+  // Free older entity `a` BEFORE `b`: page provider must reclaim its block immediately!
+  a = Entity{}
+  after_free := free_calls
+  // Third entity succeeds by reusing the freed slot while `b` is still alive!
+  c := Entity{ mem: region(block: 32768) }
+  in c.mem {
+    c.data = #alloc_many(u8, 4096)
+    c.data[0] = 77
+  }
+  ok := after_free == before_free + 1 && c.data[0] == 77
+  c = Entity{}
+  b = Entity{}
+  console.println("provider {} {}", ok, free_calls >= 3)
 }
 '''
 
@@ -124,6 +188,16 @@ with tempfile.TemporaryDirectory() as directory:
     if result.returncode == 0 and shutil.which('qemu-system-riscv64'):
         out = run('qemu-system-riscv64', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel', image, timeout=60)
         expect(out.stdout.replace('\r', '') == 'inside true\n', f'set_region: {out.stdout!r}')
+    # dyn_region_set_page_provider: out-of-order mem: region freeing via kernel page allocator.
+    provider = work / 'provider'
+    provider.mkdir()
+    (provider / 'main.dyn').write_text(PROVIDER)
+    pimage = work / 'provider.elf'
+    result = run(DYN, 'build', provider, '--target', 'riscv64-none', '--quiet', '--output', pimage)
+    expect(result.returncode == 0, f'set_page_provider: {result.stderr}')
+    if result.returncode == 0 and shutil.which('qemu-system-riscv64'):
+        out = run('qemu-system-riscv64', '-machine', 'virt', '-bios', 'none', '-nographic', '-kernel', pimage, timeout=60)
+        expect(out.stdout.replace('\r', '') == 'provider true true\n', f'set_page_provider: {out.stdout!r}')
     # x86_64-none: heap.boot leaves the region to the program.
     kernel = work / 'kernel'
     kernel.mkdir()
@@ -133,7 +207,7 @@ extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 export fn entry "kmain"(start: usize, end: usize) {
   set_heap(start, end)
   region {
-    _ = #alloc([]u8, 16)
+    _ = #alloc_many(u8, 16)
   }
 }
 ''')

@@ -15,6 +15,7 @@ use "core/bufio"
 use "std/console"
 use "core/parse"
 use "core/strings"
+use "core/mem"
 
 nocopy struct Editor {
   lines: [..]str,
@@ -119,14 +120,14 @@ fn run(editor: *Editor, line: str) in region {
     "add" => {
       a := arguments(rest, has_rest, false, true)
       if a.valid {
-        perform(editor, .Insert(.{ index: count, text: #clone(a.text) }))
+        perform(editor, .Insert(.{ index: count, text: mem.clone(a.text) }))
         return
       }
     }
     "insert" => {
       a := arguments(rest, has_rest, true, true)
       if a.valid && a.line <= count + 1 {
-        perform(editor, .Insert(.{ index: a.line - 1, text: #clone(a.text) }))
+        perform(editor, .Insert(.{ index: a.line - 1, text: mem.clone(a.text) }))
         return
       }
     }
@@ -142,7 +143,7 @@ fn run(editor: *Editor, line: str) in region {
       a := arguments(rest, has_rest, true, true)
       if a.valid && a.line <= count {
         index := a.line - 1
-        change := LineChange{ index: index, before: editor.lines[index], after: #clone(a.text) }
+        change := LineChange{ index: index, before: editor.lines[index], after: mem.clone(a.text) }
         perform(editor, .Change(change))
         return
       }

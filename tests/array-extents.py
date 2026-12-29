@@ -32,7 +32,7 @@ fn main() {
   local: [(Local + 1) * 2]u8
   rows: [2]Row
   grid := layout.grid()
-  if bytes.len != 4096 || local.len != 12 || #sizeof(rows) != 6 || #sizeof(grid) != 12 {
+  if bytes.len != 4096 || local.len != 12 || #typeof(rows).size != 6 || #typeof(grid).size != 12 {
     #panic("constant array extent")
   }
   bytes[4095] = 42
@@ -49,7 +49,7 @@ fn main() {
     # Changing a private layout constant must invalidate cached dependent layout.
     layout = project / 'layout/main.dyn'
     layout.write_text(layout.read_text().replace('Width: usize = 4', 'Width: usize = 5'))
-    source.write_text(source.read_text().replace('#sizeof(grid) != 12', '#sizeof(grid) != 15'))
+    source.write_text(source.read_text().replace('#typeof(grid).size != 12', '#typeof(grid).size != 15'))
     output = project / 'changed-layout'
     subprocess.run([DYN, 'build', str(project), '--quiet', '--output', str(output)], check=True, timeout=120)
     subprocess.run([str(output)], check=True, timeout=10)

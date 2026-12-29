@@ -5,6 +5,7 @@
 
 use parse "core/parse"
 use "core/slice"
+use "core/mem"
 pub struct Int { limbs: []const u32, negative: bool }
 
 pub struct Division { quotient: Int, remainder: Int }
@@ -22,7 +23,7 @@ pub fn zero() Int {
 }
 
 pub fn from_u64(value: u64) Int in region {
-  limbs := #alloc([]u32, 2)
+  limbs := #alloc_many(u32, 2)
   limbs[0] = value & 0xffffffff
   limbs[1] = value >> 32
   return trimmed(limbs, false)
@@ -100,7 +101,7 @@ fn add_magnitude(a: []const u32, b: []const u32) []u32 in region {
     long = b
     short = a
   }
-  result := #alloc([]u32, long.len + 1)
+  result := #alloc_many(u32, long.len + 1)
   carry: u64 = 0
   for i in 0..long.len {
     sum := long[i] + carry
@@ -116,7 +117,7 @@ fn add_magnitude(a: []const u32, b: []const u32) []u32 in region {
 
 // a - b for |a| >= |b|.
 fn subtract_magnitude(a: []const u32, b: []const u32) []u32 in region {
-  result := #alloc([]u32, a.len)
+  result := #alloc_many(u32, a.len)
   borrow: u64 = 0
   for i in 0..a.len {
     subtrahend := borrow
@@ -149,7 +150,7 @@ pub fn subtract(a: Int, b: Int) Int in region {
 
 pub fn multiply(a: Int, b: Int) Int in region {
   if is_zero(a) || is_zero(b) { return Int{} }
-  result := #alloc([]u32, a.limbs.len + b.limbs.len)
+  result := #alloc_many(u32, a.limbs.len + b.limbs.len)
   for i in 0..a.limbs.len {
     carry: u64 = 0
     left := #cast(u64, a.limbs[i])
@@ -179,8 +180,8 @@ fn divide_magnitude(a: []const u32, b: []const u32, quotient: []u32, remainder: 
   n := b.len
   m := a.len - n
   region scratch {
-    divisor := #alloc([]u32, n)
-    dividend := #alloc([]u32, a.len + 1)
+    divisor := #alloc_many(u32, n)
+    dividend := #alloc_many(u32, a.len + 1)
     for i in 0..n {
       value := #wrapping(b[i] << shift)
       if shift != 0 && i != 0 {
@@ -257,7 +258,7 @@ pub fn divide(a: Int, b: Int) Division! in region {
 // divide for a nonzero b.
 fn divided(a: Int, b: Int) Division in region {
   if compare_magnitude(a.limbs, b.limbs) < 0 { return Division{ remainder: a } }
-  quotient := #alloc([]u32, a.limbs.len - b.limbs.len + 1)
+  quotient := #alloc_many(u32, a.limbs.len - b.limbs.len + 1)
   if b.limbs.len == 1 {
     divisor := #cast(u64, b.limbs[0])
     rest: u64 = 0
@@ -268,11 +269,11 @@ fn divided(a: Int, b: Int) Division in region {
       quotient[at] = #cast(u32, current / divisor)
       rest = current % divisor
     }
-    remainder := #alloc([]u32, 1)
+    remainder := #alloc_many(u32, 1)
     remainder[0] = #cast(u32, rest)
     return Division{ quotient: trimmed(quotient, a.negative != b.negative), remainder: trimmed(remainder, a.negative) }
   }
-  remainder := #alloc([]u32, b.limbs.len)
+  remainder := #alloc_many(u32, b.limbs.len)
   divide_magnitude(a.limbs, b.limbs, quotient, remainder)
   return Division{ quotient: trimmed(quotient, a.negative != b.negative), remainder: trimmed(remainder, a.negative) }
 }
@@ -281,7 +282,7 @@ pub fn shift_left(value: Int, bits: usize) Int in region {
   if is_zero(value) { return value }
   words := bits / 32
   shift := #cast(u32, bits % 32)
-  result := #alloc([]u32, value.limbs.len + words + 1)
+  result := #alloc_many(u32, value.limbs.len + words + 1)
   for i in 0..value.limbs.len {
     limb := value.limbs[i]
     result[i + words] |= #wrapping(limb << shift)
@@ -298,7 +299,7 @@ pub fn shift_right(value: Int, bits: usize) Int in region {
   if words >= value.limbs.len { return Int{} }
   shift := #cast(u32, bits % 32)
   count := value.limbs.len - words
-  result := #alloc([]u32, count)
+  result := #alloc_many(u32, count)
   for i in 0..count {
     limb := value.limbs[i + words] >> shift
     if shift != 0 && i + words + 1 < value.limbs.len {
@@ -324,7 +325,7 @@ fn reduce(value: Int, modulus: Int) Int in region {
 
 fn clone_int(value: Int) Int in region {
   if value.limbs.len == 0 { return Int{} }
-  limbs := #alloc([]u32, value.limbs.len)
+  limbs := #alloc_many(u32, value.limbs.len)
   _ = slice.copy(limbs, value.limbs)
   return Int{ limbs: limbs, negative: value.negative }
 }
@@ -398,7 +399,7 @@ pub fn parse(text: []const u8, base: u32) Int!parse.ParseErr in region {
     if digit_value(text[i]) >= base { fail .Invalid(i) }
   }
   // Each digit needs at most log2(36) < 6 bits.
-  limbs := #alloc([]u32, (text.len - at) * 6 / 32 + 1)
+  limbs := #alloc_many(u32, (text.len - at) * 6 / 32 + 1)
   used: usize = 0
   for i in at..text.len {
     carry := #cast(u64, digit_value(text[i]))
@@ -422,7 +423,7 @@ pub fn format(value: Int, base: u32) []u8 in region out {
     #panic("big.format base must be 2 through 36")
   }
   if is_zero(value) {
-    text := #alloc([]u8, 1)
+    text := #alloc_many(u8, 1)
     text[0] = '0'
     return text
   }
@@ -430,8 +431,8 @@ pub fn format(value: Int, base: u32) []u8 in region out {
   // formatted bytes are copied into the caller's region.
   region scratch {
     capacity := value.limbs.len * 32 + 2
-    output := #alloc([]u8, capacity)
-    work := #alloc([]u32, value.limbs.len)
+    output := #alloc_many(u8, capacity)
+    work := #alloc_many(u32, value.limbs.len)
     _ = slice.copy(work, value.limbs)
     length := work.len
     count: usize = 0
@@ -461,14 +462,14 @@ pub fn format(value: Int, base: u32) []u8 in region out {
       output[start] = '-'
     }
     in out {
-      return #clone(output[start..capacity])
+      return mem.clone(output[start..capacity])
     }
   }
 }
 
 // A non-negative value from big-endian bytes.
 pub fn from_bytes(data: []const u8) Int in region {
-  limbs := #alloc([]u32, (data.len + 3) / 4)
+  limbs := #alloc_many(u32, (data.len + 3) / 4)
   for i in 0..data.len {
     position := data.len - 1 - i
     limbs[position / 4] |= #cast(u32, data[i]) << #cast(u32, 8 * (position % 4))
@@ -479,7 +480,7 @@ pub fn from_bytes(data: []const u8) Int in region {
 // The magnitude as big-endian bytes without leading zeros; zero is empty.
 pub fn to_bytes(value: Int) []u8 in region {
   count := (bit_length(value) + 7) / 8
-  data := #alloc([]u8, count)
+  data := #alloc_many(u8, count)
   for i in 0..count {
     position := count - 1 - i
     data[i] = value.limbs[position / 4] >> #cast(u32, 8 * (position % 4)) & 255

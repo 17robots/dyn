@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Stage 2 end-to-end tests for built-in dynamic arrays `[..]T`:
-- `[..]T` declarations, `#push`, `#pop` (`T!`), `#delete`, `#reserve`, `#clear`, `#clone(&xs)`
+- `[..]T` declarations, `#push`, `#pop` (`T!`), `#delete`, `#reserve`, `#clear`, `mem.clone_array(&xs)`
 - `xs.len`, `xs.cap`, `xs[i]`, `xs[i] = v`, `&xs[i]`, `xs[..]`, `xs[lo..hi]`, `*const [..]T`
 - `for x in xs`, `for *x in xs`, `for x, i in xs`, `for x in #reverse(xs)`
 - `[..]Document` (`mem: region`) auto-release on `#delete`, `#clear`, scope exit, and safe `#pop` move
@@ -49,6 +49,7 @@ def run_dyn(source: str, *, compiler: str = DYN_DEBUG, extra_build: list[str] | 
 
 
 HAPPY = r'''
+use "core/mem"
 use "std/console"
 
 struct Document {
@@ -86,8 +87,8 @@ fn pop_or_fail(xs: *[..]i64) i64! {
 fn doc_open(name: str, first: str) Document {
   d: Document
   in d.mem {
-    d.title = #clone(name)
-    #push(&d.lines, #clone(first))
+    d.title = mem.clone(name)
+    #push(&d.lines, mem.clone(first))
   }
   return #take(&d)
 }
@@ -132,13 +133,13 @@ fn main() {
     p2 := pop_or_fail(&xs) catch -1
     console.println("pop:{},{},{}", p1, p2, xs.len)
 
-    // #delete middle & first
-    #delete(&xs, 1)
-    #delete(&xs, 0)
+    // #remove middle & first
+    #remove(&xs, 1)
+    #remove(&xs, 0)
     console.println("del:{},{}", xs.len, xs[0])
 
     // #clone(&xs)
-    ys := #clone(&xs)
+    ys := mem.clone_array(&xs)
     #push(&ys, 999)
     console.println("clone:{},{},{}", xs.len, ys.len, ys[1])
 
@@ -160,7 +161,7 @@ fn main() {
       #push(&a, #cast(i64, i))
       #push(&b, #cast(i64, i) * 2)
       if i < 20 {
-        #push(&strs, #clone("item"))
+        #push(&strs, mem.clone("item"))
       }
     }
     console.println("grow:{},{},{},{}", a.len, a[1199], b[1199], strs.len)
@@ -178,10 +179,10 @@ fn main() {
     #push(&docs, doc_open("b.md", "beta"))
     #push(&docs, doc_open("c.md", "gamma"))
     in docs[1].mem {
-      #push(&docs[1].lines, #clone("beta2"))
+      #push(&docs[1].lines, mem.clone("beta2"))
     }
     // Delete slot 0 ("a.md"): auto-releases a.md's region, shifts b.md to 0, c.md to 1
-    #delete(&docs, 0)
+    #remove(&docs, 0)
     // Pop slot 1 ("c.md"): moves c.md out without double-free
     popped := #pop(&docs) catch doc_open("fallback", "none")
     in docs[0].mem {
@@ -240,26 +241,27 @@ fn main() {
   region {
     xs: [..]i64
     #push(&xs, 1)
-    #delete(&xs, 5)
+    #remove(&xs, 5)
   }
 }
 ''', expect_runtime_fail='out of bounds', label='panic-oob-delete')
 print('PASS panic-oob-delete')
 
 run_dyn(r'''#raw
+use "core/mem"
 struct Doc {
   title: str,
   mem: region,
 }
 fn wipe(docs: *[..]Doc, s: str) {
-  #delete(docs, 0)
+  #remove(docs, 0)
   _ = s
 }
 fn main() {
   region {
     docs: [..]Doc
     d: Doc
-    in d.mem { d.title = #clone("pinned") }
+    in d.mem { d.title = mem.clone("pinned") }
     #push(&docs, #take(&d))
     in docs[0].mem {
       s := docs[0].title
@@ -299,6 +301,7 @@ print('PASS va-lanes')
 
 # 2c. Multi-threaded per-thread shard churn (lexical regions + struct-owned mem: region)
 run_dyn(r'''#raw
+use "core/mem"
 use "std/thread"
 struct Item {
   label: str,
@@ -315,7 +318,7 @@ fn worker(arg: *WorkerArg) {
       xs: [..]u64
       for j: u64 in 0..32 { #push(&xs, iter + j + arg.id) }
       item: Item
-      in item.mem { item.label = #clone("ok") }
+      in item.mem { item.label = mem.clone("ok") }
       sum += xs[31] + #cast(u64, item.label.len)
     }
   }
@@ -362,7 +365,7 @@ NEGATIVES = [
      'fn main() {\n  region {\n    xs: [..]i64\n    #push(&xs, 1)\n    p := &xs[0]\n    #push(&xs, 2)\n    _ = p.*\n  }\n}\n',
      'container was modified'),
     ('invalidation-delete',
-     'fn main() {\n  region {\n    xs: [..]i64\n    #push(&xs, 1)\n    p := &xs[0]\n    #delete(&xs, 0)\n    _ = p.*\n  }\n}\n',
+     'fn main() {\n  region {\n    xs: [..]i64\n    #push(&xs, 1)\n    p := &xs[0]\n    #remove(&xs, 0)\n    _ = p.*\n  }\n}\n',
      'container was modified'),
     ('invalidation-clear-slice',
      'fn main() {\n  region {\n    xs: [..]i64\n    #push(&xs, 1)\n    s := xs[..]\n    #clear(&xs)\n    _ = s.len\n  }\n}\n',
@@ -374,10 +377,10 @@ NEGATIVES = [
      'fn mutate(xs: *[..]i64, p: *i64) in region {\n  #push(xs, 9)\n  _ = p.*\n}\nfn main() {\n  region {\n    xs: [..]i64\n    #push(&xs, 1)\n    mutate(&xs, &xs[0])\n  }\n}\n',
      'same call'),
     ('escape-push-inner',
-     'fn main() {\n  region outer {\n    xs: [..]str\n    region inner {\n      s := #clone("hi")\n      #push(&xs, s)\n    }\n  }\n}\n',
+     'use "core/mem"\nfn main() {\n  region outer {\n    xs: [..]str\n    region inner {\n      s := mem.clone("hi")\n      #push(&xs, s)\n    }\n  }\n}\n',
      'shorter-lived'),
     ('clone-nocopy-elem',
-     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: [..]Doc\n    _ = #clone(&docs)\n  }\n}\n',
+     'use "core/mem"\nstruct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: [..]Doc\n    _ = mem.clone_array(&docs)\n  }\n}\n',
      'nocopy'),
 ]
 

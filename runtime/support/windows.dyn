@@ -82,7 +82,7 @@ fn fault_report(information: rawptr) {
       memory_describe(#cast(*const u64, #cast(usize, record) + 40).*)
     }
   }
-  context := #cast(*const usize, #cast(usize, information) + #sizeof(usize)).*
+  context := #cast(*const usize, #cast(usize, information) + #typeof(usize).size).*
   trace_fault(fault_pc(context), fault_fp(context))
   exit_process(101)
 }

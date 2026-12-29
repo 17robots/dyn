@@ -1,4 +1,5 @@
 use parse "core/parse"
+use "core/math"
 // MessagePack specification: https://github.com/msgpack/msgpack/blob/master/spec.md
 // Flattened preorder tokens. Array/map values give element/pair counts
 // there
@@ -256,10 +257,10 @@ pub fn encoded_len(tokens: []const Token) usize!parse.ParseErr {
       count += 1
     }
     if token.kind == .Text || token.kind == .Bytes || token.kind == .Extension {
-      if token.bytes.len > #max(usize) - count { fail .TooLarge(i) }
+      if token.bytes.len > math.max_value<usize>() - count { fail .TooLarge(i) }
       count += token.bytes.len
     }
-    if count > #max(usize) - size { fail .TooLarge(i) }
+    if count > math.max_value<usize>() - size { fail .TooLarge(i) }
     size += count
   }
   if !complete(&state) { fail .Invalid(tokens.len) }
@@ -314,7 +315,7 @@ pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
 // 64 levels or past usize) at the index of the offending token.
 pub fn encode(tokens: []const Token) []u8!parse.ParseErr in region {
   size := try encoded_len(tokens)
-  output := #alloc([]u8, size)
+  output := #try_alloc_many(u8, size) catch { fail .TooLarge(0) }
   write_tokens(output, tokens)
   return output
 }

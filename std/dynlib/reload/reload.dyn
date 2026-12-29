@@ -109,7 +109,7 @@ pub fn abi_hash<T>() u64 {
 
 fn dupe_bytes(text: str) []u8 in region {
   bytes := #cast([]const u8, text)
-  buf := #alloc([]u8, bytes.len)
+  buf := #alloc_many(u8, bytes.len)
   for i in 0..bytes.len {
     buf[i] = bytes[i]
   }
@@ -167,7 +167,7 @@ pub fn open(source_path: str, shadow_dir: str) Module!io.IoErr {
   in mod.mem {
     mod.source_path = dupe_bytes(source_path)
     mod.shadow_dir = dupe_bytes(shadow_dir)
-    mod.shadow_path_buf = #alloc([]u8, shadow_dir.len + 96)
+    mod.shadow_path_buf = #alloc_many(u8, shadow_dir.len + 96)
   }
   try swap_in(&mod, meta)
   return #take(&mod)

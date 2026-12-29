@@ -45,7 +45,7 @@ fn read_outline(face: *const Face, index: u16, depth: usize, budget: *OutlineBud
   count := #cast(usize, binary.load_u16_be(data[10 + (#cast(usize, contours) - 1) * 2..])) + 1
   if count > budget.points { return Outline{ kind: .TooLarge } }
   budget.points -= count
-  ends := #alloc([]usize, #cast(usize, contours))
+  ends := #try_alloc_many(usize, #cast(usize, contours)) catch { return Outline{ kind: .TooLarge } }
   for i in 0..ends.len {
     ends[i] = binary.load_u16_be(data[10 + i * 2..])
     if (i != 0 && ends[i] <= ends[i - 1]) || ends[i] >= count { return Outline{ kind: .Invalid } }
@@ -55,8 +55,8 @@ fn read_outline(face: *const Face, index: u16, depth: usize, budget: *OutlineBud
   at += 2
   if !fits(data, at, instructions) { return Outline{ kind: .Invalid } }
   at += instructions
-  flags := #alloc([]u8, count)
-  points := #alloc([]Point, count)
+  flags := #try_alloc_many(u8, count) catch { return Outline{ kind: .TooLarge } }
+  points := #try_alloc_many(Point, count) catch { return Outline{ kind: .TooLarge } }
   i: usize = 0
   for i < count {
     if !fits(data, at, 1) { return Outline{ kind: .Invalid } }

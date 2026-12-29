@@ -3,6 +3,8 @@ use hashing "core/hash"
 use "core/io"
 use "core/slice"
 use binary "core/encoding/binary"
+use "core/math"
+use "core/mem"
 
 const MaxExtractSize: usize = 256 * 1024 * 1024
 
@@ -84,7 +86,7 @@ fn stream_read(state: *StreamReader, destination: []u8) usize {
       return total
     }
     if count == 0 { return total }
-    if count > #max(usize) - state.offset {
+    if count > math.max_value<usize>() - state.offset {
       state.failed = true
       state.failure = .Capacity
       return total
@@ -184,7 +186,7 @@ pub fn open(source: []const u8) ArchiveReader {
 // next_stream.
 pub fn next(state: *ArchiveReader) bool!io.IoErr {
   if state.failed { fail archive_failed(state, .InvalidInput) }
-  if state.source.len > (#max(usize) >> 1) { fail archive_failed(state, .Capacity) }
+  if state.source.len > (math.max_value<usize>() >> 1) { fail archive_failed(state, .Capacity) }
   if state.indexed { return try next_indexed(state) }
   if state.offset == state.source.len { return archive_ended(state) }
   if state.offset <= state.source.len && state.source.len - state.offset >= 4 && binary.load_u32_le(state.source[state.offset..]) == 33639248 {
@@ -242,7 +244,7 @@ pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
     // Stored entry: verify size and CRC before allocating once directly into out.
     if archive_entry.compressed_size != archive_entry.uncompressed_size { fail .InvalidInput }
     if hashing.crc32(archive_entry.payload) != archive_entry.checksum { fail .InvalidInput }
-    output := #alloc([]u8, archive_entry.uncompressed_size)
+    output := #try_alloc_many(u8, archive_entry.uncompressed_size) catch { fail .Capacity }
     if archive_entry.uncompressed_size > 0 {
       _ = slice.copy(output, archive_entry.payload)
     }
@@ -251,7 +253,7 @@ pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
   if archive_entry.method != 8 { fail .Unsupported }
   // Deflate entry: grow output buffer incrementally rather than blindly pre-allocating
   // an untrusted header uncompressed_size before decoding bytes.
-  region scratch {
+  region scratch(from: &out) {
     target := archive_entry.uncompressed_size
     cap := target
     if cap > 64 * 1024 {
@@ -262,7 +264,7 @@ pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
       }
       if cap > target { cap = target }
     }
-    buf := #alloc([]u8, cap)
+    buf := #try_alloc_many(u8, cap) catch { fail .Capacity }
     inflater := deflate.InflateState{}
     result := deflate.Progress{}
     for {
@@ -272,7 +274,7 @@ pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
       if !result.full || cap >= target { fail .InvalidInput }
       next_cap := cap * 2
       if next_cap > target { next_cap = target }
-      grown := #alloc([]u8, next_cap)
+      grown := #try_alloc_many(u8, next_cap) catch { fail .Capacity }
       _ = slice.copy(grown[..result.written], buf[..result.written])
       buf = grown
       cap = next_cap
@@ -282,7 +284,9 @@ pub fn extract(archive_entry: Entry) []u8!io.IoErr in region out {
     }
     output := buf[..result.written]
     if hashing.crc32(output) != archive_entry.checksum { fail .InvalidInput }
-    in out { return #clone(output) }
+    in out {
+      return mem.try_clone(output) catch { fail .Capacity }
+    }
   }
 }
 

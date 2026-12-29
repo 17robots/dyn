@@ -119,8 +119,8 @@ fn spin(ws: []W, us: []W, k: f32) f32 {
 
 fn main() {
   region {
-  buffer := #alloc([]V, 64)
-  other := #alloc([]V, 64)
+  buffer := #alloc_many(V, 64)
+  other := #alloc_many(V, 64)
   for i in 0..64 {
     f := #cast(f32, i)
     buffer[i] = V{ x: f * 0.37, y: 1.0 / (f + 1.0) }
@@ -140,8 +140,8 @@ fn main() {
   // Overlapping arrays take the scalar loop.
   e := step(buffer[1..], buffer[..63], 0, 63, 1.5)
   console.println("overlap {} {} {}", bits(e), bits(buffer[30].x), bits(buffer[62].y))
-  floats := #alloc([]f32, 41)
-  more := #alloc([]f32, 41)
+  floats := #alloc_many(f32, 41)
+  more := #alloc_many(f32, 41)
   for i in 0..41 {
     floats[i] = #cast(f32, i) * 1.1
     more[i] = 0.3 * #cast(f32, i)
@@ -153,8 +153,8 @@ fn main() {
   }
   t := flat(floats[2..], floats, 39, 0.5)
   console.println("flat overlap {} {}", bits(t), bits(floats[20]))
-  ws := #alloc([]W, 40)
-  us := #alloc([]W, 40)
+  ws := #alloc_many(W, 40)
+  us := #alloc_many(W, 40)
   sizes: [6]usize = [0, 1, 4, 6, 9, 40]
   for n in sizes {
     for i in 0..40 {
@@ -167,12 +167,12 @@ fn main() {
   }
   s := spin(ws[1..], ws[..39], 2.0)
   console.println("spin overlap {} {}", bits(s), bits(ws[20].x))
-  ps := #alloc([]P, 33)
-  pv := #alloc([]P, 33)
-  qs := #alloc([]Q, 33)
-  qr := #alloc([]Q, 33)
-  ds := #alloc([]f64, 33)
-  dr := #alloc([]f64, 33)
+  ps := #alloc_many(P, 33)
+  pv := #alloc_many(P, 33)
+  qs := #alloc_many(Q, 33)
+  qr := #alloc_many(Q, 33)
+  ds := #alloc_many(f64, 33)
+  dr := #alloc_many(f64, 33)
   wides: [6]usize = [0, 1, 2, 3, 8, 33]
   for n in wides {
     for i in 0..33 {
@@ -191,10 +191,10 @@ fn main() {
     console.println("f64 {} {} {} {} {} {}", n, wide(a), wide(b), wide(c), wide(ps[n / 2].y), wide(qs[n / 2].z))
   }
   console.println("f64 overlap {} {}", wide(scale(ds[1..], ds[..32], 0.5)), wide(drift(ps[1..], ps[..32], 2.0)))
-  ia := #alloc([]i32, 37)
-  ib := #alloc([]i32, 37)
-  ua := #alloc([]u32, 37)
-  ub := #alloc([]u32, 37)
+  ia := #alloc_many(i32, 37)
+  ib := #alloc_many(i32, 37)
+  ua := #alloc_many(u32, 37)
+  ub := #alloc_many(u32, 37)
   for n in wides {
     for i in 0..37 {
       ia[i] = #cast(i32, i) * 1000003 - 2147483000
@@ -205,9 +205,9 @@ fn main() {
     console.println("int {} {} {} {} {}", n, blend(ia[..n], ib[..n], 2147483647), churn(ua[..n], ub[..n]), ia[n / 2], ua[n / 2])
   }
   console.println("int overlap {} {}", blend(ia[1..], ia[..36], 5), churn(ua[2..], ua[..35]))
-  la := #alloc([]u64, 37)
-  lb := #alloc([]u64, 37)
-  lc := #alloc([]u64, 37)
+  la := #alloc_many(u64, 37)
+  lb := #alloc_many(u64, 37)
+  lc := #alloc_many(u64, 37)
   for i in 0..37 {
     la[i] = #wrapping(i * 0x9e3779b97f4a7c15)
     lb[i] = #wrapping(i * 0xc2b2ae3d27d4eb4f + 7)

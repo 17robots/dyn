@@ -31,7 +31,7 @@ pub fn is_nan<T>(x: T) bool {
 }
 // Inspect before widening: a hardware f32-to-f64 cast quiets signaling NaNs.
 fn signaling_nan<T>(x: T) bool {
-  if #sizeof(T) == 4 {
+  if #typeof(T).size == 4 {
     b := #bitcast(u32, #cast(f32, x)) & 0x7fffffff
     return b > 0x7f800000 && (b & 0x00400000) == 0
   }
@@ -64,7 +64,7 @@ pub fn round<T: Float>(x: T) T {
 }
 // x's magnitude with sign's sign.
 pub fn copysign<T: Float>(x, sign: T) T {
-  if #sizeof(T) == 4 {
+  if #typeof(T).size == 4 {
     magnitude := #bitcast(u32, #cast(f32, x)) & 0x7fffffff
     sign_bit := #bitcast(u32, #cast(f32, sign)) & 0x80000000
     return #cast(T, #bitcast(f32, magnitude | sign_bit))
@@ -76,11 +76,11 @@ pub fn fma<T: Float>(x, y, z: T) T {
   return #fma(x, y, z)
 }
 pub fn sin<T: Float>(x: T) T {
-  if #sizeof(T) == 4 { return #cast(T, sin_f32(#cast(f32, x))) }
+  if #typeof(T).size == 4 { return #cast(T, sin_f32(#cast(f32, x))) }
   return #cast(T, sin_f64(#cast(f64, x)))
 }
 pub fn cos<T: Float>(x: T) T {
-  if #sizeof(T) == 4 { return #cast(T, cos_f32(#cast(f32, x))) }
+  if #typeof(T).size == 4 { return #cast(T, cos_f32(#cast(f32, x))) }
   return #cast(T, cos_f64(#cast(f64, x)))
 }
 pub fn tan<T: Float>(x: T) T {
@@ -99,11 +99,11 @@ pub fn atan2<T: Float>(y, x: T) T {
   return #cast(T, atan2_f64(#cast(f64, y), #cast(f64, x)))
 }
 pub fn exp<T: Float>(x: T) T {
-  if #sizeof(T) == 4 { return #cast(T, exp_f32(#cast(f32, x))) }
+  if #typeof(T).size == 4 { return #cast(T, exp_f32(#cast(f32, x))) }
   return #cast(T, exp_f64(#cast(f64, x)))
 }
 pub fn exp2<T: Float>(x: T) T {
-  if #sizeof(T) == 4 { return #cast(T, exp2_f32(#cast(f32, x))) }
+  if #typeof(T).size == 4 { return #cast(T, exp2_f32(#cast(f32, x))) }
   return #cast(T, exp2_f64(#cast(f64, x)))
 }
 pub fn log<T: Float>(x: T) T {
@@ -116,7 +116,7 @@ pub fn log10<T: Float>(x: T) T {
   return #cast(T, log10_f64(#cast(f64, x)))
 }
 pub fn pow<T: Float>(x, y: T) T {
-  if #sizeof(T) == 4 { return #cast(T, pow_f32(#cast(f32, x), #cast(f32, y))) }
+  if #typeof(T).size == 4 { return #cast(T, pow_f32(#cast(f32, x), #cast(f32, y))) }
   if signaling_nan(x) || signaling_nan(y) { return #cast(T, nan()) }
   return #cast(T, pow_f64(#cast(f64, x), #cast(f64, y)))
 }

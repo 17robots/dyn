@@ -11,6 +11,7 @@ use process "std/process"
 use strings "core/strings"
 use utf8 "core/unicode/utf8"
 use binary "core/encoding/binary"
+use "core/mem"
 
 pub struct Entry {
   path: str,
@@ -76,7 +77,7 @@ fn name(names: []const u8, wanted: u16) str in region out {
     }
     if length == 0 { return "" }
     in out {
-      copied := #alloc([]u8, length)
+      copied := #alloc_many(u8, length)
       for i in 0..length {
         copied[i] = raw[i]
       }
@@ -85,7 +86,7 @@ fn name(names: []const u8, wanted: u16) str in region out {
   }
   if length % 2 != 0 { return "" }
   region scratch {
-    output := #alloc([]u8, length / 2 * 3 + 4)
+    output := #alloc_many(u8, length / 2 * 3 + 4)
     used: usize = 0
     at: usize = 0
     for at + 1 < length {
@@ -103,7 +104,7 @@ fn name(names: []const u8, wanted: u16) str in region out {
     }
     if used == 0 { return "" }
     in out {
-      return #cast(str, #clone(output[..used]))
+      return #cast(str, mem.clone(output[..used]))
     }
   }
 }
@@ -135,7 +136,7 @@ pub fn describe(path: str, data: []const u8) Entry in region out {
       style = name(names.value, 2)
     }
     in out {
-      entry := Entry{ path: #clone(path), family: #clone(family), style: #clone(style), weight: 400 }
+      entry := Entry{ path: mem.clone(path), family: mem.clone(family), style: mem.clone(style), weight: 400 }
       os2 := font.table(data, 0x4f532f32) catch font.Table{}
       if os2.value.len >= 64 {
         value := binary.load_u16_be(os2.value[4..])
@@ -150,7 +151,7 @@ pub fn describe(path: str, data: []const u8) Entry in region out {
         entry.monospace = binary.load_u32_be(post.value[12..]) != 0
       }
       if face.cmap.len >= 16 {
-        entry.cmap = #clone(face.cmap)
+        entry.cmap = mem.clone(face.cmap)
         entry.glyphs = face.glyphs
         entry.has_coverage = true
         entry.min_cp = 0
@@ -231,7 +232,7 @@ fn visit(walk: *Walk, directory: str, depth: usize) in region out {
 // Enumeration order is filesystem order; callers can reorder entries before
 // fallback selection.
 pub fn scan_directories(directories: []const str, limit: usize) []Entry in region {
-  walk := Walk{ entries: #alloc([]Entry, limit) }
+  walk := Walk{ entries: #alloc_many(Entry, limit) }
   for directory in directories {
     visit(&walk, directory, 0)
   }

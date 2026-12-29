@@ -99,21 +99,12 @@ typedef enum {
   DYN_EXPR_GLOBAL,
   DYN_EXPR_FUNCTION,
   DYN_EXPR_INDIRECT_CALL,
-  DYN_EXPR_SIZE,
-  DYN_EXPR_ALIGN,
-  /* #typeof(T), or #variants(E) when op is DYN_OP_ADDRESS: sema replaces
-     both with constant data. */
+  /* #typeof(T): sema replaces with constant TypeInfo data (or runtime lookup for any). */
   DYN_EXPR_TYPEOF,
   DYN_EXPR_CAST,
   DYN_EXPR_BITCAST,
   /* A type passed as a call argument; type holds the type. */
   DYN_EXPR_TYPE,
-  /* #offsetof: integer holds the struct type, item_start/item_count the field name's byte span. Sema folds it to an integer. */
-  DYN_EXPR_OFFSET,
-  /* #init(pointer): a statement sema rewrites before lowering. */
-  DYN_EXPR_INIT,
-  /* #max(T) (op DYN_OP_GT) and #min(T) (op DYN_OP_LT): sema folds them. */
-  DYN_EXPR_LIMIT,
   /* Phase 3 error handling: lowered to payload enum checks before IR. */
   DYN_EXPR_TRY,
   DYN_EXPR_CATCH,
@@ -128,25 +119,23 @@ typedef enum {
   /* Operand integer's value after the #asm just before it: the right side of
      the assignment that writes each output operand. */
   DYN_EXPR_ASM_RESULT,
-  /* Expression if / case: lowered to statements in sema_errors.inc before IR. */
-  DYN_EXPR_IF,
-  DYN_EXPR_CASE,
   /* Built-in regions: lowered in sema_errors.inc before IR. */
   DYN_EXPR_REGION_CONFIG,
   DYN_EXPR_ALLOC,
-  DYN_EXPR_TRY_ALLOC,
+  DYN_EXPR_ALLOC_MANY,
   DYN_EXPR_CLEAR,
-  DYN_EXPR_CLONE,
   DYN_EXPR_PUSH,
   DYN_EXPR_POP,
   DYN_EXPR_DELETE,
+  DYN_EXPR_REMOVE,
   DYN_EXPR_RESERVE,
-  DYN_EXPR_UPSERT,
+  DYN_EXPR_GET,
+  DYN_EXPR_SET,
   DYN_EXPR_TIE,
   DYN_EXPR_RACE_SYNC,
   /* #metaof(T, M): sema replaces with the const metadata literal on T. */
   DYN_EXPR_METAOF,
-  /* #meta(subject, MetaType): compile-time bool querying metadata presence. */
+  /* #has_meta(subject, MetaType): compile-time bool querying metadata presence. */
   DYN_EXPR_HAS_META,
   /* #field(x, f) / #variant(E, v) / #variant(v): compile-time member lookup. */
   DYN_EXPR_COMPTIME_MEMBER
@@ -234,6 +223,7 @@ typedef struct {
   bool pointer_binding : 1; /* x == .Variant(*v) */
   bool catch_break : 1; /* a catch block that some `break value` leaves */
   bool thread_local_capture : 1; /* thread.spawn call capturing function-local stack storage */
+  bool fallible : 1; /* #try_alloc / #try_alloc_many / #try_reserve */
   DynType type;
   DynSpan span;
   DynExprId left, right;
@@ -252,8 +242,7 @@ typedef struct {
 _Static_assert(sizeof(DynAstExpr) <= 48, "DynAstExpr grew past 48 bytes");
 _Static_assert(DYN_EXPR_COMPTIME_MEMBER <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
 static inline bool dyn_expr_has_block(const DynAstExpr *e) {
-  return (e->kind == DYN_EXPR_CATCH && e->boolean) ||
-         e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE;
+  return e->kind == DYN_EXPR_CATCH && e->boolean;
 }
 _Static_assert(DYN_OP_IN <= UINT8_MAX, "DynOperator no longer fits uint8_t");
 typedef struct {
@@ -284,11 +273,9 @@ typedef struct {
 typedef struct {
   DynSpan name;
   DynType type;
-  uint64_t offset;
-  /* name: T = value. Sema keeps an unchecked copy that each new value of
-     the struct copies again. */
   bool has_default;
   DynExprId default_value;
+  uint64_t offset;
   uint32_t meta_start, meta_count;
   uint32_t source_alias; /* 0 unless declared via a transparent alias with #meta (1-based: alias_id + 1) */
 } DynAstField;
@@ -503,7 +490,8 @@ typedef enum {
   DYN_STMT_FAIL,
   DYN_STMT_ERRDEFER,
   DYN_STMT_REGION,
-  DYN_STMT_IN
+  DYN_STMT_IN,
+  DYN_STMT_TYPE_ALIAS /* local `type Name = T`; sema checks shadowing, forwards to comptime blocks, leaves no-op */
 } DynStmtKind;
 typedef struct {
   uint8_t kind;
@@ -520,8 +508,6 @@ typedef struct {
   bool is_comptime : 1;
   /* Lowered from a #for or #case unroll: caps inlining in native_opt.c. */
   bool from_unroll : 1;
-  /* Lowered from #init(p): initializes potentially uninitialized memory, so skip region drop on old bytes. */
-  bool skip_region_drop : 1;
   DynType declared_type;
   DynSpan span, name, label, control_label, index_name;
   DynExprId expression, target;
@@ -701,6 +687,10 @@ typedef struct {
   DynSpan local_typeof_names[16];
   DynType local_typeof_types[16];
   uint32_t local_typeof_count;
+  /* Block-scoped local `type Name = T` aliases visible during compaction. */
+  DynSpan local_alias_names[32];
+  DynType local_alias_types[32];
+  uint32_t local_alias_count;
   /* Vet records for #if rot checks and #for/#case expansion counts (0 bytes when unused). */
   DynAstComptimeVet *comptime_vets;
   size_t comptime_vet_count, comptime_vet_capacity;

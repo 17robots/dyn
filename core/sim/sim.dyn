@@ -246,7 +246,7 @@ pub fn schedule_timer(sim: *Sim, node: u32, delay_ns: i64, tag: u32) u64 in regi
 }
 
 pub fn cancel_timer(sim: *Sim, timer_id: u64) in region {
-  sim.cancelled[timer_id] = true
+  #set(&sim.cancelled, timer_id, true)
 }
 
 fn pick_delay(sim: *Sim) i64 {
@@ -260,7 +260,7 @@ fn pick_delay(sim: *Sim) i64 {
 }
 
 fn clone_payload(sim: *Sim, data: []const u8, allow_corrupt: bool) []u8 in region {
-  buf := #alloc([]u8, data.len)
+  buf := #alloc_many(u8, data.len)
   for i in 0..data.len {
     buf[i] = data[i]
   }
@@ -365,7 +365,7 @@ pub fn step(sim: *Sim) Event!SimErr {
     }
     case ev.kind {
       .Timer => {
-        if #delete(&sim.cancelled, ev.id) { continue }
+        if (#delete(&sim.cancelled, ev.id) catch false) { continue }
         sim.fired_timers += 1
       }
       .Packet => {
@@ -405,7 +405,7 @@ pub fn step_until(sim: *Sim, limit_ns: i64) Event!SimErr {
     }
     case ev.kind {
       .Timer => {
-        if #delete(&sim.cancelled, ev.id) { continue }
+        if (#delete(&sim.cancelled, ev.id) catch false) { continue }
         sim.fired_timers += 1
       }
       .Packet => {
@@ -443,9 +443,9 @@ pub fn disk_open(size: usize, sector_size: usize) Disk in region {
   if sec == 0 { sec = 512 }
   sectors := (size + sec - 1) / sec
   return Disk{
-    committed: #alloc([]u8, size),
-    pending: #alloc([]u8, size),
-    dirty: #alloc([]bool, sectors),
+    committed: #alloc_many(u8, size),
+    pending: #alloc_many(u8, size),
+    dirty: #alloc_many(bool, sectors),
     sector_size: sec,
   }
 }

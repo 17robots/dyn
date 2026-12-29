@@ -5,6 +5,8 @@
 // zlib at the same level. All memory is the caller's: an Encoder workspace
 // (about 330 KiB) and the destination.
 
+use "core/mem"
+
 pub const MinLevel: i32 = 1
 pub const MaxLevel: i32 = 9
 pub const DefaultLevel: i32 = 6
@@ -724,9 +726,11 @@ pub fn compress_to(destination: []u8, source: []const u8, level: i32, encoder: *
 // fail: the output is sized by compress_bound.
 pub fn compress(source: []const u8, level: i32) []u8 in region out {
   region scratch {
-    output := #alloc([]u8, compress_bound(source.len))
+    output := #alloc_many(u8, compress_bound(source.len))
     encoder := #alloc(Encoder)
     encoded := compress_to(output, source, level, encoder) catch { #panic("deflate.compress: output sized by compress_bound") }
-    in out { return #clone(encoded) }
+    in out {
+      return mem.clone(encoded)
+    }
   }
 }

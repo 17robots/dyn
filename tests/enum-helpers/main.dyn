@@ -42,7 +42,7 @@ fn main() {
   for key in enums.all<Key>() {
     seen = seen * 10 + #cast(u64, key) + 1
   }
-  if seen != 123 || #variants(Key).len != 3 {
+  if seen != 123 || enums.all<Key>().len != 3 {
     #panic("for over all")
   }
   if math.div_or_zero(7, 0) != 0 || math.rem_or_zero(7, 2) != 1 {

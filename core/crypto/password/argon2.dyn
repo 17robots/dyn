@@ -5,6 +5,7 @@
 use blake2b "core/crypto/blake2b"
 use core "core/crypto/core"
 use binary "core/encoding/binary"
+use "core/math"
 
 pub struct Argon2Parameters {
   // Memory in KiB blocks, at least 8 per lane.
@@ -42,7 +43,7 @@ pub fn argon2id_workspace_words(parameters: Argon2Parameters) usize {
   // The memory, then two blocks of scratch for fill_block.
   total_blocks := #cast(u64, lane_blocks(parameters)) * #cast(u64, parameters.parallelism)
   words := total_blocks * BlockWords + 2 * BlockWords
-  if words > #max(usize) { return 0 }
+  if words > math.max_value<usize>() { return 0 }
   return #cast(usize, words)
 }
 

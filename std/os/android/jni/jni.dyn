@@ -42,7 +42,7 @@ const SlotExceptionCheck: usize = 228
 
 fn function(env: Env, slot: usize) rawptr {
   table := #cast(*const usize, env.pointer).*
-  return #cast(*const rawptr, table + slot * #sizeof(rawptr)).*
+  return #cast(*const rawptr, table + slot * #typeof(rawptr).size).*
 }
 
 // The JNI version of the VM (GetVersion).

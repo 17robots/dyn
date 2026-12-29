@@ -227,7 +227,7 @@ fn test_work_stealing_fiber_pool() {
 
     sum := atomic.atomic_u64(0)
     n: usize = 64
-    children := #alloc([]WsTask, n)
+    children := #alloc_many(WsTask, n)
     for i in 0..n {
       children[i] = WsTask{ pool: pool, sum: &sum, value: #cast(u64, i + 1) }
     }
