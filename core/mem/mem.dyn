@@ -98,12 +98,12 @@ pub fn clone_array<T>(src: *const [..]T) [..]T in region {
   }
   out: [..]T
   if src.len == 0 { return #take(&out) }
+  #reserve(&out, src.len)
   #if !elem_info.has_pointers {
     for elem in src.* {
       #push(&out, elem)
     }
   } else {
-    #reserve(&out, src.len)
     for i in 0..src.len {
       #push(&out, clone(src.*[i]))
     }

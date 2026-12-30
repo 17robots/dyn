@@ -675,6 +675,86 @@ static const char region_prelude[] =
     "extern fn dyn_region_allocs \"dyn_region_allocs\"(hdr: rawptr) u64\n"
     "extern fn dyn_region_total_allocs \"dyn_region_total_allocs\"() u64\n"
     "extern fn dyn_region_total_bytes \"dyn_region_total_bytes\"() u64\n";
+static const char *const str_eq_prelude[] = {
+    "fn dyn_builtin_str_eq(dyn_builtin_a: str, dyn_builtin_b: str) bool {\n",
+    "  dyn_builtin_n := dyn_builtin_a.len\n",
+    "  if dyn_builtin_n != dyn_builtin_b.len { return false }\n",
+    "  if dyn_builtin_n == 0 { return true }\n",
+    "  if &dyn_builtin_a[0] == &dyn_builtin_b[0] { return true }\n",
+    "  if dyn_builtin_n < 8 {\n",
+    "    if dyn_builtin_n >= 4 {\n",
+    "      dyn_builtin_a0 := #cast(u32, dyn_builtin_a[0]) | (#cast(u32, dyn_builtin_a[1]) << 8) | (#cast(u32, dyn_builtin_a[2]) << 16) | (#cast(u32, dyn_builtin_a[3]) << 24)\n",
+    "      dyn_builtin_b0 := #cast(u32, dyn_builtin_b[0]) | (#cast(u32, dyn_builtin_b[1]) << 8) | (#cast(u32, dyn_builtin_b[2]) << 16) | (#cast(u32, dyn_builtin_b[3]) << 24)\n",
+    "      if dyn_builtin_a0 != dyn_builtin_b0 { return false }\n",
+    "      dyn_builtin_t := dyn_builtin_n - 4\n",
+    "      dyn_builtin_sa := dyn_builtin_a[dyn_builtin_t..dyn_builtin_n]\n",
+    "      dyn_builtin_sb := dyn_builtin_b[dyn_builtin_t..dyn_builtin_n]\n",
+    "      dyn_builtin_a1 := #cast(u32, dyn_builtin_sa[0]) | (#cast(u32, dyn_builtin_sa[1]) << 8) | (#cast(u32, dyn_builtin_sa[2]) << 16) | (#cast(u32, dyn_builtin_sa[3]) << 24)\n",
+    "      dyn_builtin_b1 := #cast(u32, dyn_builtin_sb[0]) | (#cast(u32, dyn_builtin_sb[1]) << 8) | (#cast(u32, dyn_builtin_sb[2]) << 16) | (#cast(u32, dyn_builtin_sb[3]) << 24)\n",
+    "      return dyn_builtin_a1 == dyn_builtin_b1\n",
+    "    }\n",
+    "    if dyn_builtin_n >= 2 {\n",
+    "      dyn_builtin_a0 := #cast(u16, dyn_builtin_a[0]) | (#cast(u16, dyn_builtin_a[1]) << 8)\n",
+    "      dyn_builtin_b0 := #cast(u16, dyn_builtin_b[0]) | (#cast(u16, dyn_builtin_b[1]) << 8)\n",
+    "      return dyn_builtin_a0 == dyn_builtin_b0 && dyn_builtin_a[dyn_builtin_n - 1] == dyn_builtin_b[dyn_builtin_n - 1]\n",
+    "    }\n",
+    "    return dyn_builtin_a[0] == dyn_builtin_b[0]\n",
+    "  }\n",
+    "  if dyn_builtin_n <= 16 {\n",
+    "    dyn_builtin_w0 := #cast(u64, dyn_builtin_a[0]) | (#cast(u64, dyn_builtin_a[1]) << 8) | (#cast(u64, dyn_builtin_a[2]) << 16) | (#cast(u64, dyn_builtin_a[3]) << 24) | (#cast(u64, dyn_builtin_a[4]) << 32) | (#cast(u64, dyn_builtin_a[5]) << 40) | (#cast(u64, dyn_builtin_a[6]) << 48) | (#cast(u64, dyn_builtin_a[7]) << 56)\n",
+    "    dyn_builtin_v0 := #cast(u64, dyn_builtin_b[0]) | (#cast(u64, dyn_builtin_b[1]) << 8) | (#cast(u64, dyn_builtin_b[2]) << 16) | (#cast(u64, dyn_builtin_b[3]) << 24) | (#cast(u64, dyn_builtin_b[4]) << 32) | (#cast(u64, dyn_builtin_b[5]) << 40) | (#cast(u64, dyn_builtin_b[6]) << 48) | (#cast(u64, dyn_builtin_b[7]) << 56)\n",
+    "    if dyn_builtin_w0 != dyn_builtin_v0 { return false }\n",
+    "    dyn_builtin_t := dyn_builtin_n - 8\n",
+    "    dyn_builtin_sa := dyn_builtin_a[dyn_builtin_t..dyn_builtin_n]\n",
+    "    dyn_builtin_sb := dyn_builtin_b[dyn_builtin_t..dyn_builtin_n]\n",
+    "    dyn_builtin_w1 := #cast(u64, dyn_builtin_sa[0]) | (#cast(u64, dyn_builtin_sa[1]) << 8) | (#cast(u64, dyn_builtin_sa[2]) << 16) | (#cast(u64, dyn_builtin_sa[3]) << 24) | (#cast(u64, dyn_builtin_sa[4]) << 32) | (#cast(u64, dyn_builtin_sa[5]) << 40) | (#cast(u64, dyn_builtin_sa[6]) << 48) | (#cast(u64, dyn_builtin_sa[7]) << 56)\n",
+    "    dyn_builtin_v1 := #cast(u64, dyn_builtin_sb[0]) | (#cast(u64, dyn_builtin_sb[1]) << 8) | (#cast(u64, dyn_builtin_sb[2]) << 16) | (#cast(u64, dyn_builtin_sb[3]) << 24) | (#cast(u64, dyn_builtin_sb[4]) << 32) | (#cast(u64, dyn_builtin_sb[5]) << 40) | (#cast(u64, dyn_builtin_sb[6]) << 48) | (#cast(u64, dyn_builtin_sb[7]) << 56)\n",
+    "    return dyn_builtin_w1 == dyn_builtin_v1\n",
+    "  }\n",
+    "  dyn_builtin_i: usize = 0\n",
+    "  for dyn_builtin_n - dyn_builtin_i >= 16 {\n",
+    "    dyn_builtin_sa := dyn_builtin_a[dyn_builtin_i..dyn_builtin_i + 16]\n",
+    "    dyn_builtin_sb := dyn_builtin_b[dyn_builtin_i..dyn_builtin_i + 16]\n",
+    "    dyn_builtin_w0 := #cast(u64, dyn_builtin_sa[0]) | (#cast(u64, dyn_builtin_sa[1]) << 8) | (#cast(u64, dyn_builtin_sa[2]) << 16) | (#cast(u64, dyn_builtin_sa[3]) << 24) | (#cast(u64, dyn_builtin_sa[4]) << 32) | (#cast(u64, dyn_builtin_sa[5]) << 40) | (#cast(u64, dyn_builtin_sa[6]) << 48) | (#cast(u64, dyn_builtin_sa[7]) << 56)\n",
+    "    dyn_builtin_v0 := #cast(u64, dyn_builtin_sb[0]) | (#cast(u64, dyn_builtin_sb[1]) << 8) | (#cast(u64, dyn_builtin_sb[2]) << 16) | (#cast(u64, dyn_builtin_sb[3]) << 24) | (#cast(u64, dyn_builtin_sb[4]) << 32) | (#cast(u64, dyn_builtin_sb[5]) << 40) | (#cast(u64, dyn_builtin_sb[6]) << 48) | (#cast(u64, dyn_builtin_sb[7]) << 56)\n",
+    "    if dyn_builtin_w0 != dyn_builtin_v0 { return false }\n",
+    "    dyn_builtin_w1 := #cast(u64, dyn_builtin_sa[8]) | (#cast(u64, dyn_builtin_sa[9]) << 8) | (#cast(u64, dyn_builtin_sa[10]) << 16) | (#cast(u64, dyn_builtin_sa[11]) << 24) | (#cast(u64, dyn_builtin_sa[12]) << 32) | (#cast(u64, dyn_builtin_sa[13]) << 40) | (#cast(u64, dyn_builtin_sa[14]) << 48) | (#cast(u64, dyn_builtin_sa[15]) << 56)\n",
+    "    dyn_builtin_v1 := #cast(u64, dyn_builtin_sb[8]) | (#cast(u64, dyn_builtin_sb[9]) << 8) | (#cast(u64, dyn_builtin_sb[10]) << 16) | (#cast(u64, dyn_builtin_sb[11]) << 24) | (#cast(u64, dyn_builtin_sb[12]) << 32) | (#cast(u64, dyn_builtin_sb[13]) << 40) | (#cast(u64, dyn_builtin_sb[14]) << 48) | (#cast(u64, dyn_builtin_sb[15]) << 56)\n",
+    "    if dyn_builtin_w1 != dyn_builtin_v1 { return false }\n",
+    "    dyn_builtin_i += 16\n",
+    "  }\n",
+    "  if dyn_builtin_n - dyn_builtin_i >= 8 {\n",
+    "    dyn_builtin_sa := dyn_builtin_a[dyn_builtin_i..dyn_builtin_i + 8]\n",
+    "    dyn_builtin_sb := dyn_builtin_b[dyn_builtin_i..dyn_builtin_i + 8]\n",
+    "    dyn_builtin_w0 := #cast(u64, dyn_builtin_sa[0]) | (#cast(u64, dyn_builtin_sa[1]) << 8) | (#cast(u64, dyn_builtin_sa[2]) << 16) | (#cast(u64, dyn_builtin_sa[3]) << 24) | (#cast(u64, dyn_builtin_sa[4]) << 32) | (#cast(u64, dyn_builtin_sa[5]) << 40) | (#cast(u64, dyn_builtin_sa[6]) << 48) | (#cast(u64, dyn_builtin_sa[7]) << 56)\n",
+    "    dyn_builtin_v0 := #cast(u64, dyn_builtin_sb[0]) | (#cast(u64, dyn_builtin_sb[1]) << 8) | (#cast(u64, dyn_builtin_sb[2]) << 16) | (#cast(u64, dyn_builtin_sb[3]) << 24) | (#cast(u64, dyn_builtin_sb[4]) << 32) | (#cast(u64, dyn_builtin_sb[5]) << 40) | (#cast(u64, dyn_builtin_sb[6]) << 48) | (#cast(u64, dyn_builtin_sb[7]) << 56)\n",
+    "    if dyn_builtin_w0 != dyn_builtin_v0 { return false }\n",
+    "    dyn_builtin_i += 8\n",
+    "  }\n",
+    "  if dyn_builtin_i < dyn_builtin_n {\n",
+    "    dyn_builtin_t := dyn_builtin_n - 8\n",
+    "    dyn_builtin_sa := dyn_builtin_a[dyn_builtin_t..dyn_builtin_n]\n",
+    "    dyn_builtin_sb := dyn_builtin_b[dyn_builtin_t..dyn_builtin_n]\n",
+    "    dyn_builtin_w0 := #cast(u64, dyn_builtin_sa[0]) | (#cast(u64, dyn_builtin_sa[1]) << 8) | (#cast(u64, dyn_builtin_sa[2]) << 16) | (#cast(u64, dyn_builtin_sa[3]) << 24) | (#cast(u64, dyn_builtin_sa[4]) << 32) | (#cast(u64, dyn_builtin_sa[5]) << 40) | (#cast(u64, dyn_builtin_sa[6]) << 48) | (#cast(u64, dyn_builtin_sa[7]) << 56)\n",
+    "    dyn_builtin_v0 := #cast(u64, dyn_builtin_sb[0]) | (#cast(u64, dyn_builtin_sb[1]) << 8) | (#cast(u64, dyn_builtin_sb[2]) << 16) | (#cast(u64, dyn_builtin_sb[3]) << 24) | (#cast(u64, dyn_builtin_sb[4]) << 32) | (#cast(u64, dyn_builtin_sb[5]) << 40) | (#cast(u64, dyn_builtin_sb[6]) << 48) | (#cast(u64, dyn_builtin_sb[7]) << 56)\n",
+    "    return dyn_builtin_w0 == dyn_builtin_v0\n",
+    "  }\n",
+    "  return true\n",
+    "}\n",
+};
+static size_t str_eq_prelude_length(void) {
+  size_t total = 0;
+  for (size_t i = 0; i < sizeof(str_eq_prelude) / sizeof(str_eq_prelude[0]); ++i)
+    total += strlen(str_eq_prelude[i]);
+  return total;
+}
+static bool source_mentions_str_eq(const char *text, size_t len) {
+  if (!text || len < 2) return false;
+  return strstr(text, "==") != NULL || strstr(text, "!=") != NULL ||
+         strstr(text, "map[") != NULL || strstr(text, "#get") != NULL ||
+         strstr(text, "#set") != NULL || strstr(text, "#delete") != NULL ||
+         strstr(text, "#remove") != NULL;
+}
 static bool source_mentions_region(const char *text, size_t len) {
   if (!text || len < 4) return false;
   return strstr(text, "region") != NULL || strstr(text, "[..]") != NULL ||
@@ -699,6 +779,7 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
     out->context = sources->items[0].context;
   size_t total = 0;
   bool reflection = false;
+  bool str_eq = false;
   bool regions = out->context.optimization &&
                  out->context.optimization->region_stats &&
                  !out->context.runtime_support;
@@ -717,6 +798,9 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
       continue;
     reflection |= sources->items[i].needs_reflection;
     if (!reflection && !dyn_source_reflection(&sources->items[i], &reflection)) return 2;
+    if (!str_eq && !out->context.runtime_support &&
+        source_mentions_str_eq(sources->items[i].text, sources->items[i].length))
+      str_eq = true;
     if (!regions && !out->context.runtime_support &&
         source_mentions_region(sources->items[i].text, sources->items[i].length))
       regions = true;
@@ -729,6 +813,7 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
     }
   }
   size_t prelude = (reflection ? compiler_prelude_length() : 0) +
+                   (str_eq ? str_eq_prelude_length() : 0) +
                    (instrumentation ? sizeof(instrumentation_prelude) - 1 : 0) +
                    (regions ? sizeof(region_prelude) - 1 : 0);
   if (SIZE_MAX - total < prelude)
@@ -747,6 +832,13 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
       for (size_t i = 0; i < dyn_compiler_prelude_count; ++i) {
         size_t n = strlen(dyn_compiler_prelude[i]);
         memcpy(out->text + at, dyn_compiler_prelude[i], n);
+        at += n;
+      }
+    }
+    if (str_eq) {
+      for (size_t i = 0; i < sizeof(str_eq_prelude) / sizeof(str_eq_prelude[0]); ++i) {
+        size_t n = strlen(str_eq_prelude[i]);
+        memcpy(out->text + at, str_eq_prelude[i], n);
         at += n;
       }
     }
@@ -816,8 +908,8 @@ static int sources_merge_impl(DynSources *sources, bool move_owned, const char *
   out->compact_only = out->compact_validated = true;
   if (prelude) {
     char prelude_key[32];
-    snprintf(prelude_key, sizeof(prelude_key), "<dyn:prelude:%d%d%d>",
-             reflection ? 1 : 0, instrumentation ? 1 : 0, regions ? 1 : 0);
+    snprintf(prelude_key, sizeof(prelude_key), "<dyn:prelude:%d%d%d%d>",
+             reflection ? 1 : 0, str_eq ? 1 : 0, instrumentation ? 1 : 0, regions ? 1 : 0);
     DynSource part = {.path = prelude_key, .text = out->text, .length = prelude, .context = out->context};
     if (!dyn_source_prepare(&part) || !part.compact_validated) {
       exp_snapshot_release(part.compact); dyn_source_free(out); return 2;

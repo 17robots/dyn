@@ -1,3 +1,5 @@
+use "core/slice"
+
 // A ring buffer over caller storage: first in, first out, at most data.len
 // values of any type. Bytes are a Ring<u8>:
 //
@@ -111,20 +113,26 @@ pub fn peek_at<T>(state: *const Ring<T>, index: usize) T! {
 
 // Pushes as many elements from src as fit without overwriting; returns count pushed.
 pub fn push_slice<T>(state: *Ring<T>, src: []const T) usize {
-  room := state.data.len - state.length
+  cap := state.data.len
+  room := cap - state.length
   n := src.len
   if n > room { n = room }
-  for i in 0..n {
-    tail := state.data.len - state.read
-    idx: usize = 0
-    if state.length < tail {
-      idx = state.read + state.length
-    } else {
-      idx = state.length - tail
-    }
-    state.data[idx] = src[i]
-    state.length += 1
+  if n == 0 { return 0 }
+  tail := cap - state.read
+  write: usize = 0
+  if state.length < tail {
+    write = state.read + state.length
+  } else {
+    write = state.length - tail
   }
+  first := cap - write
+  if first > n { first = n }
+  _ = slice.copy(state.data[write..write + first], src[..first])
+  second := n - first
+  if second > 0 {
+    _ = slice.copy(state.data[..second], src[first..n])
+  }
+  state.length += n
   return n
 }
 
@@ -132,12 +140,30 @@ pub fn push_slice<T>(state: *Ring<T>, src: []const T) usize {
 pub fn pop_slice<T>(state: *Ring<T>, dst: []T) usize {
   n := state.length
   if n > dst.len { n = dst.len }
-  for i in 0..n {
-    dst[i] = #take(&state.data[state.read])
-    next := state.read + 1
-    if next == state.data.len { next = 0 }
-    state.read = next
-    state.length -= 1
+  if n == 0 { return 0 }
+  #if !#typeof(T).nocopy {
+    cap := state.data.len
+    first := cap - state.read
+    if first > n { first = n }
+    _ = slice.copy(dst[..first], state.data[state.read..state.read + first])
+    second := n - first
+    if second > 0 {
+      _ = slice.copy(dst[first..n], state.data[..second])
+      state.read = second
+    } else {
+      next := state.read + first
+      if next == cap { next = 0 }
+      state.read = next
+    }
+    state.length -= n
+  } else {
+    for i in 0..n {
+      dst[i] = #take(&state.data[state.read])
+      next := state.read + 1
+      if next == state.data.len { next = 0 }
+      state.read = next
+      state.length -= 1
+    }
   }
   return n
 }

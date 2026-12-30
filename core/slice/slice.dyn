@@ -9,10 +9,19 @@
 // Returns true when `a` and `b` have the same length and equal elements.
 pub fn equal<T>(a: []const T, b: []const T) bool {
   if a.len != b.len { return false }
-  for i in 0..a.len {
-    if a[i] != b[i] { return false }
+  #if #typeof(T).unique_bytes {
+    #if #typeof(T).size == 0 {
+      return true
+    } else {
+      if a.len == 0 || &a[0] == &b[0] { return true }
+      return equal_unique_bytes(a, b)
+    }
+  } else {
+    for i in 0..a.len {
+      if a[i] != b[i] { return false }
+    }
+    return true
   }
-  return true
 }
 
 // Returns the first index where `items[i] == target`, or fails if absent.
@@ -112,8 +121,17 @@ pub fn copy<T>(destination: []T, source: []const T) usize {
   if destination.len < source.len {
     #panic("copy destination too small")
   }
-  for i in 0..source.len {
-    destination[i] = source[i]
+  const info := #typeof(T)
+  #if (info.kind == .Integer || info.kind == .Float || info.kind == .Bool || info.kind == .Pointer || info.kind == .Rawptr || info.kind == .Function) && info.size <= 8 {
+    for i in 0..source.len {
+      destination[i] = source[i]
+    }
+  } else {
+    #if info.size > 0 {
+      if source.len > 0 {
+        copy_bytes(destination, source)
+      }
+    }
   }
   return source.len
 }
@@ -129,15 +147,9 @@ pub fn move<T>(destination: []T, source: []const T) usize {
   if destination_inside_source(destination, source) {
     // destination starts inside source: copy from the end so no element is
     // overwritten before it is read.
-    i := n
-    for i > 0 {
-      i -= 1
-      destination[i] = source[i]
-    }
+    move_backward_bytes(destination, source)
   } else {
-    for i in 0..n {
-      destination[i] = source[i]
-    }
+    _ = copy(destination, source)
   }
   return n
 }
@@ -151,14 +163,29 @@ pub fn swap<T>(a, b: *T) {
 
 // Sets every element of destination to its zero value.
 pub fn zero<T>(destination: []T) {
-  empty: T
-  for *item in destination {
-    item.* = empty
+  const k := #typeof(T).kind
+  #if k == .Integer || k == .Float || k == .Bool || k == .Pointer || k == .Rawptr || k == .Simd || k == .Slice || k == .String || k == .Function {
+    #if #typeof(T).size > 0 {
+      if destination.len == 0 { return }
+      zero_bytes(destination)
+    }
+  } else {
+    empty: T
+    for *item in destination {
+      item.* = empty
+    }
   }
 }
 
 // Sets every element of destination to value.
 pub fn fill<T>(destination: []T, value: T) {
+  const sz := #typeof(T).size
+  #if sz == 1 || sz == 2 || sz == 4 {
+    if destination.len * sz >= 16 {
+      fill_small(destination, value)
+      return
+    }
+  }
   for i in 0..destination.len {
     destination[i] = value
   }
