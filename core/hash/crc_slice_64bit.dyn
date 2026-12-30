@@ -1,0 +1,79 @@
+#target(pointer_bits: 64)
+
+use binary "core/encoding/binary"
+
+fn make_crc32_slice_tables(poly: u32) [2048]u32 {
+  t: [2048]u32
+  c: u32 = 0
+  idx: usize = 0
+  for i in 0..256 {
+    c = #cast(u32, i)
+    for _ in 0..8 {
+      if (c & 1) != 0 {
+        c = (c >> 1) ^ poly
+      } else {
+        c = c >> 1
+      }
+    }
+    t[i] = c
+  }
+  for s in 1..8 {
+    prev_base := (s - 1) * 256
+    base := s * 256
+    for i in 0..256 {
+      c = t[prev_base + i]
+      idx = c & 255
+      t[base + i] = (c >> 8) ^ t[idx]
+    }
+  }
+  return t
+}
+
+const crc32_slice_tables := make_crc32_slice_tables(0xedb88320)
+const crc32c_slice_tables := make_crc32_slice_tables(0x82f63b78)
+
+fn crc32_update_impl(previous: u32, source: []const u8) u32 {
+  value := previous ^ 4294967295
+  at: usize = 0
+  for at + 8 <= source.len {
+    low := binary.load_u32_le(source[at..]) ^ value
+    high := binary.load_u32_le(source[at + 4..])
+    value = crc32_slice_tables[1792 + (low & 255)] ^
+      crc32_slice_tables[1536 + ((low >> 8) & 255)] ^
+      crc32_slice_tables[1280 + ((low >> 16) & 255)] ^
+      crc32_slice_tables[1024 + (low >> 24)] ^
+      crc32_slice_tables[768 + (high & 255)] ^
+      crc32_slice_tables[512 + ((high >> 8) & 255)] ^
+      crc32_slice_tables[256 + ((high >> 16) & 255)] ^
+      crc32_slice_tables[high >> 24]
+    at += 8
+  }
+  for at < source.len {
+    value = crc32_table[(value ^ source[at]) & 255] ^ (value >> 8)
+    at += 1
+  }
+  return value ^ 4294967295
+}
+
+fn crc32c_update_impl(crc: u32, data: []const u8) u32 {
+  value := crc ^ 0xffffffff
+  at: usize = 0
+  for at + 8 <= data.len {
+    low := binary.load_u32_le(data[at..]) ^ value
+    high := binary.load_u32_le(data[at + 4..])
+    value = crc32c_slice_tables[1792 + (low & 255)] ^
+      crc32c_slice_tables[1536 + ((low >> 8) & 255)] ^
+      crc32c_slice_tables[1280 + ((low >> 16) & 255)] ^
+      crc32c_slice_tables[1024 + (low >> 24)] ^
+      crc32c_slice_tables[768 + (high & 255)] ^
+      crc32c_slice_tables[512 + ((high >> 8) & 255)] ^
+      crc32c_slice_tables[256 + ((high >> 16) & 255)] ^
+      crc32c_slice_tables[high >> 24]
+    at += 8
+  }
+  for at < data.len {
+    value = (value >> 8) ^ Crc32cTable[(value ^ data[at]) & 0xff]
+    at += 1
+  }
+  return value ^ 0xffffffff
+}

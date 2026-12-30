@@ -13,15 +13,33 @@ fn mask_valid(mask: u32, bits: u16) bool {
   }
   return (mask & (mask + 1)) == 0
 }
-fn component(pixel, mask: u32, missing: u8) u8 {
-  if mask == 0 { return missing }
-  for (mask & 1) == 0 {
-    mask >>= 1
-    pixel >>= 1
+struct ChannelSpec {
+  shift: u32,
+  max: u32,
+  half: u64,
+  recip: u64,
+  missing: u8,
+}
+fn make_channel(mask: u32, missing: u8) ChannelSpec {
+  if mask == 0 { return ChannelSpec{ missing: missing } }
+  shift: u32 = 0
+  m := mask
+  for (m & 1) == 0 {
+    m >>= 1
+    shift += 1
   }
-  value := #cast(u64, pixel & mask)
-  maximum := #cast(u64, mask)
-  return #cast(u8, ((value * 255 + maximum / 2) / maximum))
+  recip: u64 = 0
+  if m <= 1023 {
+    recip = ((#cast(u64, 1) << 32) + #cast(u64, m) - 1) / #cast(u64, m)
+  }
+  return ChannelSpec{ shift: shift, max: m, half: #cast(u64, m) / 2, recip: recip, missing: missing }
+}
+fn extract_channel(pixel: u32, spec: ChannelSpec) u8 {
+  if spec.max == 0 { return spec.missing }
+  v := (pixel >> spec.shift) & spec.max
+  if spec.max == 255 { return #cast(u8, v) }
+  if spec.recip != 0 { return #cast(u8, (((#cast(u64, v) * 255 + spec.half) * spec.recip) >> 32)) }
+  return #cast(u8, ((#cast(u64, v) * 255 + spec.half) / spec.max))
 }
 // Ownership: pixels are allocated in the active region; source is read only
 // during this call. Invalid/unsupported input allocates nothing in out.
@@ -95,48 +113,162 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if declared != 0 && (declared > source.len || declared < pixel_at + row * height) {
     fail .Invalid(2)
   }
-  region scratch(from: &out) {
-    pixels := #try_alloc_many(u8, #cast(usize, width) * #cast(usize, height) * 4) catch { fail .TooLarge(pixel_at) }
-    for y in 0..#cast(usize, height) {
-      sy := y
-      if signed_height > 0 {
-        sy = #cast(usize, height) - 1 - y
+  w := #cast(usize, width)
+  h := #cast(usize, height)
+  if bits > 8 {
+    // 16/24/32-bit rasters are fully validated above and cannot fail mid-loop,
+    // so allocating directly in out preserves zero-alloc-on-failure without a clone.
+    pixels := #try_alloc_many(u8, w * h * 4) catch { fail .TooLarge(pixel_at) }
+    if bits == 24 {
+      for y in 0..h {
+        sy := y
+        if signed_height > 0 { sy = h - 1 - y }
+        p := pixel_at + sy * row
+        at := y * w * 4
+        for _ in 0..w {
+          pixels[at] = source[p + 2]
+          pixels[at + 1] = source[p + 1]
+          pixels[at + 2] = source[p]
+          pixels[at + 3] = 255
+          p += 3
+          at += 4
+        }
       }
-      start := pixel_at + sy * row
-      for x in 0..#cast(usize, width) {
-        at := (y * width + x) * 4
-        if bits <= 8 {
-          index: usize = 0
-          if bits == 8 {
-            index = source[start + x]
-          } else if bits == 4 {
-            index = (source[start + x / 2] >> ((1 - x % 2) * 4)) & 15
-          } else {
-            index = (source[start + x / 8] >> (7 - x % 8)) & 1
+    } else if bits == 32 {
+      r_spec := make_channel(masks[0], 0)
+      g_spec := make_channel(masks[1], 0)
+      b_spec := make_channel(masks[2], 0)
+      a_spec := make_channel(masks[3], 255)
+      if r_spec.max == 255 && g_spec.max == 255 && b_spec.max == 255 && a_spec.max == 0 {
+        r_sh := r_spec.shift
+        g_sh := g_spec.shift
+        b_sh := b_spec.shift
+        for y in 0..h {
+          sy := y
+          if signed_height > 0 { sy = h - 1 - y }
+          p := pixel_at + sy * row
+          at := y * w * 4
+          for _ in 0..w {
+            value := binary.load_u32_le(source[p..])
+            pixels[at] = (value >> r_sh) & 255
+            pixels[at + 1] = (value >> g_sh) & 255
+            pixels[at + 2] = (value >> b_sh) & 255
+            pixels[at + 3] = 255
+            p += 4
+            at += 4
           }
-          if index >= palette_count { fail .Invalid(start + x * bits / 8) }
+        }
+      } else if r_spec.max == 255 && g_spec.max == 255 && b_spec.max == 255 && a_spec.max == 255 {
+        r_sh := r_spec.shift
+        g_sh := g_spec.shift
+        b_sh := b_spec.shift
+        a_sh := a_spec.shift
+        for y in 0..h {
+          sy := y
+          if signed_height > 0 { sy = h - 1 - y }
+          p := pixel_at + sy * row
+          at := y * w * 4
+          for _ in 0..w {
+            value := binary.load_u32_le(source[p..])
+            pixels[at] = (value >> r_sh) & 255
+            pixels[at + 1] = (value >> g_sh) & 255
+            pixels[at + 2] = (value >> b_sh) & 255
+            pixels[at + 3] = (value >> a_sh) & 255
+            p += 4
+            at += 4
+          }
+        }
+      } else {
+        for y in 0..h {
+          sy := y
+          if signed_height > 0 { sy = h - 1 - y }
+          p := pixel_at + sy * row
+          at := y * w * 4
+          for _ in 0..w {
+            value := binary.load_u32_le(source[p..])
+            pixels[at] = extract_channel(value, r_spec)
+            pixels[at + 1] = extract_channel(value, g_spec)
+            pixels[at + 2] = extract_channel(value, b_spec)
+            pixels[at + 3] = extract_channel(value, a_spec)
+            p += 4
+            at += 4
+          }
+        }
+      }
+    } else {
+      r_spec := make_channel(masks[0], 0)
+      g_spec := make_channel(masks[1], 0)
+      b_spec := make_channel(masks[2], 0)
+      a_spec := make_channel(masks[3], 255)
+      for y in 0..h {
+        sy := y
+        if signed_height > 0 { sy = h - 1 - y }
+        p := pixel_at + sy * row
+        at := y * w * 4
+        for _ in 0..w {
+          value: u32 = binary.load_u16_le(source[p..])
+          pixels[at] = extract_channel(value, r_spec)
+          pixels[at + 1] = extract_channel(value, g_spec)
+          pixels[at + 2] = extract_channel(value, b_spec)
+          pixels[at + 3] = extract_channel(value, a_spec)
+          p += 2
+          at += 4
+        }
+      }
+    }
+    return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: pixels }
+  }
+  region scratch(from: &out) {
+    pixels := #try_alloc_many(u8, w * h * 4) catch { fail .TooLarge(pixel_at) }
+    if bits == 8 {
+      for y in 0..h {
+        sy := y
+        if signed_height > 0 { sy = h - 1 - y }
+        start := pixel_at + sy * row
+        at := y * w * 4
+        for x in 0..w {
+          index: usize = source[start + x]
+          if index >= palette_count { fail .Invalid(start + x) }
           p := header_end + index * 4
           pixels[at] = source[p + 2]
           pixels[at + 1] = source[p + 1]
           pixels[at + 2] = source[p]
           pixels[at + 3] = 255
-        } else if bits == 24 {
-          p := start + x * 3
+          at += 4
+        }
+      }
+    } else if bits == 4 {
+      for y in 0..h {
+        sy := y
+        if signed_height > 0 { sy = h - 1 - y }
+        start := pixel_at + sy * row
+        at := y * w * 4
+        for x in 0..w {
+          index: usize = (source[start + x / 2] >> ((1 - x % 2) * 4)) & 15
+          if index >= palette_count { fail .Invalid(start + x / 2) }
+          p := header_end + index * 4
           pixels[at] = source[p + 2]
           pixels[at + 1] = source[p + 1]
           pixels[at + 2] = source[p]
           pixels[at + 3] = 255
-        } else {
-          value: u32 = 0
-          if bits == 16 {
-            value = binary.load_u16_le(source[start + x * 2..])
-          } else {
-            value = binary.load_u32_le(source[start + x * 4..])
-          }
-          pixels[at] = component(value, masks[0], 0)
-          pixels[at + 1] = component(value, masks[1], 0)
-          pixels[at + 2] = component(value, masks[2], 0)
-          pixels[at + 3] = component(value, masks[3], 255)
+          at += 4
+        }
+      }
+    } else {
+      for y in 0..h {
+        sy := y
+        if signed_height > 0 { sy = h - 1 - y }
+        start := pixel_at + sy * row
+        at := y * w * 4
+        for x in 0..w {
+          index: usize = (source[start + x / 8] >> (7 - x % 8)) & 1
+          if index >= palette_count { fail .Invalid(start + x / 8) }
+          p := header_end + index * 4
+          pixels[at] = source[p + 2]
+          pixels[at + 1] = source[p + 1]
+          pixels[at + 2] = source[p]
+          pixels[at + 3] = 255
+          at += 4
         }
       }
     }

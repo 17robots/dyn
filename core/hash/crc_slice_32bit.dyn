@@ -1,0 +1,20 @@
+#target(pointer_bits: 32)
+
+// 32-bit targets keep flash small by using the 256-entry byte tables directly.
+
+fn crc32_update_impl(previous: u32, source: []const u8) u32 {
+  value := previous ^ 4294967295
+  for byte in source {
+    value = crc32_table[(value ^ byte) & 255] ^ (value >> 8)
+  }
+  return value ^ 4294967295
+}
+
+fn crc32c_update_impl(crc: u32, data: []const u8) u32 {
+  value := crc ^ 0xffffffff
+  for b in data {
+    idx := #cast(usize, (value ^ b) & 0xff)
+    value = (value >> 8) ^ Crc32cTable[idx]
+  }
+  return value ^ 0xffffffff
+}

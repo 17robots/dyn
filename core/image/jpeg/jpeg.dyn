@@ -1,5 +1,4 @@
 use parse "core/parse"
-use math "core/math"
 use image "core/image"
 use binary "core/encoding/binary"
 // What stopped the decoder.
@@ -7,14 +6,16 @@ enum Problem { None, Invalid, TooLarge, Unsupported }
 // ITU-T T.81 baseline sequential Huffman JPEG, 8-bit gray/RGB/YCbCr.
 // Interleaved and separate scans, restart markers, 1..4 sampling factors.
 // No progressive/arithmetic/lossless, CMYK, DNL or color-profile processing.
-// Chroma uses nearest-neighbor upsampling. IDCT is a portable f64 reference.
-struct Huffman { counts: [16]u16, first: [16]u32, offsets: [16]u16, values: [256]u8, valid: bool }
+// Chroma uses nearest-neighbor upsampling. IDCT uses integer Loeffler butterflies.
+const FastBits: u8 = 9
+const FastSize: usize = 512
+struct Huffman { counts: [16]u16, first: [16]u32, offsets: [16]u16, values: [256]u8, fast: [FastSize]u16, valid: bool }
 struct Component { id: u8, h: u8, v: u8, quant: u8, dc_table: u8, ac_table: u8, prediction: i32, stride: usize, rows: usize, pixels: []u8, decoded: bool }
 struct Decoder {
   source: []const u8, at: usize, kind: Problem,
   width: usize, height: usize, count: usize, hmax: u8, vmax: u8,
   components: [3]Component, quant: [4][64]u16, quant_valid: [4]bool,
-  dc: [4]Huffman, ac: [4]Huffman, basis: [64]f64, restart: usize,
+  dc: [4]Huffman, ac: [4]Huffman, restart: usize,
   has_adobe: bool,
   adobe: i32,
 }
@@ -24,28 +25,32 @@ fn invalid(decoder: *Decoder) bool {
   decoder.kind = .Invalid
   return false
 }
+// Refills bit buffer without setting failed or consuming markers (0xFF <nonzero>).
+fn refill(bits: *Bits) {
+  for bits.count <= 16 && bits.at < bits.source.len {
+    b := bits.source[bits.at]
+    if b == 255 {
+      if bits.at + 1 >= bits.source.len || bits.source[bits.at + 1] != 0 { break }
+      bits.at += 2
+    } else {
+      bits.at += 1
+    }
+    bits.buffer = #wrapping(bits.buffer << 8) | b
+    bits.count += 8
+  }
+}
 fn take(bits: *Bits, count: u8) u32 {
-  for bits.count < count {
-    if bits.at >= bits.source.len {
+  if bits.count < count {
+    refill(bits)
+    if bits.count < count {
       bits.failed = true
       return 0
     }
-    value := bits.source[bits.at]
-    bits.at += 1
-    if value == 255 {
-      if bits.at == bits.source.len || bits.source[bits.at] != 0 {
-        bits.failed = true
-        return 0
-      }
-      bits.at += 1
-    }
-    bits.buffer = #wrapping(bits.buffer << 8) | value
-    bits.count += 8
   }
   bits.count -= count
   return (bits.buffer >> bits.count) & ((#cast(u32, 1) << count) - 1)
 }
-fn symbol(bits: *Bits, table: *const Huffman) u8 {
+fn symbol_slow(bits: *Bits, table: *const Huffman) u8 {
   value: u32 = 0
   for length in 0..16 {
     value = (value << 1) | take(bits, 1)
@@ -57,6 +62,28 @@ fn symbol(bits: *Bits, table: *const Huffman) u8 {
   }
   bits.failed = true
   return 0
+}
+fn symbol(bits: *Bits, table: *const Huffman) u8 {
+  if bits.count < FastBits {
+    refill(bits)
+  }
+  if bits.count >= FastBits {
+    peek := (bits.buffer >> (bits.count - FastBits)) & 511
+    entry := table.fast[peek]
+    if entry != 0 {
+      bits.count -= entry >> 8
+      return entry & 255
+    }
+  } else if bits.count > 0 {
+    peek := #wrapping(bits.buffer << (FastBits - bits.count)) & 511
+    entry := table.fast[peek]
+    length := #cast(u8, entry >> 8)
+    if length != 0 && length <= bits.count {
+      bits.count -= length
+      return entry & 255
+    }
+  }
+  return symbol_slow(bits, table)
 }
 fn signed(bits: *Bits, size: u8) i32 {
   if size == 0 { return 0 }
@@ -70,13 +97,13 @@ fn clamp(value: i32) u8 {
   if value > 255 { return 255 }
   return #cast(u8, value)
 }
-fn sample_value(value: f64) u8 {
-  if value <= 0.0 { return 0 }
-  if value >= 255.0 { return 255 }
-  return #cast(u8, math.floor(value + 0.5))
+fn clamp64(value: i64) u8 {
+  if value < 0 { return 0 }
+  if value > 255 { return 255 }
+  return #cast(u8, value)
 }
 fn block(decoder: *Decoder, bits: *Bits, component: *Component, bx, by: usize) bool {
-  coefficients: [64]f64
+  coefficients: [64]i32
   category := symbol(bits, &decoder.dc[component.dc_table])
   if bits.failed || category > 11 { return invalid(decoder) }
   difference := signed(bits, category)
@@ -85,7 +112,7 @@ fn block(decoder: *Decoder, bits: *Bits, component: *Component, bx, by: usize) b
     return invalid(decoder)
   }
   q := #cast(usize, component.quant)
-  coefficients[0] = (component.prediction * decoder.quant[q][0])
+  coefficients[0] = component.prediction * decoder.quant[q][0]
   at: usize = 1
   nonzero := false
   for at < 64 {
@@ -103,37 +130,131 @@ fn block(decoder: *Decoder, bits: *Bits, component: *Component, bx, by: usize) b
     at += run
     amplitude := signed(bits, size)
     if bits.failed { return invalid(decoder) }
-    coefficients[Zigzag[at]] = (amplitude * decoder.quant[q][at])
+    coefficients[Zigzag[at]] = amplitude * decoder.quant[q][at]
     nonzero = true
     at += 1
   }
+  stride := component.stride
+  base := by * 8 * stride + bx * 8
   if !nonzero {
-    pixel := sample_value(coefficients[0] / 8.0 + 128.0)
+    pixel := clamp(((coefficients[0] + 4) >> 3) + 128)
     for y in 0..8 {
+      row_at := base + y * stride
       for x in 0..8 {
-        component.pixels[(by * 8 + y) * component.stride + bx * 8 + x] = pixel
+        component.pixels[row_at + x] = pixel
       }
     }
     return true
   }
-  temporary: [64]f64
-  for v in 0..8 {
-    for x in 0..8 {
-      sum: f64 = 0.0
-      for u in 0..8 {
-        sum += coefficients[v * 8 + u] * decoder.basis[x * 8 + u]
+  // Pass 1: 1D Loeffler integer IDCT across rows (12-bit fixed-point).
+  temporary: [64]i32
+  for r in 0..8 {
+    o := r * 8
+    s0: i64 = coefficients[o]
+    s1: i64 = coefficients[o + 1]
+    s2: i64 = coefficients[o + 2]
+    s3: i64 = coefficients[o + 3]
+    s4: i64 = coefficients[o + 4]
+    s5: i64 = coefficients[o + 5]
+    s6: i64 = coefficients[o + 6]
+    s7: i64 = coefficients[o + 7]
+    if s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 0 {
+      if s0 != 0 {
+        dc := #cast(i32, s0 << 2)
+        for k in 0..8 {
+          temporary[o + k] = dc
+        }
       }
-      temporary[v * 8 + x] = sum
+      continue
     }
+    p1 := (s2 + s6) * 2217
+    t2 := p1 + s6 * -7568
+    t3 := p1 + s2 * 3135
+    t0 := (s0 + s4) << 12
+    t1 := (s0 - s4) << 12
+    x0 := t0 + t3 + 512
+    x3 := t0 - t3 + 512
+    x1 := t1 + t2 + 512
+    x2 := t1 - t2 + 512
+    p3 := s7 + s3
+    p4 := s5 + s1
+    p1 = s7 + s1
+    p2 := s5 + s3
+    p5 := (p3 + p4) * 4816
+    o0 := s7 * 1223
+    o1 := s5 * 8410
+    o2 := s3 * 12586
+    o3 := s1 * 6149
+    p1 = p1 * -3686
+    p2 = p2 * -10498
+    p3 = p3 * -8035 + p5
+    p4 = p4 * -1598 + p5
+    o0 = o0 + p1 + p3
+    o1 = o1 + p2 + p4
+    o2 = o2 + p2 + p3
+    o3 = o3 + p1 + p4
+    temporary[o] = #cast(i32, (x0 + o3) >> 10)
+    temporary[o + 7] = #cast(i32, (x0 - o3) >> 10)
+    temporary[o + 1] = #cast(i32, (x1 + o2) >> 10)
+    temporary[o + 6] = #cast(i32, (x1 - o2) >> 10)
+    temporary[o + 2] = #cast(i32, (x2 + o1) >> 10)
+    temporary[o + 5] = #cast(i32, (x2 - o1) >> 10)
+    temporary[o + 3] = #cast(i32, (x3 + o0) >> 10)
+    temporary[o + 4] = #cast(i32, (x3 - o0) >> 10)
   }
-  for y in 0..8 {
-    for x in 0..8 {
-      sum: f64 = 0.0
-      for v in 0..8 {
-        sum += temporary[v * 8 + x] * decoder.basis[y * 8 + v]
+  // Pass 2: 1D Loeffler integer IDCT down columns, level-shifted +128 and clamped.
+  for col in 0..8 {
+    s0: i64 = temporary[col]
+    s1: i64 = temporary[col + 8]
+    s2: i64 = temporary[col + 16]
+    s3: i64 = temporary[col + 24]
+    s4: i64 = temporary[col + 32]
+    s5: i64 = temporary[col + 40]
+    s6: i64 = temporary[col + 48]
+    s7: i64 = temporary[col + 56]
+    dst := base + col
+    if s1 == 0 && s2 == 0 && s3 == 0 && s4 == 0 && s5 == 0 && s6 == 0 && s7 == 0 {
+      px := clamp64(((s0 + 16) >> 5) + 128)
+      for k in 0..8 {
+        component.pixels[dst + k * stride] = px
       }
-      component.pixels[(by * 8 + y) * component.stride + bx * 8 + x] = sample_value(sum / 4.0 + 128.0)
+      continue
     }
+    p1 := (s2 + s6) * 2217
+    t2 := p1 + s6 * -7568
+    t3 := p1 + s2 * 3135
+    t0 := (s0 + s4) << 12
+    t1 := (s0 - s4) << 12
+    bias: i64 = (128 << 17) + 65536
+    x0 := t0 + t3 + bias
+    x3 := t0 - t3 + bias
+    x1 := t1 + t2 + bias
+    x2 := t1 - t2 + bias
+    p3 := s7 + s3
+    p4 := s5 + s1
+    p1 = s7 + s1
+    p2 := s5 + s3
+    p5 := (p3 + p4) * 4816
+    o0 := s7 * 1223
+    o1 := s5 * 8410
+    o2 := s3 * 12586
+    o3 := s1 * 6149
+    p1 = p1 * -3686
+    p2 = p2 * -10498
+    p3 = p3 * -8035 + p5
+    p4 = p4 * -1598 + p5
+    o0 = o0 + p1 + p3
+    o1 = o1 + p2 + p4
+    o2 = o2 + p2 + p3
+    o3 = o3 + p1 + p4
+    component.pixels[dst] = clamp64((x0 + o3) >> 17)
+    component.pixels[dst + 7 * stride] = clamp64((x0 - o3) >> 17)
+    component.pixels[dst + stride] = clamp64((x1 + o2) >> 17)
+    component.pixels[dst + 6 * stride] = clamp64((x1 - o2) >> 17)
+    component.pixels[dst + 2 * stride] = clamp64((x2 + o1) >> 17)
+    component.pixels[dst + 5 * stride] = clamp64((x2 - o1) >> 17)
+    component.pixels[dst + 3 * stride] = clamp64((x3 + o0) >> 17)
+    component.pixels[dst + 4 * stride] = clamp64((x3 - o0) >> 17)
   }
   return true
 }
@@ -190,6 +311,25 @@ fn huffman(decoder: *Decoder, payload: []const u8) bool {
       table.values[i] = payload[at + i]
     }
     at += count
+    for i in 0..FastSize {
+      table.fast[i] = 0
+    }
+    for i in 0..#cast(usize, FastBits) {
+      n := #cast(usize, table.counts[i])
+      if n == 0 { continue }
+      shift := #cast(u32, #cast(usize, FastBits) - 1 - i)
+      span := #cast(usize, 1) << shift
+      offset := #cast(usize, table.offsets[i])
+      first_code := table.first[i]
+      len_tag := #cast(u16, i + 1) << 8
+      for k in 0..n {
+        entry := len_tag | table.values[offset + k]
+        base := #cast(usize, (first_code + #cast(u32, k)) << shift)
+        for j in 0..span {
+          table.fast[base + j] = entry
+        }
+      }
+    }
     table.valid = true
   }
   return true
@@ -261,8 +401,9 @@ fn allocate_planes(decoder: *Decoder) bool in region {
   return true
 }
 fn padding(bits: *const Bits) bool {
+  if bits.failed || bits.count >= 8 { return false }
   mask := (#cast(u32, 1) << bits.count) - 1
-  return !bits.failed && (bits.buffer & mask) == mask
+  return (bits.buffer & mask) == mask
 }
 fn scan(decoder: *Decoder, payload: []const u8) bool {
   if decoder.count == 0 || payload.len < 6 { return invalid(decoder) }
@@ -353,27 +494,192 @@ fn scan(decoder: *Decoder, payload: []const u8) bool {
   }
   return true
 }
-fn channel(decoder: *const Decoder, index: usize, x, y: usize) i32 {
-  component := &decoder.components[index]
-  sx := x * component.h / decoder.hmax
-  sy := y * component.v / decoder.vmax
-  return component.pixels[sy * component.stride + sx]
+fn render_pixels(decoder: *const Decoder, pixels: []u8, indices: [3]usize, direct: bool) {
+  w := decoder.width
+  h := decoder.height
+  hmax: usize = decoder.hmax
+  vmax: usize = decoder.vmax
+  c0 := &decoder.components[indices[0]]
+  p0 := c0.pixels
+  if decoder.count == 1 {
+    for y in 0..h {
+      row0 := y * c0.stride
+      dst := y * w * 4
+      for x in 0..w {
+        v := p0[row0 + x]
+        pixels[dst] = v
+        pixels[dst + 1] = v
+        pixels[dst + 2] = v
+        pixels[dst + 3] = 255
+        dst += 4
+      }
+    }
+    return
+  }
+  c1 := &decoder.components[indices[1]]
+  c2 := &decoder.components[indices[2]]
+  p1 := c1.pixels
+  p2 := c2.pixels
+  h0: usize = c0.h
+  h1: usize = c1.h
+  h2: usize = c2.h
+  v0: usize = c0.v
+  v1: usize = c1.v
+  v2: usize = c2.v
+  if direct {
+    if h0 == hmax && h1 == hmax && h2 == hmax {
+      for y in 0..h {
+        row0 := (y * v0 / vmax) * c0.stride
+        row1 := (y * v1 / vmax) * c1.stride
+        row2 := (y * v2 / vmax) * c2.stride
+        dst := y * w * 4
+        for x in 0..w {
+          pixels[dst] = p0[row0 + x]
+          pixels[dst + 1] = p1[row1 + x]
+          pixels[dst + 2] = p2[row2 + x]
+          pixels[dst + 3] = 255
+          dst += 4
+        }
+      }
+    } else {
+      for y in 0..h {
+        row0 := (y * v0 / vmax) * c0.stride
+        row1 := (y * v1 / vmax) * c1.stride
+        row2 := (y * v2 / vmax) * c2.stride
+        dst := y * w * 4
+        sx0: usize = 0
+        rem0: usize = 0
+        sx1: usize = 0
+        rem1: usize = 0
+        sx2: usize = 0
+        rem2: usize = 0
+        for _ in 0..w {
+          pixels[dst] = p0[row0 + sx0]
+          pixels[dst + 1] = p1[row1 + sx1]
+          pixels[dst + 2] = p2[row2 + sx2]
+          pixels[dst + 3] = 255
+          dst += 4
+          rem0 += h0
+          for rem0 >= hmax {
+            rem0 -= hmax
+            sx0 += 1
+          }
+          rem1 += h1
+          for rem1 >= hmax {
+            rem1 -= hmax
+            sx1 += 1
+          }
+          rem2 += h2
+          for rem2 >= hmax {
+            rem2 -= hmax
+            sx2 += 1
+          }
+        }
+      }
+    }
+    return
+  }
+  if h0 == hmax && h1 == hmax && h2 == hmax {
+    for y in 0..h {
+      row0 := (y * v0 / vmax) * c0.stride
+      row1 := (y * v1 / vmax) * c1.stride
+      row2 := (y * v2 / vmax) * c2.stride
+      dst := y * w * 4
+      for x in 0..w {
+        yv: i32 = p0[row0 + x]
+        cb: i32 = #cast(i32, p1[row1 + x]) - 128
+        cr: i32 = #cast(i32, p2[row2 + x]) - 128
+        pixels[dst] = clamp(yv + ((91881 * cr + 32768) >> 16))
+        pixels[dst + 1] = clamp(yv - ((22554 * cb + 46802 * cr + 32768) >> 16))
+        pixels[dst + 2] = clamp(yv + ((116130 * cb + 32768) >> 16))
+        pixels[dst + 3] = 255
+        dst += 4
+      }
+    }
+  } else if h0 == hmax && hmax == 2 && h1 == 1 && h2 == 1 {
+    pairs := w / 2
+    for y in 0..h {
+      row0 := (y * v0 / vmax) * c0.stride
+      row1 := (y * v1 / vmax) * c1.stride
+      row2 := (y * v2 / vmax) * c2.stride
+      dst := y * w * 4
+      for cx in 0..pairs {
+        x := cx * 2
+        cb: i32 = #cast(i32, p1[row1 + cx]) - 128
+        cr: i32 = #cast(i32, p2[row2 + cx]) - 128
+        r_off := (91881 * cr + 32768) >> 16
+        g_off := (22554 * cb + 46802 * cr + 32768) >> 16
+        b_off := (116130 * cb + 32768) >> 16
+        ya: i32 = p0[row0 + x]
+        yb: i32 = p0[row0 + x + 1]
+        pixels[dst] = clamp(ya + r_off)
+        pixels[dst + 1] = clamp(ya - g_off)
+        pixels[dst + 2] = clamp(ya + b_off)
+        pixels[dst + 3] = 255
+        pixels[dst + 4] = clamp(yb + r_off)
+        pixels[dst + 5] = clamp(yb - g_off)
+        pixels[dst + 6] = clamp(yb + b_off)
+        pixels[dst + 7] = 255
+        dst += 8
+      }
+      if (w & 1) != 0 {
+        yv: i32 = p0[row0 + w - 1]
+        cb: i32 = #cast(i32, p1[row1 + pairs]) - 128
+        cr: i32 = #cast(i32, p2[row2 + pairs]) - 128
+        pixels[dst] = clamp(yv + ((91881 * cr + 32768) >> 16))
+        pixels[dst + 1] = clamp(yv - ((22554 * cb + 46802 * cr + 32768) >> 16))
+        pixels[dst + 2] = clamp(yv + ((116130 * cb + 32768) >> 16))
+        pixels[dst + 3] = 255
+      }
+    }
+  } else {
+    for y in 0..h {
+      row0 := (y * v0 / vmax) * c0.stride
+      row1 := (y * v1 / vmax) * c1.stride
+      row2 := (y * v2 / vmax) * c2.stride
+      dst := y * w * 4
+      sx0: usize = 0
+      rem0: usize = 0
+      sx1: usize = 0
+      rem1: usize = 0
+      sx2: usize = 0
+      rem2: usize = 0
+      for _ in 0..w {
+        yv: i32 = p0[row0 + sx0]
+        cb: i32 = #cast(i32, p1[row1 + sx1]) - 128
+        cr: i32 = #cast(i32, p2[row2 + sx2]) - 128
+        pixels[dst] = clamp(yv + ((91881 * cr + 32768) >> 16))
+        pixels[dst + 1] = clamp(yv - ((22554 * cb + 46802 * cr + 32768) >> 16))
+        pixels[dst + 2] = clamp(yv + ((116130 * cb + 32768) >> 16))
+        pixels[dst + 3] = 255
+        dst += 4
+        rem0 += h0
+        for rem0 >= hmax {
+          rem0 -= hmax
+          sx0 += 1
+        }
+        rem1 += h1
+        for rem1 >= hmax {
+          rem1 -= hmax
+          sx1 += 1
+        }
+        rem2 += h2
+        for rem2 >= hmax {
+          rem2 -= hmax
+          sx2 += 1
+        }
+      }
+    }
+  }
 }
 // Ownership: pixels are allocated in the active region; source is read only
 // during this call. Invalid/unsupported input allocates nothing in out.
 pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if source.len < 4 || source[0] != 255 || source[1] != 216 { fail .Invalid(0) }
-  decoder := Decoder{ source: source, at: 2 }
-  for x in 0..8 {
-    for u in 0..8 {
-      factor: f64 = 1.0
-      if u == 0 {
-        factor = 0.7071067811865475244
-      }
-      decoder.basis[x * 8 + u] = factor * math.cos(#cast(f64, ((2 * x + 1) * u)) * 3.14159265358979323846 / 16.0)
-    }
-  }
   region scratch(from: &out) {
+    decoder := #try_alloc(Decoder) catch { fail .TooLarge(0) }
+    decoder.source = source
+    decoder.at = 2
     for decoder.at < source.len {
       if source[decoder.at] != 255 { fail .Invalid(decoder.at) }
       for decoder.at < source.len && source[decoder.at] == 255 {
@@ -417,33 +723,7 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
         }
         in out {
           pixels := #try_alloc_many(u8, decoder.width * decoder.height * 4) catch { fail .TooLarge(decoder.at) }
-          for y in 0..decoder.height {
-            for x in 0..decoder.width {
-              dst := (y * decoder.width + x) * 4
-              a := channel(&decoder, indices[0], x, y)
-              r := a
-              g := a
-              b := a
-              if decoder.count == 3 {
-                second := channel(&decoder, indices[1], x, y)
-                third := channel(&decoder, indices[2], x, y)
-                if direct {
-                  g = second
-                  b = third
-                } else {
-                  cb := second - 128
-                  cr := third - 128
-                  r = a + ((91881 * cr + 32768) >> 16)
-                  g = a - ((22554 * cb + 46802 * cr + 32768) >> 16)
-                  b = a + ((116130 * cb + 32768) >> 16)
-                }
-              }
-              pixels[dst] = clamp(r)
-              pixels[dst + 1] = clamp(g)
-              pixels[dst + 2] = clamp(b)
-              pixels[dst + 3] = 255
-            }
-          }
+          render_pixels(decoder, pixels, indices, direct)
           return image.Image{ info: image.Info{ width: decoder.width, height: decoder.height, channels: 4 }, pixels: pixels }
         }
       }
@@ -457,18 +737,18 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
       decoder.at += length
       ok := true
       if marker == 192 {
-        ok = frame(&decoder, payload)
+        ok = frame(decoder, payload)
         if ok {
-          ok = allocate_planes(&decoder)
+          ok = allocate_planes(decoder)
         }
       } else if marker == 219 {
-        ok = quantization(&decoder, payload)
+        ok = quantization(decoder, payload)
       } else if marker == 196 {
-        ok = huffman(&decoder, payload)
+        ok = huffman(decoder, payload)
       } else if marker == 218 {
-        ok = scan(&decoder, payload)
+        ok = scan(decoder, payload)
       } else if marker == 221 {
-        if payload.len != 2 { ok = invalid(&decoder) } else { decoder.restart = binary.load_u16_be(payload) }
+        if payload.len != 2 { ok = invalid(decoder) } else { decoder.restart = binary.load_u16_be(payload) }
       } else if marker == 238 && payload.len >= 12 && payload[0] == 65 && payload[1] == 100 && payload[2] == 111 && payload[3] == 98 && payload[4] == 101 {
         decoder.has_adobe = true
         decoder.adobe = payload[11]
@@ -485,6 +765,6 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
         fail .Invalid(decoder.at)
       }
     }
+    fail .Invalid(decoder.at)
   }
-  fail .Invalid(decoder.at)
 }

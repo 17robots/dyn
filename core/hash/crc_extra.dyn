@@ -153,10 +153,5 @@ pub fn crc32c(data: []const u8) u32 {
 
 // Continues a CRC-32C over additional input: crc32c_update(crc32c(a), b) == crc32c(a ++ b).
 pub fn crc32c_update(crc: u32, data: []const u8) u32 {
-  value := crc ^ 0xffffffff
-  for b in data {
-    idx := #cast(usize, (value ^ b) & 0xff)
-    value = (value >> 8) ^ Crc32cTable[idx]
-  }
-  return value ^ 0xffffffff
+  return crc32c_update_impl(crc, data)
 }

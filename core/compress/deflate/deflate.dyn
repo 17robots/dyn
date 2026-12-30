@@ -573,19 +573,22 @@ pub fn resume(state: *InflateState, destination: []u8, input: []const u8) Progre
 }
 // Streaming output uses logical offsets into a circular history. Prefix-based
 // resume/inflate keep their original linear indexing and capacity semantics.
-fn output_index(at: usize, capacity: usize, circular: bool) usize {
-  if circular { return at % capacity }
-  return at
-}
 fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, partial: bool) Progress {
   state.output_full = false
   if state.reader.at > input.len || (!partial && state.written > destination.len) {
     state.failed = true
   }
   state.reader.input = input
+  cap := destination.len
   output_begin: usize = 0
+  dst_pos := state.written
   if partial {
     output_begin = state.written
+    if cap > 0 {
+      dst_pos = state.written % cap
+    } else {
+      dst_pos = 0
+    }
   }
   for state.stage != 3 && !state.failed && !state.full {
     before := state.reader
@@ -633,8 +636,10 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         }
         continue
       }
-      if state.reader.at == input.len { break }
-      if state.written - output_begin == destination.len {
+      avail_in := input.len - state.reader.at
+      if avail_in == 0 { break }
+      avail_out := cap - (state.written - output_begin)
+      if avail_out == 0 {
         state.reader = before
         state.output_full = true
         if !partial {
@@ -642,10 +647,28 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         }
         break
       }
-      destination[output_index(state.written, destination.len, partial)] = input[state.reader.at]
-      state.written += 1
-      state.reader.at += 1
-      state.stored -= 1
+      take := state.stored
+      if avail_in < take { take = avail_in }
+      if avail_out < take { take = avail_out }
+      if partial {
+        first := cap - dst_pos
+        if first > take { first = take }
+        _ = slice.copy(destination[dst_pos..dst_pos + first], input[state.reader.at..state.reader.at + first])
+        if take > first {
+          second := take - first
+          _ = slice.copy(destination[..second], input[state.reader.at + first..state.reader.at + take])
+          dst_pos = second
+        } else {
+          dst_pos += first
+          if dst_pos == cap { dst_pos = 0 }
+        }
+      } else {
+        _ = slice.copy(destination[dst_pos..dst_pos + take], input[state.reader.at..state.reader.at + take])
+        dst_pos += take
+      }
+      state.written += take
+      state.reader.at += take
+      state.stored -= take
     } else {
       symbol: u16 = 0
       if !decode(&state.reader, &state.literal, &symbol) {
@@ -653,7 +676,7 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
         break
       }
       if symbol < 256 {
-        if state.written - output_begin == destination.len {
+        if state.written - output_begin == cap {
           state.reader = before
           state.output_full = true
           if !partial {
@@ -661,7 +684,9 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           }
           break
         }
-        destination[output_index(state.written, destination.len, partial)] = #cast(u8, symbol)
+        destination[dst_pos] = #cast(u8, symbol)
+        dst_pos += 1
+        if dst_pos == cap { dst_pos = 0 }
         state.written += 1
       } else if symbol == 256 {
         state.stage = 0
@@ -700,11 +725,11 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           state.failed = true
           break
         }
-        if partial && back > destination.len {
+        if partial && back > cap {
           state.full = true
           break
         }
-        if length > destination.len - (state.written - output_begin) {
+        if length > cap - (state.written - output_begin) {
           state.reader = before
           state.output_full = true
           if !partial {
@@ -713,9 +738,13 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
           break
         }
         if partial {
-          cap := destination.len
-          dst_i := state.written % cap
-          src_i := (state.written - back) % cap
+          dst_i := dst_pos
+          src_i: usize = 0
+          if dst_pos >= back {
+            src_i = dst_pos - back
+          } else {
+            src_i = dst_pos + (cap - back)
+          }
           for i in 0..length {
             destination[dst_i] = destination[src_i]
             dst_i += 1
@@ -723,13 +752,15 @@ fn resume_impl(state: *InflateState, destination: []u8, input: []const u8, parti
             src_i += 1
             if src_i == cap { src_i = 0 }
           }
+          dst_pos = dst_i
           state.written += length
         } else {
-          dst_i := state.written
-          src_i := state.written - back
+          dst_i := dst_pos
+          src_i := dst_pos - back
           for i in 0..length {
             destination[dst_i + i] = destination[src_i + i]
           }
+          dst_pos += length
           state.written += length
         }
       }

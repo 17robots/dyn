@@ -550,6 +550,29 @@ fn constraints(view: *const View, purpose: Purpose, ca: bool, below: usize) bool
   }
   return true
 }
+// Cheap ~6-TLV DER TBS subject prefilter: matches exact encoded subject Name
+// against expected before running full inspect() + public-key curve validation.
+fn anchor_subject_matches(encoded: []const u8, expected: []const u8) bool {
+  outer := one(encoded, 48)
+  if !outer.found { return false }
+  children := der.enter(outer.value)
+  tbs := next(&children)
+  if !tbs.found || tbs.value.tag != 48 { return false }
+  cursor := der.enter(tbs.value)
+  field := next(&cursor)
+  if field.found && field.value.tag == 160 {
+    field = next(&cursor)
+  }
+  if !field.found || field.value.tag != 2 { return false }
+  algorithm := next(&cursor)
+  issuer := next(&cursor)
+  validity := next(&cursor)
+  subject := next(&cursor)
+  if !algorithm.found || algorithm.value.tag != 48 || !issuer.found || issuer.value.tag != 48 || !validity.found || validity.value.tag != 48 || !subject.found || subject.value.tag != 48 {
+    return false
+  }
+  return bytes.equal(subject.value.encoded, expected)
+}
 // Exact anchor DER matching permits a directly pinned end certificate. Otherwise
 // the final certificate must be signed by a supplied CA anchor. Intermediates are
 // explicit, never downloaded or reordered. Time checks are inclusive; an anchor
@@ -592,6 +615,7 @@ pub fn validate(chain: []const []const u8, anchors: []const []const u8, options:
     }
   }
   for i in 0..anchors.len {
+    if !anchor_subject_matches(anchors[i], views[last].issuer) { continue }
     anchor := inspect(anchors[i]) catch { continue }
     if !bytes.equal(views[last].issuer, anchor.subject) || !constraints(&anchor, options.purpose, true, below) {
       continue

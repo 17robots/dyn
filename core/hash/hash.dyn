@@ -46,18 +46,14 @@ const crc32_table: [256]u32 = [
   3009837614, 3294710456, 1567103746, 711928724, 3020668471, 3272380065, 1510334235, 755167117
 ]
 
-// CRC-32 (IEEE 802.3, as in zip, gzip and PNG), one table lookup per byte.
+// CRC-32 (IEEE 802.3, as in zip, gzip and PNG).
 pub fn crc32(source: []const u8) u32 {
   return crc32_update(0, source)
 }
 
 // Continues a CRC-32 over more input: crc32_update(crc32(a), b) == crc32(a ++ b).
 pub fn crc32_update(previous: u32, source: []const u8) u32 {
-  value := previous ^ 4294967295
-  for byte in source {
-    value = crc32_table[(value ^ byte) & 255] ^ (value >> 8)
-  }
-  return value ^ 4294967295
+  return crc32_update_impl(previous, source)
 }
 
 // Adler-32 (RFC 1950, as in zlib streams and PNG).
