@@ -259,18 +259,28 @@ fn client_flush(c: *Client) !io.IoErr {
 
 fn client_write_buffered(c: *Client, src: []const u8) !io.IoErr {
   if src.len == 0 { return }
-  if src.len <= c.wbuf.len - c.wlen {
-    _ = slice.copy(c.wbuf[c.wlen..c.wlen + src.len], src)
-    c.wlen += src.len
+  rem := src
+  if c.wlen > 0 {
+    avail := c.wbuf.len - c.wlen
+    if rem.len <= avail {
+      _ = slice.copy(c.wbuf[c.wlen..c.wlen + rem.len], rem)
+      c.wlen += rem.len
+      return
+    }
+    if avail > 0 {
+      _ = slice.copy(c.wbuf[c.wlen..c.wbuf.len], rem[..avail])
+      c.wlen = c.wbuf.len
+      rem = rem[avail..]
+    }
+    try client_flush(c)
+  }
+  if rem.len == 0 { return }
+  if rem.len <= c.wbuf.len {
+    _ = slice.copy(c.wbuf[..rem.len], rem)
+    c.wlen = rem.len
     return
   }
-  try client_flush(c)
-  if src.len <= c.wbuf.len {
-    _ = slice.copy(c.wbuf[..src.len], src)
-    c.wlen = src.len
-    return
-  }
-  io.write(c.output, src) catch err {
+  io.write(c.output, rem) catch err {
     c.broken = true
     fail err
   }
@@ -321,12 +331,16 @@ fn read_msg(c: *Client) BackendMsg!io.IoErr in region {
   return BackendMsg{ tag: tag, body: body }
 }
 
-fn queue_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
-  if body.len > MAX_PG_BODY_LEN { fail .Capacity }
+fn queue_tagged_header(c: *Client, tag: u8, body_len: usize) !io.IoErr {
+  if body_len > MAX_PG_BODY_LEN { fail .Capacity }
   hdr: [5]u8
   hdr[0] = tag
-  put_u32(hdr[..], 1, #cast(u32, body.len + 4))
+  put_u32(hdr[..], 1, #cast(u32, body_len + 4))
   try client_write_buffered(c, hdr[..])
+}
+
+fn queue_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
+  try queue_tagged_header(c, tag, body.len)
   if body.len > 0 {
     try client_write_buffered(c, body)
   }
@@ -334,6 +348,39 @@ fn queue_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
 
 fn send_tagged(c: *Client, tag: u8, body: []const u8) !io.IoErr {
   try queue_tagged(c, tag, body)
+  try client_flush(c)
+}
+
+fn send_simple_query(c: *Client, sql: str) !io.IoErr {
+  if has_nul(sql) { fail .InvalidInput }
+  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
+  try queue_tagged_header(c, 'Q', sql.len + 1)
+  try client_write_buffered(c, #cast([]const u8, sql))
+  nul: [1]u8 = [0]
+  try client_write_buffered(c, nul[..])
+  try client_flush(c)
+}
+
+fn queue_parse_unnamed(c: *Client, sql: str) !io.IoErr {
+  // Parse ('P'): unnamed stmt "", query, 0 explicit param OIDs.
+  hdr: [6]u8
+  hdr[0] = 'P'
+  put_u32(hdr[..], 1, #cast(u32, sql.len + 8))
+  hdr[5] = 0
+  try client_write_buffered(c, hdr[..])
+  try client_write_buffered(c, #cast([]const u8, sql))
+  tail: [3]u8 = [0, 0, 0]
+  try client_write_buffered(c, tail[..])
+}
+
+fn send_describe_execute_sync(c: *Client) !io.IoErr {
+  // Describe Portal ('D','P',0) + Execute ('E',0,max_rows=0) + Sync ('S').
+  tail: [22]u8 = [
+    'D', 0, 0, 0, 6, 'P', 0,
+    'E', 0, 0, 0, 9, 0, 0, 0, 0, 0,
+    'S', 0, 0, 0, 4,
+  ]
+  try client_write_buffered(c, tail[..])
   try client_flush(c)
 }
 
@@ -710,14 +757,7 @@ pub fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: 
 
 // Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
 pub fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out {
-  if has_nul(sql) { fail .InvalidInput }
-  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
-  region req_scratch {
-    qbuf := #alloc_many(u8, sql.len + 1)
-    _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
-    qbuf[sql.len] = 0
-    try send_tagged(c, 'Q', qbuf)
-  }
+  try send_simple_query(c, sql)
   return try collect_query_result(c)
 }
 
@@ -742,44 +782,30 @@ pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryR
     if add > MAX_PG_BODY_LEN - blen { fail .Capacity }
     blen += add
   }
-  region req_scratch {
-    pbuf := #alloc_many(u8, 1 + sql.len + 1 + 2)
-    pbuf[0] = 0
-    _ = slice.copy(pbuf[1..1 + sql.len], #cast([]const u8, sql))
-    pbuf[1 + sql.len] = 0
-    put_u16(pbuf, 2 + sql.len, 0)
-    try queue_tagged(c, 'P', pbuf)
+  try queue_parse_unnamed(c, sql)
 
-    bbuf := #alloc_many(u8, blen)
-    bpos: usize = 0
-    bbuf[bpos] = 0
-    bbuf[bpos + 1] = 0
-    bpos += 2
-    put_u16(bbuf, bpos, 0)
-    bpos += 2
-    put_u16(bbuf, bpos, #cast(u16, params.len))
-    bpos += 2
-    for p in params {
-      if p.is_null {
-        put_u32(bbuf, bpos, 0xffffffff)
-        bpos += 4
-      } else {
-        put_u32(bbuf, bpos, #cast(u32, p.value.len))
-        bpos += 4
-        _ = slice.copy(bbuf[bpos..bpos + p.value.len], #cast([]const u8, p.value))
-        bpos += p.value.len
-      }
+  bhdr: [11]u8
+  bhdr[0] = 'B'
+  put_u32(bhdr[..], 1, #cast(u32, blen + 4))
+  bhdr[5] = 0
+  bhdr[6] = 0
+  put_u16(bhdr[..], 7, 0)
+  put_u16(bhdr[..], 9, #cast(u16, params.len))
+  try client_write_buffered(c, bhdr[..])
+  for p in params {
+    lbuf: [4]u8
+    if p.is_null {
+      put_u32(lbuf[..], 0, 0xffffffff)
+      try client_write_buffered(c, lbuf[..])
+    } else {
+      put_u32(lbuf[..], 0, #cast(u32, p.value.len))
+      try client_write_buffered(c, lbuf[..])
+      try client_write_buffered(c, #cast([]const u8, p.value))
     }
-    put_u16(bbuf, bpos, 0)
-    try queue_tagged(c, 'B', bbuf)
-
-    desc: [2]u8 = ['P', 0]
-    try queue_tagged(c, 'D', desc[..])
-    exec: [5]u8 = [0, 0, 0, 0, 0]
-    try queue_tagged(c, 'E', exec[..])
-    empty: [0]u8
-    try send_tagged(c, 'S', empty[..])
   }
+  rfmt: [2]u8 = [0, 0]
+  try client_write_buffered(c, rfmt[..])
+  try send_describe_execute_sync(c)
   return try collect_query_result(c)
 }
 
@@ -793,47 +819,26 @@ pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.Io
     if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
     blen += 4 + p.len
   }
-  region req_scratch {
-    // Parse ('P'): unnamed stmt "", query, 0 param OIDs
-    pbuf := #alloc_many(u8, 1 + sql.len + 1 + 2)
-    pbuf[0] = 0
-    _ = slice.copy(pbuf[1..1 + sql.len], #cast([]const u8, sql))
-    pbuf[1 + sql.len] = 0
-    put_u16(pbuf, 2 + sql.len, 0)
-    try queue_tagged(c, 'P', pbuf)
+  try queue_parse_unnamed(c, sql)
 
-    // Bind ('B'): portal "", stmt "", 0 format codes, N params, 0 result formats
-    bbuf := #alloc_many(u8, blen)
-    bpos: usize = 0
-    bbuf[bpos] = 0
-    bbuf[bpos + 1] = 0
-    bpos += 2
-    put_u16(bbuf, bpos, 0)
-    bpos += 2
-    put_u16(bbuf, bpos, #cast(u16, params.len))
-    bpos += 2
-    for p in params {
-      put_u32(bbuf, bpos, #cast(u32, p.len))
-      bpos += 4
-      _ = slice.copy(bbuf[bpos..bpos + p.len], #cast([]const u8, p))
-      bpos += p.len
-    }
-    put_u16(bbuf, bpos, 0)
-    try queue_tagged(c, 'B', bbuf)
-
-    // Describe Portal ('D'): 'P' + ""
-    desc: [2]u8 = ['P', 0]
-    try queue_tagged(c, 'D', desc[..])
-
-    // Execute ('E'): portal "" + max_rows 0 (unlimited)
-    exec: [5]u8 = [0, 0, 0, 0, 0]
-    try queue_tagged(c, 'E', exec[..])
-
-    // Sync ('S') — flushes the coalesced Parse+Bind+Describe+Execute+Sync in one write.
-    empty: [0]u8
-    try send_tagged(c, 'S', empty[..])
+  // Bind ('B'): portal "", stmt "", 0 format codes, N params, 0 result formats
+  bhdr: [11]u8
+  bhdr[0] = 'B'
+  put_u32(bhdr[..], 1, #cast(u32, blen + 4))
+  bhdr[5] = 0
+  bhdr[6] = 0
+  put_u16(bhdr[..], 7, 0)
+  put_u16(bhdr[..], 9, #cast(u16, params.len))
+  try client_write_buffered(c, bhdr[..])
+  for p in params {
+    lbuf: [4]u8
+    put_u32(lbuf[..], 0, #cast(u32, p.len))
+    try client_write_buffered(c, lbuf[..])
+    try client_write_buffered(c, #cast([]const u8, p))
   }
-
+  rfmt: [2]u8 = [0, 0]
+  try client_write_buffered(c, rfmt[..])
+  try send_describe_execute_sync(c)
   return try collect_query_result(c)
 }
 
@@ -974,40 +979,25 @@ pub fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResul
     if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
     blen += 4 + p.len
   }
-  region req_scratch {
-    pbuf := #alloc_many(u8, 1 + sql.len + 1 + 2)
-    pbuf[0] = 0
-    _ = slice.copy(pbuf[1..1 + sql.len], #cast([]const u8, sql))
-    pbuf[1 + sql.len] = 0
-    put_u16(pbuf, 2 + sql.len, 0)
-    try queue_tagged(c, 'P', pbuf)
+  try queue_parse_unnamed(c, sql)
 
-    bbuf := #alloc_many(u8, blen)
-    bpos: usize = 0
-    bbuf[bpos] = 0
-    bbuf[bpos + 1] = 0
-    bpos += 2
-    put_u16(bbuf, bpos, 0)
-    bpos += 2
-    put_u16(bbuf, bpos, #cast(u16, params.len))
-    bpos += 2
-    for p in params {
-      put_u32(bbuf, bpos, #cast(u32, p.len))
-      bpos += 4
-      _ = slice.copy(bbuf[bpos..bpos + p.len], p)
-      bpos += p.len
-    }
-    put_u16(bbuf, bpos, 1)
-    put_u16(bbuf, bpos + 2, 1)
-    try queue_tagged(c, 'B', bbuf)
-
-    desc: [2]u8 = ['P', 0]
-    try queue_tagged(c, 'D', desc[..])
-    exec: [5]u8 = [0, 0, 0, 0, 0]
-    try queue_tagged(c, 'E', exec[..])
-    empty: [0]u8
-    try send_tagged(c, 'S', empty[..])
+  bhdr: [11]u8
+  bhdr[0] = 'B'
+  put_u32(bhdr[..], 1, #cast(u32, blen + 4))
+  bhdr[5] = 0
+  bhdr[6] = 0
+  put_u16(bhdr[..], 7, 0)
+  put_u16(bhdr[..], 9, #cast(u16, params.len))
+  try client_write_buffered(c, bhdr[..])
+  for p in params {
+    lbuf: [4]u8
+    put_u32(lbuf[..], 0, #cast(u32, p.len))
+    try client_write_buffered(c, lbuf[..])
+    try client_write_buffered(c, p)
   }
+  rfmt: [4]u8 = [0, 1, 0, 1]
+  try client_write_buffered(c, rfmt[..])
+  try send_describe_execute_sync(c)
   return try collect_query_result(c)
 }
 
@@ -1097,6 +1087,7 @@ pub fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region {
     sync.unlock(&pool.lock)
     fail err
   }
+  _ = socket.no_delay(conn.descriptor, true) catch {}
   #clear(&claimed.tls_mem)
   claimed.conn = #take(&conn)
   claimed.tls = nil
@@ -1269,49 +1260,38 @@ pub fn exec_prepared(
 ) QueryResult!io.IoErr in region out {
   if has_nul(stmt.name) || params.len > 65535 { fail .InvalidInput }
   if stmt.name.len > MAX_PG_BODY_LEN - 16 { fail .Capacity }
-  region req_scratch {
-    res_fmt_bytes: usize = 2
-    if binary_results { res_fmt_bytes = 4 }
-    blen: usize = 1 + stmt.name.len + 1 + 2 + 2 + res_fmt_bytes
-    for p in params {
-      if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
-      blen += 4 + p.len
-    }
-    bbuf := #alloc_many(u8, blen)
-    pos: usize = 0
-    bbuf[pos] = 0 // unnamed portal
-    pos += 1
-    _ = slice.copy(bbuf[pos..pos + stmt.name.len], #cast([]const u8, stmt.name))
-    pos += stmt.name.len
-    bbuf[pos] = 0
-    pos += 1
-    put_u16(bbuf, pos, 0) // default text parameter format
-    pos += 2
-    put_u16(bbuf, pos, #cast(u16, params.len))
-    pos += 2
-    for p in params {
-      put_u32(bbuf, pos, #cast(u32, p.len))
-      pos += 4
-      _ = slice.copy(bbuf[pos..pos + p.len], #cast([]const u8, p))
-      pos += p.len
-    }
-    if binary_results {
-      put_u16(bbuf, pos, 1)
-      put_u16(bbuf, pos + 2, 1) // binary format for all result columns
-    } else {
-      put_u16(bbuf, pos, 0)
-    }
-    try queue_tagged(c, 'B', bbuf)
-
-    desc: [2]u8 = ['P', 0]
-    try queue_tagged(c, 'D', desc[..])
-
-    ebuf: [5]u8 = [0, 0, 0, 0, 0]
-    try queue_tagged(c, 'E', ebuf[..])
-
-    empty: [0]u8
-    try send_tagged(c, 'S', empty[..])
+  res_fmt_bytes: usize = 2
+  if binary_results { res_fmt_bytes = 4 }
+  blen: usize = 1 + stmt.name.len + 1 + 2 + 2 + res_fmt_bytes
+  for p in params {
+    if p.len > 0x7fffffff || 4 + p.len > MAX_PG_BODY_LEN - blen { fail .Capacity }
+    blen += 4 + p.len
   }
+  bhdr: [6]u8
+  bhdr[0] = 'B'
+  put_u32(bhdr[..], 1, #cast(u32, blen + 4))
+  bhdr[5] = 0 // unnamed portal
+  try client_write_buffered(c, bhdr[..])
+  try client_write_buffered(c, #cast([]const u8, stmt.name))
+  bmid: [5]u8
+  bmid[0] = 0
+  put_u16(bmid[..], 1, 0) // default text parameter format
+  put_u16(bmid[..], 3, #cast(u16, params.len))
+  try client_write_buffered(c, bmid[..])
+  for p in params {
+    lbuf: [4]u8
+    put_u32(lbuf[..], 0, #cast(u32, p.len))
+    try client_write_buffered(c, lbuf[..])
+    try client_write_buffered(c, #cast([]const u8, p))
+  }
+  if binary_results {
+    rfmt: [4]u8 = [0, 1, 0, 1] // binary format for all result columns
+    try client_write_buffered(c, rfmt[..])
+  } else {
+    rfmt: [2]u8 = [0, 0]
+    try client_write_buffered(c, rfmt[..])
+  }
+  try send_describe_execute_sync(c)
   return try collect_query_result(c)
 }
 
@@ -1346,41 +1326,27 @@ pub fn rollback(c: *Client) QueryResult!io.IoErr in region {
   return try query(c, "ROLLBACK")
 }
 
-fn concat_sql(prefix: str, name: str) str in region {
-  buf := #alloc_many(u8, prefix.len + name.len)
+fn query_prefixed_ident(c: *Client, prefix: str, name: str) QueryResult!io.IoErr in region {
+  if !valid_pg_ident(name) { fail .InvalidInput }
+  buf: [96]u8
+  total := prefix.len + name.len
   _ = slice.copy(buf[..prefix.len], #cast([]const u8, prefix))
-  _ = slice.copy(buf[prefix.len..], #cast([]const u8, name))
-  return #cast(str, buf)
+  _ = slice.copy(buf[prefix.len..total], #cast([]const u8, name))
+  buf[total] = 0
+  try send_tagged(c, 'Q', buf[..total + 1])
+  return try collect_query_result(c)
 }
 
 pub fn savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out {
-  if !valid_pg_ident(name) { fail .InvalidInput }
-  region scratch {
-    sql := concat_sql("SAVEPOINT ", name)
-    in out {
-      return try query(c, sql)
-    }
-  }
+  return try query_prefixed_ident(c, "SAVEPOINT ", name)
 }
 
 pub fn rollback_to(c: *Client, name: str) QueryResult!io.IoErr in region out {
-  if !valid_pg_ident(name) { fail .InvalidInput }
-  region scratch {
-    sql := concat_sql("ROLLBACK TO SAVEPOINT ", name)
-    in out {
-      return try query(c, sql)
-    }
-  }
+  return try query_prefixed_ident(c, "ROLLBACK TO SAVEPOINT ", name)
 }
 
 pub fn release_savepoint(c: *Client, name: str) QueryResult!io.IoErr in region out {
-  if !valid_pg_ident(name) { fail .InvalidInput }
-  region scratch {
-    sql := concat_sql("RELEASE SAVEPOINT ", name)
-    in out {
-      return try query(c, sql)
-    }
-  }
+  return try query_prefixed_ident(c, "RELEASE SAVEPOINT ", name)
 }
 
 // ---- COPY IN / COPY OUT Streaming ----
@@ -1388,13 +1354,8 @@ pub fn release_savepoint(c: *Client, name: str) QueryResult!io.IoErr in region o
 // Starts a COPY ... FROM STDIN operation; expects CopyInResponse ('G').
 pub fn copy_in_start(c: *Client, sql: str) !io.IoErr {
   pg_slot_clear(&c.last_err_slot)
-  if has_nul(sql) { fail .InvalidInput }
-  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
+  try send_simple_query(c, sql)
   region scratch {
-    qbuf := #alloc_many(u8, sql.len + 1)
-    _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
-    qbuf[sql.len] = 0
-    try send_tagged(c, 'Q', qbuf)
     had_error := false
     for {
       m := try read_msg(c)
@@ -1418,7 +1379,7 @@ pub fn copy_in_start(c: *Client, sql: str) !io.IoErr {
 
 // Sends one CopyData ('d') chunk during an active COPY IN operation.
 pub fn copy_in_data(c: *Client, data: []const u8) !io.IoErr {
-  try send_tagged(c, 'd', data)
+  try queue_tagged(c, 'd', data)
 }
 
 // Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
@@ -1433,14 +1394,7 @@ pub fn copy_in_end(c: *Client) QueryResult!io.IoErr in region {
 // Executes a COPY ... TO STDOUT operation and collects all CopyData ('d') chunks.
 pub fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out {
   pg_slot_clear(&c.last_err_slot)
-  if has_nul(sql) { fail .InvalidInput }
-  if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
-  region req_scratch {
-    qbuf := #alloc_many(u8, sql.len + 1)
-    _ = slice.copy(qbuf[..sql.len], #cast([]const u8, sql))
-    qbuf[sql.len] = 0
-    try send_tagged(c, 'Q', qbuf)
-  }
+  try send_simple_query(c, sql)
   chunks: [..][]const u8
   #reserve(&chunks, 16)
   had_error := false
@@ -1497,6 +1451,7 @@ pub fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region {
   if cfg.require_tls && cfg.tls_dial == nil { fail .Unsupported }
   tcp := try net.connect_tcp(cfg.address)
   errdefer net.connection_close(&tcp)
+  _ = socket.no_delay(tcp.descriptor, true) catch {}
   out := #alloc(Conn)
   out.tcp = #take(&tcp)
   errdefer net.connection_close(&out.tcp)
@@ -1536,10 +1491,44 @@ pub fn conn_last_error(conn: *const Conn) PgError {
 pub struct Skip {}
 pub struct Col { name: str }
 
-fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
+struct PgBorrowText {}
+struct PgCloneText {}
+
+fn pg_decode_typed<F, Mode>(dst: *F, value: str) !io.IoErr in region {
   #case F {
-    str => { dst.* = value }
-    []const u8 => { dst.* = #cast([]const u8, value) }
+    str => {
+      #case Mode {
+        PgCloneText => {
+          if value.len == 0 {
+            dst.* = ""
+          } else {
+            copied := #alloc_many(u8, value.len)
+            _ = slice.copy(copied, #cast([]const u8, value))
+            dst.* = #cast(str, copied)
+          }
+        }
+        _ => {
+          dst.* = value
+        }
+      }
+    }
+    []const u8 => {
+      #case Mode {
+        PgCloneText => {
+          if value.len == 0 {
+            empty: []const u8
+            dst.* = empty
+          } else {
+            copied := #alloc_many(u8, value.len)
+            _ = slice.copy(copied, #cast([]const u8, value))
+            dst.* = copied
+          }
+        }
+        _ => {
+          dst.* = #cast([]const u8, value)
+        }
+      }
+    }
     bool => {
       if value == "t" || value == "true" || value == "1" {
         dst.* = true
@@ -1592,7 +1581,7 @@ fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
       #case info.kind {
         .Pointer => {
           out := #alloc(#type(info.element_id))
-          try pg_decode_typed(out, value)
+          try pg_decode_typed<_, Mode>(out, value)
           dst.* = out
         }
         .Enum => {
@@ -1615,11 +1604,7 @@ fn pg_decode_typed<F>(dst: *F, value: str) !io.IoErr in region {
   }
 }
 
-// Decodes rows of res into a slice of structs T by matching column names to
-// struct field names (or #meta(postgres.Col{ name: "..." }), skipping fields
-// with #meta(postgres.Skip)). NULL columns leave fields at T's defaults.
-pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
-  pg_slot_clear(&pg_decode_last_err)
+fn pg_check_result_error(res: *const QueryResult) !io.IoErr {
   if res.has_error {
     if res.error.message.len > 0 || res.error.code.len > 0 {
       pg_slot_store(&pg_decode_last_err, res.error)
@@ -1628,30 +1613,48 @@ pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
     }
     fail .InvalidInput
   }
+}
+
+fn decode_rows_into<T: struct, Mode>(res: *const QueryResult) []T!io.IoErr in region {
+  pg_slot_clear(&pg_decode_last_err)
+  try pg_check_result_error(res)
   decoded := #alloc_many(T, res.rows.len)
   if res.rows.len == 0 { return decoded }
-  #for f in #typeof(T).fields {
-    #if !#has_meta(f, Skip) {
-      col_name: str
-      #if #has_meta(f, Col) {
-        col_name = #metaof(f, Col).name
-      } else {
-        col_name = f.name
-      }
-      col_idx := res.columns.len
-      for c in 0..res.columns.len {
-        if res.columns[c].name == col_name {
-          col_idx = c
-          break
+  #if #typeof(T).fields.len > 0 {
+    ncols := res.columns.len
+    col_map: [#typeof(T).fields.len]usize
+    #for f, fi in #typeof(T).fields {
+      col_map[fi] = ncols
+      #if !#has_meta(f, Skip) {
+        col_name: str
+        #if #has_meta(f, Col) {
+          col_name = #metaof(f, Col).name
+        } else {
+          col_name = f.name
+        }
+        for c in 0..ncols {
+          if res.columns[c].name == col_name {
+            col_map[fi] = c
+            break
+          }
         }
       }
-      if col_idx < res.columns.len {
-        for r in 0..res.rows.len {
-          row := res.rows[r]
-          if col_idx < row.fields.len {
+    }
+    for r in 0..res.rows.len {
+      row := res.rows[r]
+      #for f, fi in #typeof(T).fields {
+        #if !#has_meta(f, Skip) {
+          col_idx := col_map[fi]
+          if col_idx < ncols && col_idx < row.fields.len {
             field := row.fields[col_idx]
             if !field.is_null {
-              pg_decode_typed(&#field(decoded[r], f), field.value) catch err {
+              pg_decode_typed<_, Mode>(&#field(decoded[r], f), field.value) catch err {
+                col_name: str
+                #if #has_meta(f, Col) {
+                  col_name = #metaof(f, Col).name
+                } else {
+                  col_name = f.name
+                }
                 pg_slot_store(&pg_decode_last_err, PgError{
                   message: "column decode failed",
                   column: col_name,
@@ -1666,6 +1669,51 @@ pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
     }
   }
   return decoded
+}
+
+fn decode_row_into<T: struct, Mode>(res: *const QueryResult, row_idx: usize) T!io.IoErr in region {
+  pg_slot_clear(&pg_decode_last_err)
+  item: T
+  ncols := res.columns.len
+  row := res.rows[row_idx]
+  #for f in #typeof(T).fields {
+    #if !#has_meta(f, Skip) {
+      col_name: str
+      #if #has_meta(f, Col) {
+        col_name = #metaof(f, Col).name
+      } else {
+        col_name = f.name
+      }
+      col_idx := ncols
+      for c in 0..ncols {
+        if res.columns[c].name == col_name {
+          col_idx = c
+          break
+        }
+      }
+      if col_idx < ncols && col_idx < row.fields.len {
+        field := row.fields[col_idx]
+        if !field.is_null {
+          pg_decode_typed<_, Mode>(&#field(item, f), field.value) catch err {
+            pg_slot_store(&pg_decode_last_err, PgError{
+              message: "column decode failed",
+              column: col_name,
+              detail: field.value,
+            })
+            fail err
+          }
+        }
+      }
+    }
+  }
+  return item
+}
+
+// Decodes rows of res into a slice of structs T by matching column names to
+// struct field names (or #meta(postgres.Col{ name: "..." }), skipping fields
+// with #meta(postgres.Skip)). NULL columns leave fields at T's defaults.
+pub fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region {
+  return try decode_rows_into<T, PgBorrowText>(res)
 }
 
 fn query_requires_tls(query_str: str) bool {
@@ -1818,45 +1866,87 @@ pub fn exec_params(c: *Client, sql: str, params: []const str) !io.IoErr {
   }
 }
 
+fn query_rows_into<T: struct>(c: *Client, sql: str) []T!io.IoErr in region out {
+  region scratch(from: &out) {
+    res := try query(c, sql)
+    in out {
+      return decode_rows_into<T, PgCloneText>(&res) catch err {
+        if !res.has_error {
+          pg_slot_store(&c.last_err_slot, last_decode_error())
+        }
+        fail err
+      }
+    }
+  }
+}
+
 // Runs a simple SQL query and decodes every returned row into a slice of T.
 pub fn query_rows<T: struct>(c: *Client, sql: str) []T!io.IoErr in region {
-  res := try query(c, sql)
-  return decode_rows<T>(&res) catch err {
-    if !res.has_error {
-      pg_slot_store(&c.last_err_slot, last_decode_error())
+  return try query_rows_into<T>(c, sql)
+}
+
+fn query_rows_params_into<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region out {
+  region scratch(from: &out) {
+    res := try query_params(c, sql, params)
+    in out {
+      return decode_rows_into<T, PgCloneText>(&res) catch err {
+        if !res.has_error {
+          pg_slot_store(&c.last_err_slot, last_decode_error())
+        }
+        fail err
+      }
     }
-    fail err
   }
 }
 
 // Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row
 // into a slice of T.
 pub fn query_rows_params<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region {
-  res := try query_params(c, sql, params)
-  return decode_rows<T>(&res) catch err {
-    if !res.has_error {
-      pg_slot_store(&c.last_err_slot, last_decode_error())
+  return try query_rows_params_into<T>(c, sql, params)
+}
+
+fn query_one_into<T: struct>(c: *Client, sql: str) T!io.IoErr in region out {
+  region scratch(from: &out) {
+    res := try query(c, sql)
+    pg_slot_clear(&pg_decode_last_err)
+    try pg_check_result_error(&res)
+    if res.rows.len == 0 { fail .NotFound }
+    if res.rows.len > 1 { fail .InvalidInput }
+    in out {
+      return decode_row_into<T, PgCloneText>(&res, 0) catch err {
+        pg_slot_store(&c.last_err_slot, last_decode_error())
+        fail err
+      }
     }
-    fail err
   }
 }
 
 // Runs a simple SQL query expected to return exactly one row, decoded into T.
 // Fails with NotFound when 0 rows match and InvalidInput when more than 1 match.
 pub fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region {
-  rows := try query_rows<T>(c, sql)
-  if rows.len == 0 { fail .NotFound }
-  if rows.len > 1 { fail .InvalidInput }
-  return rows[0]
+  return try query_one_into<T>(c, sql)
+}
+
+fn query_one_params_into<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region out {
+  region scratch(from: &out) {
+    res := try query_params(c, sql, params)
+    pg_slot_clear(&pg_decode_last_err)
+    try pg_check_result_error(&res)
+    if res.rows.len == 0 { fail .NotFound }
+    if res.rows.len > 1 { fail .InvalidInput }
+    in out {
+      return decode_row_into<T, PgCloneText>(&res, 0) catch err {
+        pg_slot_store(&c.last_err_slot, last_decode_error())
+        fail err
+      }
+    }
+  }
 }
 
 // Runs a parameterized SQL query expected to return exactly one row, decoded
 // into T. Fails with NotFound on 0 rows and InvalidInput on >1 rows.
 pub fn query_one_params<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region {
-  rows := try query_rows_params<T>(c, sql, params)
-  if rows.len == 0 { fail .NotFound }
-  if rows.len > 1 { fail .InvalidInput }
-  return rows[0]
+  return try query_one_params_into<T>(c, sql, params)
 }
 
 // Runs body inside a PostgreSQL transaction: executes BEGIN, calls
