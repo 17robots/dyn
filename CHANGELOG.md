@@ -13,6 +13,26 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.101
+
+Preview 101 delivers a language orthogonality overhaul (trimming redundant `#` builtins to 56), restores compile-time struct field defaults without `#init`, closes local `sema` safety holes (container iteration-mutation locking, enum `*p` borrow tracking across `if` matches and `#take`, and `any` stack-box escape checks), hardens untrusted-input decoders for bounded `region(limit: N)` exhaustion, and modularizes `sema.c`. This release breaks code using removed builtins; see [docs/migrations/0.1.0-preview.101.md](docs/migrations/0.1.0-preview.101.md) for the complete before/after table.
+
+- **Orthogonal builtin & container surface (`src/parser.c`, `src/sema.c`, `src/builtins.h`, `core/mem/`, `core/reflect/`, `core/enums/`, `core/math/`, `tests/orthogonality-foundations.py`):**
+  - Remove 10 redundant builtins (`#sizeof`, `#alignof`, `#offsetof`, `#variants`, `#min`, `#max`, `#init`, `#clone`, `#upsert`, `#simd_le`, plus the `#alloc(T, n)` and `#alloc(val)` overloads) with parser diagnostics pointing directly to their replacements (`#typeof(T).size`, `#typeof(T).alignment`, `reflect.field_offset`, `enums.all`, `math.min_value`/`max_value`, `mem.clone`/`try_clone`, `#set`, `#alloc_many`/`#try_alloc_many`).
+  - Unify container builtins (`#get(&m, k) -> *V!`, `#set(&m, k, v) -> *V`, `#delete(&m, k) -> V!`, `#pop(&xs) -> T!`, `#remove(&xs, i) -> T`, `slice.swap_remove(&xs, i) -> T`, `#reserve`, `#try_reserve`).
+  - Support discarded `catch` (`_ = expr catch { ... }`) treating the discarded result as `void` (auto-releasing `region`-owning `ok` values) and rejecting fallback values (`_ = expr catch val`).
+- **Compile-time struct field defaults (`src/sema.c`, `tests/orthogonality-foundations.py`):**
+  - Restore compile-time struct field defaults via pure compile-time desugaring in `sema` (zero IR/backend changes), applying to single struct values (`T{}`, `.{}`, uninitialized locals/mutable globals, `#alloc(T)`/`#try_alloc(T)`, `#take(&x)` reset, generic instantiations, and zero-arg `#variant(E, v)()`) while keeping bulk allocations (`[N]T`, `#alloc_many`, `#try_alloc_many`) pure zero.
+- **Local O(1) safety hardening in `sema` (`src/sema_borrow.c`, `src/sema.c`, `src/sema_internal.h`):**
+  - Add container iteration-mutation locking (`iter_locks[32]`) rejecting structural mutations (`#push`, `#pop`, `#remove`, `#clear`, `#reserve`, `#try_reserve`, `#set`, `#delete`, `#take`, overwrites, and mutable pointer arguments in direct/generic/indirect calls) to an actively iterated `[..]T` (including `xs[..]`) or `map[K]V` inside `for ... in`, while permitting element/value writes (`*x`, `xs[i]`, `*v`), disjoint sibling fields, and `*const` borrows.
+  - Extend enum `*p` borrow tracking (`borrows[64]`) across `case` arms, `if x == .Variant(*p)`, and guard-style `if x != .Variant(*p)`, invalidate borrows on `#take(&x)`, and share `sema_check_call_borrows` across normal and generic calls.
+  - Add `any` stack-box escape checking across struct/array/enum returns, global stores, `#push`/`#set` into parameter/global containers, and `#tie`/thread spawns.
+- **Bounded-region decoders & bare-metal runtime (`runtime/support/{region.dyn,none.dyn}`, `core/encoding/`, `core/compress/`, `core/archive/zip/`, `core/image/`, `core/audio/wav/`, `core/font/`, `std/net/http/`):**
+  - Add `dyn_region_set_page_provider` in `runtime/support/none.dyn` for custom bare-metal page providers.
+  - Harden untrusted-input decoders/codecs across `core/` and `std/net/http` (`json`, `toml`, `xml`, `csv`, `cbor`, `msgpack`, `protobuf`, `binary/codec`, `base32`, `base64`, `hex`, `ini`, `mdesk`, `gzip`, `deflate`, `zip`, `png`, `jpeg`, `gif`, `bmp`, `tga`, `qoi`, `pnm`, `wav`, `font`, `http`) to fail cleanly with `ParseErr.TooLarge` / `IoErr.Capacity` on bounded `region(limit: N)` exhaustion.
+- **Compiler modularization (`src/sema.c`, `src/sema_vet.c`, `src/sema_borrow.c`, `src/sema_comptime.c`, `tools/build.py`, `tools/backend/build.py`):**
+  - Split `sema.c` (15,408 → 10,318 lines) by extracting `sema_vet.c`, `sema_borrow.c`, and `sema_comptime.c` with zero behavioral changes.
+
 ## 0.1.0-preview.100
 
 Preview 100 delivers a comprehensive Day-1 CLI and workflow ergonomics upgrade, a parallel output-capturing `dyn test` runner with recursive module discovery, `dyn add`/`remove`/`doctor`/`completions`, sema AST pointer-invalidation fixes, and a refreshed documentation site with a command-palette search modal.
