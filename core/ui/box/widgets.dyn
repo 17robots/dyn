@@ -432,17 +432,39 @@ fn word_boundary(text: []const u8, at: usize, forward: bool) usize {
 }
 
 fn pointer_boundary(state: *State, box: *const Box, text: []const u8, scroll: f32) usize {
+  if text.len == 0 { return 0 }
   x := state.input.x - box.rect[0] - 4.0 + scroll
-  previous: usize = 0
-  previous_width: f32 = 0.0
-  for previous < text.len {
-    next := next_boundary(text, previous)
-    width := state.measure(state.measure_data, text[..next])
-    if x < (previous_width + width) / 2.0 { return previous }
-    previous = next
-    previous_width = width
+  if x < 0.0 { return 0 }
+  lo: usize = 0
+  lo_width: f32 = 0.0
+  hi: usize = text.len
+  hi_width: f32 = -1.0
+  for lo < hi {
+    mid := lo + (hi - lo) / 2
+    for mid > lo && (text[mid] & 0xc0) == 0x80 {
+      mid -= 1
+    }
+    if mid == lo {
+      mid = next_boundary(text, lo)
+      if mid >= hi { break }
+    }
+    width := state.measure(state.measure_data, text[..mid])
+    if width <= x {
+      lo = mid
+      lo_width = width
+    } else {
+      hi = mid
+      hi_width = width
+    }
   }
-  return text.len
+  if lo >= text.len { return text.len }
+  next := next_boundary(text, lo)
+  next_width := hi_width
+  if next != hi || next_width < 0.0 {
+    next_width = state.measure(state.measure_data, text[..next])
+  }
+  if x < (lo_width + next_width) / 2.0 { return lo }
+  return next
 }
 
 pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) FieldSignal in region {

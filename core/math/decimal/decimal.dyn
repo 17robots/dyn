@@ -35,13 +35,52 @@ pub fn from_parts(mantissa: i128, scale: u8) Decimal!DecimalErr {
   return Decimal{ mantissa: mantissa, scale: scale }
 }
 
+const Chunk18: u128 = 1000000000000000000
+
+const Pow10: [39]i128 = [
+  1,
+  10,
+  100,
+  1000,
+  10000,
+  100000,
+  1000000,
+  10000000,
+  100000000,
+  1000000000,
+  10000000000,
+  100000000000,
+  1000000000000,
+  10000000000000,
+  100000000000000,
+  1000000000000000,
+  10000000000000000,
+  100000000000000000,
+  1000000000000000000,
+  10000000000000000000,
+  100000000000000000000,
+  1000000000000000000000,
+  10000000000000000000000,
+  100000000000000000000000,
+  1000000000000000000000000,
+  10000000000000000000000000,
+  100000000000000000000000000,
+  1000000000000000000000000000,
+  10000000000000000000000000000,
+  100000000000000000000000000000,
+  1000000000000000000000000000000,
+  10000000000000000000000000000000,
+  100000000000000000000000000000000,
+  1000000000000000000000000000000000,
+  10000000000000000000000000000000000,
+  100000000000000000000000000000000000,
+  1000000000000000000000000000000000000,
+  10000000000000000000000000000000000000,
+  100000000000000000000000000000000000000,
+]
+
 fn pow10_i128(exp: u8) i128 {
-  r: i128 = 1
-  for i in 0..#cast(usize, exp) {
-    _ = i
-    r *= 10
-  }
-  return r
+  return Pow10[exp]
 }
 
 fn checked_mul_i128(a, b: i128, out: *i128) !DecimalErr {
@@ -60,7 +99,9 @@ fn checked_mul_i128(a, b: i128, out: *i128) !DecimalErr {
     if b == math.min_value<i128>() { fail .Overflow }
     ub = -ub
   }
-  if ua > max_val / ub { fail .Overflow }
+  if ((#bitcast(u128, ua) | #bitcast(u128, ub)) >> 63) != 0 {
+    if ua > max_val / ub { fail .Overflow }
+  }
   out.* = a * b
 }
 
@@ -268,6 +309,8 @@ pub fn parse(text: str) Decimal!DecimalErr {
   }
   if i >= text.len { fail .Invalid }
   mant: i128 = 0
+  chunk: u64 = 0
+  chunk_digits: u8 = 0
   scale: u8 = 0
   seen_dot := false
   seen_digit := false
@@ -278,12 +321,22 @@ pub fn parse(text: str) Decimal!DecimalErr {
       seen_dot = true
     } else if ch >= '0' && ch <= '9' {
       seen_digit = true
-      d := #cast(i128, ch - '0')
-      if mant > (math.max_value<i128>() - d) / 10 { fail .Overflow }
-      mant = mant * 10 + d
+      chunk = chunk * 10 + (ch - '0')
+      chunk_digits += 1
       if seen_dot {
         if scale >= MaxScale { fail .Invalid }
         scale += 1
+      }
+      if chunk_digits == 18 {
+        if mant == 0 {
+          mant = chunk
+        } else {
+          scaled: i128 = 0
+          try checked_mul_i128(mant, Pow10[18], &scaled)
+          try checked_add_i128(scaled, chunk, &mant)
+        }
+        chunk = 0
+        chunk_digits = 0
       }
     } else {
       fail .Invalid
@@ -291,6 +344,15 @@ pub fn parse(text: str) Decimal!DecimalErr {
     i += 1
   }
   if !seen_digit { fail .Invalid }
+  if chunk_digits > 0 {
+    if mant == 0 {
+      mant = chunk
+    } else {
+      scaled: i128 = 0
+      try checked_mul_i128(mant, Pow10[chunk_digits], &scaled)
+      try checked_add_i128(scaled, chunk, &mant)
+    }
+  }
   if negative { mant = -mant }
   return Decimal{ mantissa: mant, scale: scale }
 }
@@ -308,13 +370,26 @@ pub fn write(dst: *fmt.Buffer, d: Decimal) {
     digits[0] = '0'
     count = 1
   } else {
-    // Extract unsigned digits without negating math.min_value<i128>().
-    for m != 0 {
-      rem := m % 10
-      if rem < 0 { rem = -rem }
-      digits[count] = #cast(u8, rem) + '0'
+    // Convert to unsigned magnitude without negating math.min_value<i128>().
+    mag := #bitcast(u128, m)
+    if neg {
+      mag = #wrapping(0 - mag)
+    }
+    for (mag >> 64) != 0 {
+      q := mag / Chunk18
+      rem := #cast(u64, mag - q * Chunk18)
+      mag = q
+      for _ in 0..18 {
+        digits[count] = #cast(u8, rem % 10) + '0'
+        count += 1
+        rem /= 10
+      }
+    }
+    rem := #cast(u64, mag)
+    for rem != 0 {
+      digits[count] = #cast(u8, rem % 10) + '0'
       count += 1
-      m /= 10
+      rem /= 10
     }
   }
   sc := #cast(usize, d.scale)

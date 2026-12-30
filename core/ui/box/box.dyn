@@ -420,19 +420,26 @@ pub fn key_number(seed: u64, number: u64) u64 {
   return key_bytes(seed, encoded[..])
 }
 
+const touched_frame_mask: u64 = 0xffffffffff
+const touched_dup_shift: u64 = 40
+
+fn box_touched_frame(box: *const Box) u64 {
+  return box.touched & touched_frame_mask
+}
+
 // Finds a box built in the current frame; nil on a miss or expired identity.
 // The result belongs to the state's persistent region. Do not retain it across frames in
 // which that key disappears, because expired storage may serve another key.
 pub fn find(state: *const State, value: u64) *Box {
   found := lookup(state, value)
-  if found != nil && found.touched == state.frame_index { return found }
+  if found != nil && box_touched_frame(found) == (state.frame_index & touched_frame_mask) {
+    return found
+  }
   return nil
 }
 
-fn derived(value: u64) u64 {
-  next := hash.wyhash(value, "derived")
-  if next == 0 { return 1 }
-  return next
+fn derived(value: u64, count: u32) u64 {
+  return key_number(value ^ 0x9e3779b97f4a7c15, count)
 }
 
 fn lookup(state: *const State, value: u64) *Box {
@@ -446,11 +453,12 @@ fn lookup(state: *const State, value: u64) *Box {
 
 // Boxes not built in the previous frame return to the free list.
 fn collect(state: *State) {
+  cur_frame := state.frame_index & touched_frame_mask
   for i in 0..bucket_count {
     slot := &state.buckets[i]
     for slot.* != nil {
       at := slot.*
-      if at.touched + 1 < state.frame_index {
+      if (#wrapping(cur_frame - box_touched_frame(at)) & touched_frame_mask) > 1 {
         slot.* = at.hash_next
         at.hash_next = state.free
         state.free = at
@@ -509,7 +517,21 @@ pub fn pop_id(state: *State) {
 // a derived key, so its state follows build order; give repeated labels
 // distinct "##" suffixes when their state must stay attached to them.
 pub fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box {
-  box := lookup(state, value)
+  frame := state.frame_index & touched_frame_mask
+  key_val := value
+  box := lookup(state, key_val)
+  if box != nil && box_touched_frame(box) == frame {
+    // An equal label built twice in one frame, such as two overloads in a
+    // list, gets a derived key instead of failing.
+    origin := box
+    dup := #cast(u32, origin.touched >> touched_dup_shift)
+    for box != nil && box_touched_frame(box) == frame {
+      dup = #wrapping(dup + 1)
+      key_val = derived(value, dup)
+      box = lookup(state, key_val)
+    }
+    origin.touched = frame | (#cast(u64, dup & 0xffffff) << touched_dup_shift)
+  }
   if box == nil {
     box = state.free
     if box != nil {
@@ -518,16 +540,12 @@ pub fn build_key(state: *State, flags: u32, value: u64, text: []const u8) *Box {
     } else {
       box = alloc_persistent_box(state)
     }
-    box.key = value
-    slot := &state.buckets[#cast(usize, value % bucket_count)]
+    box.key = key_val
+    slot := &state.buckets[#cast(usize, key_val % bucket_count)]
     box.hash_next = slot.*
     slot.* = box
-  } else if box.touched == state.frame_index {
-    // An equal label built twice in one frame, such as two overloads in a
-    // list, gets a derived key instead of failing.
-    return build_key(state, flags, derived(value), text)
   }
-  box.touched = state.frame_index
+  box.touched = frame
   box.flags = flags
   box.axis = 1
   box.width = children(1.0)

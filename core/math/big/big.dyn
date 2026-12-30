@@ -334,22 +334,39 @@ fn clone_int(value: Int) Int in region {
 // negative exponent fails with InvalidInput. Not constant time.
 pub fn power_mod(base: Int, exponent: Int, modulus: Int) Int! in region out {
   if modulus.negative || is_zero(modulus) || exponent.negative { fail }
+  if modulus.limbs.len == 1 && modulus.limbs[0] == 1 { return Int{} }
+  n := modulus.limbs.len
   region scratch {
-    one := from_u64(1)
-    if equal(modulus, one) { return Int{} }
-    result := one
-    current := reduce(base, modulus)
+    res_buf := #alloc_many(u32, n)
+    cur_buf := #alloc_many(u32, n)
+    res_buf[0] = 1
+    res_len: usize = 1
+    cur_len: usize = 0
+    region init {
+      reduced := reduce(base, modulus)
+      _ = slice.copy(cur_buf[..reduced.limbs.len], reduced.limbs)
+      cur_len = reduced.limbs.len
+    }
     bits := bit_length(exponent)
     for i in 0..bits {
       if (exponent.limbs[i / 32] >> #cast(u32, i % 32) & 1) != 0 {
-        result = reduce(multiply(result, current), modulus)
+        region step {
+          next := reduce(multiply(Int{ limbs: res_buf[..res_len] }, Int{ limbs: cur_buf[..cur_len] }), modulus)
+          _ = slice.copy(res_buf[..next.limbs.len], next.limbs)
+          res_len = next.limbs.len
+        }
       }
       if i + 1 < bits {
-        current = reduce(multiply(current, current), modulus)
+        region step {
+          cur := Int{ limbs: cur_buf[..cur_len] }
+          next := reduce(multiply(cur, cur), modulus)
+          _ = slice.copy(cur_buf[..next.limbs.len], next.limbs)
+          cur_len = next.limbs.len
+        }
       }
     }
     in out {
-      return clone_int(result)
+      return clone_int(Int{ limbs: res_buf[..res_len] })
     }
   }
 }
@@ -383,6 +400,9 @@ fn digit_value(byte: u8) u32 {
   return 99
 }
 
+const Base10Chunk: u64 = 1000000000
+const HexDigits: []const u8 = "0123456789abcdef"
+
 // Parses an optional sign and digits in base 2 through 36. Fails with
 // Invalid at the first invalid byte, and allocates nothing then. A base
 // outside 2 through 36 panics.
@@ -398,11 +418,96 @@ pub fn parse(text: []const u8, base: u32) Int!parse.ParseErr in region {
   for i in at..text.len {
     if digit_value(text[i]) >= base { fail .Invalid(i) }
   }
+  start := at
+  for start < text.len && text[start] == '0' {
+    start += 1
+  }
+  if start == text.len { return Int{} }
+  digits := text[start..]
+  if base == 2 {
+    limbs := #alloc_many(u32, (digits.len + 31) / 32)
+    pos := digits.len
+    limb_idx: usize = 0
+    for pos >= 32 {
+      pos -= 32
+      val: u32 = 0
+      for j in 0..32 {
+        val = #wrapping(val << 1) | (digits[pos + j] - '0')
+      }
+      limbs[limb_idx] = val
+      limb_idx += 1
+    }
+    if pos > 0 {
+      val: u32 = 0
+      for j in 0..pos {
+        val = #wrapping(val << 1) | (digits[j] - '0')
+      }
+      limbs[limb_idx] = val
+    }
+    return trimmed(limbs, negative)
+  }
+  if base == 16 {
+    limbs := #alloc_many(u32, (digits.len + 7) / 8)
+    pos := digits.len
+    limb_idx: usize = 0
+    for pos >= 8 {
+      pos -= 8
+      val: u32 = 0
+      for j in 0..8 {
+        val = #wrapping(val << 4) | digit_value(digits[pos + j])
+      }
+      limbs[limb_idx] = val
+      limb_idx += 1
+    }
+    if pos > 0 {
+      val: u32 = 0
+      for j in 0..pos {
+        val = #wrapping(val << 4) | digit_value(digits[j])
+      }
+      limbs[limb_idx] = val
+    }
+    return trimmed(limbs, negative)
+  }
+  if base == 10 {
+    limbs := #alloc_many(u32, (digits.len + 8) / 9)
+    used: usize = 0
+    pos: usize = 0
+    for pos < digits.len {
+      rem := digits.len - pos
+      count := rem
+      if count > 9 { count = 9 }
+      chunk: u64 = 0
+      mul: u64 = 1
+      if count == 9 {
+        mul = Base10Chunk
+        for j in 0..9 {
+          chunk = chunk * 10 + (digits[pos + j] - '0')
+        }
+      } else {
+        for j in 0..count {
+          chunk = chunk * 10 + (digits[pos + j] - '0')
+          mul *= 10
+        }
+      }
+      pos += count
+      carry := chunk
+      for k in 0..used {
+        product := limbs[k] * mul + carry
+        limbs[k] = product & 0xffffffff
+        carry = product >> 32
+      }
+      if carry != 0 {
+        limbs[used] = #cast(u32, carry)
+        used += 1
+      }
+    }
+    return trimmed(limbs[..used], negative)
+  }
   // Each digit needs at most log2(36) < 6 bits.
-  limbs := #alloc_many(u32, (text.len - at) * 6 / 32 + 1)
+  limbs := #alloc_many(u32, digits.len * 6 / 32 + 1)
   used: usize = 0
-  for i in at..text.len {
-    carry := #cast(u64, digit_value(text[i]))
+  for i in 0..digits.len {
+    carry := #cast(u64, digit_value(digits[i]))
     for k in 0..used {
       product := #cast(u64, limbs[k]) * #cast(u64, base) + carry
       limbs[k] = product & 0xffffffff
@@ -426,6 +531,97 @@ pub fn format(value: Int, base: u32) []u8 in region out {
     text := #alloc_many(u8, 1)
     text[0] = '0'
     return text
+  }
+  if base == 2 {
+    bits := bit_length(value)
+    sign_len: usize = 0
+    if value.negative { sign_len = 1 }
+    text := #alloc_many(u8, sign_len + bits)
+    if value.negative { text[0] = '-' }
+    dst := sign_len + bits
+    for i in 0..value.limbs.len - 1 {
+      limb := value.limbs[i]
+      for _ in 0..32 {
+        dst -= 1
+        text[dst] = '0' + #cast(u8, limb & 1)
+        limb >>= 1
+      }
+    }
+    top := value.limbs[value.limbs.len - 1]
+    for top != 0 {
+      dst -= 1
+      text[dst] = '0' + #cast(u8, top & 1)
+      top >>= 1
+    }
+    return text
+  }
+  if base == 16 {
+    hex_digits := (bit_length(value) + 3) / 4
+    sign_len: usize = 0
+    if value.negative { sign_len = 1 }
+    text := #alloc_many(u8, sign_len + hex_digits)
+    if value.negative { text[0] = '-' }
+    dst := sign_len + hex_digits
+    for i in 0..value.limbs.len - 1 {
+      limb := value.limbs[i]
+      for _ in 0..8 {
+        dst -= 1
+        text[dst] = HexDigits[limb & 15]
+        limb >>= 4
+      }
+    }
+    top := value.limbs[value.limbs.len - 1]
+    for top != 0 {
+      dst -= 1
+      text[dst] = HexDigits[top & 15]
+      top >>= 4
+    }
+    return text
+  }
+  if base == 10 {
+    region scratch {
+      capacity := value.limbs.len * 10 + 2
+      output := #alloc_many(u8, capacity)
+      work := #alloc_many(u32, value.limbs.len)
+      _ = slice.copy(work, value.limbs)
+      length := work.len
+      count: usize = 0
+      for length != 0 {
+        rest: u64 = 0
+        at := length
+        for at != 0 {
+          at -= 1
+          current := rest << 32 | work[at]
+          work[at] = #cast(u32, current / Base10Chunk)
+          rest = current % Base10Chunk
+        }
+        for length != 0 && work[length - 1] == 0 {
+          length -= 1
+        }
+        chunk := #cast(u32, rest)
+        if length != 0 {
+          for _ in 0..9 {
+            output[capacity - 1 - count] = '0' + #cast(u8, chunk % 10)
+            chunk /= 10
+            count += 1
+          }
+        } else {
+          for chunk != 0 {
+            output[capacity - 1 - count] = '0' + #cast(u8, chunk % 10)
+            chunk /= 10
+            count += 1
+          }
+        }
+      }
+      start := capacity - count
+      if value.negative {
+        start -= 1
+        output[start] = '-'
+      }
+      in out {
+        return mem.clone(output[start..capacity])
+      }
+    }
   }
   // Digits come out least significant first into scratch, then only the exact
   // formatted bytes are copied into the caller's region.

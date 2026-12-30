@@ -686,27 +686,42 @@ pub fn qr_decompose(a: MatF64, q: MatMutF64, r: MatMutF64) !LinalgErr {
       r.data[r_off + j] = 0.0
     }
   }
+  q_data := q.data
+  r_data := r.data
+  q_stride := q.stride
+  r_stride := r.stride
   for j in 0..n {
     norm_sq: f64 = 0.0
     for i in 0..m {
-      v := q.data[i * q.stride + j]
+      v := q_data[i * q_stride + j]
       norm_sq += v * v
     }
     norm := math.sqrt(norm_sq)
     if norm == 0.0 || !math.is_finite(norm) { fail .Singular }
-    r.data[j * r.stride + j] = norm
+    r_row := j * r_stride
+    r_data[r_row + j] = norm
     inv_norm := 1.0 / norm
     for i in 0..m {
-      q.data[i * q.stride + j] *= inv_norm
+      q_data[i * q_stride + j] *= inv_norm
     }
-    for k in j + 1..n {
-      proj: f64 = 0.0
+    if j + 1 < n {
+      rem := n - (j + 1)
+      r_dst := r_row + j + 1
       for i in 0..m {
-        proj += q.data[i * q.stride + j] * q.data[i * q.stride + k]
+        q_off := i * q_stride
+        qij := q_data[q_off + j]
+        q_src := q_off + j + 1
+        for t in 0..rem {
+          r_data[r_dst + t] += qij * q_data[q_src + t]
+        }
       }
-      r.data[j * r.stride + k] = proj
       for i in 0..m {
-        q.data[i * q.stride + k] -= proj * q.data[i * q.stride + j]
+        q_off := i * q_stride
+        qij := q_data[q_off + j]
+        q_src := q_off + j + 1
+        for t in 0..rem {
+          q_data[q_src + t] -= qij * r_data[r_dst + t]
+        }
       }
     }
   }
