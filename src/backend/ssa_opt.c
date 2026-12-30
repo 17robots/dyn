@@ -3539,7 +3539,7 @@ bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id) {
   const SsaValue *v = &s->values[id];
   if (v->op == SO_PHI) {
     uint32_t cnt = ssa_val_count(s, v);
-    if (cnt == 2 || cnt == 3) {
+    if (cnt >= 2 && cnt <= 4) {
       for (uint32_t k = 0; k < cnt; ++k)
         if (ssa_is_fresh_region_alloc_call(s, (int32_t)s->lists[ssa_val_list(s, v) + k])) return true;
     }

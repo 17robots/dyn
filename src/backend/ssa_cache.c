@@ -27,7 +27,7 @@ FnCache *fn_cache_open(BackendContext *ctx, const DynSource *source, const DynIr
 #include <unistd.h>
 #include "dyn_cache_dir.h"
 
-#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433041) /* "DYNFNC0A" */
+#define FN_CACHE_MAGIC UINT64_C(0x44594e464e433042) /* "DYNFNC0B" */
 #define FN_CACHE_DUPLICATE UINT32_MAX
 
 typedef struct {

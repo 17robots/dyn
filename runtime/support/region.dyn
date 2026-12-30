@@ -10,6 +10,9 @@ const region_flag_user_block: u32 = 16
 const region_flag_zero_on_exit: u32 = 64
 
 const region_overflow_block_cap: usize = 32
+const region_sub_bins: usize = 4
+const region_sub_shard_cap: usize = 4
+const region_sub_overflow_cap: usize = 16
 
 const region_page: usize = runtime_page_size
 const region_small_chunk: usize = 512
@@ -112,6 +115,13 @@ struct RegionShard {
 
 #assert(#typeof(usize).size < 8 || #typeof(RegionShard).size == 128, "RegionShard must stay cache-line padded")
 
+// Per-shard recycle lists for sub-default power-of-two block sizes (4/8/16/32 KiB)
+// so explicit `region(block: N)` hints reuse OS mappings instead of mmap/munmap churn.
+struct RegionSubShard {
+  counts: [region_sub_bins]usize,
+  heads: [region_sub_bins]*RegionBlock,
+}
+
 struct RegionStat {
   label_ptr: *const u8,
   label_len: usize,
@@ -125,11 +135,14 @@ struct RegionStat {
 
 // Per-thread shards; cold global lock only for --region-stats and cross-thread overflow batches.
 region_shards: [region_shard_count]RegionShard
+region_sub_shards: [region_shard_count]RegionSubShard
 region_overflow_lock: u64
 region_overflow_small: *RegionFreeNode
 region_overflow_hdr: *RegionFreeNode
 region_overflow_blocks: *RegionBlock
 region_overflow_block_count: usize
+region_overflow_sub_heads: [region_sub_bins]*RegionBlock
+region_overflow_sub_counts: [region_sub_bins]usize
 region_stats_lock: u64
 region_stats_enabled: u64
 region_total_allocs: u64
@@ -137,12 +150,24 @@ region_total_bytes: u64
 region_stats: [region_stat_slots]RegionStat
 region_stat_count: usize
 
-fn region_pick_shard() *RegionShard {
-  if region_shard_count == 1 { return &region_shards[0] }
+fn region_pick_shard_index() usize {
+  if region_shard_count == 1 { return 0 }
   local_slot: usize = 0
   mixed := #wrapping((#cast(u64, #cast(usize, &local_slot)) >> 17) * 0x9e3779b97f4a7c15)
-  idx := #cast(usize, mixed >> 58) & (region_shard_count - 1)
-  return &region_shards[idx]
+  return #cast(usize, mixed >> 58) & (region_shard_count - 1)
+}
+
+fn region_pick_shard() *RegionShard {
+  return &region_shards[region_pick_shard_index()]
+}
+
+fn region_sub_block_bin(sz: usize) isize {
+  if region_shard_count <= 1 || sz >= region_default_block() || sz < region_page { return -1 }
+  if sz == 4096 { return 0 }
+  if sz == 8192 { return 1 }
+  if sz == 16384 { return 2 }
+  if sz == 32768 { return 3 }
+  return -1
 }
 
 fn region_shard_lock(s: *RegionShard) {
@@ -699,6 +724,37 @@ fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
       return cached
     }
     region_shard_unlock(shard)
+  } else if !dyn_memory_checks_enabled() {
+    sub_bin := region_sub_block_bin(alloc_sz)
+    if sub_bin >= 0 {
+      b := #cast(usize, sub_bin)
+      sidx := region_pick_shard_index()
+      shard := &region_shards[sidx]
+      sub := &region_sub_shards[sidx]
+      region_shard_lock(shard)
+      if sub.heads[b] == nil {
+        region_overflow_acquire()
+        for sub.counts[b] < 2 && region_overflow_sub_heads[b] != nil {
+          ob := region_overflow_sub_heads[b]
+          region_overflow_sub_heads[b] = ob.next
+          if region_overflow_sub_counts[b] > 0 { region_overflow_sub_counts[b] -= 1 }
+          ob.next = sub.heads[b]
+          sub.heads[b] = ob
+          sub.counts[b] += 1
+        }
+        region_overflow_release()
+      }
+      if sub.heads[b] != nil {
+        cached := sub.heads[b]
+        sub.heads[b] = cached.next
+        if sub.counts[b] > 0 { sub.counts[b] -= 1 }
+        region_shard_unlock(shard)
+        cached.next = nil
+        region_zero_touched(cached, hdr_sz)
+        return cached
+      }
+      region_shard_unlock(shard)
+    }
   }
 
   raw_addr := runtime_pages(#cast(u64, alloc_sz))
@@ -753,6 +809,32 @@ fn region_return_block(h: *RegionHeader, blk: *RegionBlock) {
       return
     }
     region_overflow_release()
+  } else {
+    sub_bin := region_sub_block_bin(blk.size)
+    if sub_bin >= 0 {
+      b := #cast(usize, sub_bin)
+      sidx := region_pick_shard_index()
+      shard := &region_shards[sidx]
+      sub := &region_sub_shards[sidx]
+      region_shard_lock(shard)
+      if sub.counts[b] < region_sub_shard_cap {
+        blk.next = sub.heads[b]
+        sub.heads[b] = blk
+        sub.counts[b] += 1
+        region_shard_unlock(shard)
+        return
+      }
+      region_shard_unlock(shard)
+      region_overflow_acquire()
+      if region_overflow_sub_counts[b] < region_sub_overflow_cap {
+        blk.next = region_overflow_sub_heads[b]
+        region_overflow_sub_heads[b] = blk
+        region_overflow_sub_counts[b] += 1
+        region_overflow_release()
+        return
+      }
+      region_overflow_release()
+    }
   }
   runtime_free_pages(#cast(u64, #cast(usize, blk)), #cast(u64, blk.size))
 }

@@ -2588,10 +2588,25 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
       bool sz_const = ir->expressions[sz_expr].kind == DYN_EXPR_INT;
       uint64_t c_size = sz_const ? ir->expressions[sz_expr].integer : 0;
       if (c_align <= 64 && (c_align & (c_align - 1)) == 0 && (!sz_const || (c_size >= 1 && c_size <= 4096))) {
-        int32_t hdr = ssa_expr(s, ir->items[e->item_start].expression, NULL, depth + 1);
+        DynExprId hdr_expr = ir->items[e->item_start].expression;
+        uint8_t rkind = 0;
+        if (s->local_region_kind) {
+          DynExprId hwalk = hdr_expr;
+          for (unsigned d = 0; d < 8 && hwalk < ir->expression_count; ++d) {
+            const DynIrExpr *he = &ir->expressions[hwalk];
+            if (he->kind == DYN_EXPR_CAST || he->kind == DYN_EXPR_CONVERT) { hwalk = he->left; continue; }
+            if (he->kind == DYN_EXPR_NAME) {
+              uint32_t rloc = 0;
+              if (ssa_local_index(s, he->integer, &rloc)) rkind = s->local_region_kind[rloc];
+            }
+            break;
+          }
+        }
+        int32_t hdr = ssa_expr(s, hdr_expr, NULL, depth + 1);
         int32_t size_v = sz_const ? ssa_const(s, c_size, SC_INT) : ssa_expr(s, sz_expr, NULL, depth + 1);
         if (s->failed || s->unsupported) return 0;
-        uint32_t check_b = ssa_block(s), bump_b = ssa_block(s), fit_b = ssa_block(s);
+        bool hdr_nonnull = (rkind != 0) || (hdr >= 0 && s->values[hdr].op == SO_FRAME);
+        uint32_t bump_b = ssa_block(s), fit_b = ssa_block(s);
         uint32_t fast_b = ssa_block(s), slow_b = ssa_block(s), done_b = ssa_block(s);
         if (s->failed) return 0;
         s->blocks[slow_b].profile_cold = true;
@@ -2606,30 +2621,113 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
           ssa_seal(s, sz_ok_b);
           s->current = sz_ok_b;
         }
-        int32_t nz = ssa_emit(s, SO_CMP, SC_INT, hdr, ssa_const(s, 0, SC_INT), -1, 0, 0);
-        if (!s->failed) s->values[nz].cond = CC_NE;
-        ssa_branch(s, nz, check_b, slow_b);
-        ssa_seal(s, check_b);
-        s->current = check_b;
-        int32_t flags = ssa_load(s, hdr, -1, 1, 14 * 8 + 4, SSA_MEM(32, 0, 0));
-        if (!s->failed) s->values[flags].tbaa = TBAA_REGION_PIN;
-        int32_t fixed = ssa_emit(s, SO_AND, SC_INT, flags, ssa_const(s, 1, SC_INT), -1, 0, 0);
-        /* Heap regions need limit == 0; fixed-buffer regions enforce their limit
-           through a_end directly and zero inline on the fast path. */
-        uint32_t lim_check_b = ssa_block(s);
-        if (s->failed) return 0;
-        int32_t is_fixed = ssa_emit(s, SO_CMP, SC_INT, fixed, ssa_const(s, 0, SC_INT), -1, 0, 0);
-        if (!s->failed) s->values[is_fixed].cond = CC_NE;
-        ssa_branch(s, is_fixed, bump_b, lim_check_b);
-        ssa_seal(s, lim_check_b);
-        s->current = lim_check_b;
-        int32_t limit = ssa_load(s, hdr, -1, 1, 12 * 8, SSA_MEM(64, 0, 0));
-        if (!s->failed) s->values[limit].tbaa = TBAA_REGION_PIN;
-        int32_t no_lim = ssa_emit(s, SO_CMP, SC_INT, limit, ssa_const(s, 0, SC_INT), -1, 0, 0);
-        if (!s->failed) s->values[no_lim].cond = CC_E;
-        ssa_branch(s, no_lim, bump_b, slow_b);
-        ssa_seal(s, bump_b);
-        s->current = bump_b;
+        if (!hdr_nonnull) {
+          uint32_t check_b = ssa_block(s);
+          if (s->failed) return 0;
+          int32_t nz = ssa_emit(s, SO_CMP, SC_INT, hdr, ssa_const(s, 0, SC_INT), -1, 0, 0);
+          if (!s->failed) s->values[nz].cond = CC_NE;
+          ssa_branch(s, nz, check_b, slow_b);
+          ssa_seal(s, check_b);
+          s->current = check_b;
+        }
+        uint8_t qmask = ssa_region_queries_live(s);
+        int32_t fixed = -1, has_lim = -1, phi_next_used = -1;
+        if (rkind == 1 || rkind == 3) {
+          /* Known lexical heap-unlimited (1) or stack-backed fixed-buffer (3) region:
+             skip flags load, limit check, and (for heap) zeroing completely. */
+          ssa_jump(s, bump_b);
+          ssa_seal(s, bump_b);
+          s->current = bump_b;
+        } else if (rkind == 2) {
+          /* Known lexical heap-bounded region: skip flags load and dead zero block,
+             check limit (allowing dynamic limit == 0) inline. */
+          uint32_t lim_has_b = ssa_block(s), lim_fit_b = ssa_block(s);
+          if (s->failed) return 0;
+          int32_t limit = ssa_load(s, hdr, -1, 1, 12 * 8, SSA_MEM(64, 0, 0));
+          if (!s->failed) s->values[limit].tbaa = TBAA_REGION_PIN;
+          int32_t no_lim = ssa_emit(s, SO_CMP, SC_INT, limit, ssa_const(s, 0, SC_INT), -1, 0, 0);
+          if (!s->failed) s->values[no_lim].cond = CC_E;
+          ssa_branch(s, no_lim, bump_b, lim_has_b);
+          ssa_seal(s, lim_has_b);
+          s->current = lim_has_b;
+          int32_t lim_used = ssa_load(s, hdr, -1, 1, 11 * 8, SSA_MEM(64, 0, 0));
+          if (!s->failed) s->values[lim_used].tbaa = TBAA_REGION_PIN;
+          int32_t lim_next_used = ssa_emit(s, SO_ADD, SC_INT, lim_used, size_v, -1, 0, 0);
+          int32_t lim_no_wrap = ssa_emit(s, SO_CMP, SC_INT, lim_next_used, lim_used, -1, 0, 0);
+          if (!s->failed) s->values[lim_no_wrap].cond = CC_AE;
+          ssa_branch(s, lim_no_wrap, lim_fit_b, slow_b);
+          ssa_seal(s, lim_fit_b);
+          s->current = lim_fit_b;
+          int32_t lim_ok = ssa_emit(s, SO_CMP, SC_INT, lim_next_used, limit, -1, 0, 0);
+          if (!s->failed) s->values[lim_ok].cond = CC_BE;
+          ssa_branch(s, lim_ok, bump_b, slow_b);
+          ssa_seal(s, bump_b);
+          s->current = bump_b;
+          if (!(qmask & 4)) {
+            int32_t c0 = ssa_const(s, 0, SC_INT), c1 = ssa_const(s, 1, SC_INT);
+            int32_t hl_items[2] = {c0, c1};
+            has_lim = ssa_new_phi(s, bump_b, SC_INT);
+            if (!s->failed) {
+              ssa_set_val_list(s, &s->values[has_lim], ssa_list(s, hl_items, 2));
+              ssa_set_val_count(s, &s->values[has_lim], 2);
+            }
+            int32_t nu_items[2] = {c0, lim_next_used};
+            phi_next_used = ssa_new_phi(s, bump_b, SC_INT);
+            if (!s->failed) {
+              ssa_set_val_list(s, &s->values[phi_next_used], ssa_list(s, nu_items, 2));
+              ssa_set_val_count(s, &s->values[phi_next_used], 2);
+            }
+          }
+        } else {
+          int32_t flags = ssa_load(s, hdr, -1, 1, 14 * 8 + 4, SSA_MEM(32, 0, 0));
+          if (!s->failed) s->values[flags].tbaa = TBAA_REGION_PIN;
+          fixed = ssa_emit(s, SO_AND, SC_INT, flags, ssa_const(s, 1, SC_INT), -1, 0, 0);
+          /* Heap regions check limit inline (limit == 0 skips used load/store; limit != 0
+             checks used + size <= limit without wrapping and updates hdr->used on fast path).
+             Fixed-buffer regions enforce their limit through a_end directly and zero inline. */
+          uint32_t lim_check_b = ssa_block(s), lim_has_b = ssa_block(s), lim_fit_b = ssa_block(s);
+          if (s->failed) return 0;
+          int32_t is_fixed = ssa_emit(s, SO_CMP, SC_INT, fixed, ssa_const(s, 0, SC_INT), -1, 0, 0);
+          if (!s->failed) s->values[is_fixed].cond = CC_NE;
+          ssa_branch(s, is_fixed, bump_b, lim_check_b);
+          ssa_seal(s, lim_check_b);
+          s->current = lim_check_b;
+          int32_t limit = ssa_load(s, hdr, -1, 1, 12 * 8, SSA_MEM(64, 0, 0));
+          if (!s->failed) s->values[limit].tbaa = TBAA_REGION_PIN;
+          int32_t no_lim = ssa_emit(s, SO_CMP, SC_INT, limit, ssa_const(s, 0, SC_INT), -1, 0, 0);
+          if (!s->failed) s->values[no_lim].cond = CC_E;
+          ssa_branch(s, no_lim, bump_b, lim_has_b);
+          ssa_seal(s, lim_has_b);
+          s->current = lim_has_b;
+          int32_t lim_used = ssa_load(s, hdr, -1, 1, 11 * 8, SSA_MEM(64, 0, 0));
+          if (!s->failed) s->values[lim_used].tbaa = TBAA_REGION_PIN;
+          int32_t lim_next_used = ssa_emit(s, SO_ADD, SC_INT, lim_used, size_v, -1, 0, 0);
+          int32_t lim_no_wrap = ssa_emit(s, SO_CMP, SC_INT, lim_next_used, lim_used, -1, 0, 0);
+          if (!s->failed) s->values[lim_no_wrap].cond = CC_AE;
+          ssa_branch(s, lim_no_wrap, lim_fit_b, slow_b);
+          ssa_seal(s, lim_fit_b);
+          s->current = lim_fit_b;
+          int32_t lim_ok = ssa_emit(s, SO_CMP, SC_INT, lim_next_used, limit, -1, 0, 0);
+          if (!s->failed) s->values[lim_ok].cond = CC_BE;
+          ssa_branch(s, lim_ok, bump_b, slow_b);
+          ssa_seal(s, bump_b);
+          s->current = bump_b;
+          if (!(qmask & 4)) {
+            int32_t c0 = ssa_const(s, 0, SC_INT), c1 = ssa_const(s, 1, SC_INT);
+            int32_t hl_items[3] = {c0, c0, c1};
+            has_lim = ssa_new_phi(s, bump_b, SC_INT);
+            if (!s->failed) {
+              ssa_set_val_list(s, &s->values[has_lim], ssa_list(s, hl_items, 3));
+              ssa_set_val_count(s, &s->values[has_lim], 3);
+            }
+            int32_t nu_items[3] = {c0, c0, lim_next_used};
+            phi_next_used = ssa_new_phi(s, bump_b, SC_INT);
+            if (!s->failed) {
+              ssa_set_val_list(s, &s->values[phi_next_used], ssa_list(s, nu_items, 3));
+              ssa_set_val_count(s, &s->values[phi_next_used], 3);
+            }
+          }
+        }
         int32_t cur = ssa_load(s, hdr, -1, 1, 0, SSA_MEM(64, 0, 0));
         if (!s->failed) s->values[cur].tbaa = TBAA_REGION_PIN;
         int32_t end = ssa_load(s, hdr, -1, 1, 8, SSA_MEM(64, 0, 0));
@@ -2655,7 +2753,6 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         s->current = fast_b;
         int32_t st_cur = ssa_store(s, hdr, -1, 1, 0, SSA_MEM(64, 0, 0), next_cur);
         if (!s->failed) s->values[st_cur].tbaa = TBAA_REGION_PIN;
-        uint8_t qmask = ssa_region_queries_live(s);
         if (qmask & 4) {
           int32_t used = ssa_load(s, hdr, -1, 1, 11 * 8, SSA_MEM(64, 0, 0));
           if (!s->failed) s->values[used].tbaa = TBAA_REGION_PIN;
@@ -2670,16 +2767,62 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
           int32_t st_allocs = ssa_store(s, hdr, -1, 1, 26 * 8, SSA_MEM(64, 0, 0), next_allocs);
           if (!s->failed) s->values[st_allocs].tbaa = TBAA_REGION_PIN;
         }
-        uint32_t zero_b = ssa_block(s);
-        if (s->failed) return 0;
-        int32_t need_zero = ssa_emit(s, SO_CMP, SC_INT, fixed, ssa_const(s, 0, SC_INT), -1, 0, 0);
-        if (!s->failed) s->values[need_zero].cond = CC_NE;
-        ssa_branch(s, need_zero, zero_b, done_b);
-        ssa_seal(s, zero_b);
-        s->current = zero_b;
-        if (sz_const) ssa_emit(s, SO_ZEROMEM, SC_NONE, aligned, -1, -1, (int64_t)c_size, 0);
-        else ssa_emit(s, SO_FILLMEM, SC_NONE, aligned, size_v, -1, 0, 0);
-        ssa_jump(s, done_b);
+        uint32_t fast_edges = 0;
+        if (rkind == 1) {
+          ssa_jump(s, done_b);
+          fast_edges = 1;
+        } else if (rkind == 3) {
+          if (sz_const) ssa_emit(s, SO_ZEROMEM, SC_NONE, aligned, -1, -1, (int64_t)c_size, 0);
+          else ssa_emit(s, SO_FILLMEM, SC_NONE, aligned, size_v, -1, 0, 0);
+          ssa_jump(s, done_b);
+          fast_edges = 1;
+        } else if (rkind == 2) {
+          if (!(qmask & 4)) {
+            uint32_t store_used_b = ssa_block(s);
+            if (s->failed) return 0;
+            int32_t need_used = ssa_emit(s, SO_CMP, SC_INT, has_lim, ssa_const(s, 0, SC_INT), -1, 0, 0);
+            if (!s->failed) s->values[need_used].cond = CC_NE;
+            ssa_branch(s, need_used, store_used_b, done_b);
+            ssa_seal(s, store_used_b);
+            s->current = store_used_b;
+            int32_t st_lim_used = ssa_store(s, hdr, -1, 1, 11 * 8, SSA_MEM(64, 0, 0), phi_next_used);
+            if (!s->failed) s->values[st_lim_used].tbaa = TBAA_REGION_PIN;
+            ssa_jump(s, done_b);
+            fast_edges = 2;
+          } else {
+            ssa_jump(s, done_b);
+            fast_edges = 1;
+          }
+        } else {
+          uint32_t zero_b = ssa_block(s);
+          if (s->failed) return 0;
+          if (!(qmask & 4)) {
+            uint32_t store_used_b = ssa_block(s), zero_check_b = ssa_block(s);
+            if (s->failed) return 0;
+            int32_t need_used = ssa_emit(s, SO_CMP, SC_INT, has_lim, ssa_const(s, 0, SC_INT), -1, 0, 0);
+            if (!s->failed) s->values[need_used].cond = CC_NE;
+            ssa_branch(s, need_used, store_used_b, zero_check_b);
+            ssa_seal(s, store_used_b);
+            s->current = store_used_b;
+            int32_t st_lim_used = ssa_store(s, hdr, -1, 1, 11 * 8, SSA_MEM(64, 0, 0), phi_next_used);
+            if (!s->failed) s->values[st_lim_used].tbaa = TBAA_REGION_PIN;
+            /* `has_lim != 0` only arrives from `lim_fit_b` where `fixed == 0`, so no zeroing needed. */
+            ssa_jump(s, done_b);
+            ssa_seal(s, zero_check_b);
+            s->current = zero_check_b;
+            fast_edges = 3;
+          } else {
+            fast_edges = 2;
+          }
+          int32_t need_zero = ssa_emit(s, SO_CMP, SC_INT, fixed, ssa_const(s, 0, SC_INT), -1, 0, 0);
+          if (!s->failed) s->values[need_zero].cond = CC_NE;
+          ssa_branch(s, need_zero, zero_b, done_b);
+          ssa_seal(s, zero_b);
+          s->current = zero_b;
+          if (sz_const) ssa_emit(s, SO_ZEROMEM, SC_NONE, aligned, -1, -1, (int64_t)c_size, 0);
+          else ssa_emit(s, SO_FILLMEM, SC_NONE, aligned, size_v, -1, 0, 0);
+          ssa_jump(s, done_b);
+        }
         ssa_seal(s, slow_b);
         s->current = slow_b;
         int32_t al_v = ssa_const(s, c_align, SC_INT);
@@ -2695,11 +2838,13 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
         ssa_jump(s, done_b);
         ssa_seal(s, done_b);
         s->current = done_b;
-        int32_t phi_items[3] = {aligned, aligned, slow_res};
+        int32_t phi_items[4] = {aligned, aligned, aligned, aligned};
+        phi_items[fast_edges] = slow_res;
+        uint32_t phi_n = fast_edges + 1;
         int32_t phi = ssa_new_phi(s, done_b, SC_INT);
         if (!s->failed) {
-          ssa_set_val_list(s, &s->values[phi], ssa_list(s, phi_items, 3));
-          ssa_set_val_count(s, &s->values[phi], 3);
+          ssa_set_val_list(s, &s->values[phi], ssa_list(s, phi_items, phi_n));
+          ssa_set_val_count(s, &s->values[phi], phi_n);
           s->values[phi].element_address = true;
           s->values[phi].element_align = (uint8_t)ssa_low_zero_bits(c_align, 6);
         }
@@ -3726,11 +3871,11 @@ static bool ssa_slice_zero_fill(Ssa *s, const DynIrStmt *st) {
   if (start->kind != DYN_EXPR_INT || start->integer) return false;
   /* Stop expression must be a side-effect-free local or slice .len read. */
   if (stop_e->kind == DYN_EXPR_NAME) {
-    uint32_t sl;
+    uint32_t sl = 0;
     if (!ssa_local_index(s, stop_e->integer, &sl) || ssa_in_memory(s, sl)) return false;
   } else if (stop_e->kind == DYN_EXPR_LEN && stop_e->left < ir->expression_count &&
              ir->expressions[stop_e->left].kind == DYN_EXPR_NAME) {
-    uint32_t sl;
+    uint32_t sl = 0;
     if (!ssa_local_index(s, ir->expressions[stop_e->left].integer, &sl) || ssa_in_memory(s, sl)) return false;
   } else return false;
   DynExprId base_exprs[2];
@@ -3751,7 +3896,7 @@ static bool ssa_slice_zero_fill(Ssa *s, const DynIrStmt *st) {
     const DynIrExpr *base = &ir->expressions[target->left], *index = &ir->expressions[target->right];
     if (base->kind != DYN_EXPR_NAME || index->kind != DYN_EXPR_NAME || index->integer != st->local_id ||
         !dyn_type_is_slice(base->type) || base->type - DYN_TYPE_SLICE_BASE >= ir->slice_count) return false;
-    uint32_t bl;
+    uint32_t bl = 0;
     if (!ssa_local_index(s, base->integer, &bl) || ssa_in_memory(s, bl)) return false;
     DynType elem = ir->slices[base->type - DYN_TYPE_SLICE_BASE].element;
     if (!scalar(ir, elem)) return false;
@@ -5868,6 +6013,76 @@ static void ssa_statement_value(Ssa *s, const DynIrStmt *st, unsigned depth) {
   }
   SSA_GIVE_UP(s);
 }
+/* Returns true if `st` at `start + i` is an uninitialized `[32]u64` region header
+   immediately followed by `reg := &hdr[0]` and `dyn_region_init[_buffer](reg, ...)`,
+   which unconditionally zeroes all 256 bytes before any read. */
+static bool ssa_skip_region_hdr_zero(Ssa *s, uint32_t start, uint32_t count, uint32_t i) {
+  if (s->ctx->debug_mode || i + 2 >= count) return false;
+  const DynIrProgram *ir = s->ir;
+  const DynIrStmt *st = &ir->statements[ir->children[start + i]];
+  if (st->kind != DYN_STMT_LOCAL || st->expression != DYN_NO_EXPR || st->target != DYN_NO_EXPR)
+    return false;
+  uint32_t hdr_loc = 0;
+  if (!ssa_local_index(s, st->local_id, &hdr_loc)) return false;
+  DynType ht = ir->locals[st->local_id].type;
+  if (!dyn_type_is_array(ht)) return false;
+  const DynIrArray *arr = &ir->arrays[ht - DYN_TYPE_ARRAY_BASE];
+  if (arr->element != DYN_TYPE_U64 || arr->length != 32) return false;
+
+  uint32_t id1 = ir->children[start + i + 1];
+  if (id1 >= ir->statement_count) return false;
+  const DynIrStmt *st1 = &ir->statements[id1];
+  if (st1->kind != DYN_STMT_LOCAL || st1->expression >= ir->expression_count) return false;
+  /* Expect st1->expression to be #cast(rawptr, &hdr[0]) or &hdr[0]. */
+  DynExprId e1 = st1->expression;
+  for (unsigned d = 0; d < 4 && e1 < ir->expression_count; ++d) {
+    const DynIrExpr *x = &ir->expressions[e1];
+    if (x->kind == DYN_EXPR_CAST || x->kind == DYN_EXPR_CONVERT) { e1 = x->left; continue; }
+    break;
+  }
+  if (e1 >= ir->expression_count) return false;
+  const DynIrExpr *addr = &ir->expressions[e1];
+  if (addr->kind != DYN_EXPR_UNARY || addr->op != DYN_OP_ADDRESS || addr->left >= ir->expression_count)
+    return false;
+  const DynIrExpr *idx = &ir->expressions[addr->left];
+  if (idx->kind != DYN_EXPR_INDEX || idx->left >= ir->expression_count ||
+      ir->expressions[idx->left].kind != DYN_EXPR_NAME ||
+      ir->expressions[idx->left].integer != st->local_id)
+    return false;
+
+  uint64_t reg_id = st1->local_id;
+  uint32_t limit = i + 10 < count ? i + 10 : count;
+  for (uint32_t k = i + 2; k < limit; ++k) {
+    uint32_t idk = ir->children[start + k];
+    if (idk >= ir->statement_count) return false;
+    const DynIrStmt *stk = &ir->statements[idk];
+    if (stk->kind == DYN_STMT_EXPR && stk->expression < ir->expression_count) {
+      const DynIrExpr *ce = &ir->expressions[stk->expression];
+      if (ce->kind == DYN_EXPR_CALL && ce->integer < ir->function_count &&
+          ce->item_count >= 5 && (uint64_t)ce->item_start + ce->item_count <= ir->item_count) {
+        const DynIrFunction *cf = &ir->functions[ce->integer];
+        if (cf->foreign && cf->name &&
+            (!strcmp(cf->name, "dyn_region_init") || !strcmp(cf->name, "dyn_region_init_buffer"))) {
+          DynExprId a0 = ir->items[ce->item_start].expression;
+          for (unsigned d = 0; d < 4 && a0 < ir->expression_count; ++d) {
+            const DynIrExpr *ax = &ir->expressions[a0];
+            if (ax->kind == DYN_EXPR_CAST || ax->kind == DYN_EXPR_CONVERT) { a0 = ax->left; continue; }
+            break;
+          }
+          if (a0 < ir->expression_count && ir->expressions[a0].kind == DYN_EXPR_NAME &&
+              ir->expressions[a0].integer == reg_id)
+            return true;
+        }
+      }
+      return false;
+    }
+    if (stk->kind != DYN_STMT_LOCAL) return false;
+    if (ssa_mentions_local(s, stk->expression, st->local_id, 0) ||
+        ssa_mentions_local(s, stk->expression, reg_id, 0))
+      return false;
+  }
+  return false;
+}
 static void ssa_statements(Ssa *s, uint32_t start, uint32_t count, unsigned depth) {
   const DynIrProgram *ir = s->ir;
   if (depth > MAX_DEPTH || (uint64_t)start + count > ir->child_count) { SSA_GIVE_UP(s); return; }
@@ -5911,6 +6126,7 @@ static void ssa_statements(Ssa *s, uint32_t start, uint32_t count, unsigned dept
         s->current = next_blk;
       }
     }
+    if (ssa_skip_region_hdr_zero(s, start, count, i)) continue;
     ssa_statement(s, st, depth);
   }
   /* Defers of this block run when it falls through to its end. */
@@ -5957,6 +6173,45 @@ static void ssa_scan(Ssa *s, uint32_t start, uint32_t count, unsigned depth) {
     uint32_t id = ir->children[start + i];
     if (id >= ir->statement_count) { SSA_GIVE_UP(s); return; }
     const DynIrStmt *st = &ir->statements[id];
+    if (s->local_region_kind) {
+      if (st->kind == DYN_STMT_ASSIGN) {
+        uint64_t wlid = UINT64_MAX;
+        if (st->target == DYN_NO_EXPR && st->local_id != UINT32_MAX) wlid = st->local_id;
+        else if (st->target < ir->expression_count && ir->expressions[st->target].kind == DYN_EXPR_NAME)
+          wlid = ir->expressions[st->target].integer;
+        uint32_t wloc = 0;
+        if (wlid != UINT64_MAX && ssa_local_index(s, wlid, &wloc)) s->local_region_kind[wloc] = 4;
+      } else if (st->kind == DYN_STMT_EXPR && st->expression < ir->expression_count) {
+        const DynIrExpr *ce = &ir->expressions[st->expression];
+        if (ce->kind == DYN_EXPR_CALL && ce->integer < ir->function_count &&
+            ce->item_count >= 5 && (uint64_t)ce->item_start + ce->item_count <= ir->item_count) {
+          const DynIrFunction *cf = &ir->functions[ce->integer];
+          uint8_t rk = 0;
+          if (cf->foreign && cf->name) {
+            if (!strcmp(cf->name, "dyn_region_init_buffer") && ce->item_count == 5) rk = 3;
+            else if (!strcmp(cf->name, "dyn_region_init") && ce->item_count == 6) {
+              DynExprId lim_e = ir->items[ce->item_start + 2].expression;
+              rk = (lim_e < ir->expression_count && ir->expressions[lim_e].kind == DYN_EXPR_INT &&
+                    ir->expressions[lim_e].integer == 0) ? 1 : 2;
+            }
+          }
+          if (rk) {
+            DynExprId a0 = ir->items[ce->item_start].expression;
+            for (unsigned d = 0; d < 4 && a0 < ir->expression_count; ++d) {
+              const DynIrExpr *ax = &ir->expressions[a0];
+              if (ax->kind == DYN_EXPR_CAST || ax->kind == DYN_EXPR_CONVERT) { a0 = ax->left; continue; }
+              break;
+            }
+            uint32_t rloc = 0;
+            if (a0 < ir->expression_count && ir->expressions[a0].kind == DYN_EXPR_NAME &&
+                ssa_local_index(s, ir->expressions[a0].integer, &rloc)) {
+              if (s->local_region_kind[rloc] == 0) s->local_region_kind[rloc] = rk;
+              else if (s->local_region_kind[rloc] != rk) s->local_region_kind[rloc] = 4;
+            }
+          }
+        }
+      }
+    }
     bool pointer_loop = st->kind == DYN_STMT_FOR && st->for_pointer;
     ssa_find_addresses(s, st->expression, false, 0);
     ssa_find_addresses(s, st->target, pointer_loop, 0);
@@ -6093,9 +6348,10 @@ void ssa_build(Ssa *s) {
   uint32_t locals = f->local_count ? f->local_count : 1;
   s->memory_local = ssa_keep_zero(s, locals * sizeof(bool));
   s->address_exposed = ssa_keep_zero(s, locals * sizeof(bool));
+  s->local_region_kind = ssa_keep_zero(s, locals * sizeof(uint8_t));
   s->local_offset = ssa_keep_zero(s, locals * sizeof(uint32_t));
   s->alias = ssa_keep(s, locals * sizeof(int32_t));
-  if (!s->memory_local || !s->address_exposed || !s->local_offset || !s->alias) { ssa_out_of_memory(s); return; }
+  if (!s->memory_local || !s->address_exposed || !s->local_region_kind || !s->local_offset || !s->alias) { ssa_out_of_memory(s); return; }
   if (s->ctx->dwarf) {
     s->scope_low = ssa_keep_zero(s, locals * sizeof(uint32_t));
     s->scope_high = ssa_keep_zero(s, locals * sizeof(uint32_t));
@@ -6114,6 +6370,9 @@ void ssa_build(Ssa *s) {
   }
   ssa_scan(s, f->body_start, f->body_count, 0);
   if (s->unsupported) return;
+  for (uint32_t i = 0; i < f->local_count; ++i) {
+    if (s->memory_local[i] || s->local_region_kind[i] == 4) s->local_region_kind[i] = 0;
+  }
   if (be_unix_stack_hardening(s->ctx) && !s->ctx->runtime_support && !f->asm_only) {
     for (uint32_t i = 0; i < f->local_count; ++i) {
       if (s->address_exposed[i] || type_has_array(ir, ir->locals[f->local_start + i].type, 0)) {

@@ -888,4 +888,120 @@ for mode, extra in (('debug', ()), ('release', ('--release',)), ('check-memory',
             label=f'clear-parent-recycled-subregion-{mode}')
     print(f'PASS pos:clear-parent-recycled-subregion-{mode}')
 
+# Regression: sub-64KiB `block:` sizes (4/8/16/32 KiB) hit per-shard recycle cache
+# (1 os_map per size class instead of 50) while remaining zero-initialized & --check-memory safe.
+SUB_DEFAULT_BLOCK_RECYCLE_OK = r'''
+use "std/console"
+
+fn run_blocks() usize {
+  total: usize = 0
+  for i in 0..50 {
+    region r4(label: "sub.4k", block: 4 * 1024) {
+      b := #alloc_many(u8, 512)
+      if b[0] != 0 || b[511] != 0 { #panic("4k not zeroed") }
+      b[0] = #cast(u8, i + 1)
+      b[511] = 0xaa
+      total += #cast(usize, b[0])
+    }
+    region r8(label: "sub.8k", block: 8 * 1024) {
+      b := #alloc_many(u8, 1024)
+      if b[0] != 0 || b[1023] != 0 { #panic("8k not zeroed") }
+      b[0] = #cast(u8, i + 2)
+      b[1023] = 0xbb
+      total += #cast(usize, b[0])
+    }
+    region r16(label: "sub.16k", block: 16 * 1024) {
+      b := #alloc_many(u8, 2048)
+      if b[0] != 0 || b[2047] != 0 { #panic("16k not zeroed") }
+      b[0] = #cast(u8, i + 3)
+      b[2047] = 0xcc
+      total += #cast(usize, b[0])
+    }
+    region r32(label: "sub.32k", block: 32 * 1024) {
+      b := #alloc_many(u8, 4096)
+      if b[0] != 0 || b[4095] != 0 { #panic("32k not zeroed") }
+      b[0] = #cast(u8, i + 4)
+      b[4095] = 0xdd
+      total += #cast(usize, b[0])
+    }
+  }
+  return total
+}
+
+fn main() {
+  console.println("total={}", run_blocks())
+}
+'''
+for mode, extra in (('debug', ()), ('release', ('--release',)), ('check-memory', ('--check-memory',))):
+    run_dyn(SUB_DEFAULT_BLOCK_RECYCLE_OK, extra_build=extra,
+            expect_stdout='total=5400\n',
+            label=f'sub-default-block-recycle-{mode}')
+    print(f'PASS pos:sub-default-block-recycle-{mode}')
+
+# Verify sub-64KiB block recycling actually reuses OS mappings under --region-stats.
+with tempfile.TemporaryDirectory(prefix='dyn-region-subblock-stats-') as td:
+    d = Path(td)
+    (d / 'main.dyn').write_text(SUB_DEFAULT_BLOCK_RECYCLE_OK)
+    out_bin = d / 'prog'
+    env = dict(os.environ, DYN_SDK=str(ROOT))
+    b = subprocess.run([DYN_RELEASE, 'build', str(d), '--release', '--region-stats', '--no-cache', '--quiet', '--output', str(out_bin)],
+                       capture_output=True, text=True, timeout=60, env=env)
+    assert b.returncode == 0, b.stdout + b.stderr
+    r = subprocess.run([str(out_bin)], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0 and r.stdout == 'total=5400\n', r.stdout + r.stderr
+    seen = {}
+    for line in r.stderr.splitlines():
+        if '\t' in line:
+            parts = [x.strip() for x in line.strip().split('\t')]
+            if len(parts) == 7 and parts[0].startswith('sub.'):
+                seen[parts[0]] = (int(parts[1]), int(parts[4]))
+    for lbl in ('sub.4k', 'sub.8k', 'sub.16k', 'sub.32k'):
+        assert lbl in seen, f'missing {lbl} in stats:\n{r.stderr}'
+        entries, os_maps = seen[lbl]
+        assert entries == 50 and os_maps == 1, f'{lbl}: expected entries=50, os_maps=1, got {seen[lbl]}'
+print('PASS pos:sub-default-block-recycle-os-maps')
+
+# Regression: bounded `region(limit: N)` inline fast path enforces exact limit in release builds.
+BOUNDED_INLINE_LIMIT_OK = r'''
+use "std/console"
+
+fn main() {
+  // Exact limit hit across repeated inline allocations, then #try_alloc_many fails cleanly.
+  region bounded(limit: 1024) {
+    sum: u64 = 0
+    for i in 0..16 {
+      p := #alloc_many(u64, 8) // 64 bytes * 16 = 1024 bytes exact
+      p[0] = #cast(u64, i + 1)
+      sum += p[0]
+    }
+    over_failed := false
+    _ = #try_alloc(u64) catch {
+      over_failed = true
+    }
+    console.println("sum={},over={}", sum, over_failed)
+  }
+}
+'''
+for mode, extra in (('debug', ()), ('release', ('--release',)), ('check-memory', ('--check-memory',))):
+    run_dyn(BOUNDED_INLINE_LIMIT_OK, extra_build=extra,
+            expect_stdout='sum=136,over=true\n',
+            label=f'bounded-inline-limit-{mode}')
+    print(f'PASS pos:bounded-inline-limit-{mode}')
+
+BOUNDED_INLINE_LIMIT_PANIC = r'''
+fn main() {
+  region bounded(limit: 256) {
+    for _ in 0..4 {
+      p := #alloc_many(u64, 8) // 64 * 4 = 256 exact
+      p[0] = 1
+    }
+    _ = #alloc(u64) // 264 > 256 -> must panic via slow path!
+  }
+}
+'''
+run_dyn(BOUNDED_INLINE_LIMIT_PANIC, extra_build=('--release',),
+        expect_runtime_fail='exceeded region limit',
+        label='bounded-inline-limit-panic-release')
+print('PASS pos:bounded-inline-limit-panic-release')
+
 print('ALL STAGE 1 REGION TESTS PASSED!')

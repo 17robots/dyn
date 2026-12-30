@@ -258,6 +258,7 @@ typedef struct {
   /* Locals: SSA variables (two per local: data and length words) or frame
      memory at local_offset. */
   bool *memory_local, *address_exposed;
+  uint8_t *local_region_kind; /* 0 unknown, 1 heap unlimited, 2 heap bounded, 3 fixed buffer */
   uint32_t *local_offset;
   int32_t *alias;      /* case pointer bindings and aliased parameters: the pointer standing for a local, or -1 */
   /* The aggregate argument being passed is a local no expression takes the
