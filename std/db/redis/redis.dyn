@@ -61,6 +61,7 @@ pub fn last_error(c: *const Client) str {
   return #cast(str, c.last_err_buf[..c.last_err_len])
 }
 
+const MAX_RESP_LINE_LEN: usize = 4096
 const MAX_RESP_BULK_LEN: usize = 64 * 1024 * 1024
 const MAX_RESP_ARRAY_LEN: usize = 1024 * 1024
 const MAX_RESP_TOTAL_ELEMENTS: usize = 1024 * 1024
@@ -125,32 +126,54 @@ fn read_byte(c: *Client) u8!io.IoErr {
 fn read_exact_into(c: *Client, dst: []u8) !io.IoErr {
   got: usize = 0
   for got < dst.len {
-    if c.pos >= c.len {
-      try fill_buf(c)
+    if c.pos < c.len {
+      avail := c.len - c.pos
+      take := dst.len - got
+      if avail < take {
+        take = avail
+      }
+      _ = slice.copy(dst[got..got + take], c.buf[c.pos..c.pos + take])
+      c.pos += take
+      got += take
+      continue
     }
-    avail := c.len - c.pos
-    take := dst.len - got
-    if avail < take {
-      take = avail
+    remaining := dst.len - got
+    if remaining >= c.buf.len {
+      n := try io.read(c.input, dst[got..])
+      if n == 0 { fail .InvalidInput }
+      got += n
+      continue
     }
-    _ = slice.copy(dst[got..got + take], c.buf[c.pos..c.pos + take])
-    c.pos += take
-    got += take
+    try fill_buf(c)
   }
 }
 
-fn read_line_into(c: *Client, dst: []u8) []u8!io.IoErr {
-  n: usize = 0
+fn read_line(c: *Client) []const u8!io.IoErr {
+  scanned: usize = 0
   for {
-    b := try read_byte(c)
-    if b == '\r' {
-      lf := try read_byte(c)
-      if lf != '\n' { fail .InvalidInput }
-      return dst[..n]
+    if c.pos + scanned < c.len {
+      avail := c.len - c.pos
+      rel := bytes.find_byte(c.buf[c.pos + scanned..c.len], '\r') catch {
+        if avail > MAX_RESP_LINE_LEN { fail .InvalidInput }
+        scanned = avail
+        try fill_buf(c)
+        continue
+      }
+      cr_off := scanned + rel
+      if cr_off > MAX_RESP_LINE_LEN { fail .InvalidInput }
+      if cr_off + 1 == avail {
+        try fill_buf(c)
+        if c.buf[cr_off + 1] != '\n' { fail .InvalidInput }
+        line := c.buf[..cr_off]
+        c.pos = cr_off + 2
+        return line
+      }
+      if c.buf[c.pos + cr_off + 1] != '\n' { fail .InvalidInput }
+      start := c.pos
+      c.pos = start + cr_off + 2
+      return c.buf[start..start + cr_off]
     }
-    if n >= dst.len { fail .InvalidInput }
-    dst[n] = b
-    n += 1
+    try fill_buf(c)
   }
   fail .InvalidInput
 }
@@ -163,18 +186,17 @@ fn parse_i64(s: []const u8) i64!io.IoErr {
 
 pub fn read_value(c: *Client) Value!io.IoErr in region {
   c.last_err_len = 0
-  line_buf: [4096]u8
   elem_budget := MAX_RESP_TOTAL_ELEMENTS
   byte_budget := MAX_RESP_BULK_LEN
-  return try read_value_depth(c, 0, line_buf[..], &elem_budget, &byte_budget)
+  return try read_value_depth(c, 0, &elem_budget, &byte_budget)
 }
 
-fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usize, byte_budget: *usize) Value!io.IoErr in region out {
+fn read_value_depth(c: *Client, depth: usize, elem_budget: *usize, byte_budget: *usize) Value!io.IoErr in region out {
   if depth > 32 { fail .InvalidInput }
   if elem_budget.* == 0 { fail .Capacity }
   elem_budget.* -= 1
   prefix := try read_byte(c)
-  line := try read_line_into(c, line_buf)
+  line := try read_line(c)
   if prefix == '+' || prefix == '-' {
     if line.len > byte_budget.* { fail .Capacity }
     byte_budget.* -= line.len
@@ -209,21 +231,15 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
       return Value{ kind: .BulkString, text: #cast(str, data) }
     }
     region bulk_scratch {
-      cap := RESP_BULK_CHUNK
-      tmp := #alloc_many(u8, cap)
+      chunks: [..][]u8
+      #reserve(&chunks, 16)
       got: usize = 0
       for got < blen {
-        if got == cap {
-          next_cap := cap * 2
-          if next_cap > blen { next_cap = blen }
-          grown := #alloc_many(u8, next_cap)
-          _ = slice.copy(grown[..got], tmp[..got])
-          tmp = grown
-          cap = next_cap
-        }
-        step := cap - got
-        if step > blen - got { step = blen - got }
-        try read_exact_into(c, tmp[got..got + step])
+        step := blen - got
+        if step > RESP_BULK_CHUNK { step = RESP_BULK_CHUNK }
+        chunk := #alloc_many(u8, step)
+        try read_exact_into(c, chunk)
+        #push(&chunks, chunk)
         got += step
       }
       cr := try read_byte(c)
@@ -232,7 +248,11 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
       byte_budget.* -= blen
       in out {
         data := #alloc_many(u8, blen)
-        _ = slice.copy(data, tmp[..blen])
+        off: usize = 0
+        for chunk in chunks[..] {
+          _ = slice.copy(data[off..off + chunk.len], chunk)
+          off += chunk.len
+        }
         return Value{ kind: .BulkString, text: #cast(str, data) }
       }
     }
@@ -246,7 +266,7 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
     if count <= RESP_ARRAY_INIT_CAP {
       items := #alloc_many(Value, count)
       for i in 0..count {
-        items[i] = try read_value_depth(c, depth + 1, line_buf, elem_budget, byte_budget)
+        items[i] = try read_value_depth(c, depth + 1, elem_budget, byte_budget)
       }
       return Value{ kind: .Array, items: items }
     }
@@ -254,18 +274,172 @@ fn read_value_depth(c: *Client, depth: usize, line_buf: []u8, elem_budget: *usiz
     #reserve(&list, RESP_ARRAY_INIT_CAP)
     for i in 0..count {
       _ = i
-      #push(&list, try read_value_depth(c, depth + 1, line_buf, elem_budget, byte_budget))
+      #push(&list, try read_value_depth(c, depth + 1, elem_budget, byte_budget))
     }
     return Value{ kind: .Array, items: list[..] }
   }
   fail .InvalidInput
 }
 
-pub fn command(c: *Client, args: []const str) Value!io.IoErr in region out {
-  region req_scratch {
-    wire := encode_command(args)
-    try io.write(c.output, wire)
+fn write_buf_append(w: io.Writer, buf: []u8, pos: *usize, src: []const u8) !io.IoErr {
+  if src.len == 0 { return }
+  if pos.* + src.len <= buf.len {
+    _ = slice.copy(buf[pos.*..pos.* + src.len], src)
+    pos.* += src.len
+    return
   }
+  if pos.* > 0 {
+    try io.write(w, buf[..pos.*])
+    pos.* = 0
+  }
+  if src.len >= buf.len {
+    try io.write(w, src)
+    return
+  }
+  _ = slice.copy(buf[..src.len], src)
+  pos.* = src.len
+}
+
+fn write_buf_append_u64(w: io.Writer, buf: []u8, pos: *usize, v: u64) !io.IoErr {
+  if buf.len - pos.* < 20 {
+    try io.write(w, buf[..pos.*])
+    pos.* = 0
+  }
+  digits := fmt.u64_decimal_to(buf[pos.*..], v)
+  pos.* += digits.len
+}
+
+fn write_command(c: *Client, args: []const str) !io.IoErr {
+  buf: [1024]u8
+  pos: usize = 0
+  try write_buf_append(c.output, buf[..], &pos, "*")
+  try write_buf_append_u64(c.output, buf[..], &pos, args.len)
+  try write_buf_append(c.output, buf[..], &pos, "\r\n")
+  for arg in args {
+    try write_buf_append(c.output, buf[..], &pos, "$")
+    try write_buf_append_u64(c.output, buf[..], &pos, arg.len)
+    try write_buf_append(c.output, buf[..], &pos, "\r\n")
+    try write_buf_append(c.output, buf[..], &pos, #cast([]const u8, arg))
+    try write_buf_append(c.output, buf[..], &pos, "\r\n")
+  }
+  if pos > 0 {
+    try io.write(c.output, buf[..pos])
+  }
+}
+
+fn drain_bulk_body(c: *Client, blen: usize) !io.IoErr {
+  if blen > MAX_RESP_BULK_LEN { fail .Capacity }
+  left := blen
+  for left > 0 {
+    if c.pos >= c.len {
+      try fill_buf(c)
+    }
+    avail := c.len - c.pos
+    take := left
+    if avail < take { take = avail }
+    c.pos += take
+    left -= take
+  }
+  cr := try read_byte(c)
+  lf := try read_byte(c)
+  if cr != '\r' || lf != '\n' { fail .InvalidInput }
+}
+
+fn read_int_reply(c: *Client) i64!io.IoErr {
+  c.last_err_len = 0
+  if c.pos >= c.len {
+    try fill_buf(c)
+  }
+  prefix := c.buf[c.pos]
+  if prefix == ':' {
+    c.pos += 1
+    line := try read_line(c)
+    return try parse_i64(line)
+  }
+  if prefix == '-' {
+    c.pos += 1
+    line := try read_line(c)
+    record_last_error(c, line)
+    fail .InvalidInput
+  }
+  if prefix == '+' || prefix == '_' || prefix == '#' {
+    c.pos += 1
+    line := try read_line(c)
+    if prefix == '#' && (line.len != 1 || (line[0] != 't' && line[0] != 'f')) { fail .InvalidInput }
+    fail .InvalidInput
+  }
+  if prefix == '$' {
+    c.pos += 1
+    line := try read_line(c)
+    n := try parse_i64(line)
+    if n == -1 { fail .InvalidInput }
+    if n < 0 { fail .InvalidInput }
+    try drain_bulk_body(c, #cast(usize, n))
+    fail .InvalidInput
+  }
+  if prefix == '*' {
+    region scratch {
+      _ = try read_value(c)
+    }
+    fail .InvalidInput
+  }
+  fail .InvalidInput
+}
+
+fn read_ok_reply(c: *Client) !io.IoErr {
+  c.last_err_len = 0
+  if c.pos >= c.len {
+    try fill_buf(c)
+  }
+  prefix := c.buf[c.pos]
+  if prefix == '+' {
+    c.pos += 1
+    _ = try read_line(c)
+    return
+  }
+  if prefix == '-' {
+    c.pos += 1
+    line := try read_line(c)
+    record_last_error(c, line)
+    fail .InvalidInput
+  }
+  if prefix == ':' {
+    c.pos += 1
+    line := try read_line(c)
+    _ = try parse_i64(line)
+    return
+  }
+  if prefix == '_' {
+    c.pos += 1
+    _ = try read_line(c)
+    return
+  }
+  if prefix == '#' {
+    c.pos += 1
+    line := try read_line(c)
+    if line.len != 1 || (line[0] != 't' && line[0] != 'f') { fail .InvalidInput }
+    return
+  }
+  if prefix == '$' {
+    c.pos += 1
+    line := try read_line(c)
+    n := try parse_i64(line)
+    if n == -1 { return }
+    if n < 0 { fail .InvalidInput }
+    try drain_bulk_body(c, #cast(usize, n))
+    return
+  }
+  if prefix == '*' {
+    region scratch {
+      _ = try read_value(c)
+    }
+    return
+  }
+  fail .InvalidInput
+}
+
+pub fn command(c: *Client, args: []const str) Value!io.IoErr in region out {
+  try write_command(c, args)
   return try read_value(c)
 }
 
@@ -281,11 +455,57 @@ pub fn exec(c: *Client, args: []const str) Value!io.IoErr in region {
 }
 
 pub fn ping(c: *Client) bool!io.IoErr {
-  region scratch {
-    args: [1]str = ["PING"]
-    v := try command(c, args[..])
-    return v.kind == .SimpleString && v.text == "PONG"
+  args: [1]str = ["PING"]
+  try write_command(c, args[..])
+  c.last_err_len = 0
+  if c.pos >= c.len {
+    try fill_buf(c)
   }
+  prefix := c.buf[c.pos]
+  if prefix == '+' {
+    c.pos += 1
+    line := try read_line(c)
+    return #cast(str, line) == "PONG"
+  }
+  if prefix == '-' {
+    c.pos += 1
+    line := try read_line(c)
+    record_last_error(c, line)
+    return false
+  }
+  if prefix == ':' {
+    c.pos += 1
+    line := try read_line(c)
+    _ = try parse_i64(line)
+    return false
+  }
+  if prefix == '_' {
+    c.pos += 1
+    _ = try read_line(c)
+    return false
+  }
+  if prefix == '#' {
+    c.pos += 1
+    line := try read_line(c)
+    if line.len != 1 || (line[0] != 't' && line[0] != 'f') { fail .InvalidInput }
+    return false
+  }
+  if prefix == '$' {
+    c.pos += 1
+    line := try read_line(c)
+    n := try parse_i64(line)
+    if n == -1 { return false }
+    if n < 0 { fail .InvalidInput }
+    try drain_bulk_body(c, #cast(usize, n))
+    return false
+  }
+  if prefix == '*' {
+    region scratch {
+      _ = try read_value(c)
+    }
+    return false
+  }
+  fail .InvalidInput
 }
 
 pub fn get(c: *Client, key: str) Value!io.IoErr in region {
@@ -312,24 +532,72 @@ pub fn get_str(c: *Client, key: str) str!io.IoErr in region {
 // Returns the i64 value for key, failing with NotFound when absent or
 // InvalidInput if the stored value is not a valid integer.
 pub fn get_i64(c: *Client, key: str) i64!io.IoErr {
-  region scratch {
-    v := try get(c, key)
-    case v.kind {
-      .Integer => { return v.integer }
-      .BulkString => {
-        return parse.value<i64>(v.text) catch { fail .InvalidInput }
-      }
-      .SimpleString => {
-        return parse.value<i64>(v.text) catch { fail .InvalidInput }
-      }
-      .Null => { fail .NotFound }
-      .Error => {
-        record_last_error(c, #cast([]const u8, v.text))
-        fail .InvalidInput
-      }
-      _ => { fail .InvalidInput }
-    }
+  args: [2]str = ["GET", key]
+  try write_command(c, args[..])
+  c.last_err_len = 0
+  if c.pos >= c.len {
+    try fill_buf(c)
   }
+  prefix := c.buf[c.pos]
+  if prefix == '$' {
+    c.pos += 1
+    line := try read_line(c)
+    n := try parse_i64(line)
+    if n == -1 { fail .NotFound }
+    if n < 0 { fail .InvalidInput }
+    blen := #cast(usize, n)
+    if blen <= 64 {
+      if c.len - c.pos >= blen + 2 {
+        start := c.pos
+        if c.buf[start + blen] != '\r' || c.buf[start + blen + 1] != '\n' { fail .InvalidInput }
+        c.pos = start + blen + 2
+        return try parse_i64(c.buf[start..start + blen])
+      }
+      tmp: [64]u8
+      try read_exact_into(c, tmp[..blen])
+      cr := try read_byte(c)
+      lf := try read_byte(c)
+      if cr != '\r' || lf != '\n' { fail .InvalidInput }
+      return try parse_i64(tmp[..blen])
+    }
+    try drain_bulk_body(c, blen)
+    fail .InvalidInput
+  }
+  if prefix == ':' {
+    c.pos += 1
+    line := try read_line(c)
+    return try parse_i64(line)
+  }
+  if prefix == '+' {
+    c.pos += 1
+    line := try read_line(c)
+    return try parse_i64(line)
+  }
+  if prefix == '_' {
+    c.pos += 1
+    _ = try read_line(c)
+    fail .NotFound
+  }
+  if prefix == '-' {
+    c.pos += 1
+    line := try read_line(c)
+    record_last_error(c, line)
+    fail .InvalidInput
+  }
+  if prefix == '#' {
+    c.pos += 1
+    line := try read_line(c)
+    if line.len != 1 || (line[0] != 't' && line[0] != 'f') { fail .InvalidInput }
+    fail .InvalidInput
+  }
+  if prefix == '*' {
+    region scratch {
+      v := try read_value(c)
+      if v.kind == .Null { fail .NotFound }
+    }
+    fail .InvalidInput
+  }
+  fail .InvalidInput
 }
 
 pub fn set(c: *Client, key: str, val: str) Value!io.IoErr in region {
@@ -339,54 +607,31 @@ pub fn set(c: *Client, key: str, val: str) Value!io.IoErr in region {
 
 // Sets key to val and fails with InvalidInput if the server returns an Error.
 pub fn set_ok(c: *Client, key: str, val: str) !io.IoErr {
-  region scratch {
-    v := try set(c, key, val)
-    if v.kind == .Error {
-      record_last_error(c, #cast([]const u8, v.text))
-      fail .InvalidInput
-    }
-  }
+  args: [3]str = ["SET", key, val]
+  try write_command(c, args[..])
+  try read_ok_reply(c)
 }
 
 // Sets key to val with a TTL in seconds ("SET key val EX seconds").
 pub fn set_ex(c: *Client, key: str, val: str, seconds: u64) !io.IoErr {
   if seconds == 0 { fail .InvalidInput }
-  region scratch {
-    ttl_buf: [32]u8
-    ttl := #cast(str, fmt.u64_decimal_to(ttl_buf[..], seconds))
-    args: [5]str = ["SET", key, val, "EX", ttl]
-    v := try command(c, args[..])
-    if v.kind == .Error {
-      record_last_error(c, #cast([]const u8, v.text))
-      fail .InvalidInput
-    }
-  }
+  ttl_buf: [32]u8
+  ttl := #cast(str, fmt.u64_decimal_to(ttl_buf[..], seconds))
+  args: [5]str = ["SET", key, val, "EX", ttl]
+  try write_command(c, args[..])
+  try read_ok_reply(c)
 }
 
 pub fn del(c: *Client, key: str) i64!io.IoErr {
-  region scratch {
-    args: [2]str = ["DEL", key]
-    v := try command(c, args[..])
-    if v.kind == .Error {
-      record_last_error(c, #cast([]const u8, v.text))
-      fail .InvalidInput
-    }
-    if v.kind != .Integer { fail .InvalidInput }
-    return v.integer
-  }
+  args: [2]str = ["DEL", key]
+  try write_command(c, args[..])
+  return try read_int_reply(c)
 }
 
 pub fn incr(c: *Client, key: str) i64!io.IoErr {
-  region scratch {
-    args: [2]str = ["INCR", key]
-    v := try command(c, args[..])
-    if v.kind == .Error {
-      record_last_error(c, #cast([]const u8, v.text))
-      fail .InvalidInput
-    }
-    if v.kind != .Integer { fail .InvalidInput }
-    return v.integer
-  }
+  args: [2]str = ["INCR", key]
+  try write_command(c, args[..])
+  return try read_int_reply(c)
 }
 
 // Wraps an existing TLS 1.3 session as a Redis client.
@@ -404,6 +649,7 @@ pub struct TlsConn {
 pub fn connect_tls(addr: *const socket.Ipv4Address, cfg: tls13.ClientConfig) *TlsConn!io.IoErr in region {
   conn := try net.connect_tcp_ipv4(addr)
   errdefer net.connection_close(&conn)
+  socket.no_delay(conn.descriptor, true) catch {}
   out := #alloc(TlsConn)
   out.tcp = #take(&conn)
   errdefer net.connection_close(&out.tcp)
@@ -548,16 +794,9 @@ fn parse_pubsub_value(v: Value) PubSubMessage!io.IoErr {
 }
 
 pub fn publish(c: *Client, channel: str, msg: str) i64!io.IoErr {
-  region scratch {
-    args: [3]str = ["PUBLISH", channel, msg]
-    v := try command(c, args[..])
-    if v.kind == .Error {
-      record_last_error(c, #cast([]const u8, v.text))
-      fail .InvalidInput
-    }
-    if v.kind != .Integer { fail .InvalidInput }
-    return v.integer
-  }
+  args: [3]str = ["PUBLISH", channel, msg]
+  try write_command(c, args[..])
+  return try read_int_reply(c)
 }
 
 pub fn subscribe(c: *Client, channel: str) PubSubMessage!io.IoErr in region {
@@ -610,12 +849,9 @@ pub fn xadd(
 }
 
 pub fn xlen(c: *Client, stream: str) i64!io.IoErr {
-  region scratch {
-    args: [2]str = ["XLEN", stream]
-    v := try command(c, args[..])
-    if v.kind != .Integer { fail .InvalidInput }
-    return v.integer
-  }
+  args: [2]str = ["XLEN", stream]
+  try write_command(c, args[..])
+  return try read_int_reply(c)
 }
 
 pub fn xrange(c: *Client, stream: str, start: str, end: str) Value!io.IoErr in region {
@@ -629,12 +865,9 @@ pub fn xread(c: *Client, stream: str, last_id: str) Value!io.IoErr in region {
 }
 
 pub fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr {
-  region scratch {
-    args: [4]str = ["XACK", stream, group, id]
-    v := try command(c, args[..])
-    if v.kind != .Integer { fail .InvalidInput }
-    return v.integer
-  }
+  args: [4]str = ["XACK", stream, group, id]
+  try write_command(c, args[..])
+  return try read_int_reply(c)
 }
 
 // ---- High-level TCP / Custom-TLS Connection ----
@@ -685,6 +918,7 @@ pub struct Conn {
 pub fn connect(address: str) *Conn!io.IoErr in region {
   tcp := try net.connect_tcp(address)
   errdefer net.connection_close(&tcp)
+  socket.no_delay(tcp.descriptor, true) catch {}
   out := #alloc(Conn)
   out.tcp = #take(&tcp)
   out.redis = client(net.connection_reader(&out.tcp), net.connection_writer(&out.tcp))
@@ -698,6 +932,7 @@ pub fn connect_with_tls(address: str, hostname: str, dial: TlsDialFn, user: rawp
   if dial == nil { fail .InvalidInput }
   tcp := try net.connect_tcp(address)
   errdefer net.connection_close(&tcp)
+  socket.no_delay(tcp.descriptor, true) catch {}
   out := #alloc(Conn)
   out.tcp = #take(&tcp)
   errdefer net.connection_close(&out.tcp)
