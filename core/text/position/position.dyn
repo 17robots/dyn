@@ -8,6 +8,8 @@
 // invalid UTF-8 counts as one code point of one UTF-16 unit, the U+FFFD it
 // decodes to. Nothing allocates.
 use utf8 "core/unicode/utf8"
+use bytes "core/bytes"
+use "core/encoding/binary"
 
 // What a column counts: LSP's position encodings "utf-8", "utf-16" and
 // "utf-32".
@@ -39,23 +41,50 @@ pub fn position_from_offset(text: str, offset: usize, unit: Unit) Position {
   if limit > text.len {
     limit = text.len
   }
+  raw := #cast([]const u8, text)
   result := Position{}
   at: usize = 0
+  line_start: usize = 0
+  col_limit := limit
+  next_lf: usize = 0
+  lf_known := false
+  next_cr: usize = 0
+  cr_known := false
   for at < limit {
-    byte := text[at]
-    if byte == '\n' || byte == '\r' {
-      width: usize = 1
-      if byte == '\r' && at + 1 < text.len && text[at + 1] == '\n' {
-        width = 2
-      }
-      if at + width > limit { return result }
-      result.line += 1
-      result.column = 0
-      at += width
+    if !lf_known || next_lf < at {
+      next_lf = at + (bytes.find_byte(raw[at..limit], '\n') catch (limit - at))
+      lf_known = true
+    }
+    if !cr_known || next_cr < at {
+      next_cr = at + (bytes.find_byte(raw[at..limit], '\r') catch (limit - at))
+      cr_known = true
+    }
+    brk := next_lf
+    if next_cr < brk {
+      brk = next_cr
+    }
+    if brk >= limit { break }
+    width: usize = 1
+    if brk == next_cr && brk + 1 < raw.len && raw[brk + 1] == '\n' {
+      width = 2
+    }
+    if brk + width > limit {
+      col_limit = brk
+      break
+    }
+    result.line += 1
+    at = brk + width
+    line_start = at
+  }
+  at = line_start
+  for at < col_limit {
+    if col_limit - at >= 8 && (binary.load_u64_le(raw[at..at + 8]) & 0x8080808080808080) == 0 {
+      result.column += 8
+      at += 8
       continue
     }
     next := step(text, at, unit)
-    if at + next.width > limit { return result }
+    if at + next.width > col_limit { break }
     result.column += next.units
     at += next.width
   }
@@ -89,25 +118,49 @@ pub fn cursor_offset(state: *Cursor, position: Position, unit: Unit) usize! {
     state.line = 0
     state.start = 0
   }
+  raw := #cast([]const u8, text)
+  next_lf: usize = 0
+  lf_known := false
   for state.line < position.line {
     at := state.start
-    for at < text.len && text[at] != '\n' && text[at] != '\r' {
-      at += 1
+    if at >= raw.len { fail }
+    if !lf_known || next_lf < at {
+      next_lf = at + (bytes.find_byte(raw[at..], '\n') catch (raw.len - at))
+      lf_known = true
     }
-    if at == text.len { fail }
-    if text[at] == '\r' && at + 1 < text.len && text[at + 1] == '\n' {
-      at += 1
+    cr := at + (bytes.find_byte(raw[at..next_lf], '\r') catch (next_lf - at))
+    brk := next_lf
+    if cr < brk {
+      brk = cr
+    }
+    if brk >= raw.len { fail }
+    if raw[brk] == '\r' && brk + 1 < raw.len && raw[brk + 1] == '\n' {
+      brk += 1
     }
     state.line += 1
-    state.start = at + 1
+    state.start = brk + 1
   }
   at := state.start
   units: usize = 0
-  for at < text.len && text[at] != '\n' && text[at] != '\r' && units < position.column {
-    next := step(text, at, unit)
-    if units + next.units > position.column { fail }
-    units += next.units
-    at += next.width
+  if position.column > 0 && at < raw.len {
+    line_end := at + (bytes.find_byte(raw[at..], '\n') catch (raw.len - at))
+    cr := at + (bytes.find_byte(raw[at..line_end], '\r') catch (line_end - at))
+    if cr < line_end {
+      line_end = cr
+    }
+    for at < line_end && units < position.column {
+      remaining := line_end - at
+      needed := position.column - units
+      if remaining >= 8 && needed >= 8 && (binary.load_u64_le(raw[at..at + 8]) & 0x8080808080808080) == 0 {
+        units += 8
+        at += 8
+        continue
+      }
+      next := step(text, at, unit)
+      if units + next.units > position.column { fail }
+      units += next.units
+      at += next.width
+    }
   }
   return at
 }

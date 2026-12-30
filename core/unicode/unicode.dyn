@@ -1,8 +1,10 @@
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
+use "core/encoding/binary"
 use "core/math"
 use "core/mem"
+use "core/slice"
 pub const UnicodeVersion: []const u8 = "17.0.0"
 // error: true for invalid input, false for output that did not fit.
 struct Result { written: usize, error: bool, ok: bool }
@@ -58,6 +60,7 @@ pub fn category(codepoint: u32) Category {
   return .Cn
 }
 pub fn combining_class(codepoint: u32) u32 {
+  if codepoint < 128 { return 0 }
   return (properties(codepoint) >> 5) & 255
 }
 pub fn identifier_start(codepoint: u32) bool {
@@ -86,6 +89,25 @@ fn mapping(table: []const u32, codepoint: u32) []const u32 {
   }
   return MappingValues[..0]
 }
+fn is_ascii(source: []const u8) bool {
+  offset: usize = 0
+  for source.len - offset >= 16 {
+    w0 := binary.load_u64_le(source[offset..offset + 8])
+    w1 := binary.load_u64_le(source[offset + 8..offset + 16])
+    if ((w0 | w1) & 0x8080808080808080) != 0 { return false }
+    offset += 16
+  }
+  if source.len - offset >= 8 {
+    if (binary.load_u64_le(source[offset..offset + 8]) & 0x8080808080808080) != 0 { return false }
+    offset += 8
+  }
+  for offset < source.len {
+    if source[offset] >= 128 { return false }
+    offset += 1
+  }
+  return true
+}
+
 // Locale-independent full default case folding, without normalization.
 // Overlap is rejected before writing. Other failures report a complete UTF-8 prefix.
 fn case_fold_into(destination: []u8, source: []const u8) Result {
@@ -93,6 +115,17 @@ fn case_fold_into(destination: []u8, source: []const u8) Result {
   at: usize = 0
   written: usize = 0
   for at < source.len {
+    b := source[at]
+    if b < 128 {
+      if written >= destination.len { return Result{ written: written, error: false } }
+      if b >= 'A' && b <= 'Z' {
+        b += 32
+      }
+      destination[written] = b
+      written += 1
+      at += 1
+      continue
+    }
     decoded := utf8.decode(source, at)
     if !decoded.valid { return Result{ written: written, error: true } }
     values := mapping(Folding[..], decoded.codepoint)
@@ -152,6 +185,13 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
   at: usize = 0
   count: usize = 0
   for at < source.len {
+    if source[at] < 128 {
+      if count >= capacity { return Result{ error: false } }
+      values[count] = source[at]
+      count += 1
+      at += 1
+      continue
+    }
     decoded := utf8.decode(source, at)
     if !decoded.valid { return Result{ error: true } }
     scalar: [3]u32 = [decoded.codepoint, 0, 0]
@@ -252,6 +292,21 @@ fn normalize_into(destination: []u8, source: []const u8, form: Form, work: []u32
 // Locale-independent full default case folding, without normalization, into the active region.
 // Invalid UTF-8 fails with Invalid at its offset.
 pub fn case_fold(source: []const u8) []u8!parse.ParseErr in region out {
+  if is_ascii(source) {
+    if source.len == 0 {
+      empty: []u8
+      return empty
+    }
+    folded := #alloc_many(u8, source.len)
+    for i in 0..source.len {
+      b := source[i]
+      if b >= 'A' && b <= 'Z' {
+        b += 32
+      }
+      folded[i] = b
+    }
+    return folded
+  }
   invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail .Invalid(invalid) }
   capacity := 2 * source.len + 16
@@ -275,6 +330,12 @@ pub fn case_fold(source: []const u8) []u8!parse.ParseErr in region out {
 // Invalid UTF-8 fails with Invalid at its offset.
 pub fn normalize(source: []const u8, form: Form) []u8!parse.ParseErr in region out {
   empty: []u8
+  if is_ascii(source) {
+    if source.len == 0 { return empty }
+    cloned := #alloc_many(u8, source.len)
+    _ = slice.copy(cloned, source)
+    return cloned
+  }
   invalid := utf8.valid_prefix(source)
   if invalid != source.len { fail .Invalid(invalid) }
   capacity := 2 * source.len + 16

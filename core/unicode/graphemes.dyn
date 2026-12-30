@@ -26,6 +26,28 @@ pub fn next_grapheme(state: *Graphemes) bool!parse.ParseErr {
   }
   if state.failed { fail state.failure }
   start := state.offset
+  if state.source[start] < 128 {
+    b0 := state.source[start]
+    if start + 1 == state.source.len {
+      state.offset = start + 1
+      state.item = state.source[start..start + 1]
+      return true
+    }
+    b1 := state.source[start + 1]
+    if b1 < 128 {
+      if b0 == '\r' && b1 == '\n' {
+        if start + 2 == state.source.len || state.source[start + 2] < 128 {
+          state.offset = start + 2
+          state.item = state.source[start..start + 2]
+          return true
+        }
+      } else {
+        state.offset = start + 1
+        state.item = state.source[start..start + 1]
+        return true
+      }
+    }
+  }
   first := utf8.decode(state.source, start)
   if !first.valid { fail invalid(state, start) }
   bits := properties(first.codepoint)

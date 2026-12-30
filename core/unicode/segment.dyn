@@ -5,7 +5,20 @@ use "core/mem"
 // active region; working storage is proportional to the code point count and
 // is released before returning.
 
+// Direct lookup for ASCII code points 0..127 (matches Segments in tables_generated.dyn).
+const AsciiSegments: [128]u16 = [
+  256, 256, 256, 256, 256, 256, 256, 256, 256, 352, 98, 35, 35, 65, 256, 256,
+  256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256,
+  178, 608, 748, 0, 864, 832, 0, 747, 704, 576, 0, 864, 783, 384, 781, 896,
+  816, 816, 816, 816, 816, 816, 816, 816, 816, 816, 782, 783, 0, 0, 0, 608,
+  0, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+  10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 704, 864, 576, 0, 17,
+  0, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+  10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 704, 352, 544, 0, 256,
+]
+
 fn segment_value(codepoint: u32) u32 {
+  if codepoint < 128 { return AsciiSegments[codepoint] }
   low: usize = 0
   high: usize = Segments.len / 3
   for low < high {
@@ -107,6 +120,14 @@ fn decode_values(text: []const u8, values: []u32, starts: []usize) {
   offset: usize = 0
   index: usize = 0
   for offset < text.len {
+    b := text[offset]
+    if b < 128 {
+      values[index] = AsciiSegments[b]
+      starts[index] = offset
+      offset += 1
+      index += 1
+      continue
+    }
     decoded := utf8.decode(text, offset)
     value := segment_value(decoded.codepoint)
     if decoded.codepoint == 9676 {
@@ -173,6 +194,10 @@ pub fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out {
       }
     }
     used: usize = 0
+    regional_run: usize = 0
+    if units[0].class == WRegional {
+      regional_run = 1
+    }
     for u in 1..unit_count {
       a := units[u - 1].class
       b := units[u].class
@@ -216,13 +241,12 @@ pub fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out {
         joined = true
       } else if a == WRegional && b == WRegional {
         // WB15 and WB16: pair regional indicators from the start of the run.
-        count_back: usize = 0
-        back := u
-        for back > 0 && units[back - 1].class == WRegional {
-          count_back += 1
-          back -= 1
-        }
-        joined = count_back % 2 == 1
+        joined = regional_run % 2 == 1
+      }
+      if b == WRegional {
+        regional_run += 1
+      } else {
+        regional_run = 0
       }
       if !joined {
         result[used] = units[u].start
@@ -261,18 +285,6 @@ fn hard(class: u8) bool {
   return class == LBK || class == LCR || class == LLF || class == LNL
 }
 
-// Skips back over SP units ending at index; returns the first non-SP index,
-// or n when only spaces precede.
-fn before_spaces(units: []Unit, index: usize) usize {
-  at := index
-  for true {
-    if units[at].class != LSP { return at }
-    if at == 0 { return units.len }
-    at -= 1
-  }
-  return units.len
-}
-
 // NU (SY | IS)* ending at index.
 fn numeric_run(units: []Unit, index: usize) bool {
   at := index
@@ -287,7 +299,7 @@ fn numeric_run(units: []Unit, index: usize) bool {
 
 // Whether a line may break between units u - 1 and u (UAX #14 rules 4-31).
 // Returns 0 for no break, 1 for an opportunity and 2 for a mandatory break.
-fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
+fn line_decision(units: []Unit, values: []u32, u: usize, last_non_space: usize, regional_run: usize) u8 {
   n := units.len
   left := &units[u - 1]
   right := &units[u]
@@ -297,20 +309,17 @@ fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
   if a == LCR && b == LLF { return 0 }
   if a == LCR || a == LLF || a == LNL { return 2 }
   if hard(b) || b == LSP || b == LZW { return 0 }
-  zero_width := before_spaces(units, u - 1)
-  if zero_width < n && units[zero_width].class == LZW { return 1 }
+  if last_non_space < n && units[last_non_space].class == LZW { return 1 }
   if line_class(values[left.last]) == LZWJ { return 0 }
   if a == LWJ || b == LWJ { return 0 }
   if a == LGL { return 0 }
   if b == LGL && a != LSP && a != LBA && a != LHY && a != LHH { return 0 }
   if b == LEX || b == LCL || b == LCP || b == LSY { return 0 }
-  opening := before_spaces(units, u - 1)
-  if opening < n && units[opening].class == LOP { return 0 }
+  if last_non_space < n && units[last_non_space].class == LOP { return 0 }
   // LB15a: an initial quote after a break context, then spaces.
-  quote := before_spaces(units, u - 1)
-  if quote < n && units[quote].class == LQU && (units[quote].flags & FlagInitial) != 0 {
-    if quote == 0 { return 0 }
-    previous := units[quote - 1].class
+  if last_non_space < n && units[last_non_space].class == LQU && (units[last_non_space].flags & FlagInitial) != 0 {
+    if last_non_space == 0 { return 0 }
+    previous := units[last_non_space - 1].class
     if hard(previous) || previous == LOP || previous == LQU || previous == LGL || previous == LSP || previous == LZW {
       return 0
     }
@@ -325,11 +334,10 @@ fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
   }
   if a == LSP && b == LIS && u + 1 < n && units[u + 1].class == LNU { return 1 }
   if b == LIS { return 0 }
-  closing := before_spaces(units, u - 1)
-  if b == LNS && closing < n && (units[closing].class == LCL || units[closing].class == LCP) {
+  if b == LNS && last_non_space < n && (units[last_non_space].class == LCL || units[last_non_space].class == LCP) {
     return 0
   }
-  if b == LB2 && closing < n && units[closing].class == LB2 { return 0 }
+  if b == LB2 && last_non_space < n && units[last_non_space].class == LB2 { return 0 }
   if a == LSP { return 1 }
   if b == LQU && (right.flags & FlagInitial) == 0 { return 0 }
   if a == LQU && (left.flags & FlagFinal) == 0 { return 0 }
@@ -377,13 +385,7 @@ fn line_decision(units: []Unit, values: []u32, u: usize) u8 {
   if (alphabetic(a) || a == LNU) && b == LOP && (right.flags & FlagEastAsian) == 0 { return 0 }
   if a == LCP && (left.flags & FlagEastAsian) == 0 && (alphabetic(b) || b == LNU) { return 0 }
   if a == LRI && b == LRI {
-    count_back: usize = 0
-    back := u
-    for back > 0 && units[back - 1].class == LRI {
-      count_back += 1
-      back -= 1
-    }
-    if count_back % 2 == 1 { return 0 }
+    if regional_run % 2 == 1 { return 0 }
     return 1
   }
   if b == LEM && (a == LEB || (left.flags & FlagPictographic) != 0 && (left.flags & FlagUnassigned) != 0) {
@@ -435,8 +437,24 @@ pub fn line_breaks(text: []const u8) []LineBreak!parse.ParseErr in region out {
       unit_count += 1
     }
     used: usize = 0
+    last_non_space := unit_count
+    if units[0].class != LSP {
+      last_non_space = 0
+    }
+    regional_run: usize = 0
+    if units[0].class == LRI {
+      regional_run = 1
+    }
     for u in 1..unit_count {
-      decision := line_decision(units[..unit_count], values, u)
+      decision := line_decision(units[..unit_count], values, u, last_non_space, regional_run)
+      if units[u].class != LSP {
+        last_non_space = u
+      }
+      if units[u].class == LRI {
+        regional_run += 1
+      } else {
+        regional_run = 0
+      }
       if decision != 0 {
         result[used] = LineBreak{ offset: units[u].start, mandatory: decision == 2 }
         used += 1

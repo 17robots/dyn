@@ -1,4 +1,5 @@
 use parse "core/parse"
+use bytes "core/bytes"
 use "core/math"
 // What stopped the compiler.
 // Where a group matched, as a half-open interval. A group that took no part in
@@ -9,11 +10,12 @@ pub struct Span { start: usize, end: usize }
 // operation on the program.
 pub struct Match { start: usize, end: usize, captures: []Span }
 struct Instruction { op: u8, byte: u8, x: usize, y: usize, z: usize }
+struct ClassSet { words: [4]u64 }
 // All slices belong to the compile region, including the retained pattern bytes.
 // Copies share mutable workspace: serialize find/next calls on a program and its
 // copies. Compile separately for concurrent use.
 // A zero Program, which did not come from compile, has no code.
-pub struct Program { pattern: []const u8, code: []Instruction, start: usize, groups: usize, workspace: []usize, captures: []Span }
+pub struct Program { pattern: []const u8, code: []Instruction, classes: []ClassSet, start: usize, groups: usize, workspace: []usize, captures: []Span }
 
 const Char: u8 = 1
 const Any: u8 = 2
@@ -32,7 +34,7 @@ const OptionalToken: u8 = 24
 
 const MaxCompiledTokens: usize = 65536
 
-struct CompileState { pattern: []const u8, tokens: []Instruction, used: usize, groups: usize, capacity: bool, ok: bool, counting: bool, offset: usize }
+struct CompileState { pattern: []const u8, tokens: []Instruction, classes: []ClassSet, used: usize, class_count: usize, groups: usize, capacity: bool, ok: bool, counting: bool, offset: usize }
 
 fn token(state: *CompileState, op: u8, byte: u8, x: usize, y: usize) bool {
   if state.counting {
@@ -150,7 +152,17 @@ fn sequence(state: *CompileState, lo: usize, hi: usize) bool {
         state.ok = false
         return false
       }
-      if !token(state, Class, 0, i, w) { return false }
+      class_id := state.class_count
+      state.class_count += 1
+      if !state.counting {
+        if class_id >= state.classes.len {
+          state.capacity = true
+          state.ok = false
+          return false
+        }
+        state.classes[class_id] = compile_class(state.pattern, i)
+      }
+      if !token(state, Class, 0, class_id, 0) { return false }
       after = i + w
     } else if state.pattern[i] == '\\' {
       if i + 1 >= hi || !token(state, Char, state.pattern[i + 1], 0, 0) {
@@ -276,7 +288,7 @@ fn sequence(state: *CompileState, lo: usize, hi: usize) bool {
 }
 
 const NoPatch: usize = math.max_value<usize>()
-struct Fragment { start: usize, out: usize }
+struct Fragment { start: usize, out: usize, tail: usize }
 
 fn field(code: []Instruction, slot: usize) usize {
   instruction := slot / 3
@@ -301,13 +313,17 @@ fn list(code: []Instruction, instruction: usize, part: usize) usize {
   set_field(code, slot, NoPatch)
   return slot
 }
-fn append_list(code: []Instruction, first: usize, second: usize) usize {
-  if first == NoPatch { return second }
-  at := first
-  for field(code, at) != NoPatch {
-    at = field(code, at)
+fn append_list(code: []Instruction, first: usize, first_tail: usize, second: usize, second_tail: usize, out_tail: *usize) usize {
+  if first == NoPatch {
+    out_tail.* = second_tail
+    return second
   }
-  set_field(code, at, second)
+  if second == NoPatch {
+    out_tail.* = first_tail
+    return first
+  }
+  set_field(code, first_tail, second)
+  out_tail.* = second_tail
   return first
 }
 fn patch_list(code: []Instruction, first: usize, target: usize) {
@@ -321,7 +337,7 @@ fn patch_list(code: []Instruction, first: usize, target: usize) {
 
 // Private postfix emission and Thompson patching in region allocations.
 // Fails only when compile sized storage wrong.
-fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instruction, scratch: []usize) Program! {
+fn compile_into(pattern: []const u8, storage: []Instruction, classes: []ClassSet, workspace: []Instruction, scratch: []usize) Program! {
   // Bound recursive compilation independently of caller workspace size.
   nesting: usize = 0
   escaped := false
@@ -342,7 +358,7 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
       nesting -= 1
     }
   }
-  state := CompileState{ pattern: pattern, tokens: workspace, ok: true }
+  state := CompileState{ pattern: pattern, tokens: workspace, classes: classes, ok: true }
   if pattern.len == 0 || !expression(&state, 0, pattern.len) || !state.ok {
     if state.capacity { fail }
     fail
@@ -353,7 +369,7 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
   for i < state.used {
     item := workspace[i]
     if item.op < ConcatToken {
-      if used >= storage.len || top * 2 + 1 >= scratch.len { fail }
+      if used >= storage.len || top * 3 + 2 >= scratch.len { fail }
       storage[used] = item
       part: usize = 0
       if item.op == Save {
@@ -361,44 +377,56 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
       } else if item.op == Class {
         part = 2
       }
-      scratch[top * 2] = used
-      scratch[top * 2 + 1] = list(storage, used, part)
+      slot := list(storage, used, part)
+      scratch[top * 3] = used
+      scratch[top * 3 + 1] = slot
+      scratch[top * 3 + 2] = slot
       used += 1
       top += 1
     } else if item.op == ConcatToken {
       if top < 2 { fail }
-      right := Fragment{ start: scratch[(top - 1) * 2], out: scratch[(top - 1) * 2 + 1] }
-      left := Fragment{ start: scratch[(top - 2) * 2], out: scratch[(top - 2) * 2 + 1] }
+      right := Fragment{ start: scratch[(top - 1) * 3], out: scratch[(top - 1) * 3 + 1], tail: scratch[(top - 1) * 3 + 2] }
+      left := Fragment{ start: scratch[(top - 2) * 3], out: scratch[(top - 2) * 3 + 1], tail: scratch[(top - 2) * 3 + 2] }
       patch_list(storage, left.out, right.start)
       top -= 1
-      scratch[(top - 1) * 2] = left.start
-      scratch[(top - 1) * 2 + 1] = right.out
+      scratch[(top - 1) * 3] = left.start
+      scratch[(top - 1) * 3 + 1] = right.out
+      scratch[(top - 1) * 3 + 2] = right.tail
     } else if item.op == AlternateToken {
       if top < 2 { fail }
       if used >= storage.len { fail }
-      right2 := Fragment{ start: scratch[(top - 1) * 2], out: scratch[(top - 1) * 2 + 1] }
-      left2 := Fragment{ start: scratch[(top - 2) * 2], out: scratch[(top - 2) * 2 + 1] }
+      right2 := Fragment{ start: scratch[(top - 1) * 3], out: scratch[(top - 1) * 3 + 1], tail: scratch[(top - 1) * 3 + 2] }
+      left2 := Fragment{ start: scratch[(top - 2) * 3], out: scratch[(top - 2) * 3 + 1], tail: scratch[(top - 2) * 3 + 2] }
       storage[used] = Instruction{ op: Split, x: left2.start, y: right2.start }
-      joined := append_list(storage, left2.out, right2.out)
+      joined_tail: usize = NoPatch
+      joined := append_list(storage, left2.out, left2.tail, right2.out, right2.tail, &joined_tail)
       top -= 1
-      scratch[(top - 1) * 2] = used
-      scratch[(top - 1) * 2 + 1] = joined
+      scratch[(top - 1) * 3] = used
+      scratch[(top - 1) * 3 + 1] = joined
+      scratch[(top - 1) * 3 + 2] = joined_tail
       used += 1
     } else if item.op == StarToken || item.op == PlusToken || item.op == OptionalToken {
       if top < 1 { fail }
       if used >= storage.len { fail }
-      value := Fragment{ start: scratch[(top - 1) * 2], out: scratch[(top - 1) * 2 + 1] }
+      value := Fragment{ start: scratch[(top - 1) * 3], out: scratch[(top - 1) * 3 + 1], tail: scratch[(top - 1) * 3 + 2] }
       storage[used] = Instruction{ op: Split, x: value.start }
       if item.op == StarToken {
         patch_list(storage, value.out, used)
-        scratch[(top - 1) * 2] = used
-        scratch[(top - 1) * 2 + 1] = list(storage, used, 1)
+        slot := list(storage, used, 1)
+        scratch[(top - 1) * 3] = used
+        scratch[(top - 1) * 3 + 1] = slot
+        scratch[(top - 1) * 3 + 2] = slot
       } else if item.op == PlusToken {
         patch_list(storage, value.out, used)
-        scratch[(top - 1) * 2 + 1] = list(storage, used, 1)
+        slot := list(storage, used, 1)
+        scratch[(top - 1) * 3 + 1] = slot
+        scratch[(top - 1) * 3 + 2] = slot
       } else {
-        scratch[(top - 1) * 2] = used
-        scratch[(top - 1) * 2 + 1] = append_list(storage, value.out, list(storage, used, 1))
+        slot := list(storage, used, 1)
+        opt_tail: usize = NoPatch
+        scratch[(top - 1) * 3] = used
+        scratch[(top - 1) * 3 + 1] = append_list(storage, value.out, value.tail, slot, slot, &opt_tail)
+        scratch[(top - 1) * 3 + 2] = opt_tail
       }
       used += 1
     }
@@ -410,7 +438,7 @@ fn compile_into(pattern: []const u8, storage: []Instruction, workspace: []Instru
   storage[used] = Instruction{ op: Accept }
   patch_list(storage, scratch[1], used)
   used += 1
-  return Program{ pattern: pattern, code: storage[..used], start: start, groups: state.groups }
+  return Program{ pattern: pattern, code: storage[..used], classes: classes[..state.class_count], start: start, groups: state.groups }
 }
 
 // A malformed pattern fails with Invalid at the offending byte. Nesting is
@@ -448,11 +476,12 @@ pub fn compile(pattern: []const u8) Program!parse.ParseErr in region {
     retained[i] = pattern[i]
   }
   storage := #alloc_many(Instruction, count.used + 1)
+  classes := #alloc_many(ClassSet, count.class_count)
   program: Program
   region scratch {
     tokens := #alloc_many(Instruction, count.used)
-    scratch_buf := #alloc_many(usize, count.used * 2)
-    program = compile_into(retained, storage, tokens, scratch_buf) catch { #panic("regex compiler sizing invariant") }
+    scratch_buf := #alloc_many(usize, count.used * 3)
+    program = compile_into(retained, storage, classes, tokens, scratch_buf) catch { #panic("regex compiler sizing invariant") }
   }
   required := workspace_size(program, program.groups)
   if required == 0 { fail .TooLarge(0) }
@@ -461,8 +490,48 @@ pub fn compile(pattern: []const u8) Program!parse.ParseErr in region {
   return program
 }
 
+fn compile_class(pattern: []const u8, at: usize) ClassSet {
+  set := ClassSet{}
+  i := at + 1
+  inverted := false
+  if i < pattern.len && pattern[i] == '^' {
+    inverted = true
+    i += 1
+  }
+  one: u64 = 1
+  for i < pattern.len && pattern[i] != ']' {
+    first := pattern[i]
+    if first == '\\' && i + 1 < pattern.len {
+      i += 1
+      first = pattern[i]
+    }
+    if i + 2 < pattern.len && pattern[i + 1] == '-' && pattern[i + 2] != ']' {
+      last := pattern[i + 2]
+      b: usize = first
+      end: usize = last
+      for b <= end {
+        set.words[b >> 6] |= one << (b & 63)
+        b += 1
+      }
+      i += 3
+    } else {
+      b: usize = first
+      set.words[b >> 6] |= one << (b & 63)
+      i += 1
+    }
+  }
+  if inverted {
+    set.words[0] = ~set.words[0]
+    set.words[1] = ~set.words[1]
+    set.words[2] = ~set.words[2]
+    set.words[3] = ~set.words[3]
+  }
+  return set
+}
+
 fn class_matches(program: Program, instruction: Instruction, byte: u8) bool {
-  return atom(program.pattern, instruction.x, byte)
+  one: u64 = 1
+  return (program.classes[instruction.x].words[byte >> 6] & (one << (byte & 63))) != 0
 }
 
 // Thread rows contain a program counter and start/end offsets per capture.
@@ -474,7 +543,7 @@ fn copy_thread(destination: []usize, source: []usize) {
 }
 
 fn expand(program: Program, text: []const u8, at: usize, seed: []usize,
-  output: []usize, used: *usize, pending: []usize, seen: []usize, stride: usize) {
+  output: []usize, used: *usize, pending: []usize, seen: []usize, gen: usize, stride: usize) {
   copy_thread(pending[..stride], seed)
   top: usize = 1
   for top > 0 {
@@ -482,8 +551,8 @@ fn expand(program: Program, text: []const u8, at: usize, seed: []usize,
     row := pending[top * stride..(top + 1) * stride]
     for true {
       pc := row[0]
-      if pc >= program.code.len || seen[pc] != 0 { break }
-      seen[pc] = 1
+      if pc >= program.code.len || seen[pc] == gen { break }
+      seen[pc] = gen
       instruction := program.code[pc]
       if instruction.op == Split {
         // Save the lower-priority branch, then follow the greedy branch.
@@ -536,6 +605,16 @@ fn workspace_size(program: Program, capture_count: usize) usize {
   return rows * stride + n
 }
 
+fn next_gen(seen: []usize, gen: usize) usize {
+  if gen == NoPatch {
+    for i in 0..seen.len {
+      seen[i] = 0
+    }
+    return 1
+  }
+  return gen + 1
+}
+
 // Ordered single-pass Thompson/PikeVM execution in preallocated workspace:
 // O(N * M) worst-case even for unanchored patterns. Captures are cleared on
 // failure. Returns whether it matched, with the whole match in whole.
@@ -560,24 +639,52 @@ fn execute(program: Program, text: []const u8, captures: []Span, workspace: []us
   seen := workspace[(3 * n + 1) * stride..required]
   anchored := program.code[program.start].op == Begin
   if anchored && from > 0 { return false }
+  has_prefix := false
+  prefix_byte: u8 = 0
+  if !anchored {
+    pc := program.start
+    steps: usize = 0
+    for pc < n && steps < n {
+      inst := program.code[pc]
+      if inst.op == Jump {
+        pc = inst.x
+      } else if inst.op == Save {
+        pc = inst.y
+      } else {
+        if inst.op == Char {
+          has_prefix = true
+          prefix_byte = inst.byte
+        }
+        break
+      }
+      steps += 1
+    }
+  }
   for i in 0..n {
     seen[i] = 0
   }
+  gen: usize = 1
   count: usize = 0
   matched := false
   at := from
   for at <= text.len {
+    if !matched && count == 0 && has_prefix {
+      if at >= text.len { break }
+      rel := bytes.find_byte(text[at..], prefix_byte) catch { break }
+      if rel > 0 {
+        at += rel
+        gen = next_gen(seen, gen)
+      }
+    }
     if !matched && (!anchored || at == 0) {
       pending[0] = program.start
       pending[1] = at
       for i in 2..stride {
         pending[i] = NoPatch
       }
-      expand(program, text, at, pending[..stride], current, &count, pending, seen, stride)
+      expand(program, text, at, pending[..stride], current, &count, pending, seen, gen, stride)
     }
-    for i in 0..n {
-      seen[i] = 0
-    }
+    gen = next_gen(seen, gen)
     if count == 0 {
       if matched || anchored { break }
       at += 1
@@ -607,7 +714,7 @@ fn execute(program: Program, text: []const u8, captures: []Span, workspace: []us
           if instruction.op == Class {
             row[0] = instruction.z
           }
-          expand(program, text, at + 1, row, following, &next_count, pending, seen, stride)
+          expand(program, text, at + 1, row, following, &next_count, pending, seen, gen, stride)
         }
       }
     }
@@ -637,42 +744,6 @@ fn find_from(program: Program, text: []const u8, from: usize) Match! {
 pub fn matches(program: Program, text: []const u8) bool {
   whole := Span{}
   return execute(program, text, program.captures, program.workspace, 0, &whole)
-}
-
-fn atom(pattern: []const u8, at: usize, byte: u8) bool {
-  if pattern[at] == '.' { return true }
-  if pattern[at] == '\\' && at + 1 < pattern.len { return pattern[at + 1] == byte }
-  if pattern[at] == '[' {
-    i := at + 1
-    inverted := false
-    if i < pattern.len && pattern[i] == '^' {
-      inverted = true
-      i += 1
-    }
-    found := false
-    for i < pattern.len && pattern[i] != ']' {
-      first := pattern[i]
-      if first == '\\' && i + 1 < pattern.len {
-        i += 1
-        first = pattern[i]
-      }
-      if i + 2 < pattern.len && pattern[i + 1] == '-' && pattern[i + 2] != ']' {
-        last := pattern[i + 2]
-        if byte >= first && byte <= last {
-          found = true
-        }
-        i += 3
-      } else {
-        if byte == first {
-          found = true
-        }
-        i += 1
-      }
-    }
-    if inverted { return !found }
-    return found
-  }
-  return pattern[at] == byte
 }
 
 fn width(pattern: []const u8, at: usize) usize {
