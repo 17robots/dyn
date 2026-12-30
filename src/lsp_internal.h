@@ -29,18 +29,25 @@
 typedef struct {
   char *uri;
   char *text;
+  size_t text_length;
   DynAnalysisCache *analysis_cache;
   uint64_t revision, content_hash;
   /* Recovering parse of text; NULL before the first parse or when too deep.
-     line_starts index the same revision. */
+     line_starts index lines_revision (kept current across incremental edits). */
   ExpSnapshot *syntax;
   uint32_t *line_starts;
   uint32_t line_count;
+  uint64_t lines_revision;
   uint64_t parsed_revision; /* revision of text that syntax describes */
   uint64_t published_syntax_revision;
   int64_t version;
   bool has_version, dirty, syntax_too_deep;
 } LspDocument;
+static inline size_t lsp_document_length(const LspDocument *document) {
+  if (!document || !document->text) return 0;
+  return document->text_length || !document->text[0] ? document->text_length
+                                                     : strlen(document->text);
+}
 typedef struct {
   DynSource source;
   DynAstProgram ast;
@@ -88,6 +95,10 @@ void lsp_format(long id, const LspDocument *document);
 
 /* analysis */
 void lsp_publish_semantic(LspDocument *documents, size_t count);
+void lsp_publish_semantic_root(LspDocument *documents, size_t count,
+                               const char *only_root);
+void lsp_publish_semantic_dirty(LspDocument *documents, size_t count,
+                                const bool *dirty_docs);
 void lsp_ignore_diagnostic(const char *a, const char *b, unsigned c, unsigned d,
                            unsigned e, unsigned f, const char *g, void *h);
 LspSemantic lsp_semantic_build(LspDocument *documents, size_t count);
@@ -147,7 +158,9 @@ bool lsp_has_import(const LspDocument *document, const char *path);
 char *lsp_read_source(const char *path);
 bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
                              void *context);
-char *lsp_apply_changes(LspDocument *document, char *body);
+char *lsp_apply_changes(LspDocument *document, char *body,
+                        size_t *out_length, uint32_t **out_line_starts,
+                        uint32_t *out_line_count);
 bool identifier_at(const char *text, size_t line, size_t character,
                    const char **start, size_t *length);
 bool find_declaration(const char *text, const char *word, size_t word_length,
@@ -241,6 +254,7 @@ void lsp_send(const char *body);
 void lsp_send_oom(long id);
 int lsp_bounded_printf(char *, size_t, const char *, ...);
 size_t lsp_wire_column(const char *, size_t, size_t, bool);
+bool lsp_wire_is_utf8(void);
 bool lsp_import_path_representable(const char *path);
 bool lsp_is_manifest_uri(const char *uri, bool *is_lock);
 void dyn_validate_manifest_text(const char *path, const char *text,

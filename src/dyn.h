@@ -409,9 +409,13 @@ unsigned dyn_edit_distance(const char *a, const char *b);
 char *dyn_path_join(const char *left, const char *right);
 char *dyn_path_basename(const char *path);
 bool dyn_path_is_directory(const char *path);
+typedef struct DynModuleDepCache DynModuleDepCache;
+DynModuleDepCache *dyn_module_dep_cache_create(void);
+void dyn_module_dep_cache_free(DynModuleDepCache *);
 int dyn_module_validate_imports(const char *project_root, const DynSources *root_sources);
 int dyn_module_load_project(const char *project_root, const DynSources *root_sources, DynSources *project_sources);
 int dyn_module_load_project_overlay(const char *project_root, const DynSources *root_sources, const DynSources *overrides, DynSources *project_sources);
+int dyn_module_load_project_overlay_cached(const char *project_root, const DynSources *root_sources, const DynSources *overrides, DynModuleDepCache *dep_cache, DynSources *project_sources);
 struct DynScopeIndex;
 int dyn_module_rewrite_project(const char *project_root, DynSources *sources);
 int dyn_module_rewrite_project_scopes(const char *project_root, DynSources *sources,
@@ -426,6 +430,8 @@ typedef struct {
   const char *const *import_paths;
   size_t alias_count;
   bool cached_ok; /* All sources in this module are already rewritten. */
+  uint64_t abi;
+  bool has_abi;
 } DynCachedModuleInfo;
 int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sources,
                                       struct DynScopeIndex *scopes, const bool *scope_ready,

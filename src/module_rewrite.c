@@ -30,6 +30,7 @@ typedef struct {
   Alias *aliases;
   size_t alias_count, alias_capacity;
   bool root;
+  bool has_cached_abi;
   uint64_t abi;
   /* The module's import path (see dyn_module_symbol_path), in its symbols. */
   char *symbol_path;
@@ -401,11 +402,16 @@ static bool capture_dependencies(DynSources *sources, Module *modules, size_t co
   bool reflection = false;
   bool *selected = calloc(count, sizeof(*selected));
   if (!selected) return false;
-  for (size_t i = 0; i < count; ++i) modules[i].abi = hash_path(modules[i].dir);
+  for (size_t i = 0; i < count; ++i)
+    if (!modules[i].has_cached_abi) modules[i].abi = hash_path(modules[i].dir);
   for (size_t i = 0; i < sources->count; ++i) {
     DynSource *source = &sources->items[i];
     Module *module = &modules[owners[i]];
     if (!dyn_source_target_enabled(source)) continue;
+    if (module->has_cached_abi) {
+      reflection |= source->needs_reflection || source->compact_reflection;
+      continue;
+    }
     const ExpSnapshotTree *compact = dyn_compact_tree(source);
     if (!compact) { free(selected); return false; }
     reflection |= source->needs_reflection || source->compact_reflection;
@@ -581,8 +587,47 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
   bool *skip_source = cached && cached_count ? calloc(sources->count ? sources->count : 1, sizeof(bool)) : NULL;
   if (!owners || (cached && cached_count && !skip_source))
     result = 2;
+  /* Index cached canonical dirs so files inside cached modules skip realpath(). */
+  size_t *cached_dir_slots = NULL;
+  size_t cached_dir_mask = 0;
+  if (!result && cached && cached_count) {
+    size_t cap = 16;
+    while (cap < cached_count * 2) cap *= 2;
+    cached_dir_slots = calloc(cap, sizeof(*cached_dir_slots));
+    if (cached_dir_slots) {
+      cached_dir_mask = cap - 1;
+      for (size_t ci = 0; ci < cached_count; ++ci) {
+        if (!cached[ci].cached_ok || !cached[ci].dir) continue;
+        size_t slot = (size_t)hash_path(cached[ci].dir) & cached_dir_mask;
+        while (cached_dir_slots[slot]) slot = (slot + 1) & cached_dir_mask;
+        cached_dir_slots[slot] = ci + 1;
+      }
+    }
+  }
   for (size_t i = 0; i < sources->count && !result; ++i) {
-    char *dir = source_dir(sources->items[i].path);
+    char *dir = NULL;
+    if (cached_dir_slots) {
+      const char *p = sources->items[i].path;
+      const char *slash = strrchr(p, '/');
+      if (slash && slash > p) {
+        size_t dlen = (size_t)(slash - p);
+        uint64_t h = UINT64_C(1469598103934665603);
+        for (size_t k = 0; k < dlen; ++k) {
+          h ^= (unsigned char)p[k];
+          h *= UINT64_C(1099511628211);
+        }
+        size_t slot = (size_t)h & cached_dir_mask;
+        while (cached_dir_slots[slot]) {
+          const char *cdir = cached[cached_dir_slots[slot] - 1].dir;
+          if (strlen(cdir) == dlen && !memcmp(cdir, p, dlen)) {
+            dir = strdup(cdir);
+            break;
+          }
+          slot = (slot + 1) & cached_dir_mask;
+        }
+      }
+    }
+    if (!dir) dir = source_dir(sources->items[i].path);
     if (!dir) {
       result = 2;
       break;
@@ -617,6 +662,7 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
       owners[i] = module_count++;
     }
   }
+  free(cached_dir_slots);
   bool *cached_mod = cached && cached_count ? calloc(module_count ? module_count : 1, sizeof(bool)) : NULL;
   if (cached && cached_count && !cached_mod) result = 2;
   for (size_t ci = 0; !result && cached && ci < cached_count; ++ci) {
@@ -625,6 +671,10 @@ int dyn_module_rewrite_project_cached(const char *project_root, DynSources *sour
     if (!m) continue;
     size_t midx = (size_t)(m - modules);
     cached_mod[midx] = true;
+    if (cached[ci].has_abi) {
+      m->abi = cached[ci].abi;
+      m->has_cached_abi = true;
+    }
     for (size_t a = 0; !result && a < cached[ci].alias_count; ++a)
       if (!add_alias(m, cached[ci].aliases[a], cached[ci].targets[a], cached[ci].import_paths[a])) { result = 2; break; }
   }

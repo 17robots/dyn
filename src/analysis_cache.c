@@ -47,7 +47,8 @@ struct DynInterfaceCacheEntry {
   char *key, *data;
   size_t key_length, length;
   uint64_t key_hash, source_hash, interface_hash;
-  struct DynInterfaceCacheEntry *next;
+  struct DynInterfaceCacheEntry *prev, *next;
+  struct DynInterfaceCacheEntry *hash_next;
 };
 /* Account owned capacities, not just source bytes. Cached AST snapshots do not
    need to retain a second syntax tree. Saturation rejects oversized entries. */
@@ -110,9 +111,35 @@ static size_t snapshot_bytes(const DynSource *s, const DynAstProgram *a) {
   for (size_t i = 0; i < a->enum_count; ++i) total = retained_index(total, &a->enums[i].variant_names);
   return total;
 }
-static void analysis_interface_drop(DynAnalysisCache *cache, DynInterfaceCacheEntry **at) {
-  DynInterfaceCacheEntry *entry = *at;
-  *at = entry->next;
+static void analysis_interface_unlink_hash(DynAnalysisCache *cache, DynInterfaceCacheEntry *entry) {
+  size_t slot = (size_t)entry->key_hash & (DYN_ANALYSIS_INTERFACE_BUCKETS - 1);
+  DynInterfaceCacheEntry **at = &cache->interface_buckets[slot];
+  while (*at && *at != entry) at = &(*at)->hash_next;
+  if (*at) *at = entry->hash_next;
+  entry->hash_next = NULL;
+}
+static void analysis_interface_unlink_lru(DynAnalysisCache *cache, DynInterfaceCacheEntry *entry) {
+  if (entry->prev) entry->prev->next = entry->next;
+  else cache->interfaces = entry->next;
+  if (entry->next) entry->next->prev = entry->prev;
+  else cache->interface_tail = entry->prev;
+  entry->prev = entry->next = NULL;
+}
+static void analysis_interface_push_front(DynAnalysisCache *cache, DynInterfaceCacheEntry *entry) {
+  entry->prev = NULL;
+  entry->next = cache->interfaces;
+  if (cache->interfaces) cache->interfaces->prev = entry;
+  else cache->interface_tail = entry;
+  cache->interfaces = entry;
+}
+static void analysis_interface_promote(DynAnalysisCache *cache, DynInterfaceCacheEntry *entry) {
+  if (entry == cache->interfaces) return;
+  analysis_interface_unlink_lru(cache, entry);
+  analysis_interface_push_front(cache, entry);
+}
+static void analysis_interface_drop(DynAnalysisCache *cache, DynInterfaceCacheEntry *entry) {
+  analysis_interface_unlink_hash(cache, entry);
+  analysis_interface_unlink_lru(cache, entry);
   --cache->interface_count;
   cache->interface_bytes -= entry->key_length + entry->length;
   free(entry->key); free(entry->data); free(entry);
@@ -186,8 +213,9 @@ bool dyn_analysis_interface_get(DynAnalysisCache *cache, const DynSources *sourc
   size_t length = 0;
   uint64_t key_hash = 0;
   if (analysis_interface_hash(sources, &length, &key_hash)) {
-    for (DynInterfaceCacheEntry **at = &cache->interfaces; *at; at = &(*at)->next) {
-      DynInterfaceCacheEntry *entry = *at;
+    size_t slot = (size_t)key_hash & (DYN_ANALYSIS_INTERFACE_BUCKETS - 1);
+    for (DynInterfaceCacheEntry *entry = cache->interface_buckets[slot]; entry;
+         entry = entry->hash_next) {
       if (entry->key_length != length || entry->key_hash != key_hash ||
           !analysis_interface_matches(entry, sources))
         continue;
@@ -195,7 +223,7 @@ bool dyn_analysis_interface_get(DynAnalysisCache *cache, const DynSources *sourc
       if (!data) break;
       memcpy(data, entry->data, entry->length + 1);
       *out = (DynInterface){data, entry->length, entry->source_hash, entry->interface_hash};
-      *at = entry->next; entry->next = cache->interfaces; cache->interfaces = entry;
+      analysis_interface_promote(cache, entry);
       ++cache->interface_hits; return true;
     }
   }
@@ -216,21 +244,22 @@ void dyn_analysis_interface_put(DynAnalysisCache *cache, const DynSources *sourc
   if (!entry || !data) { free(entry); free(data); free(key); return; }
   memcpy(data, value->data, value->length + 1);
   *entry = (DynInterfaceCacheEntry){key, data, length, value->length,
-      key_hash, value->source_hash, value->interface_hash, NULL};
-  for (DynInterfaceCacheEntry **at = &cache->interfaces; *at;) {
-    if ((*at)->key_length == length && (*at)->key_hash == key_hash &&
-        !memcmp((*at)->key, key, length))
-      analysis_interface_drop(cache, at);
-    else
-      at = &(*at)->next;
+      key_hash, value->source_hash, value->interface_hash, NULL, NULL, NULL};
+  size_t slot = (size_t)key_hash & (DYN_ANALYSIS_INTERFACE_BUCKETS - 1);
+  for (DynInterfaceCacheEntry *cur = cache->interface_buckets[slot]; cur;) {
+    DynInterfaceCacheEntry *next = cur->hash_next;
+    if (cur->key_length == length && cur->key_hash == key_hash &&
+        !memcmp(cur->key, key, length))
+      analysis_interface_drop(cache, cur);
+    cur = next;
   }
-  while (cache->interfaces && (cache->interface_count >= entries ||
+  while (cache->interface_tail && (cache->interface_count >= entries ||
          length + value->length > limit - cache->interface_bytes)) {
-    DynInterfaceCacheEntry **last = &cache->interfaces;
-    while ((*last)->next) last = &(*last)->next;
-    analysis_interface_drop(cache, last);
+    analysis_interface_drop(cache, cache->interface_tail);
   }
-  entry->next = cache->interfaces; cache->interfaces = entry;
+  entry->hash_next = cache->interface_buckets[slot];
+  cache->interface_buckets[slot] = entry;
+  analysis_interface_push_front(cache, entry);
   ++cache->interface_count; cache->interface_bytes += length + value->length;
 }
 static void analysis_module_drop(DynAnalysisCache *cache, DynModuleSnapshotEntry **at) {
@@ -447,10 +476,19 @@ static bool analysis_scan_disk_loads(const char *path, AnalysisLoadCtx *ctx) {
   if (buf != stack_buf) free(buf);
   return !ctx->oom;
 }
+static uint64_t analysis_path_hash(const char *path) {
+  return dyn_hash_bytes(UINT64_C(14695981039346656037), path, strlen(path));
+}
+static bool analysis_input_overrides(const DynAnalysisInput *inputs, size_t count, const char *path) {
+  for (size_t i = 0; i < count; ++i)
+    if (inputs[i].path && !strcmp(inputs[i].path, path)) return true;
+  return false;
+}
 /* Keep a file inventory while directory membership is unchanged. File stats
    still run on every hit, so missed watcher events cannot preserve stale text.
  */
 static bool analysis_fingerprint(AnalysisInventory *inv,
+                                 const DynSources *dependencies,
                                  const DynAnalysisInput *inputs, size_t count,
                                  uint64_t *out, bool capture) {
   bool scan = capture;
@@ -461,6 +499,28 @@ static bool analysis_fingerprint(AnalysisInventory *inv,
     for (size_t i = 0; i < inv->file_count; ++i)
       hash ^= analysis_stat(inv->files[i]);
   } else {
+    /* When capturing, reuse already-loaded in-memory dependency texts for
+       dyn_load_scan instead of re-opening and fread-ing every transitive file. */
+    size_t *dep_slots = NULL;
+    size_t dep_mask = 0;
+    if (capture && dependencies && dependencies->count) {
+      bool any_text = false;
+      for (size_t i = 0; i < dependencies->count; ++i)
+        if (dependencies->items[i].text) { any_text = true; break; }
+      if (any_text) {
+        size_t cap = 16;
+        while (cap < dependencies->count * 2) cap *= 2;
+        dep_slots = calloc(cap, sizeof(*dep_slots));
+        if (!dep_slots) return false;
+        dep_mask = cap - 1;
+        for (size_t i = 0; i < dependencies->count; ++i) {
+          if (!dependencies->items[i].path || !dependencies->items[i].text) continue;
+          size_t slot = (size_t)analysis_path_hash(dependencies->items[i].path) & dep_mask;
+          while (dep_slots[slot]) slot = (slot + 1) & dep_mask;
+          dep_slots[slot] = i + 1;
+        }
+      }
+    }
     AnalysisPathList seen = {0};
     AnalysisLoadCtx load_ctx = {.inv = inv, .seen = &seen, .hash = &hash, .capture = capture};
     bool ok = true;
@@ -501,15 +561,34 @@ static bool analysis_fingerprint(AnalysisInventory *inv,
           }
           hash ^= analysis_stat(path);
         }
-        if (is_dyn && !analysis_scan_disk_loads(path, &load_ctx)) {
-          free(path);
-          ok = false;
-          break;
+        if (is_dyn) {
+          const DynSource *mem_dep = NULL;
+          if (dep_slots && !analysis_input_overrides(inputs, count, path)) {
+            size_t slot = (size_t)analysis_path_hash(path) & dep_mask;
+            while (dep_slots[slot]) {
+              const DynSource *cand = &dependencies->items[dep_slots[slot] - 1];
+              if (!strcmp(cand->path, path)) { mem_dep = cand; break; }
+              slot = (slot + 1) & dep_mask;
+            }
+          }
+          if (mem_dep) {
+            (void)dyn_load_scan(path, mem_dep->text, mem_dep->length, analysis_load_visit, &load_ctx);
+            if (load_ctx.oom) {
+              free(path);
+              ok = false;
+              break;
+            }
+          } else if (!analysis_scan_disk_loads(path, &load_ctx)) {
+            free(path);
+            ok = false;
+            break;
+          }
         }
         free(path);
       }
       closedir(dir);
     }
+    free(dep_slots);
     for (size_t i = 0; i < seen.count; ++i) free(seen.items[i]);
     free(seen.items);
     if (!ok) return false;
@@ -573,7 +652,7 @@ DynAnalysisSnapshot *dyn_analysis_module_fast_get(DynAnalysisCache *cache,
         memcmp(b->module_dir, module_path, mlen))
       continue;
     uint64_t fingerprint;
-    if (analysis_fingerprint(&b->inv, inputs, count, &fingerprint, false) &&
+    if (analysis_fingerprint(&b->inv, NULL, inputs, count, &fingerprint, false) &&
         fingerprint == b->fingerprint) {
       b->used = ++cache->clock;
       ++cache->module_hits;
@@ -609,7 +688,7 @@ void dyn_analysis_module_bind(DynAnalysisCache *cache, const char *root,
   binding->inv.directory_stamps =
       calloc(binding->inv.directory_count, sizeof(*binding->inv.directory_stamps));
   if (!binding->inv.directory_stamps ||
-      !analysis_fingerprint(&binding->inv, inputs, count, &binding->fingerprint, true))
+      !analysis_fingerprint(&binding->inv, dependencies, inputs, count, &binding->fingerprint, true))
     goto fail;
   for (DynModuleBinding **at = &cache->bindings; *at; at = &(*at)->next) {
     DynModuleBinding *existing = *at;
@@ -641,7 +720,9 @@ fail:
   analysis_binding_free(binding);
 }
 void dyn_analysis_cache_clear(DynAnalysisCache *cache) {
-  while (cache->interfaces) analysis_interface_drop(cache, &cache->interfaces);
+  while (cache->interfaces) analysis_interface_drop(cache, cache->interfaces);
+  memset(cache->interface_buckets, 0, sizeof(cache->interface_buckets));
+  cache->interface_tail = NULL;
   while (cache->modules) analysis_module_drop(cache, &cache->modules);
   while (cache->bindings) {
     DynModuleBinding *binding = cache->bindings;
@@ -656,6 +737,10 @@ void dyn_analysis_cache_clear(DynAnalysisCache *cache) {
   }
   cache->count = 0; cache->retained_bytes = 0;
   dyn_syntax_cache_clear(&cache->syntax);
+  if (cache->dep_cache && cache->dep_cache_free) {
+    cache->dep_cache_free(cache->dep_cache);
+    cache->dep_cache = NULL;
+  }
 }
 DynAnalysisSnapshot *dyn_analysis_cache_get(DynAnalysisCache *cache,
                                             const char *root,
@@ -666,7 +751,7 @@ DynAnalysisSnapshot *dyn_analysis_cache_get(DynAnalysisCache *cache,
     if (strcmp(root, entry->root))
       continue;
     uint64_t fingerprint;
-    if (analysis_fingerprint(&entry->inv, inputs, count, &fingerprint, false) &&
+    if (analysis_fingerprint(&entry->inv, NULL, inputs, count, &fingerprint, false) &&
         fingerprint == entry->fingerprint) {
       entry->used = ++cache->clock;
       ++cache->hits;
@@ -712,7 +797,7 @@ DynAnalysisSnapshot *dyn_analysis_cache_put(
       calloc(entry->inv.directory_count, sizeof(*entry->inv.directory_stamps));
   if (!entry->inv.directory_stamps)
     goto fail;
-  if (!analysis_fingerprint(&entry->inv, inputs, count, &entry->fingerprint, true))
+  if (!analysis_fingerprint(&entry->inv, dependencies, inputs, count, &entry->fingerprint, true))
     goto fail;
   if (diagnostics) {
     DynAnalysisDiagnostics *copy = &entry->snapshot->diagnostics;

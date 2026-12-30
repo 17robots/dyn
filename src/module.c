@@ -4,12 +4,15 @@
 #include "dyn_scope.h"
 #include "dyn_compact.h"
 #include "dyn_imports.h"
+#include "dyn_hash.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #ifndef _WIN32
 #include <pthread.h>
@@ -375,6 +378,13 @@ static int load_manifest(Resolver *r) {
     result = 1;
   fclose(f);
   if (path_heap) free(path);
+  uint64_t mh = UINT64_C(1469598103934665603);
+  mh = dyn_hash_u64(mh, r->dependency_count);
+  for (size_t i = 0; i < r->dependency_count; ++i) {
+    mh = dyn_hash_bytes(mh, r->dependency_names[i], strlen(r->dependency_names[i]) + 1);
+    mh = dyn_hash_bytes(mh, r->dependency_roots[i], strlen(r->dependency_roots[i]) + 1);
+  }
+  r->manifest_hash = mh;
   return result;
 }
 static bool has_workspace_manifest(const char *dir, bool *oom) {
@@ -539,6 +549,14 @@ static uint64_t interface_hash_len(const char *s, size_t len) {
   return h;
 }
 bool mod_interface_index_decls(ModuleInterface *value) {
+  uint64_t ih = UINT64_C(1469598103934665603);
+  ih = dyn_hash_u64(ih, value->decl_count);
+  for (size_t i = 0; i < value->decl_count; ++i) {
+    ih = dyn_hash_u64(ih, value->decls[i].name_len);
+    ih = dyn_hash_bytes(ih, value->decls[i].name, value->decls[i].name_len);
+    ih = dyn_hash_u64(ih, value->decls[i].is_public ? 1u : 0u);
+  }
+  value->iface_hash = ih ? ih : 1;
   if (!value->decl_count) return true;
   size_t bcap = 16;
   while (bcap < value->decl_count * 2) bcap *= 2;
@@ -1521,6 +1539,495 @@ static void report_gone_module(Resolver *r, const char *directory, const DynSour
   }
   dyn_diagnostic_source("error", s, item->start, item->end, message);
 }
+/* In-memory validated dependency module cache for LSP sessions.
+   Caches immutable closed dependency modules (sources + retained ExpSnapshots,
+   ModuleInterface, resolved import edges, ABI hash, and validation state),
+   verified via full 7-field stat() (plus content-hash fallback for files/dirs
+   touched within 1s) and always bypassed for any directory with an open edit. */
+typedef struct {
+  uint64_t dev, ino, size;
+  int64_t mtime_sec, mtime_nsec;
+  int64_t ctime_sec, ctime_nsec;
+} DepStat;
+typedef struct DepCacheEntry {
+  char *directory;
+  char *target_triple;
+  char *scope_key;
+  uint64_t manifest_hash;
+  bool include_tests;
+  uint64_t key_hash;
+  int64_t cached_sec;
+  DepStat dir_stat;
+  DepStat *file_stats;
+  uint64_t *file_hashes;
+  DynSources sources;
+  ModuleInterface iface;
+  uint64_t abi;
+  char **aliases;
+  char **targets;
+  char **import_paths;
+  uint64_t *dep_iface_hashes;
+  size_t alias_count;
+  size_t bytes;
+  struct DepCacheEntry *prev, *next;
+  struct DepCacheEntry *hash_next;
+} DepCacheEntry;
+enum {
+  DEP_CACHE_BUCKETS = 512,
+  DEP_CACHE_MAX_ENTRIES = 512,
+  DEP_CACHE_MAX_BYTES = 64u * 1024u * 1024u
+};
+struct DynModuleDepCache {
+  DepCacheEntry *head, *tail;
+  DepCacheEntry *buckets[DEP_CACHE_BUCKETS];
+  size_t count, bytes;
+};
+static bool dep_stat_path(const char *path, DepStat *out) {
+  struct stat st;
+  if (stat(path, &st) != 0) return false;
+  out->dev = (uint64_t)st.st_dev;
+  out->ino = (uint64_t)st.st_ino;
+  out->size = (uint64_t)st.st_size;
+#ifdef _WIN32
+  out->mtime_sec = (int64_t)st.st_mtime;
+  out->mtime_nsec = 0;
+  out->ctime_sec = (int64_t)st.st_ctime;
+  out->ctime_nsec = 0;
+#elif defined(__APPLE__)
+  out->mtime_sec = (int64_t)st.st_mtimespec.tv_sec;
+  out->mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
+  out->ctime_sec = (int64_t)st.st_ctimespec.tv_sec;
+  out->ctime_nsec = (int64_t)st.st_ctimespec.tv_nsec;
+#else
+  out->mtime_sec = (int64_t)st.st_mtim.tv_sec;
+  out->mtime_nsec = (int64_t)st.st_mtim.tv_nsec;
+  out->ctime_sec = (int64_t)st.st_ctim.tv_sec;
+  out->ctime_nsec = (int64_t)st.st_ctim.tv_nsec;
+#endif
+  return true;
+}
+static bool dep_stat_equal(const DepStat *a, const DepStat *b) {
+  return a->dev == b->dev && a->ino == b->ino && a->size == b->size &&
+         a->mtime_sec == b->mtime_sec && a->mtime_nsec == b->mtime_nsec &&
+         a->ctime_sec == b->ctime_sec && a->ctime_nsec == b->ctime_nsec;
+}
+static int64_t dep_now_sec(void) {
+#ifdef _WIN32
+  return (int64_t)time(NULL);
+#else
+  struct timespec ts = {0};
+  clock_gettime(CLOCK_REALTIME, &ts);
+  return (int64_t)ts.tv_sec;
+#endif
+}
+static bool dep_hash_file(const char *path, uint64_t *out_hash) {
+  FILE *f = fopen(path, "rb");
+  if (!f) return false;
+  unsigned char buf[16384];
+  uint64_t h = UINT64_C(14695981039346656037);
+  for (;;) {
+    size_t n = fread(buf, 1, sizeof(buf), f);
+    if (n) h = dyn_hash_bytes(h, buf, n);
+    if (n < sizeof(buf)) {
+      bool err = ferror(f) != 0;
+      fclose(f);
+      if (err) return false;
+      break;
+    }
+  }
+  *out_hash = h;
+  return true;
+}
+static bool dep_test_moves_active(void) {
+  const char *v = getenv("DYN_TEST_MOVES");
+  return v && *v;
+}
+static bool dep_dir_has_override(const DynSources *overrides, const char *directory) {
+  if (!overrides || !overrides->count) return false;
+  size_t dlen = strlen(directory);
+  for (size_t i = 0; i < overrides->count; ++i) {
+    const char *path = overrides->items[i].path;
+    if (!path) continue;
+    if (!strncmp(path, "file://", 7)) path += 7;
+    const char *slash = strrchr(path, '/');
+    if (slash && (size_t)(slash - path) == dlen && !memcmp(path, directory, dlen))
+      return true;
+  }
+  return false;
+}
+static uint64_t dep_key_hash(const char *directory, const char *triple,
+                             const char *scope_key, uint64_t manifest_hash,
+                             bool include_tests) {
+  uint64_t h = UINT64_C(14695981039346656037);
+  h = dyn_hash_bytes(h, directory, strlen(directory) + 1);
+  h = dyn_hash_bytes(h, triple, strlen(triple) + 1);
+  h = dyn_hash_bytes(h, scope_key, strlen(scope_key) + 1);
+  h = dyn_hash_u64(h, manifest_hash);
+  h = dyn_hash_u64(h, include_tests ? 1u : 0u);
+  return h;
+}
+static void dep_entry_free(DepCacheEntry *e) {
+  if (!e) return;
+  free(e->directory);
+  free(e->target_triple);
+  free(e->scope_key);
+  free(e->file_stats);
+  free(e->file_hashes);
+  dyn_sources_free(&e->sources);
+  mod_free_interface(&e->iface);
+  for (size_t i = 0; i < e->alias_count; ++i) {
+    free(e->aliases[i]);
+    free(e->targets[i]);
+    free(e->import_paths[i]);
+  }
+  free(e->aliases);
+  free(e->targets);
+  free(e->import_paths);
+  free(e->dep_iface_hashes);
+  free(e);
+}
+static void dep_cache_unlink_hash(DynModuleDepCache *c, DepCacheEntry *e) {
+  size_t slot = (size_t)e->key_hash & (DEP_CACHE_BUCKETS - 1);
+  DepCacheEntry **at = &c->buckets[slot];
+  while (*at && *at != e) at = &(*at)->hash_next;
+  if (*at) *at = e->hash_next;
+  e->hash_next = NULL;
+}
+static void dep_cache_unlink_lru(DynModuleDepCache *c, DepCacheEntry *e) {
+  if (e->prev) e->prev->next = e->next;
+  else c->head = e->next;
+  if (e->next) e->next->prev = e->prev;
+  else c->tail = e->prev;
+  e->prev = e->next = NULL;
+}
+static void dep_cache_push_front(DynModuleDepCache *c, DepCacheEntry *e) {
+  e->prev = NULL;
+  e->next = c->head;
+  if (c->head) c->head->prev = e;
+  else c->tail = e;
+  c->head = e;
+}
+static void dep_cache_promote(DynModuleDepCache *c, DepCacheEntry *e) {
+  if (e == c->head) return;
+  dep_cache_unlink_lru(c, e);
+  dep_cache_push_front(c, e);
+}
+static void dep_cache_drop(DynModuleDepCache *c, DepCacheEntry *e) {
+  dep_cache_unlink_hash(c, e);
+  dep_cache_unlink_lru(c, e);
+  --c->count;
+  c->bytes -= e->bytes;
+  dep_entry_free(e);
+}
+DynModuleDepCache *dyn_module_dep_cache_create(void) {
+  return calloc(1, sizeof(DynModuleDepCache));
+}
+void dyn_module_dep_cache_free(DynModuleDepCache *c) {
+  if (!c) return;
+  while (c->head) dep_cache_drop(c, c->head);
+  free(c);
+}
+static bool dep_dir_count_matches(const char *directory, bool include_tests, size_t expected) {
+  DIR *d = opendir(directory);
+  if (!d) return false;
+  size_t found = 0;
+  struct dirent *entry;
+  while ((entry = readdir(d))) {
+    size_t n = strlen(entry->d_name);
+    if (n < 5 || strcmp(entry->d_name + n - 4, ".dyn") != 0) continue;
+    if (!include_tests && n >= 9 && strcmp(entry->d_name + n - 9, "_test.dyn") == 0) continue;
+    ++found;
+  }
+  closedir(d);
+  return found == expected;
+}
+static bool dep_entry_valid(const DepCacheEntry *e) {
+  DepStat cur_dir;
+  if (!dep_stat_path(e->directory, &cur_dir) || !dep_stat_equal(&cur_dir, &e->dir_stat))
+    return false;
+  if ((cur_dir.mtime_sec >= e->cached_sec - 1 || cur_dir.ctime_sec >= e->cached_sec - 1) &&
+      !dep_dir_count_matches(e->directory, e->include_tests, e->sources.count))
+    return false;
+  for (size_t i = 0; i < e->sources.count; ++i) {
+    DepStat cur;
+    if (!dep_stat_path(e->sources.items[i].path, &cur) || !dep_stat_equal(&cur, &e->file_stats[i]))
+      return false;
+    if (cur.mtime_sec >= e->cached_sec - 1 || cur.ctime_sec >= e->cached_sec - 1) {
+      uint64_t h = 0;
+      if (!dep_hash_file(e->sources.items[i].path, &h) || h != e->file_hashes[i])
+        return false;
+    }
+  }
+  return true;
+}
+static DepCacheEntry *dep_cache_lookup(Resolver *r, const char *directory) {
+  if (!r->dep_cache) return NULL;
+  const char *triple = dyn_context_target(&r->context)->triple;
+  bool is_lib = dyn_path_in_library(directory);
+  const char *scope_key = is_lib ? "" : r->root;
+  uint64_t mhash = is_lib ? 0 : r->manifest_hash;
+  bool inc_tests = r->context.include_tests;
+  uint64_t kh = dep_key_hash(directory, triple, scope_key, mhash, inc_tests);
+  size_t slot = (size_t)kh & (DEP_CACHE_BUCKETS - 1);
+  for (DepCacheEntry *e = r->dep_cache->buckets[slot]; e; e = e->hash_next) {
+    if (e->key_hash == kh && e->manifest_hash == mhash &&
+        e->include_tests == inc_tests && !strcmp(e->directory, directory) &&
+        !strcmp(e->target_triple, triple) && !strcmp(e->scope_key, scope_key)) {
+      if (dep_entry_valid(e)) return e;
+      dep_cache_drop(r->dep_cache, e);
+      return NULL;
+    }
+  }
+  return NULL;
+}
+static bool dep_copy_interface(const ModuleInterface *src, ModuleInterface *dst) {
+  memset(dst, 0, sizeof(*dst));
+  dst->directory = strdup(src->directory);
+  if (!dst->directory) return false;
+  dst->iface_hash = src->iface_hash;
+  if (!src->decl_count) return true;
+  size_t pool_bytes = 1;
+  for (size_t i = 0; i < src->decl_count; ++i)
+    pool_bytes += src->decls[i].name_len + 1;
+  size_t bcap = src->decl_bucket_mask + 1;
+  dst->decls = malloc(src->decl_count * sizeof(*dst->decls));
+  dst->name_pool = malloc(pool_bytes);
+  dst->decl_buckets = malloc(bcap * sizeof(*dst->decl_buckets));
+  if (!dst->decls || !dst->name_pool || !dst->decl_buckets) {
+    mod_free_interface(dst);
+    return false;
+  }
+  char *cursor = dst->name_pool;
+  for (size_t i = 0; i < src->decl_count; ++i) {
+    size_t len = src->decls[i].name_len;
+    memcpy(cursor, src->decls[i].name, len + 1);
+    dst->decls[i] = (InterfaceDecl){
+        .name = cursor, .name_len = len,
+        .is_public = src->decls[i].is_public, .order = src->decls[i].order};
+    cursor += len + 1;
+  }
+  dst->decl_count = dst->decl_capacity = src->decl_count;
+  memcpy(dst->decl_buckets, src->decl_buckets, bcap * sizeof(*dst->decl_buckets));
+  dst->decl_bucket_mask = src->decl_bucket_mask;
+  return true;
+}
+static bool dep_install_interface(Resolver *r, const ModuleInterface *src) {
+  if (mod_find_interface(r, src->directory)) return true;
+  ModuleInterface copy;
+  if (!dep_copy_interface(src, &copy)) return false;
+  if (r->interface_count == r->interface_capacity) {
+    size_t cap = r->interface_capacity ? r->interface_capacity * 2 : 16;
+    ModuleInterface *next = realloc(r->interfaces, cap * sizeof(*next));
+    if (!next) { mod_free_interface(&copy); return false; }
+    r->interfaces = next;
+    r->interface_capacity = cap;
+  }
+  r->interfaces[r->interface_count++] = copy;
+  if (!mod_index_interfaces(r)) {
+    mod_free_interface(&r->interfaces[--r->interface_count]);
+    return false;
+  }
+  return true;
+}
+static bool dep_append_cached_source(Resolver *r, const DynSource *s) {
+  if (!dyn_work_step(&r->context, 1)) return false;
+  if (r->out->count >= r->out_capacity) {
+    size_t next = r->out_capacity ? r->out_capacity * 2 : 16;
+    if (next <= r->out->count) next = r->out->count + 1;
+    DynSource *p = realloc(r->out->items, next * sizeof(*p));
+    if (!p) return false;
+    r->out->items = p;
+    r->out_capacity = next;
+  }
+  DynSource *d = &r->out->items[r->out->count];
+  memset(d, 0, sizeof(*d));
+  d->context = r->context;
+  d->path = strdup(s->path);
+  d->text = malloc(s->length + 1);
+  d->length = s->length;
+  if (!d->path || !d->text) {
+    free(d->path);
+    free(d->text);
+    return false;
+  }
+  memcpy(d->text, s->text, s->length + 1);
+  if (s->compact) {
+    if (!exp_snapshot_retain(s->compact)) {
+      dyn_source_free(d);
+      return false;
+    }
+    d->compact = s->compact;
+    if (r->context.syntax_cache) ++r->context.syntax_cache->hits;
+  }
+  d->compact_root_start = s->compact_root_start;
+  d->compact_root_end = s->compact_root_end;
+  d->compact_validated = s->compact_validated;
+  d->compact_only = s->compact_only;
+  d->compact_reflection = s->compact_reflection;
+  d->needs_reflection = s->needs_reflection;
+  d->no_race_check = s->no_race_check;
+  d->raw = s->raw;
+  d->target_text = d->text;
+  d->target_length = d->length;
+  d->target_for = dyn_context_target(&r->context);
+  d->target_state = s->target_state;
+  ++r->out->count;
+  return true;
+}
+static uint64_t dep_compute_abi(const char *dir, const DynSource *items, size_t count) {
+  uint64_t abi = interface_hash(dir);
+  for (size_t i = 0; i < count; ++i) {
+    const DynSource *s = &items[i];
+    if (!dyn_source_target_enabled(s)) continue;
+    const ExpSnapshotTree *tree = dyn_compact_tree(s);
+    if (!tree) return 0;
+    const ExpNode *nodes = tree->nodes;
+    for (uint32_t wrapper = nodes[tree->root].first; wrapper != UINT32_MAX;
+         wrapper = nodes[wrapper].next) {
+      uint32_t node = nodes[wrapper].kind == SRC_DECLARATION ? nodes[wrapper].first : wrapper;
+      if (node == UINT32_MAX || nodes[node].kind == SRC_USE) continue;
+      uint32_t start = nodes[wrapper].start, end = nodes[wrapper].end;
+      if (nodes[node].kind == SRC_FN) {
+        if (!(nodes[wrapper].flags & EXP_PUBLIC)) continue;
+        for (uint32_t child = nodes[node].first; child != UINT32_MAX; child = nodes[child].next)
+          if (nodes[child].kind == SRC_BLOCK) { end = nodes[child].start; break; }
+      }
+      size_t length = end - start;
+      abi = dyn_hash_bytes(abi, &length, sizeof(length));
+      abi = dyn_hash_bytes(abi, s->text + start, length);
+    }
+  }
+  return abi;
+}
+static bool dep_push_cached_mod(Resolver *r, const DynCachedModuleInfo *info) {
+  if (r->cached_mod_count == r->cached_mod_capacity) {
+    size_t ncap = r->cached_mod_capacity ? r->cached_mod_capacity * 2 : 32;
+    DynCachedModuleInfo *grown = realloc(r->cached_mods, ncap * sizeof(*grown));
+    if (!grown) return false;
+    r->cached_mods = grown;
+    r->cached_mod_capacity = ncap;
+  }
+  r->cached_mods[r->cached_mod_count++] = *info;
+  return true;
+}
+static void dep_cache_commit(Resolver *r, const DynSources *out) {
+  DynModuleDepCache *c = r->dep_cache;
+  if (!c || !r->pending_cache_count || !out) return;
+  const char *triple = dyn_context_target(&r->context)->triple;
+  int64_t now = dep_now_sec();
+  for (size_t pi = 0; pi < r->pending_cache_count; ++pi) {
+    const PendingDepCache *p = &r->pending_cache[pi];
+    if (p->first + p->count > out->count) continue;
+    const ModuleInterface *mi = mod_find_interface(r, p->directory);
+    if (!mi) continue;
+    bool clean = true;
+    for (size_t k = 0; k < p->count; ++k) {
+      const DynSource *s = &out->items[p->first + k];
+      if (dyn_source_target_enabled(s) != 0 && (!s->compact || !s->compact_validated)) {
+        clean = false;
+        break;
+      }
+    }
+    if (!clean) continue;
+    DepCacheEntry *e = calloc(1, sizeof(*e));
+    if (!e) continue;
+    bool is_lib = dyn_path_in_library(p->directory);
+    const char *scope_key = is_lib ? "" : r->root;
+    uint64_t mhash = is_lib ? 0 : r->manifest_hash;
+    e->directory = strdup(p->directory);
+    e->target_triple = strdup(triple);
+    e->scope_key = strdup(scope_key);
+    e->manifest_hash = mhash;
+    e->include_tests = r->context.include_tests;
+    e->key_hash = dep_key_hash(p->directory, triple, scope_key, mhash, e->include_tests);
+    e->cached_sec = now;
+    e->dir_stat = (DepStat){p->dir_dev, p->dir_ino, p->dir_size,
+                            p->dir_mtime_sec, p->dir_mtime_nsec,
+                            p->dir_ctime_sec, p->dir_ctime_nsec};
+    e->abi = dep_compute_abi(p->directory, out->items + p->first, p->count);
+    size_t bytes = sizeof(*e) + strlen(p->directory) + strlen(triple) + strlen(scope_key) + 3;
+    bool ok = e->directory && e->target_triple && e->scope_key && dep_copy_interface(mi, &e->iface);
+    if (ok && p->count) {
+      e->sources.items = calloc(p->count, sizeof(*e->sources.items));
+      e->file_stats = calloc(p->count, sizeof(*e->file_stats));
+      e->file_hashes = calloc(p->count, sizeof(*e->file_hashes));
+      if (!e->sources.items || !e->file_stats || !e->file_hashes) ok = false;
+      for (size_t k = 0; ok && k < p->count; ++k) {
+        const DynSource *src = &out->items[p->first + k];
+        DynSource *dst = &e->sources.items[k];
+        dst->path = strdup(src->path);
+        dst->text = malloc(src->length + 1);
+        dst->length = src->length;
+        if (!dst->path || !dst->text || !dep_stat_path(src->path, &e->file_stats[k])) {
+          free(dst->path); free(dst->text); dst->path = dst->text = NULL;
+          ok = false;
+          break;
+        }
+        memcpy(dst->text, src->text, src->length + 1);
+        e->file_hashes[k] = dyn_hash_bytes(UINT64_C(14695981039346656037), src->text, src->length);
+        if (src->compact) {
+          if (!exp_snapshot_retain(src->compact)) { ok = false; break; }
+          dst->compact = src->compact;
+          const ExpSnapshotTree *tr = exp_snapshot_tree(dst->compact);
+          if (tr) bytes += (size_t)tr->count * sizeof(ExpNode);
+        }
+        dst->compact_root_start = src->compact_root_start;
+        dst->compact_root_end = src->compact_root_end;
+        dst->compact_validated = src->compact_validated;
+        dst->compact_only = src->compact_only;
+        dst->compact_reflection = src->compact_reflection;
+        dst->needs_reflection = src->needs_reflection;
+        dst->no_race_check = src->no_race_check;
+        dst->raw = src->raw;
+        dst->target_state = dyn_source_target_enabled(src);
+        bytes += strlen(src->path) + src->length + 2 + sizeof(DynSource);
+        e->sources.count = k + 1;
+      }
+    }
+    if (ok && p->alias_count) {
+      e->aliases = calloc(p->alias_count, sizeof(char *));
+      e->targets = calloc(p->alias_count, sizeof(char *));
+      e->import_paths = calloc(p->alias_count, sizeof(char *));
+      e->dep_iface_hashes = calloc(p->alias_count, sizeof(uint64_t));
+      if (!e->aliases || !e->targets || !e->import_paths || !e->dep_iface_hashes) ok = false;
+      for (size_t a = 0; ok && a < p->alias_count; ++a) {
+        const ModuleInterface *ti = mod_find_interface(r, p->targets[a]);
+        e->aliases[a] = strdup(p->aliases[a]);
+        e->targets[a] = strdup(p->targets[a]);
+        e->import_paths[a] = strdup(p->import_paths[a]);
+        if (!ti || !e->aliases[a] || !e->targets[a] || !e->import_paths[a]) {
+          e->alias_count = a + 1;
+          ok = false;
+          break;
+        }
+        e->dep_iface_hashes[a] = ti->iface_hash;
+        bytes += strlen(p->aliases[a]) + strlen(p->targets[a]) + strlen(p->import_paths[a]) + 3;
+        e->alias_count = a + 1;
+      }
+    }
+    if (!ok || bytes > DEP_CACHE_MAX_BYTES) {
+      dep_entry_free(e);
+      continue;
+    }
+    e->bytes = bytes;
+    size_t slot = (size_t)e->key_hash & (DEP_CACHE_BUCKETS - 1);
+    for (DepCacheEntry *cur = c->buckets[slot]; cur;) {
+      DepCacheEntry *next = cur->hash_next;
+      if (cur->key_hash == e->key_hash && cur->manifest_hash == e->manifest_hash &&
+          cur->include_tests == e->include_tests && !strcmp(cur->directory, e->directory) &&
+          !strcmp(cur->target_triple, e->target_triple) && !strcmp(cur->scope_key, e->scope_key))
+        dep_cache_drop(c, cur);
+      cur = next;
+    }
+    while (c->tail && (c->count >= DEP_CACHE_MAX_ENTRIES || bytes > DEP_CACHE_MAX_BYTES - c->bytes))
+      dep_cache_drop(c, c->tail);
+    e->hash_next = c->buckets[slot];
+    c->buckets[slot] = e;
+    dep_cache_push_front(c, e);
+    ++c->count;
+    c->bytes += bytes;
+  }
+}
 static int visit(Resolver *r, const char *directory,
                  const DynSources *provided) {
   if (has(r->visited, r->visited_count, directory))
@@ -1533,6 +2040,108 @@ static int visit(Resolver *r, const char *directory,
   }
   if (!mod_push_arena(&r->str_arena, &r->stack, &r->stack_count, &r->stack_capacity, directory))
     return 2;
+  /* Fast path: serve unchanged closed dependency modules from in-memory cache. */
+  if (r->dep_cache && !provided && r->out && !r->context.no_cache &&
+      !r->context.fix_pass && !dep_test_moves_active() &&
+      !dep_dir_has_override(r->overrides, directory)) {
+    DepCacheEntry *cached = dep_cache_lookup(r, directory);
+    if (cached) {
+      bool can_reuse = true;
+      for (size_t a = 0; a < cached->alias_count; ++a) {
+        if (has(r->stack, r->stack_count, cached->targets[a])) {
+          can_reuse = false;
+          break;
+        }
+        if (!dyn_path_is_directory(cached->targets[a])) {
+          dep_cache_drop(r->dep_cache, cached);
+          cached = NULL;
+          can_reuse = false;
+          break;
+        }
+      }
+      if (cached && can_reuse) {
+        dep_cache_promote(r->dep_cache, cached);
+        if (!dep_install_interface(r, &cached->iface)) {
+          pop_arena(&r->stack_count);
+          return 2;
+        }
+        int dep_rc = 0;
+        for (size_t a = 0; a < cached->alias_count && !dep_rc; ++a) {
+          bool dup = false;
+          for (size_t p = 0; p < a && !dup; ++p)
+            dup = !strcmp(cached->targets[p], cached->targets[a]);
+          if (!dup) dep_rc = visit(r, cached->targets[a], NULL);
+        }
+        if (dep_rc) {
+          pop_arena(&r->stack_count);
+          return dep_rc;
+        }
+        size_t first_out = r->out->count;
+        for (size_t i = 0; i < cached->sources.count; ++i) {
+          if (!dep_append_cached_source(r, &cached->sources.items[i])) {
+            pop_arena(&r->stack_count);
+            return 2;
+          }
+        }
+        bool refs_valid = true;
+        for (size_t a = 0; a < cached->alias_count; ++a) {
+          const ModuleInterface *ti = mod_find_interface(r, cached->targets[a]);
+          if (!ti || ti->iface_hash != cached->dep_iface_hashes[a]) {
+            refs_valid = false;
+            break;
+          }
+        }
+        if (!refs_valid) {
+          int ref_res = 0;
+          for (size_t i = 0; i < cached->sources.count && !ref_res; ++i) {
+            if (!dyn_work_step(&r->context, 1)) { ref_res = 2; break; }
+            const DynSource *s = &r->out->items[first_out + i];
+            if (dyn_source_target_enabled(s) == 0) continue;
+            DynScopeIndex locals = {0};
+            if (cached->alias_count && !dyn_scope_build(&locals, s)) ref_res = 2;
+            else ref_res += validate_source_refs(r, s, r->out->items + first_out,
+                                                 cached->sources.count, directory,
+                                                 cached->aliases, cached->targets,
+                                                 cached->alias_count, &locals);
+            dyn_scope_free(&locals);
+          }
+          if (ref_res) {
+            pop_arena(&r->stack_count);
+            return ref_res;
+          }
+          for (size_t a = 0; a < cached->alias_count; ++a) {
+            const ModuleInterface *ti = mod_find_interface(r, cached->targets[a]);
+            if (ti) cached->dep_iface_hashes[a] = ti->iface_hash;
+          }
+        }
+        DynCachedModuleInfo info = {
+            .dir = cached->directory,
+            .aliases = (const char *const *)cached->aliases,
+            .targets = (const char *const *)cached->targets,
+            .import_paths = (const char *const *)cached->import_paths,
+            .alias_count = cached->alias_count,
+            .cached_ok = true,
+            .abi = cached->abi,
+            .has_abi = true};
+        if (!dep_push_cached_mod(r, &info) ||
+            !mod_push_arena(&r->str_arena, &r->visited, &r->visited_count,
+                            &r->visited_capacity, directory)) {
+          pop_arena(&r->stack_count);
+          return 2;
+        }
+        pop_arena(&r->stack_count);
+        return 0;
+      }
+    }
+  }
+  DepStat dir_stat = {0};
+  bool have_dir_stat = (r->dep_cache && !provided && r->out &&
+                        !r->context.no_cache && !r->context.fix_pass &&
+                        !dep_test_moves_active() &&
+                        !dep_dir_has_override(r->overrides, directory))
+                           ? dep_stat_path(directory, &dir_stat)
+                           : false;
+  bool had_warning = false;
   DynSources owned = {0};
   const DynSources *sources = provided;
   Prefetched *ready = NULL;
@@ -1695,6 +2304,7 @@ static int visit(Resolver *r, const char *directory,
                 "module '%s' is imported more than once under different aliases",
                 path);
             dyn_diagnostic_source("warning", s, item.start, item.end, message);
+            had_warning = true;
             if (s->context.vet_findings) ++*s->context.vet_findings;
           }
           /* File declarations retain their diagnostics. Module bindings and
@@ -1781,6 +2391,29 @@ static int visit(Resolver *r, const char *directory,
           .arena_owned = true};
       aliases = targets = import_paths = NULL;
       alias_count = target_count = import_path_count = 0;
+    }
+  } else if (!result && !gone_imports && !had_warning && have_dir_stat && r->out) {
+    if (r->pending_cache_count == r->pending_cache_capacity) {
+      size_t ncap = r->pending_cache_capacity ? r->pending_cache_capacity * 2 : 32;
+      PendingDepCache *grown = realloc(r->pending_cache, ncap * sizeof(*grown));
+      if (grown) {
+        r->pending_cache = grown;
+        r->pending_cache_capacity = ncap;
+      }
+    }
+    if (r->pending_cache_count < r->pending_cache_capacity) {
+      char *owned_directory = mod_strdup(&r->str_arena, directory);
+      if (owned_directory) {
+        r->pending_cache[r->pending_cache_count++] = (PendingDepCache){
+            .directory = owned_directory, .aliases = aliases, .targets = targets,
+            .import_paths = import_paths, .alias_count = alias_count,
+            .first = first_out, .count = r->out->count - first_out,
+            .dir_dev = dir_stat.dev, .dir_ino = dir_stat.ino, .dir_size = dir_stat.size,
+            .dir_mtime_sec = dir_stat.mtime_sec, .dir_mtime_nsec = dir_stat.mtime_nsec,
+            .dir_ctime_sec = dir_stat.ctime_sec, .dir_ctime_nsec = dir_stat.ctime_nsec};
+        aliases = targets = import_paths = NULL;
+        alias_count = target_count = import_path_count = 0;
+      }
     }
   }
   free(aliases);
@@ -2090,7 +2723,8 @@ static bool single_source_has_no_uses(const DynSource *s) {
   return true;
 }
 static int load(const char *project_root, const DynSources *root_sources,
-                const DynSources *overrides, DynSources *out) {
+                const DynSources *overrides, DynModuleDepCache *dep_cache,
+                DynSources *out) {
   if (out)
     memset(out, 0, sizeof(*out));
   if (out && !overrides && root_sources->count == 1 &&
@@ -2121,7 +2755,8 @@ static int load(const char *project_root, const DynSources *root_sources,
     free(entry);
     return 2;
   }
-  Resolver r = {.root = root, .entry = entry, .out = out, .overrides = overrides};
+  Resolver r = {.root = root, .entry = entry, .out = out, .overrides = overrides,
+                .dep_cache = dep_cache};
   if (root_sources->count)
     r.context = root_sources->items[0].context;
   else if (overrides && overrides->count)
@@ -2154,18 +2789,29 @@ static int load(const char *project_root, const DynSources *root_sources,
     if (!result)
       result = check_deferred_refs(&r, &scopes, &scope_ready, &scope_first, &scope_count);
     if (!result && out)
-      result = dyn_module_rewrite_project_scopes(entry, out, scopes, scope_ready, scope_first, scope_count);
+      result = dyn_module_rewrite_project_cached(entry, out, scopes, scope_ready,
+                                                 scope_first, scope_count,
+                                                 r.cached_mods, r.cached_mod_count);
     if (scopes) {
       for (size_t i = 0; i < scope_count; ++i)
         dyn_scope_free(&scopes[i]);
       free(scopes);
     }
     free(scope_ready);
+    if (!result && out && r.dep_cache && r.pending_cache_count)
+      dep_cache_commit(&r, out);
 #ifndef _WIN32
     if (!result && use_mod_cache)
       mod_mc_store(&r, root_sources, out, mod_cache_path, mod_cache_key);
   }
 #endif
+  for (size_t pi = 0; pi < r.pending_cache_count; ++pi) {
+    free(r.pending_cache[pi].aliases);
+    free(r.pending_cache[pi].targets);
+    free(r.pending_cache[pi].import_paths);
+  }
+  free(r.pending_cache);
+  free(r.cached_mods);
   mod_free_deferred_refs(&r);
   free(r.visited);
   free(r.stack);
@@ -2188,14 +2834,20 @@ static int load(const char *project_root, const DynSources *root_sources,
   return result;
 }
 int dyn_module_validate_imports(const char *root, const DynSources *sources) {
-  return load(root, sources, NULL, NULL);
+  return load(root, sources, NULL, NULL, NULL);
 }
 int dyn_module_load_project(const char *root, const DynSources *sources,
                             DynSources *out) {
-  return load(root, sources, NULL, out);
+  return load(root, sources, NULL, NULL, out);
 }
 int dyn_module_load_project_overlay(const char *root, const DynSources *sources,
                                     const DynSources *overrides,
                                     DynSources *out) {
-  return load(root, sources, overrides, out);
+  return load(root, sources, overrides, NULL, out);
+}
+int dyn_module_load_project_overlay_cached(const char *root, const DynSources *sources,
+                                           const DynSources *overrides,
+                                           DynModuleDepCache *dep_cache,
+                                           DynSources *out) {
+  return load(root, sources, overrides, dep_cache, out);
 }

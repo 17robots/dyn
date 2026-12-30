@@ -12,6 +12,7 @@ typedef struct {
   LspQueued *head, *tail;
   size_t count, bytes;
   const char *id;
+  bool cancel_on_change;
   DynWork work;
 } LspWork;
 static DynWork *lsp_active_work;
@@ -40,6 +41,15 @@ static bool lsp_is_cancel(const char *body) {
   bool result = method && !strcmp(method, "$/cancelRequest");
   free(method); return result;
 }
+static bool lsp_is_doc_change(const char *body) {
+  if (!lsp_json_valid(body) || lsp_json_member(body, "\"id\"")) return false;
+  const char *version = lsp_json_member(body, "\"jsonrpc\"");
+  if (!version || strncmp(version, "\"2.0\"", 5)) return false;
+  char *method = json_member_string(body, "\"method\"", 256);
+  bool result = method && (!strcmp(method, "textDocument/didChange") ||
+                           !strcmp(method, "textDocument/didClose"));
+  free(method); return result;
+}
 static bool lsp_work_poll(void *data) {
   LspWork *state = data;
   LspQueued **at = &state->head, *previous = NULL;
@@ -65,6 +75,8 @@ static bool lsp_work_poll(void *data) {
     if (state->tail) state->tail->next = item; else state->head = item;
     state->tail = item; ++state->count; state->bytes += strlen(body);
   }
+  if (state->cancel_on_change && state->head && lsp_is_doc_change(state->head->body))
+    return true;
   return false;
 }
 static char *lsp_work_next(LspWork *state, bool wait) {
@@ -87,6 +99,7 @@ static void lsp_work_begin(LspWork *state) {
   uint64_t units = lsp_work_setting("DYN_LSP_MAX_WORK", 100000000, UINT64_MAX);
   uint64_t milliseconds = lsp_work_setting("DYN_LSP_CPU_MS", 2000, 60000);
   state->id = NULL;
+  state->cancel_on_change = false;
   state->work = (DynWork){.remaining = units, .deadline = clock() + (clock_t)(milliseconds * CLOCKS_PER_SEC / 1000),
       .cancelled = lsp_work_poll, .data = state};
   lsp_active_work = &state->work;

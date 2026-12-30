@@ -37,18 +37,21 @@ typedef struct DynAnalysisCacheEntry DynAnalysisCacheEntry;
 typedef struct DynModuleSnapshotEntry DynModuleSnapshotEntry;
 typedef struct DynModuleBinding DynModuleBinding;
 typedef struct DynInterfaceCacheEntry DynInterfaceCacheEntry;
+struct DynModuleDepCache;
 enum {
   DYN_ANALYSIS_MODULE_ENTRIES = 512,
   DYN_ANALYSIS_MODULE_BYTES = 128u * 1024u * 1024u,
   DYN_ANALYSIS_INTERFACE_ENTRIES = 512,
-  DYN_ANALYSIS_INTERFACE_BYTES = 32u * 1024u * 1024u
+  DYN_ANALYSIS_INTERFACE_BYTES = 32u * 1024u * 1024u,
+  DYN_ANALYSIS_INTERFACE_BUCKETS = 512
 };
 typedef struct {
   DynAnalysisCacheEntry *entries;
   DynModuleSnapshotEntry *modules;
   DynModuleBinding *bindings;
   DynSyntaxCache syntax;
-  DynInterfaceCacheEntry *interfaces;
+  DynInterfaceCacheEntry *interfaces, *interface_tail;
+  DynInterfaceCacheEntry *interface_buckets[DYN_ANALYSIS_INTERFACE_BUCKETS];
   size_t interface_count, interface_bytes;
   size_t interface_entry_limit, interface_byte_limit;
   uint64_t interface_hits, interface_misses;
@@ -58,6 +61,8 @@ typedef struct {
   size_t module_entry_limit, module_byte_limit;
   uint64_t module_hits, module_misses;
   size_t binding_count;
+  struct DynModuleDepCache *dep_cache;
+  void (*dep_cache_free)(struct DynModuleDepCache *);
 } DynAnalysisCache;
 /* Canonical interface payloads keyed by exact rewritten source bytes, ordered
    paths, and target. Returned payloads are owned by the caller. */

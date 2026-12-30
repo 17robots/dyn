@@ -8,6 +8,7 @@ static const DynTarget *lsp_target;
 const DynTarget *lsp_target_current(void) { return lsp_target; }
 
 #include "lsp_wire.h"
+bool lsp_wire_is_utf8(void) { return lsp_wire_utf8; }
 #include "lsp_input.h"
 #include "lsp_work.h"
 
@@ -265,7 +266,7 @@ static void lsp_publish_manifest_diagnostics(const LspDocument *document,
         escaped_uri, version_field);
     const char *path = lsp_file_path(document->uri);
     dyn_validate_manifest_text(path && *path ? path : document->uri,
-                               document->text, strlen(document->text), is_lock,
+                               document->text, lsp_document_length(document), is_lock,
                                lsp_manifest_diag_sink, &pub);
     lsp_bounded_printf(body + pub.at, capacity - pub.at, "]}}");
     lsp_send(body);
@@ -786,8 +787,14 @@ int dyn_lsp(const DynTarget *target) {
     } else if ((!strcmp(method, "textDocument/didClose"))) {
       lsp_wire_text = NULL;
       char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
+      char *closed_root = NULL;
+      bool found_closed = false;
       for (size_t i = 0; uri && i < document_count; ++i)
         if (!strcmp(documents[i].uri, uri)) {
+          found_closed = true;
+          bool is_lock = false;
+          if (!lsp_is_manifest_uri(uri, &is_lock))
+            closed_root = lsp_project_root(uri);
           char *escaped = json_escape(uri, strlen(uri));
           if (escaped) {
             size_t cap = strlen(escaped) + 160;
@@ -816,17 +823,27 @@ int dyn_lsp(const DynTarget *target) {
           break;
         }
       free(uri);
-      lsp_publish_semantic(documents, document_count);
+      if (found_closed && closed_root)
+        lsp_publish_semantic_root(documents, document_count, closed_root);
+      free(closed_root);
     } else if ((!strcmp(method, "textDocument/didOpen")) ||
                (!strcmp(method, "textDocument/didChange"))) {
       bool changing = (!strcmp(method, "textDocument/didChange"));
       char *uri = json_string_after(body, "\"uri\"", 64u * 1024u);
       LspDocument *document =
           uri ? lsp_document(documents, document_count, uri) : NULL;
+      size_t text_length = 0;
+      uint32_t *next_line_starts = NULL;
+      uint32_t next_line_count = 0;
       char *text = changing
-                       ? (document ? lsp_apply_changes(document, body) : NULL)
+                       ? (document ? lsp_apply_changes(document, body,
+                                                       &text_length,
+                                                       &next_line_starts,
+                                                       &next_line_count)
+                                   : NULL)
                        : json_string_after(body, "\"text\"",
                                            DYN_MAX_SOURCE_BYTES);
+      if (!changing && text) text_length = strlen(text);
       if (!document && !changing && uri && text && *lsp_file_path(uri)) {
         if (document_count == document_capacity) {
           size_t capacity = document_capacity ? document_capacity * 2 : 32;
@@ -857,9 +874,10 @@ int dyn_lsp(const DynTarget *target) {
         free(document->text);
         document->uri = uri;
         document->text = text;
+        document->text_length = text_length;
         document->analysis_cache = &analysis_cache;
         document->revision = ++revision;
-        document->content_hash = dyn_analysis_text_hash(text, strlen(text));
+        document->content_hash = dyn_analysis_text_hash(text, text_length);
         const char *td = lsp_json_find(body, "\"textDocument\"");
         size_t doc_version = 0;
         if (td && lsp_json_size(lsp_json_member(td, "\"version\""), &doc_version)) {
@@ -871,22 +889,36 @@ int dyn_lsp(const DynTarget *target) {
            until coalescing settles or a request lazily parses the document. */
         bool manifest_lock = false;
         if (lsp_is_manifest_uri(document->uri, &manifest_lock)) {
+          free(next_line_starts);
           if (changing) { document->dirty = true; dirty = true; }
           else lsp_publish_manifest_diagnostics(document, manifest_lock);
         } else if (changing) {
           exp_snapshot_release(document->syntax);
           document->syntax = NULL;
           free(document->line_starts);
-          document->line_starts = NULL;
-          document->line_count = 0;
+          if (next_line_starts) {
+            document->line_starts = next_line_starts;
+            document->line_count = next_line_count;
+            document->lines_revision = document->revision;
+          } else {
+            document->line_starts = NULL;
+            document->line_count = 0;
+            document->lines_revision = 0;
+          }
           document->syntax_too_deep = false;
           document->dirty = true;
           dirty = true;
         } else {
+          free(next_line_starts);
           bool syntax_error = lsp_publish_syntax(document);
-          if (!syntax_error) lsp_publish_semantic(documents, document_count);
+          if (!syntax_error) {
+            char *open_root = lsp_project_root(document->uri);
+            lsp_publish_semantic_root(documents, document_count, open_root);
+            free(open_root);
+          }
         }
       } else {
+        free(next_line_starts);
         free(uri);
         free(text);
       }
@@ -1497,6 +1529,17 @@ int dyn_lsp(const DynTarget *target) {
         }
       }
       else {
+        bool stack_dirty[64];
+        bool *dirty_docs = document_count <= 64
+                               ? stack_dirty
+                               : calloc(document_count, sizeof(bool));
+        if (dirty_docs) {
+          for (size_t i = 0; i < document_count; ++i)
+            dirty_docs[i] = documents[i].dirty;
+        }
+        /* Preemptively cancel stale didChange flushes when a newer didChange
+           or didClose arrives at queue head with no preceding request. */
+        work_state.cancel_on_change = (pending == NULL);
         bool any_clean = false;
         for (size_t i = 0; i < document_count; ++i) {
           bool is_lock = false;
@@ -1509,6 +1552,7 @@ int dyn_lsp(const DynTarget *target) {
           }
           if (documents[i].dirty) {
             bool syntax_error = lsp_publish_syntax(&documents[i]);
+            if (work_state.work.status == DYN_WORK_CANCELLED) break;
             documents[i].dirty = false;
             if (!syntax_error) any_clean = true;
           } else if (!documents[i].syntax_too_deep &&
@@ -1516,8 +1560,21 @@ int dyn_lsp(const DynTarget *target) {
             any_clean = true;
           }
         }
-        if (any_clean) lsp_publish_semantic(documents, document_count);
-        dirty = false;
+        if (work_state.work.status != DYN_WORK_CANCELLED && any_clean)
+          lsp_publish_semantic_dirty(documents, document_count, dirty_docs);
+        work_state.cancel_on_change = false;
+        if (work_state.work.status == DYN_WORK_CANCELLED) {
+          if (dirty_docs) {
+            for (size_t i = 0; i < document_count; ++i)
+              if (dirty_docs[i]) documents[i].dirty = true;
+          }
+          dirty = true;
+          ++coalesced;
+          work_state.work.status = DYN_WORK_RUNNING;
+        } else {
+          dirty = false;
+        }
+        if (dirty_docs && dirty_docs != stack_dirty) free(dirty_docs);
       }
     }
     if (work_state.work.status == DYN_WORK_LIMIT && id < 0) {

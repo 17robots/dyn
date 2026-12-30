@@ -17,13 +17,14 @@ ExpSnapshot *lsp_parse(const char *text, size_t length) {
 }
 uint32_t lsp_offset(const LspDocument *document, size_t row, size_t column) {
   size_t start = 0;
+  size_t length = lsp_document_length(document);
   if (document->line_starts) {
-    if (row >= document->line_count) return (uint32_t)strlen(document->text);
+    if (row >= document->line_count) return (uint32_t)length;
     start = document->line_starts[row];
   } else
     for (size_t r = 0; r < row; ++r) {
       const char *newline = strchr(document->text + start, '\n');
-      if (!newline) return (uint32_t)strlen(document->text);
+      if (!newline) return (uint32_t)length;
       start = (size_t)(newline - document->text) + 1;
     }
   size_t at = start;
@@ -47,11 +48,6 @@ typedef struct LspUriPath {
 } LspUriPath;
 static LspUriPath *lsp_uri_paths;
 static unsigned lsp_hex(unsigned char c);
-static bool lsp_text_offset(const char *text, size_t line, size_t character,
-                            size_t *offset);
-static char *lsp_apply_change(LspDocument *document, const char *replacement,
-                              size_t start_line, size_t start_character,
-                              size_t end_line, size_t end_character);
 
 LspDocument *lsp_document(LspDocument *documents, size_t count,
                           const char *uri) {
@@ -624,7 +620,7 @@ bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
       ExpSnapshot *tree = document->syntax &&
                           document->parsed_revision == document->revision &&
                           exp_snapshot_retain(document->syntax)
-          ? document->syntax : lsp_parse(document->text, strlen(document->text));
+          ? document->syntax : lsp_parse(document->text, lsp_document_length(document));
       bool stop = lsp_visit_exports(tree, document->text, visit, context);
       exp_snapshot_release(tree);
       return stop;
@@ -690,135 +686,427 @@ bool lsp_public_declarations(const char *path, LspPublicVisitor visit,
   return stop;
 }
 
-static bool lsp_text_offset(const char *text, size_t line, size_t character,
-                            size_t *offset) {
-  const char *p = text;
-  for (size_t i = 0; i < line; ++i) {
-    const char *nl = strchr(p, '\n');
-    if (!nl) {
-      if (i + 1 == line && character == 0) {
-        *offset = (size_t)(p - text) + strlen(p);
-        return true;
-      }
-      return false;
-    }
-    p = nl + 1;
-  }
-  const char *end = strchr(p, '\n');
-  if (!end)
-    end = p + strlen(p);
-  size_t line_len = (size_t)(end - p);
-  if (character > line_len)
-    character = line_len;
-  *offset = (size_t)(p - text) + character;
+typedef struct {
+  char *buf;
+  size_t cap, gap_start, gap_end;
+} LspGapText;
+
+static inline size_t gap_text_len(const LspGapText *g) {
+  return g->gap_start + (g->cap - g->gap_end);
+}
+
+static inline unsigned char gap_text_at(const LspGapText *g, size_t pos) {
+  return (unsigned char)(pos < g->gap_start ? g->buf[pos]
+                                            : g->buf[pos + (g->gap_end - g->gap_start)]);
+}
+
+static bool gap_text_init(LspGapText *g, const char *src, size_t len) {
+  if (len > DYN_MAX_SOURCE_BYTES) return false;
+  size_t slack = len / 4 + 4096;
+  if (slack > 1024u * 1024u) slack = 1024u * 1024u;
+  size_t cap = len + slack + 1;
+  char *buf = malloc(cap);
+  if (!buf) return false;
+  if (len) memcpy(buf, src, len);
+  *g = (LspGapText){.buf = buf, .cap = cap, .gap_start = len, .gap_end = cap};
   return true;
 }
 
-static char *lsp_apply_change(LspDocument *document, const char *replacement,
-                              size_t start_line, size_t start_character,
-                              size_t end_line, size_t end_character) {
-  start_character =
-      lsp_wire_column(document->text, start_line, start_character, true);
-  end_character =
-      lsp_wire_column(document->text, end_line, end_character, true);
-  size_t start = 0, end = 0;
-  if (!lsp_text_offset(document->text, start_line, start_character, &start) ||
-      !lsp_text_offset(document->text, end_line, end_character, &end) ||
-      end < start)
-    return NULL;
-  size_t old_length = strlen(document->text), new_length = strlen(replacement);
-  size_t tail_length = old_length - end;
-  if (start > DYN_MAX_SOURCE_BYTES ||
-      new_length > DYN_MAX_SOURCE_BYTES - start ||
-      tail_length > DYN_MAX_SOURCE_BYTES - start - new_length)
-    return NULL;
-  char *text = malloc(start + new_length + tail_length + 1);
-  if (!text)
-    return NULL;
-  memcpy(text, document->text, start);
-  memcpy(text + start, replacement, new_length);
-  memcpy(text + start + new_length, document->text + end, tail_length + 1);
-  return text;
+static void gap_text_move(LspGapText *g, size_t pos) {
+  if (pos < g->gap_start) {
+    size_t move = g->gap_start - pos;
+    g->gap_end -= move;
+    memmove(g->buf + g->gap_end, g->buf + pos, move);
+    g->gap_start = pos;
+  } else if (pos > g->gap_start) {
+    size_t move = pos - g->gap_start;
+    memmove(g->buf + g->gap_start, g->buf + g->gap_end, move);
+    g->gap_start += move;
+    g->gap_end += move;
+  }
 }
 
-char *lsp_apply_changes(LspDocument *document, char *body) {
+static bool gap_text_reserve(LspGapText *g, size_t need) {
+  if (g->gap_end - g->gap_start >= need) return true;
+  size_t tail = g->cap - g->gap_end;
+  size_t len = g->gap_start + tail;
+  if (need > SIZE_MAX - len - 1) return false;
+  size_t min_cap = len + need + 1;
+  size_t cap = g->cap ? g->cap : 4096;
+  while (cap < min_cap) {
+    if (cap > SIZE_MAX / 2) { cap = min_cap; break; }
+    cap *= 2;
+  }
+  char *nbuf = realloc(g->buf, cap);
+  if (!nbuf) return false;
+  size_t new_gap_end = cap - tail;
+  if (tail) memmove(nbuf + new_gap_end, nbuf + g->gap_end, tail);
+  g->buf = nbuf;
+  g->cap = cap;
+  g->gap_end = new_gap_end;
+  return true;
+}
+
+typedef struct {
+  uint32_t *items;
+  size_t cap, gap_start, gap_end;
+  int64_t after_delta;
+} LspGapLines;
+
+static inline size_t gap_lines_count(const LspGapLines *l) {
+  return l->gap_start + (l->cap - l->gap_end);
+}
+
+static inline uint32_t gap_lines_get(const LspGapLines *l, size_t row) {
+  if (row < l->gap_start) return l->items[row];
+  return (uint32_t)((int64_t)l->items[row + (l->gap_end - l->gap_start)] + l->after_delta);
+}
+
+static bool gap_lines_init(LspGapLines *l, const char *text, size_t len,
+                           const uint32_t *existing, uint32_t existing_count) {
+  size_t count = existing && existing_count ? (size_t)existing_count : 1;
+  if (!existing || !existing_count) {
+    const char *p = text, *end = text + len;
+    while (p < end) {
+      const char *nl = memchr(p, '\n', (size_t)(end - p));
+      if (!nl) break;
+      ++count;
+      p = nl + 1;
+    }
+  }
+  size_t slack = count / 4 + 256;
+  if (slack > 65536) slack = 65536;
+  size_t cap = count + slack;
+  if (cap < count || cap > SIZE_MAX / sizeof(*l->items)) return false;
+  uint32_t *items = malloc(cap * sizeof(*items));
+  if (!items) return false;
+  if (existing && existing_count) {
+    memcpy(items, existing, count * sizeof(*items));
+  } else {
+    items[0] = 0;
+    size_t at = 1;
+    const char *p = text, *end = text + len;
+    while (p < end) {
+      const char *nl = memchr(p, '\n', (size_t)(end - p));
+      if (!nl) break;
+      items[at++] = (uint32_t)((size_t)(nl - text) + 1);
+      p = nl + 1;
+    }
+  }
+  *l = (LspGapLines){.items = items, .cap = cap, .gap_start = count, .gap_end = cap, .after_delta = 0};
+  return true;
+}
+
+static void gap_lines_move(LspGapLines *l, size_t pos) {
+  if (pos < l->gap_start) {
+    size_t move = l->gap_start - pos;
+    size_t dst_base = l->gap_end - move;
+    int64_t delta = l->after_delta;
+    for (size_t i = move; i > 0; --i)
+      l->items[dst_base + i - 1] = (uint32_t)((int64_t)l->items[pos + i - 1] - delta);
+    l->gap_start = pos;
+    l->gap_end = dst_base;
+  } else if (pos > l->gap_start) {
+    size_t move = pos - l->gap_start;
+    int64_t delta = l->after_delta;
+    for (size_t i = 0; i < move; ++i)
+      l->items[l->gap_start + i] = (uint32_t)((int64_t)l->items[l->gap_end + i] + delta);
+    l->gap_start += move;
+    l->gap_end += move;
+  }
+  if (l->gap_end == l->cap) l->after_delta = 0;
+}
+
+static bool gap_lines_reserve(LspGapLines *l, size_t need) {
+  if (l->gap_end - l->gap_start >= need) return true;
+  size_t tail = l->cap - l->gap_end;
+  size_t count = l->gap_start + tail;
+  if (need > SIZE_MAX / sizeof(*l->items) - count) return false;
+  size_t min_cap = count + need;
+  size_t cap = l->cap ? l->cap : 256;
+  while (cap < min_cap) {
+    if (cap > SIZE_MAX / (2 * sizeof(*l->items))) { cap = min_cap; break; }
+    cap *= 2;
+  }
+  uint32_t *nitems = realloc(l->items, cap * sizeof(*nitems));
+  if (!nitems) return false;
+  size_t new_gap_end = cap - tail;
+  if (tail) memmove(nitems + new_gap_end, nitems + l->gap_end, tail * sizeof(*nitems));
+  l->items = nitems;
+  l->cap = cap;
+  l->gap_end = new_gap_end;
+  return true;
+}
+
+static bool gap_text_offset(const LspGapText *g, const LspGapLines *l,
+                            size_t line, size_t character, bool utf8,
+                            size_t *offset_out) {
+  size_t lc = gap_lines_count(l);
+  size_t total = gap_text_len(g);
+  if (line > lc) return false;
+  if (line == lc) {
+    if (character == 0) {
+      *offset_out = total;
+      return true;
+    }
+    return false;
+  }
+  size_t line_start = gap_lines_get(l, line);
+  size_t line_end = line + 1 < lc ? (size_t)gap_lines_get(l, line + 1) - 1 : total;
+  size_t line_len = line_end - line_start;
+  if (utf8) {
+    size_t col = character < line_len ? character : line_len;
+    *offset_out = line_start + col;
+    return true;
+  }
+  size_t bytes = 0, units = 0;
+  while (bytes < line_len && units < character) {
+    unsigned char c = gap_text_at(g, line_start + bytes);
+    unsigned width = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+    unsigned valid = 1;
+    while (valid < width && bytes + valid < line_len &&
+           (gap_text_at(g, line_start + bytes + valid) & 0xc0) == 0x80)
+      ++valid;
+    if (valid != width) width = 1;
+    unsigned step = width == 4 ? 2 : 1;
+    if (units + step > character) break;
+    bytes += width;
+    units += step;
+  }
+  *offset_out = line_start + bytes;
+  return true;
+}
+
+static bool gap_apply_change(LspGapText *gt, LspGapLines *gl,
+                             const char *replacement, size_t rep_len,
+                             size_t sl, size_t sc, size_t el, size_t ec,
+                             bool utf8) {
+  size_t start_off = 0, end_off = 0;
+  if (!gap_text_offset(gt, gl, sl, sc, utf8, &start_off) ||
+      !gap_text_offset(gt, gl, el, ec, utf8, &end_off) ||
+      end_off < start_off)
+    return false;
+  size_t old_len = gap_text_len(gt);
+  size_t tail_len = old_len - end_off;
+  if (start_off > DYN_MAX_SOURCE_BYTES ||
+      rep_len > DYN_MAX_SOURCE_BYTES - start_off ||
+      tail_len > DYN_MAX_SOURCE_BYTES - start_off - rep_len)
+    return false;
+  /* Update text gap buffer. */
+  gap_text_move(gt, start_off);
+  gt->gap_end += end_off - start_off;
+  if (!gap_text_reserve(gt, rep_len)) return false;
+  if (rep_len) {
+    memcpy(gt->buf + gt->gap_start, replacement, rep_len);
+    gt->gap_start += rep_len;
+  }
+  /* Update line_starts gap buffer. */
+  size_t lc = gap_lines_count(gl);
+  size_t first_removed = sl < lc ? sl + 1 : lc;
+  size_t last_removed_excl = el < lc ? el + 1 : lc;
+  size_t del_lines = last_removed_excl > first_removed
+                         ? last_removed_excl - first_removed
+                         : 0;
+  size_t rep_newlines = 0;
+  for (const char *p = replacement, *e = replacement + rep_len; p < e;) {
+    const char *nl = memchr(p, '\n', (size_t)(e - p));
+    if (!nl) break;
+    ++rep_newlines;
+    p = nl + 1;
+  }
+  gap_lines_move(gl, first_removed);
+  gl->gap_end += del_lines;
+  if (rep_newlines) {
+    if (!gap_lines_reserve(gl, rep_newlines)) return false;
+    for (const char *p = replacement, *e = replacement + rep_len; p < e;) {
+      const char *nl = memchr(p, '\n', (size_t)(e - p));
+      if (!nl) break;
+      gl->items[gl->gap_start++] = (uint32_t)(start_off + (size_t)(nl - replacement) + 1);
+      p = nl + 1;
+    }
+  }
+  int64_t byte_delta = (int64_t)rep_len - (int64_t)(end_off - start_off);
+  if (gl->gap_end < gl->cap) gl->after_delta += byte_delta;
+  return true;
+}
+
+typedef struct {
+  char *start, *end;
+  bool has_range;
+} LspChangeSpan;
+
+char *lsp_apply_changes(LspDocument *document, char *body,
+                        size_t *out_length, uint32_t **out_line_starts,
+                        uint32_t *out_line_count) {
+  if (out_length) *out_length = 0;
+  if (out_line_starts) *out_line_starts = NULL;
+  if (out_line_count) *out_line_count = 0;
   char *changes = (char *)lsp_json_find(body, "\"contentChanges\"");
-  if (!changes)
+  if (!changes || *changes++ != '[')
     return NULL;
-  if (*changes++ != '[')
-    return NULL;
-  LspDocument next = *document;
-  next.text = strdup(document->text);
-  next.syntax = NULL;
-  next.line_starts = NULL; next.line_count = 0;
-  if (!next.text)
-    return NULL;
+  LspChangeSpan stack_spans[16];
+  LspChangeSpan *spans = stack_spans;
+  size_t span_count = 0, span_cap = 16;
+  size_t last_full = SIZE_MAX;
+  bool valid_list = true;
   for (;;) {
-    while (isspace((unsigned char)*changes))
-      ++changes;
-    if (*changes == ']')
-      return next.text;
-    if (*changes != '{')
-      break;
+    while (isspace((unsigned char)*changes)) ++changes;
+    if (*changes == ']') break;
+    if (*changes != '{') { valid_list = false; break; }
     char *end = changes;
     unsigned depth = 0;
     bool quoted = false;
     for (; *end; ++end) {
       if (quoted) {
         if (*end == '\\') {
-          if (!end[1])
-            break;
+          if (!end[1]) break;
           ++end;
         } else if (*end == '"')
           quoted = false;
         continue;
       }
-      if (*end == '"') {
-        quoted = true;
-        continue;
-      }
-      if (*end == '{')
-        ++depth;
-      else if (*end == '}' && !--depth) {
-        ++end;
-        break;
-      }
+      if (*end == '"') { quoted = true; continue; }
+      if (*end == '{') ++depth;
+      else if (*end == '}' && !--depth) { ++end; break; }
     }
-    if (depth || quoted)
-      break;
+    if (depth || quoted) { valid_list = false; break; }
     char saved = *end;
     *end = 0;
-    char *replacement =
-        json_member_string(changes, "\"text\"", DYN_MAX_SOURCE_BYTES);
-    char *updated = NULL;
-    if (replacement) {
-      size_t sl = 0, sc = 0, el = 0, ec = 0;
-      if (lsp_json_member(changes, "\"range\"")) {
-        if (json_member_range(changes, &sl, &sc, &el, &ec))
-          updated = lsp_apply_change(&next, replacement, sl, sc, el, ec);
-        free(replacement);
-      } else {
-        if (strlen(replacement) > DYN_MAX_SOURCE_BYTES)
-          free(replacement);
-        else
-          updated = replacement;
+    bool has_range = lsp_json_member(changes, "\"range\"") != NULL;
+    *end = saved;
+    if (span_count == span_cap) {
+      size_t ncap = span_cap * 2;
+      if (ncap < span_cap || ncap > SIZE_MAX / sizeof(*spans)) { valid_list = false; break; }
+      LspChangeSpan *grown = spans == stack_spans ? malloc(ncap * sizeof(*grown))
+                                                  : realloc(spans, ncap * sizeof(*grown));
+      if (!grown) { valid_list = false; break; }
+      if (spans == stack_spans) memcpy(grown, stack_spans, span_count * sizeof(*grown));
+      spans = grown;
+      span_cap = ncap;
+    }
+    spans[span_count] = (LspChangeSpan){changes, end, has_range};
+    if (!has_range) last_full = span_count;
+    ++span_count;
+    changes = end;
+    while (isspace((unsigned char)*changes)) ++changes;
+    if (*changes == ']') break;
+    if (*changes++ != ',') { valid_list = false; break; }
+  }
+  if (!valid_list) {
+    if (spans != stack_spans) free(spans);
+    return NULL;
+  }
+  if (span_count == 0) {
+    if (spans != stack_spans) free(spans);
+    size_t len = lsp_document_length(document);
+    char *copy = malloc(len + 1);
+    if (!copy) return NULL;
+    memcpy(copy, document->text, len + 1);
+    if (out_length) *out_length = len;
+    return copy;
+  }
+  /* Validate skipped earlier items before the last full-text replacement so
+     malformed changes are still rejected, without allocating or copying old text. */
+  if (last_full != SIZE_MAX) {
+    for (size_t i = 0; i < last_full; ++i) {
+      char saved = *spans[i].end;
+      *spans[i].end = 0;
+      bool ok = lsp_json_member(spans[i].start, "\"text\"") != NULL;
+      if (ok && spans[i].has_range) {
+        size_t sl, sc, el, ec;
+        ok = json_member_range(spans[i].start, &sl, &sc, &el, &ec);
+      }
+      *spans[i].end = saved;
+      if (!ok) {
+        if (spans != stack_spans) free(spans);
+        return NULL;
       }
     }
-    *end = saved;
-    if (!updated)
-      break;
-    free(next.text);
-    next.text = updated;
-    changes = end;
-    while (isspace((unsigned char)*changes))
-      ++changes;
-    if (*changes == ']')
-      return next.text;
-    if (*changes++ != ',')
-      break;
+    /* Fast path: last change is a full-text replacement — skip strdup(document->text). */
+    if (last_full == span_count - 1) {
+      char saved = *spans[last_full].end;
+      *spans[last_full].end = 0;
+      char *replacement = json_member_string(spans[last_full].start, "\"text\"", DYN_MAX_SOURCE_BYTES);
+      *spans[last_full].end = saved;
+      if (spans != stack_spans) free(spans);
+      if (!replacement) return NULL;
+      size_t rlen = strlen(replacement);
+      if (rlen > DYN_MAX_SOURCE_BYTES) { free(replacement); return NULL; }
+      if (out_length) *out_length = rlen;
+      return replacement;
+    }
   }
-  free(next.text);
-  return NULL;
+  /* Seed gap buffer from either the last full replacement or document->text. */
+  LspGapText gt = {0};
+  LspGapLines gl = {0};
+  size_t first_inc = 0;
+  bool seeded = false;
+  if (last_full != SIZE_MAX) {
+    char saved = *spans[last_full].end;
+    *spans[last_full].end = 0;
+    char *base = json_member_string(spans[last_full].start, "\"text\"", DYN_MAX_SOURCE_BYTES);
+    *spans[last_full].end = saved;
+    if (base) {
+      size_t blen = strlen(base);
+      if (blen <= DYN_MAX_SOURCE_BYTES)
+        seeded = gap_text_init(&gt, base, blen) && gap_lines_init(&gl, base, blen, NULL, 0);
+      free(base);
+    }
+    first_inc = last_full + 1;
+  } else {
+    size_t dlen = lsp_document_length(document);
+    const uint32_t *existing_ls = (document->line_starts && document->lines_revision == document->revision)
+                                      ? document->line_starts : NULL;
+    uint32_t existing_lc = existing_ls ? document->line_count : 0;
+    seeded = gap_text_init(&gt, document->text, dlen) &&
+             gap_lines_init(&gl, document->text, dlen, existing_ls, existing_lc);
+    first_inc = 0;
+  }
+  bool utf8 = lsp_wire_is_utf8();
+  bool ok = seeded;
+  for (size_t i = first_inc; ok && i < span_count; ++i) {
+    char saved = *spans[i].end;
+    *spans[i].end = 0;
+    size_t sl = 0, sc = 0, el = 0, ec = 0;
+    char *replacement = json_member_string(spans[i].start, "\"text\"", DYN_MAX_SOURCE_BYTES);
+    if (!replacement || !json_member_range(spans[i].start, &sl, &sc, &el, &ec)) {
+      ok = false;
+    } else {
+      ok = gap_apply_change(&gt, &gl, replacement, strlen(replacement), sl, sc, el, ec, utf8);
+    }
+    free(replacement);
+    *spans[i].end = saved;
+  }
+  if (spans != stack_spans) free(spans);
+  if (!ok || !gap_text_reserve(&gt, 1)) {
+    free(gt.buf);
+    free(gl.items);
+    return NULL;
+  }
+  /* Compact text gap buffer into a NUL-terminated string. */
+  size_t final_len = gap_text_len(&gt);
+  size_t tail = gt.cap - gt.gap_end;
+  if (tail) memmove(gt.buf + gt.gap_start, gt.buf + gt.gap_end, tail);
+  gt.buf[final_len] = 0;
+  if (gt.cap > final_len + 4096) {
+    char *shrunk = realloc(gt.buf, final_len + 1);
+    if (shrunk) gt.buf = shrunk;
+  }
+  /* Compact line_starts gap buffer and apply any remaining after_delta. */
+  size_t final_lines = gap_lines_count(&gl);
+  gap_lines_move(&gl, final_lines);
+  if (gl.cap > final_lines + 512) {
+    uint32_t *shrunk = realloc(gl.items, final_lines * sizeof(*shrunk));
+    if (shrunk) gl.items = shrunk;
+  }
+  if (out_length) *out_length = final_len;
+  if (out_line_starts && out_line_count) {
+    *out_line_starts = gl.items;
+    *out_line_count = (uint32_t)final_lines;
+  } else {
+    free(gl.items);
+  }
+  return gt.buf;
 }
 
 bool identifier_at(const char *text, size_t line, size_t character,
@@ -928,15 +1216,29 @@ DynPoint lsp_text_end(const char *text) {
 void lsp_document_lines(LspDocument *document) {
   free(document->line_starts);
   document->line_starts = NULL; document->line_count = 0;
+  size_t length = lsp_document_length(document);
   uint32_t count = 1;
-  for (const char *p = document->text; *p; ++p) count += *p == '\n';
+  const char *p = document->text, *end = document->text + length;
+  while (p < end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    if (!nl) break;
+    ++count;
+    p = nl + 1;
+  }
   uint32_t *starts = malloc(count * sizeof(*starts));
   if (!starts) return;
   starts[0] = 0;
   uint32_t at = 1;
-  for (uint32_t i = 0; document->text[i]; ++i)
-    if (document->text[i] == '\n') starts[at++] = i + 1;
-  document->line_starts = starts; document->line_count = count;
+  p = document->text;
+  while (p < end) {
+    const char *nl = memchr(p, '\n', (size_t)(end - p));
+    if (!nl) break;
+    starts[at++] = (uint32_t)((size_t)(nl - document->text) + 1);
+    p = nl + 1;
+  }
+  document->line_starts = starts;
+  document->line_count = count;
+  document->lines_revision = document->revision;
 }
 
 bool lsp_document_parse(LspDocument *document) {
@@ -944,10 +1246,11 @@ bool lsp_document_parse(LspDocument *document) {
       (document->syntax || document->syntax_too_deep))
     return true;
   DynContext parse_context = {.target = lsp_target_current(), .work = lsp_work_current()};
-  ExpSnapshot *tree = lsp_parse(document->text, strlen(document->text));
+  ExpSnapshot *tree = lsp_parse(document->text, lsp_document_length(document));
   exp_snapshot_release(document->syntax);
   document->syntax = tree;
-  lsp_document_lines(document);
+  if (!document->line_starts || document->lines_revision != document->revision)
+    lsp_document_lines(document);
   document->parsed_revision = document->revision;
   if (!tree && !dyn_work_step(&parse_context, 0)) {
     document->syntax_too_deep = false;
@@ -962,7 +1265,7 @@ bool lsp_publish_syntax(LspDocument *document) {
     return false;
   if (!lsp_document_parse(document))
     return false;
-  size_t length = strlen(document->text);
+  size_t length = lsp_document_length(document);
   ExpSnapshot *tree = document->syntax;
   const ExpSnapshotTree *syntax = exp_snapshot_tree(tree);
   uint32_t errors = !document->syntax_too_deep && syntax

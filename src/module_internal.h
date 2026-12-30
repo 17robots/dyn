@@ -22,6 +22,7 @@ typedef struct {
   InterfaceDecl *decls;
   uint32_t *decl_buckets;
   size_t decl_count, decl_capacity, decl_bucket_mask;
+  uint64_t iface_hash;
 } ModuleInterface;
 typedef struct ModStrChunk {
   struct ModStrChunk *next;
@@ -40,6 +41,13 @@ typedef struct Prefetched {
   int status;
   bool taken;
 } Prefetched;
+typedef struct PendingDepCache {
+  char *directory;
+  char **aliases, **targets, **import_paths;
+  size_t alias_count, first, count;
+  uint64_t dir_dev, dir_ino, dir_size;
+  int64_t dir_mtime_sec, dir_mtime_nsec, dir_ctime_sec, dir_ctime_nsec;
+} PendingDepCache;
 typedef struct {
   char **visited;
   size_t visited_count, visited_capacity;
@@ -50,10 +58,16 @@ typedef struct {
   char **dependency_names;
   char **dependency_roots;
   size_t dependency_count;
+  uint64_t manifest_hash;
   DynContext context;
   DynSources *out;
   size_t out_capacity;
   const DynSources *overrides;
+  DynModuleDepCache *dep_cache;
+  DynCachedModuleInfo *cached_mods;
+  size_t cached_mod_count, cached_mod_capacity;
+  PendingDepCache *pending_cache;
+  size_t pending_cache_count, pending_cache_capacity;
   ModuleInterface *interfaces;
   size_t interface_count, interface_capacity;
   size_t *interface_buckets; /* Open addressing; SIZE_MAX marks empty. */

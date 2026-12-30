@@ -728,6 +728,10 @@ static void lsp_completion_decls_tree(const char *text,
   }
 }
 
+static int lsp_completion_path_cmp(const void *a, const void *b) {
+  return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
 static void lsp_completion_module(LspDocument *documents, size_t count,
                                   LspDocument *requested,
                                   const char *directory, bool public_only,
@@ -743,35 +747,69 @@ static void lsp_completion_module(LspDocument *documents, size_t count,
       .syntax_cache = (requested && requested->analysis_cache)
                           ? &requested->analysis_cache->syntax
                           : NULL};
-  if (dyn_path_is_directory(directory) &&
-      !dyn_sources_load(&context, directory, &sources)) {
-    for (size_t i = 0; i < sources.count; ++i) {
-      bool opened = false;
-      for (size_t j = 0; j < count; ++j)
-        if (!strcmp(sources.items[i].path, lsp_file_path(documents[j].uri))) {
-          opened = true;
-          break;
+  if (dyn_path_is_directory(directory)) {
+    DIR *dir = opendir(directory);
+    if (dir) {
+      char **paths = NULL;
+      size_t path_count = 0, path_cap = 0;
+      struct dirent *entry;
+      while (lsp_work_step(1) && (entry = readdir(dir))) {
+        size_t n = strlen(entry->d_name);
+        if (n < 5 || strcmp(entry->d_name + n - 4, ".dyn") != 0)
+          continue;
+        if (n >= 9 && strcmp(entry->d_name + n - 9, "_test.dyn") == 0)
+          continue;
+        char *joined = dyn_path_join(directory, entry->d_name);
+        if (!joined)
+          continue;
+        bool opened = false;
+        for (size_t j = 0; j < count; ++j)
+          if (!strcmp(joined, lsp_file_path(documents[j].uri))) {
+            opened = true;
+            break;
+          }
+        if (opened) {
+          free(joined);
+          continue;
         }
-      if (!opened) {
-        if (!sources.items[i].compact)
-          (void)dyn_source_prepare(&sources.items[i]);
-        const ExpSnapshotTree *snap_tree =
-            exp_snapshot_tree(sources.items[i].compact);
-        if (snap_tree) {
-          lsp_completion_decls_tree(sources.items[i].text, snap_tree,
-                                    public_only, body, capacity, at, comma);
-        } else {
-          ExpSnapshot *parsed =
-              lsp_parse(sources.items[i].text, sources.items[i].length);
-          lsp_completion_decls_tree(sources.items[i].text,
-                                    exp_snapshot_tree(parsed), public_only,
-                                    body, capacity, at, comma);
-          exp_snapshot_release(parsed);
+        if (path_count == path_cap) {
+          size_t ncap = path_cap ? path_cap * 2 : 16;
+          char **grown = realloc(paths, ncap * sizeof(*grown));
+          if (!grown) { free(joined); break; }
+          paths = grown;
+          path_cap = ncap;
         }
+        paths[path_count++] = joined;
       }
+      closedir(dir);
+      if (path_count > 1)
+        qsort(paths, path_count, sizeof(*paths), lsp_completion_path_cmp);
+      for (size_t p = 0; p < path_count; ++p) {
+        if (!dyn_sources_load(&context, paths[p], &sources)) {
+          for (size_t i = 0; i < sources.count; ++i) {
+            if (!sources.items[i].compact)
+              (void)dyn_source_prepare(&sources.items[i]);
+            const ExpSnapshotTree *snap_tree =
+                exp_snapshot_tree(sources.items[i].compact);
+            if (snap_tree) {
+              lsp_completion_decls_tree(sources.items[i].text, snap_tree,
+                                        public_only, body, capacity, at, comma);
+            } else {
+              ExpSnapshot *parsed =
+                  lsp_parse(sources.items[i].text, sources.items[i].length);
+              lsp_completion_decls_tree(sources.items[i].text,
+                                        exp_snapshot_tree(parsed), public_only,
+                                        body, capacity, at, comma);
+              exp_snapshot_release(parsed);
+            }
+          }
+          dyn_sources_free(&sources);
+        }
+        free(paths[p]);
+      }
+      free(paths);
     }
   }
-  dyn_sources_free(&sources);
   for (size_t i = 0; i < count; ++i) {
     char *parent = lsp_directory(lsp_file_path(documents[i].uri));
     if (parent && !strcmp(parent, directory)) {
