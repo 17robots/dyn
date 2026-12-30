@@ -1,10 +1,145 @@
+use hash "core/hash"
+
 // Route tables: method and path patterns with :name and trailing *name
 // segments, zero-allocation middleware chains, mounted sub-routers with
 // independent state, and optional custom error mapping.
 
+const MethodOther: u8 = 0
+const MethodGet: u8 = 1
+const MethodPost: u8 = 2
+const MethodPut: u8 = 4
+const MethodPatch: u8 = 8
+const MethodDelete: u8 = 16
+const MethodHead: u8 = 32
+const MethodOptions: u8 = 64
+
+const StaticTableSlots: usize = 256
+const StaticTableMask: usize = StaticTableSlots - 1
+const StaticTableMaxEntries: usize = 192
+const StaticSlotIndexMask: u16 = 0x7fff
+const StaticSlotNoHeadBit: u16 = 0x8000
+const StaticRouteIndexLimit: usize = 32767
+const RouterHashSeed: u64 = 0x517cc1b727220a95
+
+const DynTableCap: usize = 64
+const DynKindMount: u8 = 0
+const DynKindParam: u8 = 1
+const DynKindWildcard: u8 = 2
+
+struct DynEntry {
+  index: u16,
+  method_tag: u8,
+  kind: u8,
+  prefix_len: u16,
+  slash_count: u8,
+  _pad: u8,
+}
+
+fn classify_method(method: str) u8 {
+  if method.len == 3 {
+    if method == "GET" { return MethodGet }
+    if method == "PUT" { return MethodPut }
+    return MethodOther
+  }
+  if method.len == 4 {
+    if method == "POST" { return MethodPost }
+    if method == "HEAD" { return MethodHead }
+    return MethodOther
+  }
+  if method.len == 5 {
+    if method == "PATCH" { return MethodPatch }
+    return MethodOther
+  }
+  if method.len == 6 {
+    if method == "DELETE" { return MethodDelete }
+    return MethodOther
+  }
+  if method.len == 7 {
+    if method == "OPTIONS" { return MethodOptions }
+    return MethodOther
+  }
+  return MethodOther
+}
+
+fn route_method_mask(method: str) u8 {
+  tag := classify_method(method)
+  if tag == MethodGet { return MethodGet | MethodHead }
+  return tag
+}
+
 // A GET route also answers HEAD; the response then sends its head only.
 fn method_matches(route: str, method: str) bool {
   return route == method || (route == "GET" && method == "HEAD")
+}
+
+fn method_matches_tagged(route: str, method: str, req_tag: u8) bool {
+  if req_tag == MethodHead { return route == "HEAD" || route == "GET" }
+  return route == method
+}
+
+fn static_method_matches(route: str, no_head: bool, method: str, req_tag: u8) bool {
+  if req_tag == MethodHead {
+    if route == "HEAD" { return true }
+    return !no_head && route == "GET"
+  }
+  return route == method
+}
+
+fn hash_path(path: str) u64 {
+  return hash.wyhash(RouterHashSeed, #cast([]const u8, path))
+}
+
+fn has_capture_segment(pattern: str) bool {
+  raw := #cast([]const u8, pattern)
+  if raw.len < 2 { return false }
+  for i in 1..raw.len {
+    if (raw[i] == ':' || raw[i] == '*') && raw[i - 1] == '/' { return true }
+  }
+  return false
+}
+
+fn count_slashes(path: str) usize {
+  raw := #cast([]const u8, path)
+  slashes: usize = 0
+  for b in raw {
+    if b == '/' { slashes += 1 }
+  }
+  return slashes
+}
+
+struct PatternInfo {
+  is_static: bool,
+  is_wildcard: bool,
+  prefix_len: usize,
+  slash_count: usize,
+}
+
+fn analyze_pattern(pattern: str) PatternInfo {
+  raw := #cast([]const u8, pattern)
+  slashes: usize = 0
+  first_capture := raw.len
+  wildcard := false
+  for i in 0..raw.len {
+    b := raw[i]
+    if b == '/' {
+      slashes += 1
+      continue
+    }
+    if i > 0 && raw[i - 1] == '/' {
+      if b == ':' {
+        if first_capture == raw.len { first_capture = i }
+      } else if b == '*' {
+        if first_capture == raw.len { first_capture = i }
+        wildcard = true
+      }
+    }
+  }
+  return PatternInfo{
+    is_static: first_capture == raw.len,
+    is_wildcard: wildcard,
+    prefix_len: first_capture,
+    slash_count: slashes,
+  }
 }
 
 enum ChainKind { Handler, Mount, Fallback, NotFound, MethodNotAllowed }
@@ -24,7 +159,7 @@ pub struct Chain<T = Empty, E = io.IoErr> {
   handler: fn(*Response, *const Request, *T) !E,
   mount_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr,
   mount_target: rawptr,
-  mount_prefix: str,
+  mount_rest: str,
   allow: str,
   io_failed: bool,
   io_error: io.IoErr,
@@ -105,6 +240,12 @@ pub struct Router<T = Empty, E = io.IoErr> {
   failed: bool,
   failure: io.IoErr,
   failed_route: usize,
+  index_ready: bool,
+  has_dynamic: bool,
+  static_count: u16,
+  dyn_count: u16,
+  static_slots: [StaticTableSlots]u16,
+  dyn_entries: [DynTableCap]DynEntry,
 }
 
 fn valid_route_pattern(pattern: str) bool {
@@ -186,6 +327,98 @@ fn middlewares_valid<T, E>(mws: []const fn(*Response, *const Request, *T, *Chain
   return true
 }
 
+fn build_router_index<T, E>(table: *Router<T, E>) {
+  if table.routes.len > StaticRouteIndexLimit { return }
+  static_count: usize = 0
+  dyn_count: usize = 0
+  has_dynamic := false
+  for i in 0..table.routes.len {
+    candidate := &table.routes[i]
+    if candidate.mount_dispatch != nil {
+      if dyn_count >= DynTableCap || candidate.pattern.len > 65535 { return }
+      table.dyn_entries[dyn_count] = DynEntry{
+        index: #cast(u16, i),
+        method_tag: 0,
+        kind: DynKindMount,
+        prefix_len: #cast(u16, candidate.pattern.len),
+        slash_count: 0,
+      }
+      dyn_count += 1
+      continue
+    }
+    info := analyze_pattern(candidate.pattern)
+    if !info.is_static {
+      if dyn_count >= DynTableCap || info.prefix_len > 65535 || info.slash_count > 255 { return }
+      kind := DynKindParam
+      if info.is_wildcard { kind = DynKindWildcard }
+      table.dyn_entries[dyn_count] = DynEntry{
+        index: #cast(u16, i),
+        method_tag: route_method_mask(candidate.method),
+        kind: kind,
+        prefix_len: #cast(u16, info.prefix_len),
+        slash_count: #cast(u8, info.slash_count),
+      }
+      dyn_count += 1
+      has_dynamic = true
+      continue
+    }
+    // Pure static route: verify exact registration-order precedence against all
+    // earlier dynamic/mount entries and earlier static entries for this path.
+    shadowed_method := false
+    shadowed_head := false
+    is_get := candidate.method == "GET"
+    for d in 0..dyn_count {
+      de := &table.dyn_entries[d]
+      earlier := &table.routes[#cast(usize, de.index)]
+      if de.kind == DynKindMount {
+        if strip_mount_prefix(earlier.pattern, candidate.pattern).matched {
+          shadowed_method = true
+          shadowed_head = true
+          break
+        }
+        continue
+      }
+      if pattern_matches_from(earlier.pattern, candidate.pattern, 0) {
+        if method_matches(earlier.method, candidate.method) {
+          shadowed_method = true
+          break
+        }
+        if is_get && method_matches(earlier.method, "HEAD") {
+          shadowed_head = true
+        }
+      }
+    }
+    if shadowed_method { continue }
+    slot := #cast(usize, hash_path(candidate.pattern)) & StaticTableMask
+    for {
+      existing := table.static_slots[slot]
+      if existing == 0 { break }
+      earlier_idx := #cast(usize, (existing & StaticSlotIndexMask) - 1)
+      earlier := &table.routes[earlier_idx]
+      if earlier.pattern == candidate.pattern {
+        if method_matches(earlier.method, candidate.method) {
+          shadowed_method = true
+          break
+        }
+        if is_get && method_matches(earlier.method, "HEAD") {
+          shadowed_head = true
+        }
+      }
+      slot = (slot + 1) & StaticTableMask
+    }
+    if shadowed_method { continue }
+    if static_count >= StaticTableMaxEntries { return }
+    encoded: u16 = #cast(u16, i + 1)
+    if shadowed_head { encoded |= StaticSlotNoHeadBit }
+    table.static_slots[slot] = encoded
+    static_count += 1
+  }
+  table.static_count = #cast(u16, static_count)
+  table.dyn_count = #cast(u16, dyn_count)
+  table.has_dynamic = has_dynamic
+  table.index_ready = true
+}
+
 pub fn router<T, E>(routes: []const Route<T, E>, state: *T) Router<T, E> {
   table := Router<T, E>{ routes: routes, state: state }
   for i in 0..routes.len {
@@ -213,14 +446,16 @@ pub fn router<T, E>(routes: []const Route<T, E>, state: *T) Router<T, E> {
       break
     }
   }
+  if !table.failed {
+    build_router_index(&table)
+  }
   return table
 }
 
-fn dispatch_mount(response: *Response, request: *const Request, prefix: str,
+fn dispatch_mount(response: *Response, request: *const Request, rest: str,
   target_dispatch: fn(*Response, *const Request, rawptr) !io.IoErr, target: rawptr) !io.IoErr {
-  stripped := strip_mount_prefix(prefix, request.path)
   sub := request.*
-  sub.path = stripped.rest
+  sub.path = rest
   sub.param_count = 0
   try target_dispatch(response, &sub, target)
 }
@@ -244,7 +479,7 @@ pub fn next<T, E>(chain: *Chain<T, E>, response: *Response, request: *const Requ
   case chain.kind {
     .Handler => { try chain.handler(response, request, state) }
     .Mount => {
-      dispatch_mount(response, request, chain.mount_prefix, chain.mount_dispatch, chain.mount_target) catch err {
+      dispatch_mount(response, request, chain.mount_rest, chain.mount_dispatch, chain.mount_target) catch err {
         chain.io_failed = true
         chain.io_error = err
       }
@@ -277,98 +512,40 @@ fn run_chain<T, E>(table: *Router<T, E>, chain: *Chain<T, E>, response: *Respons
   if chain.io_failed { fail chain.io_error }
 }
 
-// Runs the matching route. A handler that wraps routing with work of its
-// own, such as counting requests, calls it.
-pub fn dispatch<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
-  if table.failed { fail table.failure }
-  captures: [MaxParams]Header
-  allow_storage: [128]u8
-  allow := fmt.buffer(allow_storage[..])
-  for i in 0..table.routes.len {
-    candidate := &table.routes[i]
-    if candidate.mount_dispatch != nil {
-      prefix := strip_mount_prefix(candidate.pattern, request.path)
-      if !prefix.matched { continue }
-      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
-        try dispatch_mount(response, request, candidate.pattern, candidate.mount_dispatch, candidate.mount_target)
-        return
-      }
-      chain := Chain<T, E>{
-        router_middlewares: table.middlewares,
-        route_middlewares: candidate.middlewares,
-        kind: .Mount,
-        mount_dispatch: candidate.mount_dispatch,
-        mount_target: candidate.mount_target,
-        mount_prefix: candidate.pattern,
-      }
-      try run_chain(table, &chain, response, request)
-      return
-    }
-    count := match_captures(candidate.pattern, request.path, captures[..])
-    if count < 0 { continue }
-    if method_matches(candidate.method, request.method) {
-      if count == 0 {
-        if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
-          candidate.handler(response, request, table.state) catch err { fail error_as_io(err) }
-          return
-        }
-        chain := Chain<T, E>{
-          router_middlewares: table.middlewares,
-          route_middlewares: candidate.middlewares,
-          kind: .Handler,
-          handler: candidate.handler,
-        }
-        try run_chain(table, &chain, response, request)
-        return
-      }
-      // Only a pattern with :name or *name segments pays for a Request copy.
-      matched := fill_params(request, captures[..], #cast(usize, count))
-      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
-        candidate.handler(response, &matched, table.state) catch err { fail error_as_io(err) }
-        return
-      }
-      chain := Chain<T, E>{
-        router_middlewares: table.middlewares,
-        route_middlewares: candidate.middlewares,
-        kind: .Handler,
-        handler: candidate.handler,
-      }
-      try run_chain(table, &chain, response, &matched)
-      return
-    }
-    if allow.length > 0 { fmt.write(&allow, ", ") }
-    fmt.write_str(&allow, candidate.method)
+fn dispatch_handler_chain<T, E>(table: *Router<T, E>, candidate: *const Route<T, E>,
+  response: *Response, request: *const Request) !io.IoErr {
+  chain := Chain<T, E>{
+    router_middlewares: table.middlewares,
+    route_middlewares: candidate.middlewares,
+    kind: .Handler,
+    handler: candidate.handler,
   }
-  if allow.length > 0 && !fmt.overflowed(&allow) {
-    if table.middlewares.len == 0 && table.on_error == nil {
-      try respond_method_not_allowed(response, fmt.text(&allow))
-      return
-    }
-    chain := Chain<T, E>{
-      router_middlewares: table.middlewares,
-      kind: .MethodNotAllowed,
-      allow: fmt.text(&allow),
-    }
-    try run_chain(table, &chain, response, request)
-    return
+  try run_chain(table, &chain, response, request)
+}
+
+fn dispatch_mount_chain<T, E>(table: *Router<T, E>, candidate: *const Route<T, E>, rest: str,
+  response: *Response, request: *const Request) !io.IoErr {
+  chain := Chain<T, E>{
+    router_middlewares: table.middlewares,
+    route_middlewares: candidate.middlewares,
+    kind: .Mount,
+    mount_dispatch: candidate.mount_dispatch,
+    mount_target: candidate.mount_target,
+    mount_rest: rest,
   }
-  if table.fallback != nil {
-    if table.middlewares.len == 0 && table.on_error == nil {
-      table.fallback(response, request, table.state) catch err { fail error_as_io(err) }
-      return
-    }
-    chain := Chain<T, E>{
-      router_middlewares: table.middlewares,
-      kind: .Fallback,
-      handler: table.fallback,
-    }
-    try run_chain(table, &chain, response, request)
-    return
+  try run_chain(table, &chain, response, request)
+}
+
+fn dispatch_fallback_chain<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
+  chain := Chain<T, E>{
+    router_middlewares: table.middlewares,
+    kind: .Fallback,
+    handler: table.fallback,
   }
-  if table.middlewares.len == 0 && table.on_error == nil {
-    try respond_not_found(response)
-    return
-  }
+  try run_chain(table, &chain, response, request)
+}
+
+fn dispatch_not_found_chain<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
   chain := Chain<T, E>{
     router_middlewares: table.middlewares,
     kind: .NotFound,
@@ -376,11 +553,267 @@ pub fn dispatch<T, E>(table: *Router<T, E>, response: *Response, request: *const
   try run_chain(table, &chain, response, request)
 }
 
-// The number of :name and *name captures written to captures, or -1 for no match.
-fn match_captures(pattern: str, path: str, captures: []Header) isize {
+fn dispatch_not_found_or_fallback<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
+  if table.fallback != nil {
+    if table.middlewares.len == 0 && table.on_error == nil {
+      table.fallback(response, request, table.state) catch err { fail error_as_io(err) }
+      return
+    }
+    try dispatch_fallback_chain(table, response, request)
+    return
+  }
+  if table.middlewares.len == 0 && table.on_error == nil {
+    try respond_not_found(response)
+    return
+  }
+  try dispatch_not_found_chain(table, response, request)
+}
+
+fn collect_allow<T, E>(table: *Router<T, E>, path: str, storage: []u8) str {
+  allow := fmt.buffer(storage)
+  for i in 0..table.routes.len {
+    candidate := &table.routes[i]
+    if candidate.mount_dispatch != nil { continue }
+    if !pattern_matches_from(candidate.pattern, path, 0) { continue }
+    if allow.length > 0 { fmt.write(&allow, ", ") }
+    fmt.write_str(&allow, candidate.method)
+  }
+  if allow.length == 0 || fmt.overflowed(&allow) { return "" }
+  return fmt.text(&allow)
+}
+
+fn dispatch_allow_or_miss<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
+  allow_storage: [128]u8
+  allow_text := collect_allow(table, request.path, allow_storage[..])
+  if allow_text.len > 0 {
+    if table.middlewares.len == 0 && table.on_error == nil {
+      try respond_method_not_allowed(response, allow_text)
+      return
+    }
+    chain := Chain<T, E>{
+      router_middlewares: table.middlewares,
+      kind: .MethodNotAllowed,
+      allow: allow_text,
+    }
+    try run_chain(table, &chain, response, request)
+    return
+  }
+  try dispatch_not_found_or_fallback(table, response, request)
+}
+
+fn dispatch_dyn_match<T, E>(table: *Router<T, E>, candidate: *const Route<T, E>, prefix_len: usize,
+  response: *Response, request: *const Request) bool!io.IoErr {
+  captures: [MaxParams]Header
+  cap_count := match_captures_from(candidate.pattern, request.path, prefix_len, captures[..])
+  if cap_count < 0 { return false }
+  if cap_count == 0 {
+    if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+      candidate.handler(response, request, table.state) catch err { fail error_as_io(err) }
+      return true
+    }
+    try dispatch_handler_chain(table, candidate, response, request)
+    return true
+  }
+  // Only a pattern with :name or *name segments pays for a Request copy.
+  matched := fill_params(request, captures[..], #cast(usize, cap_count))
+  if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+    candidate.handler(response, &matched, table.state) catch err { fail error_as_io(err) }
+    return true
+  }
+  try dispatch_handler_chain(table, candidate, response, &matched)
+  return true
+}
+
+fn dispatch_dynamic<T, E>(table: *Router<T, E>, response: *Response, request: *const Request,
+  req_tag: u8, path_slashes: usize) bool!io.IoErr {
+  count := #cast(usize, table.dyn_count)
+  for d in 0..count {
+    de := &table.dyn_entries[d]
+    prefix_len := #cast(usize, de.prefix_len)
+    if de.kind == DynKindMount {
+      if request.path.len < prefix_len { continue }
+      candidate := &table.routes[#cast(usize, de.index)]
+      prefix := strip_mount_prefix(candidate.pattern, request.path)
+      if !prefix.matched { continue }
+      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+        try dispatch_mount(response, request, prefix.rest, candidate.mount_dispatch, candidate.mount_target)
+        return true
+      }
+      try dispatch_mount_chain(table, candidate, prefix.rest, response, request)
+      return true
+    }
+    if req_tag != MethodOther {
+      if (de.method_tag & req_tag) == 0 { continue }
+    } else {
+      if de.method_tag != MethodOther { continue }
+    }
+    if de.kind == DynKindParam {
+      if path_slashes != #cast(usize, de.slash_count) { continue }
+    } else {
+      if path_slashes < #cast(usize, de.slash_count) { continue }
+    }
+    if request.path.len < prefix_len { continue }
+    candidate := &table.routes[#cast(usize, de.index)]
+    if req_tag == MethodOther && candidate.method != request.method { continue }
+    if request.path[..prefix_len] != candidate.pattern[..prefix_len] { continue }
+    if try dispatch_dyn_match(table, candidate, prefix_len, response, request) { return true }
+  }
+  return false
+}
+
+fn any_dyn_path_matches<T, E>(table: *Router<T, E>, request: *const Request,
+  req_tag: u8, path_slashes: usize) bool {
+  count := #cast(usize, table.dyn_count)
+  for d in 0..count {
+    de := &table.dyn_entries[d]
+    if de.kind == DynKindMount { continue }
+    if req_tag != MethodOther {
+      if (de.method_tag & req_tag) != 0 { continue }
+    }
+    if de.kind == DynKindParam {
+      if path_slashes != #cast(usize, de.slash_count) { continue }
+    } else {
+      if path_slashes < #cast(usize, de.slash_count) { continue }
+    }
+    prefix_len := #cast(usize, de.prefix_len)
+    if request.path.len < prefix_len { continue }
+    candidate := &table.routes[#cast(usize, de.index)]
+    if req_tag == MethodOther && de.method_tag == MethodOther && candidate.method == request.method { continue }
+    if request.path[..prefix_len] != candidate.pattern[..prefix_len] { continue }
+    if pattern_matches_from(candidate.pattern, request.path, prefix_len) { return true }
+  }
+  return false
+}
+
+fn dispatch_scan<T, E>(table: *Router<T, E>, response: *Response, request: *const Request, req_tag: u8) !io.IoErr {
+  for i in 0..table.routes.len {
+    candidate := &table.routes[i]
+    if candidate.mount_dispatch != nil {
+      prefix := strip_mount_prefix(candidate.pattern, request.path)
+      if !prefix.matched { continue }
+      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+        try dispatch_mount(response, request, prefix.rest, candidate.mount_dispatch, candidate.mount_target)
+        return
+      }
+      try dispatch_mount_chain(table, candidate, prefix.rest, response, request)
+      return
+    }
+    if !method_matches_tagged(candidate.method, request.method, req_tag) { continue }
+    if !has_capture_segment(candidate.pattern) {
+      if candidate.pattern != request.path { continue }
+      if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+        candidate.handler(response, request, table.state) catch err { fail error_as_io(err) }
+        return
+      }
+      try dispatch_handler_chain(table, candidate, response, request)
+      return
+    }
+    if try dispatch_dyn_match(table, candidate, 0, response, request) { return }
+  }
+  try dispatch_allow_or_miss(table, response, request)
+}
+
+// Runs the matching route. A handler that wraps routing with work of its
+// own, such as counting requests, calls it.
+pub fn dispatch<T, E>(table: *Router<T, E>, response: *Response, request: *const Request) !io.IoErr {
+  if table.failed { fail table.failure }
+  req_tag := classify_method(request.method)
+  if !table.index_ready {
+    try dispatch_scan(table, response, request, req_tag)
+    return
+  }
+  static_path_matched := false
+  if table.static_count > 0 {
+    slot := #cast(usize, hash_path(request.path)) & StaticTableMask
+    for {
+      encoded := table.static_slots[slot]
+      if encoded == 0 { break }
+      route_idx := #cast(usize, (encoded & StaticSlotIndexMask) - 1)
+      candidate := &table.routes[route_idx]
+      if static_path_matched {
+        if static_method_matches(candidate.method, (encoded & StaticSlotNoHeadBit) != 0, request.method, req_tag) &&
+          candidate.pattern == request.path {
+          if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+            candidate.handler(response, request, table.state) catch err { fail error_as_io(err) }
+            return
+          }
+          try dispatch_handler_chain(table, candidate, response, request)
+          return
+        }
+      } else if candidate.pattern == request.path {
+        if static_method_matches(candidate.method, (encoded & StaticSlotNoHeadBit) != 0, request.method, req_tag) {
+          if table.middlewares.len == 0 && candidate.middlewares.len == 0 && table.on_error == nil {
+            candidate.handler(response, request, table.state) catch err { fail error_as_io(err) }
+            return
+          }
+          try dispatch_handler_chain(table, candidate, response, request)
+          return
+        }
+        static_path_matched = true
+      }
+      slot = (slot + 1) & StaticTableMask
+    }
+  }
+  if table.dyn_count > 0 {
+    path_slashes: usize = 0
+    if table.has_dynamic {
+      path_slashes = count_slashes(request.path)
+    }
+    if try dispatch_dynamic(table, response, request, req_tag, path_slashes) { return }
+    if !static_path_matched && !table.has_dynamic {
+      try dispatch_not_found_or_fallback(table, response, request)
+      return
+    }
+    if !static_path_matched && !any_dyn_path_matches(table, request, req_tag, path_slashes) {
+      try dispatch_not_found_or_fallback(table, response, request)
+      return
+    }
+    try dispatch_allow_or_miss(table, response, request)
+    return
+  }
+  if static_path_matched {
+    try dispatch_allow_or_miss(table, response, request)
+    return
+  }
+  try dispatch_not_found_or_fallback(table, response, request)
+}
+
+fn pattern_matches_from(pattern: str, path: str, start: usize) bool {
   count: usize = 0
-  p: usize = 0
-  q: usize = 0
+  p: usize = start
+  q: usize = start
+  for p < pattern.len && q < path.len {
+    if pattern[p] == '*' && p > 0 && pattern[p - 1] == '/' { return count < MaxParams }
+    if pattern[p] == path[q] && pattern[p] != ':' {
+      p += 1
+      q += 1
+      continue
+    }
+    if pattern[p] != ':' || p == 0 || pattern[p - 1] != '/' {
+      if pattern[p] != path[q] { return false }
+      p += 1
+      q += 1
+      continue
+    }
+    name_end := p + (bytes.find_byte(#cast([]const u8, pattern[p..]), '/') catch pattern.len - p)
+    value_end := q + (bytes.find_byte(#cast([]const u8, path[q..]), '/') catch path.len - q)
+    if value_end == q || count >= MaxParams { return false }
+    count += 1
+    p = name_end
+    q = value_end
+  }
+  if p < pattern.len && pattern[p] == '*' && p > 0 && pattern[p - 1] == '/' && q == path.len {
+    return count < MaxParams
+  }
+  return p == pattern.len && q == path.len
+}
+
+// The number of :name and *name captures written to captures, or -1 for no match.
+// Assumes pattern[..start] == path[..start] and contains no :name or *name segments.
+fn match_captures_from(pattern: str, path: str, start: usize, captures: []Header) isize {
+  count: usize = 0
+  p: usize = start
+  q: usize = start
   for p < pattern.len && q < path.len {
     if pattern[p] == '*' && p > 0 && pattern[p - 1] == '/' {
       if count >= captures.len { return -1 }
@@ -416,6 +849,10 @@ fn match_captures(pattern: str, path: str, captures: []Header) isize {
   }
   if p != pattern.len || q != path.len { return -1 }
   return #cast(isize, count)
+}
+
+fn match_captures(pattern: str, path: str, captures: []Header) isize {
+  return match_captures_from(pattern, path, 0, captures)
 }
 
 // Path parameter captured by a route pattern, still percent-encoded.

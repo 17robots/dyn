@@ -573,6 +573,254 @@ fn test_stateless_default_router() {
   check(bytes.contains(r, "200 OK") && bytes.contains(r, "pong"), "stateless nested mount")
 }
 
+struct PrecState {
+  h0: u64,
+  h1: u64,
+  h2: u64,
+  h3: u64,
+  fallback_hits: u64,
+  last_param: str,
+}
+
+fn prec_h0(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  _ = req
+  st.h0 += 1
+  try http.text(res, 200, "h0")
+}
+
+fn prec_h1(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  _ = req
+  st.h1 += 1
+  try http.text(res, 200, "h1")
+}
+
+fn prec_h2(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  _ = req
+  st.h2 += 1
+  try http.text(res, 200, "h2")
+}
+
+fn prec_param_h0(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  st.h0 += 1
+  st.last_param = try http.param(req, "id")
+  try http.text(res, 200, st.last_param)
+}
+
+fn prec_param_h1(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  st.h1 += 1
+  st.last_param = try http.param(req, "id")
+  try http.text(res, 200, st.last_param)
+}
+
+fn prec_param_x(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  st.h0 += 1
+  st.last_param = try http.param(req, "x")
+  try http.text(res, 200, st.last_param)
+}
+
+fn prec_mount_post(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  st.h3 += 1
+  try http.text(res, 200, req.path)
+}
+
+fn prec_fallback(res: *http.Response, req: *const http.Request, st: *PrecState) !http.IoErr {
+  _ = req
+  st.fallback_hits += 1
+  try http.text(res, 200, "fallback")
+}
+
+fn test_indexed_precedence_and_edge_cases() {
+  out: [1024]u8
+
+  // 1. GET /users/:id before GET /users/new (dynamic shadows static!)
+  st1 := PrecState{}
+  r1_routes := [
+    http.get("/users/:id", prec_param_h0),
+    http.get("/users/new", prec_h1),
+  ]
+  t1 := http.router(r1_routes[..], &st1)
+  check(!t1.failed, "t1 valid")
+  r := dispatch_req(&t1, "GET /users/new HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st1.h0 == 1 && st1.h1 == 0 && st1.last_param == "new", "param shadows static GET")
+  r = dispatch_req(&t1, "HEAD /users/new HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st1.h0 == 2 && st1.h1 == 0, "param shadows static HEAD")
+  r = dispatch_req(&t1, "POST /users/new HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: GET, GET\r\n"), "shadowed static still in Allow")
+
+  // 2. GET /users/new before POST /users/:id
+  st2 := PrecState{}
+  r2_routes := [
+    http.get("/users/new", prec_h0),
+    http.post("/users/:id", prec_param_h1),
+  ]
+  t2 := http.router(r2_routes[..], &st2)
+  r = dispatch_req(&t2, "GET /users/new HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st2.h0 == 1 && st2.h1 == 0, "static GET wins")
+  r = dispatch_req(&t2, "POST /users/new HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st2.h1 == 1 && st2.last_param == "new", "POST falls through to dynamic")
+  r = dispatch_req(&t2, "DELETE /users/new HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: GET, POST\r\n"), "405 Allow: GET, POST")
+  r = dispatch_req(&t2, "GET /users/other HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: POST\r\n"), "405 Allow: POST for other id")
+  r = dispatch_req(&t2, "GET /nope/other HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "404 Not Found"), "404 non-matching dynamic")
+
+  // 3. GET /auth/login before mount("/auth", ...) and mount("/auth", ...) before GET /auth/login
+  st3 := PrecState{}
+  sub_routes := [
+    http.post("/login", prec_mount_post),
+    http.get("/login", prec_mount_post),
+  ]
+  sub_table := http.router(sub_routes[..], &st3)
+  r3_routes := [
+    http.get("/auth/login", prec_h0),
+    http.mount<PrecState>("/auth", &sub_table),
+  ]
+  t3 := http.router(r3_routes[..], &st3)
+  r = dispatch_req(&t3, "GET /auth/login HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st3.h0 == 1 && st3.h3 == 0, "GET hits static before mount")
+  r = dispatch_req(&t3, "HEAD /auth/login HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st3.h0 == 2 && st3.h3 == 0, "HEAD hits static GET before mount")
+  r = dispatch_req(&t3, "POST /auth/login HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && bytes.contains(r, "/login") && st3.h3 == 1, "POST hits mount")
+
+  st3b := PrecState{}
+  sub_table_b := http.router(sub_routes[..], &st3b)
+  r3b_routes := [
+    http.mount<PrecState>("/auth", &sub_table_b),
+    http.get("/auth/login", prec_h0),
+  ]
+  t3b := http.router(r3b_routes[..], &st3b)
+  r = dispatch_req(&t3b, "GET /auth/login HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st3b.h0 == 0 && st3b.h3 == 1, "mount shadows later static GET")
+
+  // 4. HEAD vs GET precedence: HEAD /a before GET /a, GET /a before HEAD /a, HEAD /:x before GET /a
+  st4a := PrecState{}
+  r4a := [http.route("HEAD", "/a", prec_h0), http.get("/a", prec_h1)]
+  t4a := http.router(r4a[..], &st4a)
+  r = dispatch_req(&t4a, "HEAD /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4a.h0 == 1 && st4a.h1 == 0, "HEAD /a before GET /a -> HEAD hits h0")
+  r = dispatch_req(&t4a, "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4a.h0 == 1 && st4a.h1 == 1, "HEAD /a before GET /a -> GET hits h1")
+
+  st4b := PrecState{}
+  r4b := [http.get("/a", prec_h0), http.route("HEAD", "/a", prec_h1)]
+  t4b := http.router(r4b[..], &st4b)
+  r = dispatch_req(&t4b, "HEAD /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4b.h0 == 1 && st4b.h1 == 0, "GET /a before HEAD /a -> HEAD hits GET")
+  r = dispatch_req(&t4b, "POST /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: GET, HEAD\r\n"), "GET+HEAD Allow order")
+
+  st4c := PrecState{}
+  r4c := [http.route("HEAD", "/:x", prec_param_x), http.get("/a", prec_h1)]
+  t4c := http.router(r4c[..], &st4c)
+  r = dispatch_req(&t4c, "HEAD /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4c.h0 == 1 && st4c.h1 == 0 && st4c.last_param == "a", "HEAD /:x before GET /a -> HEAD hits param")
+  r = dispatch_req(&t4c, "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4c.h0 == 1 && st4c.h1 == 1, "HEAD /:x before GET /a -> GET hits static")
+  r = dispatch_req(&t4c, "POST /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: HEAD, GET\r\n"), "HEAD /:x + GET /a Allow")
+
+  st4d := PrecState{}
+  r4d := [http.post("/a", prec_h2), http.route("HEAD", "/:x", prec_param_x), http.get("/a", prec_h1)]
+  t4d := http.router(r4d[..], &st4d)
+  r = dispatch_req(&t4d, "POST /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4d.h2 == 1, "POST /a hits static")
+  r = dispatch_req(&t4d, "HEAD /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4d.h0 == 1 && st4d.h1 == 0, "HEAD /a skips no_head static GET and hits param")
+  r = dispatch_req(&t4d, "GET /a HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st4d.h1 == 1, "GET /a hits static")
+
+  // 5. Duplicate static routes, custom HTTP method (PURGE), mid-segment : and * literals
+  st5 := PrecState{}
+  r5 := [
+    http.get("/dup", prec_h0),
+    http.get("/dup", prec_h1),
+    http.route("PURGE", "/cache", prec_h2),
+    http.route("PURGE", "/items/:id", prec_param_h1),
+    http.get("/v1/foo:bar", prec_h0),
+    http.get("/v1/a*b", prec_h1),
+  ]
+  t5 := http.router(r5[..], &st5)
+  r = dispatch_req(&t5, "GET /dup HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st5.h0 == 1 && st5.h1 == 0, "duplicate static hits first")
+  r = dispatch_req(&t5, "POST /dup HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: GET, GET\r\n"), "duplicate static Allow")
+  r = dispatch_req(&t5, "PURGE /cache HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st5.h2 == 1, "custom PURGE static")
+  r = dispatch_req(&t5, "GET /cache HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: PURGE\r\n"), "custom PURGE 405")
+  r = dispatch_req(&t5, "PURGE /items/99 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st5.h1 == 1 && st5.last_param == "99", "custom PURGE dynamic")
+  r = dispatch_req(&t5, "GET /items/99 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: PURGE\r\n"), "custom PURGE dynamic 405")
+  r = dispatch_req(&t5, "GET /v1/foo:bar HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st5.h0 == 2, "mid-segment colon literal")
+  r = dispatch_req(&t5, "GET /v1/a*b HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st5.h1 == 2, "mid-segment star literal")
+  r = dispatch_req(&t5, "GET /v1/foo:baz HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "404 Not Found"), "mid-segment colon mismatch 404")
+
+  // 6. Literal unindexed Router{} fallback scan
+  st6 := PrecState{}
+  sub6 := http.router(sub_routes[..], &st6)
+  r6 := [
+    http.get("/plain", prec_h0),
+    http.route("PURGE", "/plain", prec_h2),
+    http.get("/dyn/:id", prec_param_h1),
+    http.mount<PrecState>("/m", &sub6),
+  ]
+  t6 := http.Router<PrecState>{ routes: r6[..], state: &st6 }
+  r = dispatch_req(&t6, "GET /plain HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st6.h0 == 1, "unindexed static GET")
+  r = dispatch_req(&t6, "HEAD /plain HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st6.h0 == 2, "unindexed static HEAD->GET")
+  r = dispatch_req(&t6, "PURGE /plain HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st6.h2 == 1, "unindexed custom PURGE")
+  r = dispatch_req(&t6, "GET /dyn/77 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st6.h1 == 1 && st6.last_param == "77", "unindexed param")
+  r = dispatch_req(&t6, "POST /m/login HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && bytes.contains(r, "/login") && st6.h3 == 1, "unindexed mount")
+  r = dispatch_req(&t6, "DELETE /plain HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: GET, PURGE\r\n"), "unindexed 405")
+  r = dispatch_req(&t6, "GET /missing HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "404 Not Found"), "unindexed 404")
+
+  // 7. Overflow fallback (>192 distinct static routes -> index_ready == false)
+  st7 := PrecState{}
+  big_buf: [200 * 8]u8
+  big_routes: [200]http.Route<PrecState>
+  for i in 0..200 {
+    w := fmt.buffer(big_buf[i * 8..(i + 1) * 8])
+    fmt.print(&w, "/r{}", i)
+    big_routes[i] = http.get(fmt.text(&w), prec_h0)
+  }
+  big_routes[199] = http.get("/r199", prec_h1)
+  t7 := http.router(big_routes[..], &st7)
+  check(!t7.failed, "200-route overflow table valid")
+  r = dispatch_req(&t7, "GET /r0 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st7.h0 == 1, "overflow first route")
+  r = dispatch_req(&t7, "GET /r199 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st7.h1 == 1, "overflow last route")
+  r = dispatch_req(&t7, "POST /r199 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "405 Method Not Allowed") && bytes.contains(r, "Allow: GET\r\n"), "overflow 405")
+  r = dispatch_req(&t7, "GET /r999 HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "404 Not Found"), "overflow 404")
+
+  // 8. 128-byte Allow overflow falls through to fallback / 404
+  st8 := PrecState{}
+  crowded: [30]http.Route<PrecState>
+  for i in 0..30 {
+    crowded[i] = http.route("PURGE", "/crowded", prec_h0)
+  }
+  t8 := http.router(crowded[..], &st8)
+  r = dispatch_req(&t8, "DELETE /crowded HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "404 Not Found"), "128-byte Allow overflow falls through to 404")
+  t8.fallback = prec_fallback
+  r = dispatch_req(&t8, "DELETE /crowded HTTP/1.1\r\nHost: localhost\r\n\r\n", out[..])
+  check(bytes.contains(r, "200 OK") && st8.fallback_hits == 1, "128-byte Allow overflow falls through to fallback")
+}
+
 fn main() {
   test_default_type_params()
   test_wildcards_and_validation()
@@ -580,6 +828,7 @@ fn main() {
   test_io_err_preserved_without_on_error()
   test_unified_middleware_mount_and_errors()
   test_stateless_default_router()
+  test_indexed_precedence_and_edge_cases()
   console.println("ok")
 }
 '''
