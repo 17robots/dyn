@@ -11,8 +11,8 @@ fn dot(a: V, b: V) f32 {
 }
 fn main() {
   region {
-    ps := #alloc([]V, 10000)
-    vs := #alloc([]V, 10000)
+    ps := #alloc_many(V, 10000)
+    vs := #alloc_many(V, 10000)
     for i in 0..10000 {
       f := #cast(f32, i)
       ps[i] = V{ x: f, y: 1.0, z: 2.0 }

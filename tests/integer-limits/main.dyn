@@ -1,14 +1,15 @@
+use "core/math"
 use "std/console"
 use "std/os/linux/sys"
-const Top: usize = #max(usize)
+const Top: usize = math.max_value<usize>()
 fn wider(value: u32) u64 {
   return value
 }
 fn main() {
-  console.println("{} {} {} {}", #max(u64), #min(i64), #max(i32), #min(i8))
-  console.println("{} {} {}", #max(u8), #min(u16), Top == #max(usize))
-  half := #max(usize) >> 1
-  console.println("{}", #cast(u64, half) == #cast(u64, #max(isize)))
+  console.println("{} {} {} {}", math.max_value<u64>(), math.min_value<i64>(), math.max_value<i32>(), math.min_value<i8>())
+  console.println("{} {} {}", math.max_value<u8>(), math.min_value<u16>(), Top == math.max_value<usize>())
+  half := math.max_value<usize>() >> 1
+  console.println("{}", #cast(u64, half) == #cast(u64, math.max_value<isize>()))
   pid := sys.syscall0(sys.Getpid)
-  console.println("{} {}", pid > 0, wider(#max(u32)))
+  console.println("{} {}", pid > 0, wider(math.max_value<u32>()))
 }

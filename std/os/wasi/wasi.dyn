@@ -2,6 +2,7 @@
 #target(kernel: wasi)
 #no_race_check
 use io "core/io"
+use "core/math"
 // The runtime's read and write: the WASI errno, 0 on success, with the count
 // in received or written. Prefer read and write, which take slices.
 pub extern fn read_raw "dyn_wasi_read"(fd: u32, data: rawptr, length: usize, received: *usize) u32
@@ -53,18 +54,18 @@ pub fn arguments() [][]const u8!io.IoErr in region out {
   error := native_sizes(&count, &size)
   if error != 0 { fail wasi_failed(error) }
   if count == 0 { return empty }
-  maximum := #max(usize)
-  if count > maximum / #sizeof([]const u8) || count > maximum / #sizeof(*u8) || size == 0 {
+  maximum := math.max_value<usize>()
+  if count > maximum / #typeof([]const u8).size || count > maximum / #typeof(*u8).size || size == 0 {
     fail wasi_failed(48)
   }
   region scratch {
-    raw := #alloc([]*u8, count)
-    storage := #alloc([]u8, size)
+    raw := #alloc_many(*u8, count)
+    storage := #alloc_many(u8, size)
     bytes := &storage[0]
     error = native_args(#cast(*u8, &raw[0]), bytes)
     if error != 0 { fail wasi_failed(error) }
-    offsets := #alloc([]usize, count)
-    lengths := #alloc([]usize, count)
+    offsets := #alloc_many(usize, count)
+    lengths := #alloc_many(usize, count)
     i: usize = 0
     for i < count {
       offset := #cast(usize, raw[i]) - #cast(usize, bytes)
@@ -80,11 +81,11 @@ pub fn arguments() [][]const u8!io.IoErr in region out {
       i += 1
     }
     in out {
-      out_storage := #alloc([]u8, size)
+      out_storage := #alloc_many(u8, size)
       for j in 0..size {
         out_storage[j] = storage[j]
       }
-      values := #alloc([][]const u8, count)
+      values := #alloc_many([]const u8, count)
       for k in 0..count {
         start := offsets[k]
         values[k] = out_storage[start..start + lengths[k]]

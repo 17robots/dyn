@@ -72,7 +72,7 @@ heap-allocate. Start by deciding how long the value must live:
 ```dyn
 fn do_work() {
   region scratch(limit: 64 * 1024) {
-    bytes := #alloc([]u8, 1024)
+    bytes := #alloc_many(u8, 1024)
     _ = bytes
     // bytes is reclaimed automatically when scratch exits at `}`.
   }
@@ -87,13 +87,14 @@ A function that allocates into the caller's active region declares `in region` (
 to bind `out: *region` so it can open an inner scratch region and switch back with `in out { ... }`):
 
 ```dyn
+use "core/mem"
 use "core/strings"
 
 fn build_greeting(name: str) str in region out {
   region scratch(from: &out) {
     tmp := strings.format("hello, {}!", name)
     in out {
-      return #clone(tmp)
+      return mem.clone(tmp)
     }
   }
 }
@@ -101,13 +102,14 @@ fn build_greeting(name: str) str in region out {
 
 Lexical regions keep a 128-byte header on the stack and recycle their primary OS block across
 consecutive scopes (~5 ns). Configure a region with `from: &parent`, `limit: N`, `block: N`, or
-`label: "name"`. Allocations succeed or panic (like an out-of-bounds index); check input sizes
-before starting and size `limit:` from your workload using `--region-stats`.
+`label: "name"`. Allocations succeed or panic safely (like an out-of-bounds index); use
+`#try_alloc`, `#try_alloc_many`, or `#try_reserve` when allocating untrusted sizes or handling
+exhaustion on a `limit:` region, and size `limit:` from your workload using `--region-stats`.
 
 For per-frame or per-request loops where last frame's data must stay readable for one more frame,
 keep two `region` handles on a struct, swap them with `#take`, and `#clear` the older one each
 frame. For everyday growable lists, maps, and sets inside a region, use built-in `[..]T`,
-`map[K]V`, and `map[K]bool`. For an input-dependent fixed slice, use `#alloc([]Item, count)`: it
+`map[K]V`, and `map[K]bool`. For an input-dependent fixed slice, use `#alloc_many(Item, count)`: it
 checks the size multiplication and returns zeroed `[]Item`.
 
 ## Slices, strings, arrays, and pointers
@@ -298,9 +300,9 @@ pub fn unpack(data: []const u8, limit: usize) []const u8!parse.ParseErr in regio
 Other outcomes are values, not failures:
 
 - **Absence in containers:** `core/container/{list,chain,slot_map,chunk}` pops and lookups return
-  `*T!` (failing when empty or absent, with no sentinel stub). Built-in `map[K]V` lookup `m[k]`
-  returns `V!` (handled with `m[k] catch fallback` or `try m[k]`), while `k in m` tests membership
-  without a catch and `#upsert(&m, k, init)` inserts-or-returns `*V` in one lookup.
+  `*T!` (failing when empty or absent, with no sentinel stub). Built-in `map[K]V` lookup `#get(&m, k)`
+  returns `*V!` (or `*const V!`), while `k in m` tests membership
+  without a catch and `#set(&m, k, v)` inserts or overwrites.
 - **A search that misses fails:** every byte `find*` (`bytes.find`,
   `find_byte`, `find_last`) and `sort.search` returns `usize!`. Handle the
   miss with `try`, a fallback such as `bytes.find(text, ",") catch text.len`,

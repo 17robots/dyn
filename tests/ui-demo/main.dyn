@@ -95,7 +95,7 @@ fn main() {
   fmt.write_i64(&label, #cast(i64, count))
   ui.label(&context, ui.Rect{ x: 32, y: 64, width: 416, height: 24 }, fmt.bytes(&label), context.style.accent)
   ui.end(&context)
-  pixels := #alloc([]u8, #cast(usize, 480 * 240 * 4))
+  pixels := #alloc_many(u8, #cast(usize, 480 * 240 * 4))
   surface := software.Surface{ pixels: pixels, width: 480, height: 240, stride: 480 * 4 }
   software.render(&surface, ui.first(&context), software.Font{ glyph: glyph, line_height: 20 }) catch { #panic("UI demo render") }
   if count != 3 {

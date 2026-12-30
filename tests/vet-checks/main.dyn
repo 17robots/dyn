@@ -10,5 +10,5 @@ fn main() {
 }
 
 fn bytes_for(count: usize) usize {
-  return #sizeof(u64) * count
+  return #typeof(u64).size * count
 }

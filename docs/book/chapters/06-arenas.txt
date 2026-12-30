@@ -7,12 +7,13 @@ Most systems languages make you choose between freeing every object individually
 
 A lexical `region { ... }` allocates by bumping a single offset forward and bulk-reclaims every block it owns when control leaves the block (`}`, `return`, `break`, `continue`, `try`, or `fail`). Nothing allocates behind your back: any function that allocates into its caller's region declares `in region` (or `in region out`), so you can see at a glance which calls allocate and how long their results will live.
 
-> Note: A `region` grows automatically by chaining additional blocks when needed. The name in `region scratch { ... }` is purely a convention, not a special keyword — an anonymous `region { ... }` behaves the same, while naming a region lets you reference it with `in name { ... }`, `from: &name`, or `#clear(&name)`, and gives it a readable label in `--region-stats`. You can also cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, zero memory on exit with `zero_on_exit: true`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls. Use `#try_alloc(T)` / `#try_alloc([]T, n)` when an allocation should fail with `!` instead of panicking on `limit:` or OOM.
+> Note: A `region` grows automatically by chaining additional blocks when needed. The name in `region scratch { ... }` is purely a convention, not a special keyword — an anonymous `region { ... }` behaves the same, while naming a region lets you reference it with `in name { ... }`, `from: &name`, or `#clear(&name)`, and gives it a readable label in `--region-stats`. You can also cap growth with `region(limit: 64 * 1024)`, set an initial block size with `block:`, zero memory on exit with `zero_on_exit: true`, or pass a fixed stack buffer `region scratch(buf[..])` for zero OS calls. By default `#alloc(T)`, `#alloc_many(T, n)`, `#push`, `#reserve`, and `#set` panic safely on OOM or `limit:` exhaustion (like an out-of-bounds index); use `#try_alloc(T)`, `#try_alloc_many(T, n)`, or `#try_reserve(&c, n)` when allocating from untrusted sizes or handling exhaustion on a capped region.
 
 # Long-lived and scratch regions
-Most programs need only two regions: data that stays (`keep`) and temporary work discarded after each step (`scratch`). Opening `region scratch(from: &keep)` carves temporary blocks from `keep`, and `in keep { ... }` switches the active allocator back to `keep` to `#clone` the result that must survive:
+Most programs need only two regions: data that stays (`keep`) and temporary work discarded after each step (`scratch`). Opening `region scratch(from: &keep)` carves temporary blocks from `keep`, and `in keep { ... }` switches the active allocator back to `keep` to `mem.clone` (`core/mem`) the result that must survive:
 
 ```dyn
+use "core/mem"
 use "core/strings"
 use "std/console"
 
@@ -23,7 +24,7 @@ fn main() {
       region scratch(from: &keep) {
         draft := strings.format("note {}", i + 1)
         in keep {
-          notes[i] = #clone(draft)
+          notes[i] = mem.clone(draft)
         }
       }
     }
@@ -34,13 +35,13 @@ fn main() {
 
 Each `draft` is formatted in `scratch`, cloned into `keep`, and immediately discarded at `}`. Whether the loop runs 3 times or 3 million times, `scratch` reuses memory without leaking into `keep`.
 
-> Pitfall: Never let a pointer or slice from `scratch` escape to `keep` without `#clone` — the compiler rejects scope-escaping references at compile time, and `dyn test --check-memory` or `dyn run --check-memory` poisons released pages so stale accesses fault immediately.
+> Pitfall: Never let a pointer or slice from `scratch` escape to `keep` without `mem.clone` — the compiler rejects scope-escaping references at compile time, and `dyn test --check-memory` or `dyn run --check-memory` poisons released pages so stale accesses fault immediately.
 
 # Sub-regions and object pools
 Lexical regions handle a phase or a request cleanly, and two companion tools cover the remaining real-world patterns:
 
 - **One job at a time (`region job(from: &root)`):** Carve a cleanable child region out of `root` for one job, document, or HTTP request. Exiting the block recycles its blocks cleanly without asking the OS for new pages.
-- **Objects freed out of order (`core/container/pool` or `map[Id]T`):** `#delete(&xs, idx)` on a `[..]T` auto-releases the removed element's `mem: region` without double-frees, but removing by raw array index shifts later elements and can leave callers holding stale indices. For entities closed in arbitrary order (browser tabs, editor buffers, client connections), use `pool.make<T>(capacity)` (generation-checked `pool.Handle`) or `map[u64]T` with monotonic IDs. Removing a slot bumps its generation, so a stale handle or duplicate `pool.remove` is a safe no-op and `pool.get_ref` fails cleanly with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field (or nested `mem: region` structs), `pool.remove` automatically releases every owned region when it clears the slot.
+- **Objects freed out of order (`core/container/pool` or `map[Id]T`):** `#remove(&xs, idx)` on a `[..]T` auto-releases the removed element's `mem: region` when discarded without double-frees, but removing by raw array index shifts later elements and can leave callers holding stale indices. For entities closed in arbitrary order (browser tabs, editor buffers, client connections), use `pool.make<T>(capacity)` (generation-checked `pool.Handle`) or `map[u64]T` with monotonic IDs. Removing a slot bumps its generation, so a stale handle or duplicate `pool.remove` is a safe no-op and `pool.get_ref` fails cleanly with `.Missing` instead of aliasing a newly added object. When a pooled struct owns a `mem: region` field (or nested `mem: region` structs), `pool.remove` automatically releases every owned region when it clears the slot.
 
 ```dyn
 use "core/container/pool"

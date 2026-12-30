@@ -192,15 +192,19 @@ ARENA_SOURCE = r'''use zip "core/archive/zip"
 fn main() {
  storage: [1]u8
  region storage[..] {
-  _ = zip.extract(zip.Entry{ payload: "hello", compressed_size: 5, uncompressed_size: 5, checksum: 0x3610a686 }) catch { #panic("extract") }
+  _ = zip.extract(zip.Entry{ payload: "hello", compressed_size: 5, uncompressed_size: 5, checksum: 0x3610a686 }) catch err {
+   if err == .Capacity { return }
+   #panic("expected Capacity")
+  }
+  #panic("expected failure")
  }
 }
 '''
 
 with tempfile.TemporaryDirectory(prefix="dyn-zip-results-") as temporary:
     root = Path(temporary)
-    for name, source, panic in (("results", SOURCE.replace("DATA", literal), False),
-                                ("arena", ARENA_SOURCE, True)):
+    for name, source in (("results", SOURCE.replace("DATA", literal)),
+                         ("arena", ARENA_SOURCE)):
         project = root / name
         project.mkdir()
         (project / "main.dyn").write_text(source, encoding="utf-8")
@@ -209,9 +213,5 @@ with tempfile.TemporaryDirectory(prefix="dyn-zip-results-") as temporary:
             subprocess.run([DYN, "build", str(project), "--no-cache", "--quiet",
                             mode, "--output", str(output)], check=True, timeout=90)
             result = subprocess.run([str(output)], capture_output=True, text=True, timeout=15)
-            if panic:
-                assert result.returncode != 0 and "fixed buffer capacity exceeded" in result.stderr, (
-                    name, mode, result.returncode, result.stdout, result.stderr)
-            else:
-                assert result.returncode == 0, (name, mode, result.stdout, result.stderr)
-print("PASS ZIP results, EOF, sticky errors, CRC rollback and arena panic (debug/release)")
+            assert result.returncode == 0, (name, mode, result.stdout, result.stderr)
+print("PASS ZIP results, EOF, sticky errors, CRC rollback and region Capacity failure (debug/release)")

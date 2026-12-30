@@ -1,3 +1,4 @@
+use "core/math"
 use "std/testing"
 
 const BIG_U128: u128 = 0x123456789abcdef0fedcba9876543210
@@ -17,15 +18,15 @@ fn mul_i128(a: i128, b: i128) i128 {
 }
 
 fn test_sizes_and_limits() {
-  testing.expect(#sizeof(u128) == 16 && #alignof(u128) == 16, "u128 layout")
-  testing.expect(#sizeof(i128) == 16 && #alignof(i128) == 16, "i128 layout")
+  testing.expect(#typeof(u128).size == 16 && #typeof(u128).alignment == 16, "u128 layout")
+  testing.expect(#typeof(i128).size == 16 && #typeof(i128).alignment == 16, "i128 layout")
 
-  testing.expect(#min(u128) == 0, "u128 min")
-  testing.expect(#max(u128) == 0xffffffffffffffffffffffffffffffff, "u128 max")
-  testing.expect(#max(i128) == 170141183460469231731687303715884105727, "i128 max")
-  testing.expect(#min(i128) == -170141183460469231731687303715884105728, "i128 min")
-  testing.expect(#max(i128) > 0 && #min(i128) < 0, "i128 limit signs")
-  testing.expect(NEG_I128 == -#max(i128), "const NEG_I128")
+  testing.expect(math.min_value<u128>() == 0, "u128 min")
+  testing.expect(math.max_value<u128>() == 0xffffffffffffffffffffffffffffffff, "u128 max")
+  testing.expect(math.max_value<i128>() == 170141183460469231731687303715884105727, "i128 max")
+  testing.expect(math.min_value<i128>() == -170141183460469231731687303715884105728, "i128 min")
+  testing.expect(math.max_value<i128>() > 0 && math.min_value<i128>() < 0, "i128 limit signs")
+  testing.expect(NEG_I128 == -math.max_value<i128>(), "const NEG_I128")
 }
 
 fn test_u128_arithmetic() {

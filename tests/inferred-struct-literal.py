@@ -13,8 +13,8 @@ PROGRAM = '''use "core/bytes"
 use "core/io"
 
 struct Point {
-  x: i32 = 10,
-  y: i32 = 20,
+  x: i32,
+  y: i32,
 }
 
 struct Outer {
@@ -39,7 +39,7 @@ enum Shape {
 
 struct Wrap<T> {
   value: T,
-  ok: bool = true,
+  ok: bool,
 }
 
 fn sum_point(p: Point) i32 {
@@ -69,17 +69,17 @@ fn describe_table(t: Table) usize {
 }
 
 fn main() {
-  // Typed local and defaults
+  // Typed local and zero defaults
   p: Point = .{ x: 1 }
-  if p.x != 1 || p.y != 20 { #panic("local defaults") }
+  if p.x != 1 || p.y != 0 { #panic("local defaults") }
 
   // Empty inferred struct literal
   d: Point = .{}
-  if d.x != 10 || d.y != 20 { #panic("empty defaults") }
+  if d.x != 0 || d.y != 0 { #panic("empty defaults") }
 
   // Reassignment
   p = .{ y: 99 }
-  if p.x != 10 || p.y != 99 { #panic("assign") }
+  if p.x != 0 || p.y != 99 { #panic("assign") }
 
   // Nested inferred struct literals
   o: Outer = .{ inner: .{ x: 5, y: 6 }, label: "hi" }
@@ -88,13 +88,13 @@ fn main() {
   // Call argument and return value
   if sum_point(.{ x: 2, y: 3 }) != 5 { #panic("call arg") }
   r := make_point(7)
-  if r.x != 7 || r.y != 20 { #panic("return") }
+  if r.x != 7 || r.y != 0 { #panic("return") }
 
   // Fixed array literal and order-independent array element inference
   pts: [2]Point = [.{ x: 1 }, .{ y: 2 }]
-  if pts[0].x != 1 || pts[0].y != 20 || pts[1].x != 10 || pts[1].y != 2 { #panic("array") }
+  if pts[0].x != 1 || pts[0].y != 0 || pts[1].x != 0 || pts[1].y != 2 { #panic("array") }
   mixed := [.{ x: 8 }, Point{ y: 9 }]
-  if mixed[0].x != 8 || mixed[0].y != 20 || mixed[1].x != 10 || mixed[1].y != 9 { #panic("mixed array") }
+  if mixed[0].x != 8 || mixed[0].y != 0 || mixed[1].x != 0 || mixed[1].y != 9 { #panic("mixed array") }
 
   // Slice literal inside nested struct call argument
   score := describe_table(.{
@@ -119,12 +119,12 @@ fn main() {
   if read_ptr(&.{ x: 4, y: 5 }) != 405 { #panic("addr") }
 
   // Generic struct
-  w: Wrap<i32> = .{ value: 42 }
+  w: Wrap<i32> = .{ value: 42, ok: true }
   if w.value != 42 || !w.ok { #panic("generic") }
 
   // Catch fallback
   fb := maybe_point(true) catch .{ x: 50 }
-  if fb.x != 50 || fb.y != 20 { #panic("catch fallback") }
+  if fb.x != 50 || fb.y != 0 { #panic("catch fallback") }
   ok := maybe_point(false) catch .{}
   if ok.x != 3 || ok.y != 4 { #panic("catch ok") }
 }

@@ -128,16 +128,16 @@ fn main() {
 use a "core/strings"
 fn main() {}
 '''), "duplicate import alias 'a'")
-    run(project(root, 'assert-pass', '''#assert(#sizeof(Header) == 12 && #alignof(Header) == 1, "packed header")
+    run(project(root, 'assert-pass', '''#assert(#typeof(Header).size == 12 && #typeof(Header).alignment == 1, "packed header")
 packed struct Header { tag: u32, size: u64 }
 const COUNT: usize = 4
 const OFFSET: i32 = -3
-#assert(COUNT * #sizeof(u32) <= 16)
+#assert(COUNT * #typeof(u32).size <= 16)
 #assert(OFFSET < 0 && !(OFFSET * 2 > -6))
 fn main() {}
 '''))
     check(project(root, 'assert-fail', '''struct Header { tag: u32, size: u64 }
-#assert(#sizeof(Header) == 12, "header layout changed")
+#assert(#typeof(Header).size == 12, "header layout changed")
 fn main() {}
 '''), '#assert failed: header layout changed')
     check(project(root, 'assert-runtime', '''state: i32 = 1
@@ -145,25 +145,28 @@ fn main() {}
 fn answer() i32 { return state }
 fn main() {}
 '''), 'cannot access mutable global during compile-time evaluation')
-    run(project(root, 'offsetof', '''struct Header { tag: u8, size: u64, flags: u16 }
+    run(project(root, 'offsetof', '''use "core/reflect"
+struct Header { tag: u8, size: u64, flags: u16 }
 packed struct Packed { tag: u8, size: u64 }
-#assert(#offsetof(Header, size) == 8 && #offsetof(Header, flags) == 16)
-#assert(#offsetof(Packed, size) == 1)
+#assert(reflect.field_offset<Header>("size") == 8 && reflect.field_offset<Header>("flags") == 16)
+#assert(reflect.field_offset<Packed>("size") == 1)
 fn main() {
   h: Header
-  if #cast(usize, &h.flags) - #cast(usize, &h) != #offsetof(Header, flags) { #panic("offset") }
+  if #cast(usize, &h.flags) - #cast(usize, &h) != reflect.field_offset<Header>("flags") { #panic("offset") }
   p: Packed
-  if #cast(usize, &p.size) - #cast(usize, &p) != #offsetof(Packed, size) { #panic("packed") }
+  if #cast(usize, &p.size) - #cast(usize, &p) != reflect.field_offset<Packed>("size") { #panic("packed") }
 }
 '''))
-    check(project(root, 'offsetof-field', '''struct A { x: u8 }
-#assert(#offsetof(A, y) == 0)
+    check(project(root, 'offsetof-field', '''use "core/reflect"
+struct A { x: u8 }
+#assert(reflect.field_offset<A>("y") == 0)
 fn main() {}
-'''), '#offsetof names an unknown field')
-    check(project(root, 'offsetof-type', '''#assert(#offsetof(u8, x) == 0)
+'''), 'unknown field')
+    check(project(root, 'offsetof-type', '''use "core/reflect"
+#assert(reflect.field_offset<u8>("x") == 0)
 fn main() {}
-'''), '#offsetof requires a struct type')
-    check(project(root, 'assert-type', '''#assert(#sizeof(u8))
+'''), 'reflect.field_offset requires a struct or union type')
+    check(project(root, 'assert-type', '''#assert(#typeof(u8).size)
 fn main() {}
 '''), '#assert condition must be bool')
 

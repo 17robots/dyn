@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""#init(p) makes *p a fresh value, zero then field defaults, for every type,
-over dirty memory, in debug and release and on the tree code generator."""
+"""Fresh initialization (zero + compile-time struct field defaults) over dirty
+memory, #alloc/#try_alloc/#take, zeroed bulk #alloc_many/[N]T, and removed #init."""
 import os
 from pathlib import Path
 import subprocess
@@ -15,31 +15,45 @@ enum Color { Red, Green, Blue }
 enum Shape { Dot, Circle(f64) }
 struct Settings { size: i32 = 7, name: []const u8 = "x", flags: u64 }
 
+g_settings: Settings
+
 fn dirty<T>() *T in region {
   value := #alloc(T)
-  bytes := #slice(#cast(*u8, value), #sizeof(T))
+  bytes := #slice(#cast(*u8, value), #typeof(T).size)
   for i in 0..bytes.len { bytes[i] = 0xab }
   return value
+}
+
+fn zero_out<T>(p: *T) {
+  z: T
+  p.* = z
 }
 
 fn main() {
   region {
     s := dirty<Settings>()
-    #init(s)
+    s.* = .{}
     n := dirty<u64>()
-    #init(n)
+    zero_out(n)
     a := dirty<[5]u16>()
-    #init(a)
+    zero_out(a)
     t := dirty<[]const u8>()
-    #init(t)
+    zero_out(t)
     c := dirty<Color>()
-    #init(c)
+    zero_out(c)
     p := dirty<Shape>()
-    #init(p)
+    zero_out(p)
     f := dirty<f64>()
-    #init(f)
+    zero_out(f)
     pushed := #alloc(Settings)
-    console.println("{} {} {} {} {} {} {} {} {}", s.size, s.name, s.flags, n.*, a.*[4], t.*.len, c.* == Color.Red, f.*, pushed.size)
+    tried := #try_alloc(Settings) catch { #panic("try_alloc failed") }
+    bulk := #alloc_many(Settings, 2)
+    arr: [2]Settings
+    loc := Settings{ size: 99, flags: 3 }
+    taken := #take(&loc)
+    console.println("{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+      s.size, s.name, s.flags, n.*, a.*[4], t.*.len, c.* == Color.Red, f.*,
+      pushed.size, tried.size, bulk[0].size, arr[0].size, taken.size, loc.size, g_settings.size)
     case p.* {
       Shape.Dot => { console.println("dot") }
       _ => { console.println("not dot") }
@@ -47,7 +61,7 @@ fn main() {
   }
 }
 '''
-EXPECTED = '7 x 0 0 0 0 true 0 7\ndot\n'
+EXPECTED = '7 x 0 0 0 0 true 0 7 7 0 0 99 7 7\ndot\n'
 with tempfile.TemporaryDirectory(prefix='dyn-init-fresh-') as temporary:
     project = Path(temporary) / 'project'
     project.mkdir()
@@ -58,4 +72,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-init-fresh-') as temporary:
                        check=True, timeout=180)
         output = subprocess.run([str(program)], capture_output=True, text=True, check=True, timeout=30).stdout
         assert output == EXPECTED, (name, output)
-print('PASS #init: zero then defaults for structs, numbers, arrays, slices, enums (debug, release)')
+
+    # Removed #init diagnostic
+    (project / 'main.dyn').write_text('fn main() {\n  x: i32 = 1\n  #init(&x)\n}\n')
+    r = subprocess.run([DYN, 'check', str(project), '--no-cache'], capture_output=True, text=True, timeout=30)
+    assert r.returncode != 0 and '#init was removed' in r.stderr, r.stderr
+print('PASS fresh init with struct defaults, zero bulk, and removed #init diagnostic (debug, release)')

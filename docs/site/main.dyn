@@ -15,6 +15,7 @@ use "core/strings"
 use "std/console"
 use "std/fs"
 use "std/process"
+use "core/mem"
 
 const MaxPageBytes: usize = 4 << 20
 const Assets: [3]str = ["site.css", "site.js", "favicon.svg"]
@@ -65,7 +66,7 @@ fn read_nav(base: str, nav_rel: str, generated: bool, pages: *[..]Page) !io.IoEr
     region scratch {
       text := #cast(str, try fs.read_all(path.join(base, source), MaxPageBytes))
       in keep {
-        title = #clone(first_line(text))
+        title = mem.clone(first_line(text))
       }
     }
 
@@ -102,7 +103,7 @@ fn read_pages(root: str, extra: str) []Page!io.IoErr in region {
   if extra.len != 0 {
     try read_nav(extra, "nav.txt", true, &pages)
   }
-  result := #alloc([]Page, pages.len)
+  result := #alloc_many(Page, pages.len)
   for p, i in pages {
     result[i] = p
   }
@@ -179,7 +180,7 @@ fn build_search(site: *Site) !io.IoErr {
 
 fn copy_assets(site: *const Site) !io.IoErr {
   region scratch {
-    buffer := #alloc([]u8, 64 * 1024)
+    buffer := #alloc_many(u8, 64 * 1024)
     for name in Assets {
       from := path.join(site.root, path.join("docs/site/assets", name))
       _ = try fs.copy_file(from, path.join(site.output, name), buffer)
@@ -204,7 +205,7 @@ fn load_release(root: str) str in region keep {
     after := rest[open + 1..]
     close := strings.find_byte(after, '"') catch { return "0.1.0-preview" }
     in keep {
-      return #clone(after[..close])
+      return mem.clone(after[..close])
     }
   }
 }

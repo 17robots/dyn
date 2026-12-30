@@ -100,7 +100,7 @@ fn main() {
     state.router = http.router(routes[..], state)
     if state.router.failed { #panic("bad route") }
 
-    workers := #alloc([]evented.Worker, WorkerCount)
+    workers := #alloc_many(evented.Worker, WorkerCount)
     evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 64, config, route, state) catch { #panic("start server") }
     console.println("port {}", evented.local_port(workers))
 

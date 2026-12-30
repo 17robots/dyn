@@ -102,23 +102,22 @@ report. Release programs install no handler.
 
 ## Stale memory
 
-A pointer or slice from an arena goes stale when the arena takes its memory back:
-`mem.arena_rewind` to a mark taken before it, `mem.arena_reset` or `mem.arena_release`.
+A pointer or slice from a region goes stale when the region takes its memory back:
+`#clear(&r)` or exiting its `region { ... }` scope (or overwriting/dropping a struct-owned `mem: region`).
 A local's address goes stale when its call returns. The compiler rejects the direct cases,
 returning a local's address or storing it in a global, and `dyn vet` flags one stored through a
-parameter or into arena memory. `--check-memory` finds the rest at run time; it changes no
+parameter or into region memory. `--check-memory` finds the rest at run time; it changes no
 normal build.
 
 `--check-memory` (debug or release) makes stale use fault at run time on Linux, macOS and
-Windows. Every arena on OS pages then:
+Windows. Every region on OS pages then:
 
-- fills what a rewind or reset takes back with `0xDD`, and makes its whole pages inaccessible
-  until a push reaches them again (Linux and macOS `mprotect`, Windows decommits them);
+- fills what `#clear` or exit takes back with `0xDD`, and makes its whole pages inaccessible
+  until a new allocation reaches them again (Linux and macOS `mprotect`, Windows decommits them);
 - keeps each released block reserved with no access and its pages dropped, so a pointer into it
-  faults even after the OS would have handed the address to a new arena. The newest 256
+  faults even after the OS would have handed the address to a new region. The newest 256
   released blocks stay reserved; the oldest goes back to the OS as another comes in;
-- panics when a thread other than its creator pushes, rewinds or releases it
-  (`mem.arena_transfer` hands it over).
+- checks region ownership and disables container free-list reuse so stale container views fault.
 
 Each call of your own functions also keeps the locals whose address it takes in a frame of
 fresh pages instead of on the stack, and gives the pages back when it returns without ever
@@ -127,7 +126,6 @@ that use, with the stack trace of the use, instead of reading whatever the stack
 Std and vendor functions keep their locals on the stack. Each such call costs two system calls.
 
 Bytes in the same page as live data are only poisoned, so a stale read there returns `0xDD`
-(221) instead of faulting. Arenas on caller buffers and `mem.within` blocks are poisoned only,
-and bare-metal and WebAssembly targets have no page protection. Each rewind and each push into
+(221) instead of faulting. Regions backed by caller stack buffers are poisoned only,
+and bare-metal and WebAssembly targets have no page protection. Each clear and each allocation into
 protected pages costs a system call, so use the flag to find bugs, not in production.
-`mem.arena_enable_protect(arena)` turns on the page part for one arena without the flag.

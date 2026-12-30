@@ -55,7 +55,7 @@ fn main() {
     local.a[3] = 9
     other := local
     zeroed: [300]u8
-    buffer := #alloc([]u8, 300)
+    buffer := #alloc_many(u8, 300)
     copy_slice(buffer, zeroed[..])
     _ = mix()
     items: [..]Big

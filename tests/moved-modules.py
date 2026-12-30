@@ -179,7 +179,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-moved-modules-') as temporary:
         (core / 'main.dyn').read_text()
     # Removed heap/mem and heap/container/* report built-in region/container hints.
     for mod, expected_hint in (
-        ('heap/mem', "use built-in regions ('region { ... }', 'in region', '#alloc', '#clone')"),
+        ('heap/mem', "use built-in regions ('region { ... }', 'in region', '#alloc', '#alloc_many') and 'core/mem'"),
         ('heap/container/array', "use built-in dynamic arrays '[..]T'"),
         ('heap/container/map', "use built-in hash maps 'map[K]V'"),
         ('heap/container/set', "use built-in 'map[K]struct{}'"),

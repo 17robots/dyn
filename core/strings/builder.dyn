@@ -1,6 +1,7 @@
 use io "core/io"
 use "core/fmt"
 use "core/slice"
+use "core/math"
 
 // Byte and UTF-8 string construction share this byte-oriented builder. No UTF-8
 // validation is implied. A builder grows in the active region (Stream-A bump
@@ -17,7 +18,7 @@ pub nocopy struct Builder {
 pub fn make_builder(capacity: usize) Builder in region {
   state: Builder
   if capacity > 0 {
-    state.buf = #alloc([]u8, capacity)
+    state.buf = #alloc_many(u8, capacity)
   }
   return #take(&state)
 }
@@ -26,14 +27,14 @@ fn grow(state: *Builder, need: usize) in region {
   if need <= state.buf.len { return }
   cap: usize = 64
   if state.buf.len > 0 {
-    if state.buf.len > #max(usize) / 2 {
+    if state.buf.len > math.max_value<usize>() / 2 {
       cap = need
     } else {
       cap = state.buf.len * 2
     }
   }
   if cap < need { cap = need }
-  next := #alloc([]u8, cap)
+  next := #alloc_many(u8, cap)
   if state.length > 0 {
     _ = slice.copy(next[..state.length], state.buf[..state.length])
   }
@@ -82,7 +83,7 @@ pub fn reserve(state: *Builder, capacity: usize) in region {
 // Source may borrow this builder.
 pub fn push_bytes(state: *Builder, source: []const u8) in region {
   if source.len == 0 { return }
-  if source.len > #max(usize) - state.length {
+  if source.len > math.max_value<usize>() - state.length {
     #panic("strings.Builder size overflows")
   }
   need := state.length + source.len
@@ -100,7 +101,7 @@ pub fn push(state: *Builder, source: str) in region {
 
 // Appends one byte, growing geometrically in the active region.
 pub fn push_byte(state: *Builder, byte: u8) in region {
-  if state.length == #max(usize) {
+  if state.length == math.max_value<usize>() {
     #panic("strings.Builder size overflows")
   }
   if state.length >= state.buf.len {

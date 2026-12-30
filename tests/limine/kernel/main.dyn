@@ -22,7 +22,7 @@ struct Gate {
   zero: u32,
 }
 
-#assert(#sizeof(Gate) == 16)
+#assert(#typeof(Gate).size == 16)
 
 idt: [256]Gate
 interrupts: u64
@@ -44,7 +44,7 @@ fn install_idt() {
       offset_middle: #cast(u16, (handler >> 16) & 0xffff), offset_high: #cast(u32, handler >> 32),
       zero: 0 }
   }
-  pointer := arch.DescriptorPointer{ limit: #cast(u16, #sizeof(Gate) * idt.len - 1), base: #cast(u64, &idt[0]) }
+  pointer := arch.DescriptorPointer{ limit: #cast(u16, #typeof(Gate).size * idt.len - 1), base: #cast(u64, &idt[0]) }
   arch.lidt(&pointer)
 }
 
@@ -83,7 +83,7 @@ fn kernel_main() {
   stdio.println("cpuid leaves {} cr0 pe {} long {}", result.eax > 0, (arch.read_cr0() & 1) == 1,
     (arch.rdmsr(0xc0000080) & 0x400) != 0)
   region {
-    bytes := #alloc([]u8, 16)
+    bytes := #alloc_many(u8, 16)
     bytes[0] = 7
     stdio.println("arena {} cs {x}", bytes[0], arch.read_cs())
   }

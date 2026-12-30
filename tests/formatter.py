@@ -71,7 +71,7 @@ fn pick(wide: bool) i64 {
 }
 '''
 
-SPACING = '''struct Point { x:i32, y:i32 = 3 }
+SPACING = '''struct Point { x:i32, y:i32 }
 const Limit:i32 = 10
 fn add(a, b:i32, c:*const u8, rest:...any) i32 {
   total:i32=a+b*2
@@ -85,7 +85,7 @@ fn add(a, b:i32, c:*const u8, rest:...any) i32 {
 }
 fn main() { _ = add(1, 2, nil) }
 '''
-SPACED = '''struct Point { x: i32, y: i32 = 3 }
+SPACED = '''struct Point { x: i32, y: i32 }
 const Limit: i32 = 10
 fn add(a, b: i32, c: *const u8, rest: ...any) i32 {
   total: i32 = a + b * 2

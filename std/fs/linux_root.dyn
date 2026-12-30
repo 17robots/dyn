@@ -16,7 +16,7 @@ fn native_open_in_root(root: Root, name: str, out: *File) bool!io.IoErr {
   if raw == nil { fail .InvalidInput }
   // O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS.
   how := OpenHow{ flags: 524288, resolve: 14 }
-  opened := sys.syscall4(sys.Openat2, dir_fd, raw, &how, #sizeof(OpenHow))
+  opened := sys.syscall4(sys.Openat2, dir_fd, raw, &how, #typeof(OpenHow).size)
   if opened == -38 { return false }
   if opened == -40 || opened == -18 { fail .InvalidInput }
   if opened < 0 { fail native_err(opened) }

@@ -60,7 +60,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-module-names-') as temporary:
     project = Path(temporary)
     (project / 'game').mkdir()
     (project / 'game/game.dyn').write_text('pub const Count: i32 = 4\n\n'
-                                           'fn reserve_bytes(n: usize) []u8 in region { return #alloc([]u8, n) }\n\n'
+                                           'fn reserve_bytes(n: usize) []u8 in region { return #alloc_many(u8, n) }\n\n'
                                            'pub fn take() []u8 in region {\n'
                                            '  return reserve_bytes(Count)\n}\n')
     (project / 'main.dyn').write_text('use "game"\n\nfn main() {\n'
@@ -99,13 +99,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-literal-local-') as temporary:
     assert "total := 0 gave total type i32; declare it total: usize = 0" in text, text
     assert "replace ' := ' with ': usize = '" in text, text
     assert "#cast(i32" not in text, text
-# An omitted nested struct field with defaults must not make `dyn fix` strip the
+# An omitted nested struct field must not make `dyn fix` strip the
 # outer struct literal's type name on an inferred `:=` initializer, while an
 # explicitly typed local still normalizes to `.{ ... }`.
 with tempfile.TemporaryDirectory(prefix='dyn-fix-nested-defaults-') as temporary:
     project = Path(temporary)
     (project / 'main.dyn').write_text(
-        'struct Inner { value: i32 = 7 }\n'
+        'struct Inner { value: i32 }\n'
         'struct Outer { count: i32, inner: Inner }\n\n'
         'fn main() {\n'
         '  a := Outer{ count: 1 }\n'

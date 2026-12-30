@@ -270,9 +270,9 @@ fn test_default_type_params() {
 
   // Generic function with default type parameter (inferred from default when omitted)
   z := zero_of()
-  check(z == 0 && #sizeof(z) == 8, "zero_of default i64")
+  check(z == 0 && #typeof(z).size == 8, "zero_of default i64")
   z8 := zero_of<u8>()
-  check(z8 == 0 && #sizeof(z8) == 1, "zero_of<u8>")
+  check(z8 == 0 && #typeof(z8).size == 1, "zero_of<u8>")
 
   // `_` placeholder in struct type args uses that parameter's default
   t_def: Thing = Thing{ a: 1.0, b: 2.0 }
@@ -281,12 +281,12 @@ fn test_default_type_params() {
   db := t_def.b
   sa := t_skip.a
   sb := t_skip.b
-  check(#sizeof(da) == 4 && #sizeof(db) == 4, "Thing all defaults")
-  check(#sizeof(sa) == 4 && #sizeof(sb) == 8, "Thing<_, f64>")
+  check(#typeof(da).size == 4 && #typeof(db).size == 4, "Thing all defaults")
+  check(#typeof(sa).size == 4 && #typeof(sb).size == 8, "Thing<_, f64>")
 
   // `_` placeholder in generic function call lets inference fill In while explicitly fixing Out
   tagged := tag_value<_, u16>("hello")
-  check(tagged == 0 && #sizeof(tagged) == 2, "tag_value<_, u16>")
+  check(tagged == 0 && #typeof(tagged).size == 2, "tag_value<_, u16>")
 }
 
 fn test_wildcards_and_validation() {

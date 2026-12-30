@@ -46,9 +46,9 @@ pub fn make<T>(capacity: usize) Pool<T> in region {
     #panic("pool capacity does not fit a handle index")
   }
   pool: Pool<T>
-  pool.items = #alloc([]T, capacity)
-  pool.generations = #alloc([]u32, capacity)
-  pool.links = #alloc([]u32, capacity)
+  pool.items = #alloc_many(T, capacity)
+  pool.generations = #alloc_many(u32, capacity)
+  pool.links = #alloc_many(u32, capacity)
   pool.free_first = NoSlot
   pool.free_last = NoSlot
   if capacity != 0 {
@@ -185,9 +185,9 @@ pub fn reserve<T>(pool: *Pool<T>, min_capacity: usize) in region {
   if old_cap < #cast(usize, NoSlot) / 2 && old_cap * 2 > new_cap {
     new_cap = old_cap * 2
   }
-  new_items := #alloc([]T, new_cap)
-  new_generations := #alloc([]u32, new_cap)
-  new_links := #alloc([]u32, new_cap)
+  new_items := #alloc_many(T, new_cap)
+  new_generations := #alloc_many(u32, new_cap)
+  new_links := #alloc_many(u32, new_cap)
   for i in 0..old_cap {
     new_items[i] = #take(&pool.items[i])
     new_generations[i] = pool.generations[i]

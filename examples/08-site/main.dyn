@@ -17,6 +17,7 @@ use "core/path"
 use "std/process"
 use "core/sort"
 use "core/strings"
+use "core/mem"
 
 const MaxPageBytes: usize = 1 << 20
 const HexDigits: []const u8 = "0123456789abcdef"
@@ -86,9 +87,9 @@ fn list_pages(source: str) []str!io.IoErr in region out {
       }
     }
     in out {
-      names := #alloc([]str, selected.len)
+      names := #alloc_many(str, selected.len)
       for name, i in selected {
-        names[i] = #clone(name)
+        names[i] = mem.clone(name)
       }
       return names
     }
@@ -111,7 +112,7 @@ fn build_page(source: str, output: str, file_name: str) Page!io.IoErr in region 
     read := #cast(str, try fs.read_all(input, MaxPageBytes))
     // Escaping turns one byte into at most six ("&quot;"), and the title is
     // written twice (<title> and <h1>), plus room for tags and boilerplate.
-    writer := html.writer(#alloc([]u8, 12 * read.len + 2048))
+    writer := html.writer(#alloc_many(u8, 12 * read.len + 2048))
     title := render_page(&writer, read)
     if html.overflowed(&writer) { fail .Capacity }
 
@@ -119,7 +120,7 @@ fn build_page(source: str, output: str, file_name: str) Page!io.IoErr in region 
     target := path.join(output, page_name)
     try write_atomic_unique(target, html.output(&writer).bytes)
     in out {
-      return .{ name: #clone(stem), title: #clone(title) }
+      return .{ name: mem.clone(stem), title: mem.clone(title) }
     }
   }
 }
@@ -130,7 +131,7 @@ fn build_index(output: str, pages: []const Page) !io.IoErr {
     for page in pages {
       size += 6 * (page.name.len + page.title.len) + 64
     }
-    writer := html.writer(#alloc([]u8, size))
+    writer := html.writer(#alloc_many(u8, size))
     header(&writer, "All pages")
     open_tag(&writer, "<ul>\n")
     for page in pages {
@@ -168,7 +169,7 @@ fn main() i32 {
     // Each step that can fail says which path it was working on.
     names := list_pages(source) catch err { return report(source, err) }
     fs.make_directory(output) catch err { return report(output, err) }
-    pages := #alloc([]Page, names.len)
+    pages := #alloc_many(Page, names.len)
     for file_name, i in names {
       pages[i] = build_page(source, output, file_name) catch err { return report(file_name, err) }
     }

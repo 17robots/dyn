@@ -61,7 +61,7 @@ fn invalid_input(capture: Capture) bool {
   }
 }
 fn copy(source: []const u8) []u8 in region {
-  destination := #alloc([]u8, source.len)
+  destination := #alloc_many(u8, source.len)
   _ = slice.move(destination, source)
   return destination
 }
@@ -133,7 +133,7 @@ fn main() {
         panic_program = root / ('panic-' + mode)
         subprocess.run([str(DYN), 'build', str(project), '--'+mode, '--output', str(panic_program), '--jobs', '1'], check=True, timeout=60)
         panic = subprocess.run([str(panic_program)], capture_output=True, timeout=10)
-        assert panic.returncode != 0 and b'fixed buffer capacity exceeded' in panic.stderr, panic
+        assert panic.returncode != 0 and b'region:' in panic.stderr, panic
         assert pidfile.exists(), 'exhaustion must occur after spawn'
         pid = int(pidfile.read_text())
         # A panic ends the parent without running defers, so the child is not

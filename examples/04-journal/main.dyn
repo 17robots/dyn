@@ -18,6 +18,7 @@
 use "core/bufio"
 use "std/console"
 use "core/strings"
+use "core/mem"
 
 // Notes form a linked list, newest first. Each note and its text live in the
 // permanent region.
@@ -39,7 +40,7 @@ fn add_note(journal: *Journal, text: str) in region {
   note := #alloc(Note)
   // text points into the line buffer, which the next line overwrites. Keep
   // a copy in the region that lives as long as the note.
-  note.text = #clone(text)
+  note.text = mem.clone(text)
   note.previous = journal.newest
   journal.count += 1
   journal.text_bytes += note.text.len

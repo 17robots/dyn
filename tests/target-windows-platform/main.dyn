@@ -4,7 +4,7 @@ use platform "std/os/windows"
 
 fn main() {
   region {
-    memory := #alloc([]u8, 4096)
+    memory := #alloc_many(u8, 4096)
     memory[0] = 42
   }
   descriptor := platform.file_open("dyn-platform-probe", false, false) catch -1

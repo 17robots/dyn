@@ -3,6 +3,7 @@
 use cabi "core/c"
 use raw_bytes "core/bytes"
 use win "std/os/windows"
+use "core/math"
 pub const AddressFamilyIpv6: usize = 23
 pub type Descriptor = isize
 pub struct PollDescriptor { descriptor: Descriptor, events: i16, returned: i16, saved_events: i16 }
@@ -70,7 +71,7 @@ fn native_bind(descriptor: isize, address: *const u8, length: usize) isize {
 }
 fn native_accept(descriptor: isize, address: *u8, length: *u32, nonblocking: bool) isize {
   value := raw_accept(#cast(usize, descriptor), address, length)
-  if value == #max(usize) { return win.socket_error() }
+  if value == math.max_value<usize>() { return win.socket_error() }
   return accepted_nonblocking(#cast(isize, value), nonblocking)
 }
 fn native_local(descriptor: isize, address: *u8, length: *u32) isize {
@@ -203,5 +204,5 @@ const MulticastTtlOption: usize = 10
 const MulticastLoopOption: usize = 11
 fn native_multicast_byte(descriptor: isize, option: usize, value: u8) isize {
   native: u32 = value
-  return native_set_option(descriptor, 0, option, &native, #sizeof(u32))
+  return native_set_option(descriptor, 0, option, &native, #typeof(u32).size)
 }

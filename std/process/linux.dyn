@@ -3,6 +3,7 @@ use io "core/io"
 use os "std/os/linux"
 use fs "std/fs"
 use "std/os/linux/sys"
+use "core/math"
 fn pipe_open_native(options: PipeOptions) Pipe!io.IoErr {
   descriptors: [2]i32
   result := sys.syscall2(sys.Pipe2, &descriptors[0], 524288)
@@ -60,7 +61,7 @@ fn executable_native(path: []const u8) bool {
 }
 
 fn arguments_native() []str!io.IoErr in region {
-  raw := try fs.read_all("/proc/self/cmdline", #max(usize))
+  raw := try fs.read_all("/proc/self/cmdline", math.max_value<usize>())
   count: usize = 0
   for byte in raw {
     if byte == 0 {

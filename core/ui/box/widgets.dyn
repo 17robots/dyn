@@ -4,6 +4,7 @@
 use utf8 "core/unicode/utf8"
 use unicode_text "core/unicode"
 use "core/slice"
+use "core/mem"
 
 // A box that lays its children left to right.
 pub fn row(state: *State, label: []const u8) *Box in region {
@@ -45,7 +46,7 @@ pub fn label_font(state: *State, text: []const u8, font_id: u16) Signal in regio
 // computes its height automatically from wrapped line count.
 pub fn paragraph(state: *State, label: []const u8, text: []const u8, font_id: u16) *Box in region {
   box := build(state, DrawText | WrapText, label)
-  box.text = #clone(text)
+  box.text = mem.clone(text)
   box.font_id = font_id
   box.width = percent(1.0, 0.0)
   box.height = text_size(2.0, 1.0)
@@ -358,7 +359,7 @@ fn insert(storage: []u8, edit: *Edit, text: []const u8) bool {
     if byte == 0 || byte == 10 || byte == 13 { return false }
   }
   region scratch {
-    replacement := #clone(text)
+    replacement := mem.clone(text)
     remove(storage, edit, low, high)
     edit.cursor = low
     index := edit.length
@@ -621,7 +622,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
         low = 0
         high = edit.length
       }
-      state.copied = #clone(storage[low..high])
+      state.copied = mem.clone(storage[low..high])
       if input.cut && high != low {
         remove(storage, edit, low, high)
         edit.cursor = low
@@ -646,7 +647,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
   }
   focused = state.focused == box.key
   result.focused = focused
-  box.text = #clone(storage[..edit.length])
+  box.text = mem.clone(storage[..edit.length])
   composing := state.input.composition
   if !focused || !utf8.valid(composing) {
     composing = ""
@@ -658,7 +659,7 @@ pub fn text_field(state: *State, label: []const u8, storage: []u8, edit: *Edit) 
     high := selection_high(edit)
     // Preview the replacement as one text run. Overlaying a second label
     // would draw preedit on top of the unchanged suffix beneath it.
-    preview := #alloc([]u8, edit.length - (high - low) + composing.len)
+    preview := #alloc_many(u8, edit.length - (high - low) + composing.len)
     _ = slice.copy(preview[..low], storage[..low])
     _ = slice.copy(preview[low..low + composing.len], composing)
     _ = slice.copy(preview[low + composing.len..], storage[high..edit.length])
@@ -840,7 +841,7 @@ fn wrap_line_bounds(state: *const State, box: *const Box, text: []const u8, offs
 // Read-only wrapped multi-line paragraph supporting mouse drag selection and Ctrl+C copy.
 pub fn selectable_paragraph(state: *State, label: []const u8, text: []const u8, font_id: u16, sel: *TextSelection) Signal in region {
   box := build(state, Focusable | Clickable | DrawText | WrapText, label)
-  box.text = #clone(text)
+  box.text = mem.clone(text)
   box.font_id = font_id
   box.width = percent(1.0, 0.0)
   box.height = text_size(2.0, 1.0)
@@ -872,7 +873,7 @@ pub fn selectable_paragraph(state: *State, label: []const u8, text: []const u8, 
         lo = hi
         hi = tmp
       }
-      state.copied = #clone(text[lo..hi])
+      state.copied = mem.clone(text[lo..hi])
     }
   }
   if sel.anchor != sel.cursor {
@@ -941,7 +942,7 @@ fn insert_multiline(storage: []u8, edit: *Edit, text: []const u8) bool {
     if byte == 0 { return false }
   }
   region scratch {
-    replacement := #clone(text)
+    replacement := mem.clone(text)
     remove(storage, edit, low, high)
     edit.cursor = low
     index := edit.length
@@ -1028,10 +1029,10 @@ pub fn text_area(state: *State, label: []const u8, storage: []u8, area: *TextAre
         edit.selecting = edit.length != 0
       }
       if input.copy && edit.selecting {
-        state.copied = #clone(storage[selection_low(edit)..selection_high(edit)])
+        state.copied = mem.clone(storage[selection_low(edit)..selection_high(edit)])
       }
       if input.cut && edit.selecting {
-        state.copied = #clone(storage[selection_low(edit)..selection_high(edit)])
+        state.copied = mem.clone(storage[selection_low(edit)..selection_high(edit)])
         remove(storage, edit, selection_low(edit), selection_high(edit))
         result.changed = true
       }
@@ -1159,7 +1160,7 @@ pub fn text_area(state: *State, label: []const u8, storage: []u8, area: *TextAre
 
   focused = state.focused == box.key
   result.focused = focused
-  box.text = #clone(storage[..edit.length])
+  box.text = mem.clone(storage[..edit.length])
   // Compute vertical scroll extent from wrapped lines.
   inset_x := box.padding[0]
   if inset_x <= 0.0 { inset_x = 4.0 }

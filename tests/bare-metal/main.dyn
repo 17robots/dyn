@@ -31,7 +31,7 @@ fn main() {
       sum += value
     }
     print_number("sum ", sum)
-    particles := #alloc([]Particle, 4)
+    particles := #alloc_many(Particle, 4)
     for *particle in particles {
       particle.velocity = 1.5
     }
@@ -42,7 +42,7 @@ fn main() {
     }
     print_number("position ", #cast(u64, particles[3].x))
     region scratch(from: &outer) {
-      bytes := #alloc([]u8, 4096)
+      bytes := #alloc_many(u8, 4096)
       bytes[4095] = 7
       print_number("scratch ", #cast(u64, bytes[4095]))
     }
@@ -55,7 +55,7 @@ fn main() {
     big: u64 = 0xFFFFFFFF
     big = big * 3 + 7
     print_number("wide ", big / 5 + big % 1000)
-    pointer_size := #sizeof(usize)
+    pointer_size := #typeof(usize).size
     print_number("usize ", #cast(u64, pointer_size) * 8)
   }
 }

@@ -43,6 +43,7 @@ struct Parser {
   source: []const u8,
   // The first malformed byte stops the parse.
   failed: bool,
+  oom: bool,
   error_offset: usize,
   at: usize,
 }
@@ -51,12 +52,13 @@ struct Parser {
 pub const Nil: Node = Node{}
 
 // Nodes are allocated in the active region. The root is never nil. Malformed
-// text fails with Invalid at the offending byte.
+// text fails with Invalid at the offending byte; region exhaustion fails with TooLarge.
 pub fn parse(source: []const u8) *Node!parse.ParseErr in region {
   parser := Parser{ source: source }
-  root := #alloc(Node)
+  root := #try_alloc(Node) catch { fail .TooLarge(0) }
   root.kind = .Root
   parse_children(&parser, root, 0)
+  if parser.oom { fail .TooLarge(parser.error_offset) }
   if parser.failed { fail .Invalid(parser.error_offset) }
   return root
 }
@@ -283,7 +285,9 @@ fn parse_children(parser: *Parser, parent: *Node, close: u8) in region {
       failed_at(parser, "unexpected token", parser.at)
       return
     }
-    append(parent, parse_node(parser))
+    n := parse_node(parser)
+    if n == nil { return }
+    append(parent, n)
   }
 }
 
@@ -302,7 +306,12 @@ fn parse_group(parser: *Parser, node: *Node) in region {
 
 fn parse_node(parser: *Parser) *Node in region {
   source := parser.source
-  node := #alloc(Node)
+  node := #try_alloc(Node) catch {
+    parser.failed = true
+    parser.oom = true
+    parser.error_offset = parser.at
+    return nil
+  }
   node.kind = .Main
   node.offset = parser.at
   for parser.at < source.len && source[parser.at] == '@' {
@@ -312,7 +321,12 @@ fn parse_node(parser: *Parser) *Node in region {
       failed_at(parser, "missing tag name", tag_offset)
       return node
     }
-    tag_node := #alloc(Node)
+    tag_node := #try_alloc(Node) catch {
+      parser.failed = true
+      parser.oom = true
+      parser.error_offset = tag_offset
+      return nil
+    }
     tag_node.kind = .Tag
     tag_node.offset = tag_offset
     read_label(parser, tag_node)

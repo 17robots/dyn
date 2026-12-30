@@ -1,4 +1,5 @@
 use parse "core/parse"
+use "core/mem"
 // Word boundaries (UAX #29) and line break opportunities (UAX #14), Unicode
 // 17 default rules. Both take the whole text and return byte offsets in the
 // active region; working storage is proportional to the code point count and
@@ -149,10 +150,10 @@ pub fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out {
   n := count
   if n == 0 { return empty }
   region scratch {
-    result := #alloc([]usize, n)
-    values := #alloc([]u32, n)
-    starts := #alloc([]usize, n)
-    units := #alloc([]Unit, n)
+    result := #alloc_many(usize, n)
+    values := #alloc_many(u32, n)
+    starts := #alloc_many(usize, n)
+    units := #alloc_many(Unit, n)
     decode_values(text, values, starts)
     // WB4: Extend, Format and ZWJ attach to the preceding unit, except after
     // CR, LF and Newline. Boundaries inside a unit are decided by WB3 and WB4.
@@ -230,7 +231,9 @@ pub fn word_breaks(text: []const u8) []usize!parse.ParseErr in region out {
     }
     result[used] = text.len
     used += 1
-    in out { return #clone(result[..used]) }
+    in out {
+      return mem.clone(result[..used])
+    }
   }
 }
 
@@ -401,10 +404,10 @@ pub fn line_breaks(text: []const u8) []LineBreak!parse.ParseErr in region out {
   n := count
   if n == 0 { return empty }
   region scratch {
-    result := #alloc([]LineBreak, n)
-    values := #alloc([]u32, n)
-    starts := #alloc([]usize, n)
-    units := #alloc([]Unit, n)
+    result := #alloc_many(LineBreak, n)
+    values := #alloc_many(u32, n)
+    starts := #alloc_many(usize, n)
+    units := #alloc_many(Unit, n)
     decode_values(text, values, starts)
     // LB9 attaches CM and ZWJ to the preceding unit unless it is BK, CR, LF, NL,
     // SP or ZW; LB10 treats a mark left alone as AL.
@@ -441,6 +444,8 @@ pub fn line_breaks(text: []const u8) []LineBreak!parse.ParseErr in region out {
     }
     result[used] = LineBreak{ offset: text.len, mandatory: true }
     used += 1
-    in out { return #clone(result[..used]) }
+    in out {
+      return mem.clone(result[..used])
+    }
   }
 }

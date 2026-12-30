@@ -70,7 +70,7 @@ fn parse(source: str) Parsed in region {
 }
 fn main() {
   region {
-    _ = #alloc([]u8, 7)
+    _ = #alloc_many(u8, 7)
     for item in 0..256 {
       region {
         byte := #cast(u8, item)
@@ -103,7 +103,7 @@ fn main() {
     }
 ''' + '\n'.join(checks) + '''
     region {
-      whitespace := #alloc([]u8, 262144)
+      whitespace := #alloc_many(u8, 262144)
       for i in 0..whitespace.len { whitespace[i] = 32 }
       whitespace[131071] = '0'
       region {
@@ -117,7 +117,7 @@ fn main() {
       }
     }
     region {
-      digits := #alloc([]u8, 65536)
+      digits := #alloc_many(u8, 65536)
       for i in 0..digits.len { digits[i] = '9' }
       region {
         result := parse(#cast(str, digits))

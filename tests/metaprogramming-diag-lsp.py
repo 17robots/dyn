@@ -103,14 +103,14 @@ fn main() {
         src = '''struct Item { x: i32 }
 
 fn main() {
-  #if #meta(Item, DoesNotExist) {
+  #if #has_meta(Item, DoesNotExist) {
     _ = 1
   }
 }
 '''
         r = check_dyn(src)
         self.assertNotEqual(r.returncode, 0, 'unknown MetaType in #meta must fail, not silently evaluate false')
-        self.assertIn("unknown metadata type 'DoesNotExist' in #meta", r.stderr, r.stderr)
+        self.assertIn("unknown metadata type 'DoesNotExist' in #has_meta", r.stderr, r.stderr)
 
     def test_case_type_names_missing_and_unmatched(self):
         src_unmatched = '''fn tag<T>(x: T) i32 {

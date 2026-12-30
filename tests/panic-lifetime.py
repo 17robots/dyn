@@ -18,7 +18,7 @@ use "core/slice"
 fn main() {
   region {
     defer { console.println("cleanup") }
-    text := #alloc([]u8, 32)
+    text := #alloc_many(u8, 32)
     _ = slice.copy(text, "owned panic message")
     #panic(text[..19])
   }
@@ -29,7 +29,7 @@ fn fail(text: []const u8) { #panic(text) }
 fn main() {
   region {
     defer { console.println("cleanup") }
-    text := #alloc([]u8, 32)
+    text := #alloc_many(u8, 32)
     _ = slice.copy(text, "owned panic message")
     fail(text[..19])
   }

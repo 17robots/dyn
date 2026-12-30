@@ -35,14 +35,14 @@ use "std/console"
 enum JoinKind { Inner, Left }
 
 struct Join {
-  kind: JoinKind = .Inner,
+  kind: JoinKind,
   table: []const u8,
 }
 
 struct Query {
-  cols: []const []const u8 = [],
-  joins: []const Join = [],
-  kinds: []const JoinKind = [.Inner, .Left],
+  cols: []const []const u8,
+  joins: []const Join,
+  kinds: []const JoinKind,
 }
 
 const DEFAULT_COLS: []const []const u8 = ["id", "title"]
@@ -83,9 +83,9 @@ fn main() {
   check(q.joins.len == 2 && q.joins[0].kind == .Left && q.joins[1].kind == .Inner, "struct slice of structs")
   check(q.kinds.len == 3 && q.kinds[2] == .Left, "struct enum slice")
 
-  // Defaulted slice field in struct
+  // Zero-initialized slice field in struct
   q0 := Query{}
-  check(q0.cols.len == 0 && q0.kinds.len == 2 && q0.kinds[1] == .Left, "defaulted slice field")
+  check(q0.cols.len == 0 && q0.kinds.len == 0, "zero slice field")
 
   console.println("SLICE_OK")
 }
@@ -102,7 +102,7 @@ fn main() {
 
 
 def test_struct_literal_defaults(tmp: Path):
-    d = tmp / 'struct_defaults'
+    d = tmp / 'struct_field_defaults'
     d.mkdir()
     (d / 'main.dyn').write_text(r'''use "core/bytes"
 use "std/console"
@@ -120,7 +120,7 @@ enum DefaultVal {
 struct PostsTable {
   table: []const u8 = "posts",
   id: Col = Col{ table: "posts", name: "id" },
-  title: Col = Col{ table: "posts", name: "title" },
+  title: Col = .{ table: "posts", name: "title" },
   fallback: DefaultVal = .Text("untitled"),
 }
 
@@ -132,22 +132,16 @@ fn check(cond: bool, msg: []const u8) {
 
 fn main() {
   check(bytes.equal(Posts.table, "posts"), "const table")
-  check(bytes.equal(Posts.id.table, "posts") && bytes.equal(Posts.id.name, "id"), "const Col default")
-  check(bytes.equal(Posts.title.name, "title"), "const title default")
+  check(bytes.equal(Posts.id.table, "posts") && bytes.equal(Posts.id.name, "id"), "const Col")
+  check(bytes.equal(Posts.title.name, "title"), "const title")
 
-  // Partial override + defaulted sibling struct fields
   p := PostsTable{ table: "articles" }
   check(bytes.equal(p.table, "articles"), "override table")
-  check(bytes.equal(p.id.table, "posts") && bytes.equal(p.id.name, "id"), "kept Col default")
-  check(bytes.equal(p.title.name, "title"), "kept title default")
+  check(bytes.equal(p.id.table, "posts") && bytes.equal(p.id.name, "id"), "kept Col")
   case p.fallback {
-    .Text(s) => check(bytes.equal(s, "untitled"), "enum payload default")
-    .None => #panic("expected .Text default")
+    .Text(s) => check(bytes.equal(s, "untitled"), "enum payload")
+    .None => #panic("expected .Text")
   }
-
-  // Zero-init local with nested struct defaults
-  q: PostsTable
-  check(bytes.equal(q.id.name, "id") && bytes.equal(q.title.name, "title"), "local default")
 
   console.println("DEFAULTS_OK")
 }

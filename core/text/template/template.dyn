@@ -2,6 +2,7 @@ use "core/bytes"
 use "core/io"
 use parse "core/parse"
 use html "core/html"
+use "core/mem"
 
 pub struct Template { source: []const u8 }
 pub struct Field { name: []const u8, value: []const u8 }
@@ -34,7 +35,7 @@ pub fn parse(source: []const u8) Template!parse.ParseErr in region {
       cursor += 1
     }
   }
-  return Template{ source: #clone(source) }
+  return Template{ source: mem.clone(source) }
 }
 
 fn value(fields: []const Field, name: []const u8) []const u8 {

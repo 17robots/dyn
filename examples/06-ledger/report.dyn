@@ -4,6 +4,7 @@ use "core/bytes"
 use "core/fmt"
 use "std/console"
 use "core/sort"
+use "core/mem"
 
 struct Total {
   amount: Cents,
@@ -16,10 +17,13 @@ struct Row {
 }
 
 // Adds amount under key. key points into a buffer the next CSV field
-// overwrites; that is fine, because a map copies a new text key into its
-// region. Fails if the running total would overflow Cents.
+// overwrites, so clone a new key into the map's region explicitly on insert.
+// Fails if the running total would overflow Cents.
 fn add_to(totals: *map[[]const u8]Total, key: []const u8, amount: Cents) ! in region {
-  total := #upsert(totals, key, .{})
+  total := #get(totals, key) catch {
+    #set(totals, mem.clone(key), .{ amount: amount, count: 1 })
+    return
+  }
   sum := try checked_add_cents(total.amount, amount)
   total.amount = sum
   total.count += 1
@@ -27,7 +31,7 @@ fn add_to(totals: *map[[]const u8]Total, key: []const u8, amount: Cents) ! in re
 
 // A map has no order. Copy its entries into a slice to sort them.
 fn rows(totals: *const map[[]const u8]Total) []Row in region {
-  result := #alloc([]Row, totals.len)
+  result := #alloc_many(Row, totals.len)
   index: usize = 0
   for key, value in totals.* {
     result[index] = .{ name: key, total: value }

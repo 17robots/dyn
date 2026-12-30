@@ -166,12 +166,12 @@ pub fn fetch_xor_u16(cell: *const AtomicU16, mask: u16, order: Ordering) u16 {
 
 // Pointer-width atomics (usize), compiling to u64 on 64-bit targets and u32 on 32-bit targets.
 pub fn load_usize(cell: *const AtomicUsize, order: Ordering) usize {
-  if #sizeof(usize) == 8 { return #cast(usize, load_u64(#cast(*const AtomicU64, cell), order)) }
+  if #typeof(usize).size == 8 { return #cast(usize, load_u64(#cast(*const AtomicU64, cell), order)) }
   return load_u32(#cast(*const AtomicU32, cell), order)
 }
 
 pub fn store_usize(cell: *const AtomicUsize, desired: usize, order: Ordering) {
-  if #sizeof(usize) == 8 {
+  if #typeof(usize).size == 8 {
     store_u64(#cast(*const AtomicU64, cell), desired, order)
   } else {
     store_u32(#cast(*const AtomicU32, cell), #cast(u32, desired), order)
@@ -179,21 +179,21 @@ pub fn store_usize(cell: *const AtomicUsize, desired: usize, order: Ordering) {
 }
 
 pub fn exchange_usize(cell: *const AtomicUsize, desired: usize, order: Ordering) usize {
-  if #sizeof(usize) == 8 {
+  if #typeof(usize).size == 8 {
     return #cast(usize, exchange_u64(#cast(*const AtomicU64, cell), desired, order))
   }
   return exchange_u32(#cast(*const AtomicU32, cell), #cast(u32, desired), order)
 }
 
 pub fn compare_exchange_usize(cell: *const AtomicUsize, expected: usize, desired: usize, order: Ordering) bool {
-  if #sizeof(usize) == 8 {
+  if #typeof(usize).size == 8 {
     return compare_exchange_u64(#cast(*const AtomicU64, cell), expected, desired, order)
   }
   return compare_exchange_u32(#cast(*const AtomicU32, cell), #cast(u32, expected), #cast(u32, desired), order)
 }
 
 pub fn fetch_add_usize(cell: *const AtomicUsize, amount: usize, order: Ordering) usize {
-  if #sizeof(usize) == 8 {
+  if #typeof(usize).size == 8 {
     return #cast(usize, fetch_add_u64(#cast(*const AtomicU64, cell), amount, order))
   }
   return fetch_add_u32(#cast(*const AtomicU32, cell), #cast(u32, amount), order)
@@ -204,19 +204,19 @@ pub fn fetch_sub_usize(cell: *const AtomicUsize, amount: usize, order: Ordering)
 }
 
 pub fn fetch_and_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize {
-  if #sizeof(usize) == 8 {
+  if #typeof(usize).size == 8 {
     return #cast(usize, fetch_and_u64(#cast(*const AtomicU64, cell), mask, order))
   }
   return fetch_and_u32(#cast(*const AtomicU32, cell), #cast(u32, mask), order)
 }
 
 pub fn fetch_or_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize {
-  if #sizeof(usize) == 8 { return #cast(usize, fetch_or_u64(#cast(*const AtomicU64, cell), mask, order)) }
+  if #typeof(usize).size == 8 { return #cast(usize, fetch_or_u64(#cast(*const AtomicU64, cell), mask, order)) }
   return fetch_or_u32(#cast(*const AtomicU32, cell), #cast(u32, mask), order)
 }
 
 pub fn fetch_xor_usize(cell: *const AtomicUsize, mask: usize, order: Ordering) usize {
-  if #sizeof(usize) == 8 {
+  if #typeof(usize).size == 8 {
     return #cast(usize, fetch_xor_u64(#cast(*const AtomicU64, cell), mask, order))
   }
   return fetch_xor_u32(#cast(*const AtomicU32, cell), #cast(u32, mask), order)

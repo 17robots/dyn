@@ -3,6 +3,8 @@ use io "core/io"
 use "core/fmt"
 use "core/slice"
 use parse "core/parse"
+use "core/math"
+use "core/mem"
 
 // UTF-8 text views (str) and region-backed string builders. Operations work on
 // bytes unless named otherwise. Raw byte-slice utilities live in core/bytes,
@@ -145,7 +147,7 @@ pub fn next_field(state: *Fields) bool {
 
 // Copies source into the active region with ASCII uppercase letters lowered.
 pub fn ascii_lower(source: str) str in region {
-  output := #alloc([]u8, source.len)
+  output := #alloc_many(u8, source.len)
   _ = slice.copy(output, #cast([]const u8, source))
   raw_bytes.ascii_lower_in_place(output)
   return #cast(str, output)
@@ -153,7 +155,7 @@ pub fn ascii_lower(source: str) str in region {
 
 // Copies source into the active region with ASCII lowercase letters raised.
 pub fn ascii_upper(source: str) str in region {
-  output := #alloc([]u8, source.len)
+  output := #alloc_many(u8, source.len)
   _ = slice.copy(output, #cast([]const u8, source))
   raw_bytes.ascii_upper_in_place(output)
   return #cast(str, output)
@@ -162,14 +164,14 @@ pub fn ascii_upper(source: str) str in region {
 // Concatenates left and right into a single allocation in the active region.
 pub fn concat(left: str, right: str) str in region {
   total := checked_add(left.len, right.len)
-  output := #alloc([]u8, total)
+  output := #alloc_many(u8, total)
   _ = slice.copy(output, #cast([]const u8, left))
   _ = slice.copy(output[left.len..], #cast([]const u8, right))
   return #cast(str, output)
 }
 
 fn checked_add(total: usize, more: usize) usize {
-  if more > #max(usize) - total {
+  if more > math.max_value<usize>() - total {
     #panic("strings: size overflows")
   }
   return total + more
@@ -184,7 +186,7 @@ pub fn join(parts: []const str, separator: str) str in region {
       total = checked_add(total, separator.len)
     }
   }
-  output := #alloc([]u8, total)
+  output := #alloc_many(u8, total)
   at: usize = 0
   sep_bytes := #cast([]const u8, separator)
   for i in 0..parts.len {
@@ -213,7 +215,7 @@ pub fn split(source: str, separator: str) []str in region {
     count += 1
     at += found + sep_bytes.len
   }
-  values := #alloc([]str, count)
+  values := #alloc_many(str, count)
   at = 0
   for i in 0..count - 1 {
     end := at + (raw_bytes.find(src_bytes[at..], sep_bytes) catch src_bytes.len - at)
@@ -241,14 +243,14 @@ pub fn split_owned(source: str, separator: str) []str in region {
     count += 1
     at += found + sep_bytes.len
   }
-  values := #alloc([]str, count)
+  values := #alloc_many(str, count)
   at = 0
   for i in 0..count - 1 {
     end := at + (raw_bytes.find(src_bytes[at..], sep_bytes) catch src_bytes.len - at)
-    values[i] = #clone(source[at..end])
+    values[i] = mem.clone(source[at..end])
     at = end + sep_bytes.len
   }
-  values[count - 1] = #clone(source[at..])
+  values[count - 1] = mem.clone(source[at..])
   return values
 }
 
@@ -262,7 +264,7 @@ pub fn integers(text: str) []i64!parse.ParseErr in region {
     count += 1
   }
   if walk.failed { fail walk.failure }
-  return try parse.integers_to(#alloc([]i64, count), text)
+  return try parse.integers_to(#alloc_many(i64, count), text)
 }
 
 // A copy of source with every needle replaced. Panics when needle is empty.
@@ -281,7 +283,7 @@ pub fn replace(source: str, needle: str, replacement: str) str in region {
     total = checked_add(total - needle_bytes.len, repl_bytes.len)
     at += found + needle_bytes.len
   }
-  output := #alloc([]u8, total)
+  output := #alloc_many(u8, total)
   at = 0
   written: usize = 0
   for {
@@ -299,19 +301,19 @@ pub fn replace(source: str, needle: str, replacement: str) str in region {
 // value in base 2 through 36. Panics on another base.
 pub fn format_u64_base(value: u64, base: u8, uppercase: bool) str in region {
   storage: [64]u8
-  return #clone(#cast(str, fmt.u64_base_to(storage[..], value, base, uppercase)))
+  return mem.clone(#cast(str, fmt.u64_base_to(storage[..], value, base, uppercase)))
 }
 
 // Formats an unsigned 64-bit integer in base 10 into the active region.
 pub fn format_u64(value: u64) str in region {
   storage: [20]u8
-  return #clone(#cast(str, fmt.u64_decimal_to(storage[..], value)))
+  return mem.clone(#cast(str, fmt.u64_decimal_to(storage[..], value)))
 }
 
 // Formats a signed 64-bit integer in base 10 into the active region.
 pub fn format_i64(value: i64) str in region {
   storage: [20]u8
-  return #clone(#cast(str, fmt.i64_decimal_to(storage[..], value)))
+  return mem.clone(#cast(str, fmt.i64_decimal_to(storage[..], value)))
 }
 
 // Rounded decimal with up to 15 fractional digits; trailing zeroes are
@@ -322,7 +324,7 @@ pub fn format_f64(value: f64, precision: usize) str in region {
     #panic("strings.format_f64: precision above 15")
   }
   storage: [64]u8
-  return #clone(#cast(str, fmt.f64_decimal_to(storage[..], value, precision)))
+  return mem.clone(#cast(str, fmt.f64_decimal_to(storage[..], value, precision)))
 }
 
 // The shortest round-trip text of value in the active region; see
@@ -332,7 +334,7 @@ pub fn format_f64_shortest(value: f64) str in region {
   // 32 bytes always fit.
   state := fmt.buffer(storage[..])
   fmt.write_f64_shortest(&state, value)
-  return #clone(fmt.text(&state))
+  return mem.clone(fmt.text(&state))
 }
 
 fn count_write(total: *usize, source: []const u8) usize!io.IoErr {
@@ -358,7 +360,7 @@ pub fn format_arguments(template: str, arguments: []const any) str in region {
     }
   }
   if !overflowed && !fmt.overflowed(&fast) {
-    output := #alloc([]u8, fast.length)
+    output := #alloc_many(u8, fast.length)
     _ = slice.copy(output, stack[..fast.length])
     return #cast(str, output)
   }
@@ -368,7 +370,7 @@ pub fn format_arguments(template: str, arguments: []const any) str in region {
   io.print_arguments(io.writer(&size, count_write), template, arguments) catch err {
     if err != .InvalidInput { #panic("strings.format: count") }
   }
-  output := #alloc([]u8, size)
+  output := #alloc_many(u8, size)
   buffer := fmt.buffer(output)
   io.print_arguments(io.buffer_writer(&buffer), template, arguments) catch err {
     if err != .InvalidInput { #panic("strings.format: write") }

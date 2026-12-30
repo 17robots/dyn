@@ -3456,16 +3456,17 @@ bool ssa_same_place(const Ssa *s, SsaPlace x, SsaPlace y) {
     return ssa_aux(s, &s->values[x.base]) + x.displacement == ssa_aux(s, &s->values[y.base]) + y.displacement;
   return false;
 }
-/* Cached symbol id for dyn_region_alloc (0=unchecked, UINT32_MAX=absent). */
+/* Cached symbol ids for dyn_region_alloc / dyn_region_try_alloc (0=unchecked, UINT32_MAX=absent). */
 uint32_t ssa_region_alloc_sym(Ssa *s) {
   if (s->alloc_sym) return s->alloc_sym;
   s->alloc_sym = UINT32_MAX;
+  s->try_alloc_sym = UINT32_MAX;
   for (size_t i = 0; i < s->ir->function_count; ++i) {
     const DynIrFunction *f = &s->ir->functions[i];
     const char *nm = f->link_name && f->link_name[0] ? f->link_name : f->name;
-    if (nm && !strcmp(nm, "dyn_region_alloc") && s->ctx->function_symbols && s->ctx->function_symbols[i]) {
-      s->alloc_sym = s->ctx->function_symbols[i];
-      break;
+    if (nm && s->ctx->function_symbols && s->ctx->function_symbols[i]) {
+      if (!strcmp(nm, "dyn_region_alloc")) s->alloc_sym = s->ctx->function_symbols[i];
+      else if (!strcmp(nm, "dyn_region_try_alloc")) s->try_alloc_sym = s->ctx->function_symbols[i];
     }
   }
   return s->alloc_sym;
@@ -3527,8 +3528,11 @@ static bool ssa_is_fresh_region_alloc_call(Ssa *s, int32_t id) {
   if (v->op != SO_RESULT || v->a < 0) return false;
   const SsaValue *call = &s->values[v->a];
   uint32_t asym = ssa_region_alloc_sym(s);
-  if (call->op != SO_CALL || ssa_aux2(s, call) != 0 || asym == UINT32_MAX || (uint32_t)ssa_aux(s, call) != asym) return false;
-  return true;
+  uint32_t tsym = s->try_alloc_sym;
+  uint32_t csym = (uint32_t)ssa_aux(s, call);
+  if (call->op != SO_CALL || ssa_aux2(s, call) != 0) return false;
+  if ((asym != UINT32_MAX && csym == asym) || (tsym != UINT32_MAX && csym == tsym)) return true;
+  return false;
 }
 bool ssa_is_fresh_region_alloc(Ssa *s, int32_t id) {
   if (id < 0) return false;

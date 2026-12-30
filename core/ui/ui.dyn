@@ -1,4 +1,5 @@
 use image "core/image"
+use "core/mem"
 
 pub type Color = image.Rgba
 pub struct Rect { x: i32, y: i32, width: i32, height: i32 }
@@ -216,7 +217,7 @@ fn emit_raw(context: *Context, kind: Kind, bounds: Rect, tint: Color, text: []co
   command.clip = context.clip
   command.color = tint
   if kind == .Text {
-    command.text = #clone(text)
+    command.text = mem.clone(text)
   }
   if context.last == nil { context.first = command } else { context.last.next = command }
   context.last = command

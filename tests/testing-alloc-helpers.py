@@ -35,7 +35,7 @@ fn test_alloc_budget_pass() {
 
     // Bounded allocation budget.
     m1 := testing.alloc_begin()
-    _ = #alloc([]u8, 64)
+    _ = #alloc_many(u8, 64)
     used := testing.alloc_used(m1)
     testing.expect(used >= 64, "at least 64 bytes used")
     testing.expect_alloc_at_most(m1, 128, "small allocation fits budget")
@@ -50,7 +50,7 @@ FAIL_ALLOC_SOURCE = r'''use "std/testing"
 fn main() {
   region {
     m := testing.alloc_begin()
-    _ = #alloc([]u8, 32)
+    _ = #alloc_many(u8, 32)
     testing.expect_no_alloc(m, "hot path leaked bytes")
   }
 }

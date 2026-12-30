@@ -1,0 +1,12 @@
+// Compile-time and runtime struct/union reflection helpers built on #typeof(T).
+
+// Byte offset of field `name` inside struct or union type T.
+// Evaluates at compile time in const, #assert, and #asm immediate positions.
+pub fn field_offset<T>(name: str) usize {
+  #assert(#typeof(T).kind == TypeKind.Struct || #typeof(T).kind == TypeKind.Union,
+    "reflect.field_offset requires a struct or union type")
+  for f in #typeof(T).fields {
+    if f.name == name { return #cast(usize, f.value) }
+  }
+  #panic("reflect.field_offset: unknown field")
+}

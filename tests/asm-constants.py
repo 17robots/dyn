@@ -16,6 +16,7 @@ BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = BUILD / 'dyn'
 
 SOURCE = '''#raw
+use "core/reflect"
 use "std/console"
 
 struct Frame {
@@ -24,10 +25,10 @@ struct Frame {
   status: u64,
 }
 
-const FrameSize: usize = #sizeof(Frame)
-const Epc: usize = #offsetof(Frame, epc)
-const Twice: usize = 2 * #offsetof(Frame, status)
-const Down: isize = -#cast(isize, #sizeof(Frame))
+const FrameSize: usize = #typeof(Frame).size
+const Epc: usize = reflect.field_offset<Frame>("epc")
+const Twice: usize = 2 * reflect.field_offset<Frame>("status")
+const Down: isize = -#cast(isize, #typeof(Frame).size)
 const Literal: isize = -16
 
 // Never called: the immediates are checked in its disassembly.

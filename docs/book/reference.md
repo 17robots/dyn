@@ -4,19 +4,20 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.100
+## Release 0.1.0-preview.101
 
-- **Day-1 CLI ergonomics (`src/cli.c`, `src/main.c`, `src/tooling.c`, `src/diagnostic.c`, `tests/day1-ux.py`, `tests/cli-ergonomics.py`):** - Default the target path to `.` across `check`, `vet`, `fix`, `build`, `run`, `fmt`, `query`, `test`, `bench`, and `fuzz` (including `dyn run -- <args>` forwarding flags cleanly to `.` while preserving `dyn run -- file.dyn <args>`).
-- **Test runner & watch mode (`src/main.c`, `tests/day1-ux.py`, `tests/test-isolation.py`):** - Run `dyn test` targets in parallel (`--jobs <1..256>`, deterministic output order) with per-test timing, TTY-aware ANSI color (`CLICOLOR_FORCE` / `NO_COLOR`), passing-test output capture (`--nocapture` / `--verbose` to show), and async-signal-safe `fork`/`execv`.
-- **Package management (`src/package.c`, `tests/package-tool.py`, `tests/day1-ux.py`, `tests/init-command.py`):** - Add `dyn add <git-url|archive> [name] [--as|--name <name>] [--rev <rev>] [--dir <dir>] [--sha256 <hex>] [--no-get]` with automatic `dyn get`, atomic rollback on failure, and `sha256:`/uppercase digest normalization.
-- **Compiler correctness & docs site (`src/sema.c`, `src/sema_internal.h`, `docs/site/`, `README.md`):** - Store `uint32_t` statement indices in `sema->active_loops` and reload `st` / `arm` / `p` across `sema_check_expr` and `sema_block` calls in `sema_stmt_checked` and `sema_case_v2` to eliminate AST pointer-invalidation bugs on array reallocation.
+- **Orthogonal builtin & container surface (`src/parser.c`, `src/sema.c`, `src/builtins.h`, `core/mem/`, `core/reflect/`, `core/enums/`, `core/math/`, `tests/orthogonality-foundations.py`):** - Remove 10 redundant builtins (`#sizeof`, `#alignof`, `#offsetof`, `#variants`, `#min`, `#max`, `#init`, `#clone`, `#upsert`, `#simd_le`, plus the `#alloc(T, n)` and `#alloc(val)` overloads) with parser diagnostics pointing directly to their replacements (`#typeof(T).size`, `#typeof(T).alignment`, `reflect.field_offset`, `enums.all`, `math.min_value`/`max_value`, `mem.clone`/`try_clone`, `#set`, `#alloc_many`/`#try_alloc_many`).
+- **Compile-time struct field defaults (`src/sema.c`, `tests/orthogonality-foundations.py`):** - Restore compile-time struct field defaults via pure compile-time desugaring in `sema` (zero IR/backend changes), applying to single struct values (`T{}`, `.{}`, uninitialized locals/mutable globals, `#alloc(T)`/`#try_alloc(T)`, `#take(&x)` reset, generic instantiations, and zero-arg `#variant(E, v)()`) while keeping bulk allocations (`[N]T`, `#alloc_many`, `#try_alloc_many`) pure zero.
+- **Local O(1) safety hardening in `sema` (`src/sema_borrow.c`, `src/sema.c`, `src/sema_internal.h`):** - Add container iteration-mutation locking (`iter_locks[32]`) rejecting structural mutations (`#push`, `#pop`, `#remove`, `#clear`, `#reserve`, `#try_reserve`, `#set`, `#delete`, `#take`, overwrites, and mutable pointer arguments in direct/generic/indirect calls) to an actively iterated `[..]T` (including `xs[..]`) or `map[K]V` inside `for ... in`, while permitting element/value writes (`*x`, `xs[i]`, `*v`), disjoint sibling fields, and `*const` borrows.
+- **Bounded-region decoders & bare-metal runtime (`runtime/support/{region.dyn,none.dyn}`, `core/encoding/`, `core/compress/`, `core/archive/zip/`, `core/image/`, `core/audio/wav/`, `core/font/`, `std/net/http/`):** - Add `dyn_region_set_page_provider` in `runtime/support/none.dyn` for custom bare-metal page providers.
+- **Compiler modularization (`src/sema.c`, `src/sema_vet.c`, `src/sema_borrow.c`, `src/sema_comptime.c`, `tools/build.py`, `tools/backend/build.py`):** - Split `sema.c` (15,408 → 10,318 lines) by extracting `sema_vet.c`, `sema_borrow.c`, and `sema_comptime.c` with zero behavioral changes.
 
 ## Language lexicon
 
 - **Keywords (32):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `map`, `nil`, `nocopy`, `packed`, `pub`, `region`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`
 - **Scalar & special types (20):** `any`, `bool`, `cstr`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `region`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
 - **SIMD vector types (10):** `f32x4`, `f64x2`, `i16x8`, `i32x4`, `i64x2`, `i8x16`, `u16x8`, `u32x4`, `u64x2`, `u8x16`
-- **Builtins (58):** `#alignof`, `#alloc`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clone`, `#clz`, `#ctz`, `#delete`, `#field`, `#floor`, `#fma`, `#for`, `#if`, `#init`, `#link`, `#load`, `#max`, `#meta`, `#metaof`, `#min`, `#no_race_check`, `#offsetof`, `#panic`, `#pop`, `#popcnt`, `#push`, `#race_sync`, `#raw`, `#reserve`, `#round`, `#simd_eq`, `#simd_le`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_shuffle`, `#sizeof`, `#slice`, `#sqrt`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#type`, `#typeof`, `#upsert`, `#variant`, `#variants`, `#volatile_load`, `#volatile_store`, `#wrapping`
+- **Builtins (56):** `#alloc`, `#alloc_many`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clz`, `#ctz`, `#delete`, `#field`, `#floor`, `#fma`, `#for`, `#get`, `#has_meta`, `#if`, `#link`, `#load`, `#meta`, `#metaof`, `#no_race_check`, `#panic`, `#pop`, `#popcnt`, `#push`, `#race_sync`, `#raw`, `#remove`, `#reserve`, `#round`, `#set`, `#simd_eq`, `#simd_lookup`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_shuffle`, `#slice`, `#sqrt`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#try_alloc_many`, `#try_reserve`, `#type`, `#typeof`, `#variant`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
 
@@ -62,14 +63,14 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **182 modules** (4,293 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **183 modules** (4,302 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
-| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 131 |
+| `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 132 |
 | `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 51 |
 
-- **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/control`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/sim`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
+- **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/control`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/mem`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/sim`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
 - **`std/`:** `std/browser`, `std/console`, `std/crypto`, `std/db`, `std/dynlib`, `std/event`, `std/fiber`, `std/font`, `std/fs`, `std/net`, `std/os`, `std/process`, `std/profile`, `std/sync`, `std/terminal`, `std/testing`, `std/thread`, `std/time`
 
 ## Verified Book sample outputs

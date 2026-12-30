@@ -8,9 +8,9 @@ In Dyn, text is a plain byte slice (`[]const u8` or `str`): there is no hidden h
 | Need | Where | Typical usage |
 | --- | --- | --- |
 | Search, split, trim, line iteration (zero alloc) | `core/bytes` | `bytes.trim`, `bytes.find_byte`, `bytes.lines` |
-| Build or format owned text in a region | `core/strings` | `strings.format(...)`, `strings.Builder`, `#clone(s)` |
-| Growing dynamic list | Built-in `[..]T` | `xs: [..]T`, `#push(&xs, v)`, `#pop(&xs)`, `#reserve(&xs, n)` |
-| Hash map or set (`map[K]bool`) | Built-in `map[K]V` | `m: map[K]V`, `m[k]`, `m[k] = v`, `#upsert(&m, k, init)`, `k in m` |
+| Build or format owned text in a region | `core/strings`, `core/mem` | `strings.format(...)`, `strings.Builder`, `mem.clone(s)` |
+| Growing dynamic list | Built-in `[..]T` | `xs: [..]T`, `#push(&xs, v)`, `#pop(&xs)`, `#remove(&xs, i)`, `#reserve(&xs, n)` |
+| Hash map or set (`map[K]bool`) | Built-in `map[K]V` | `m: map[K]V`, `#get(&m, k)`, `#set(&m, k, v)`, `#delete(&m, k)`, `k in m` |
 | Fixed-capacity object slots with stale checks | `core/container/pool` | `p := pool.make<T>(n)` |
 
 > Tip: `[..]T` and `map[K]V` are `nocopy`, start empty with zero allocation, bind to the active `region` on first insert, and are reclaimed automatically at `}`. Call `#reserve(&xs, n)` or `#reserve(&m, n)` up front when you know the count.
@@ -49,7 +49,12 @@ fn main() {
       .{ name: "books", total: cents(2400) },
     ]
     for row in spent {
-      #upsert(&totals, row.name, .{}).raw += row.total.raw
+      entry := #get(&totals, row.name) catch nil
+      if entry != nil {
+        entry.raw += row.total.raw
+      } else {
+        #set(&totals, row.name, row.total)
+      }
     }
 
     rows: [..]Row
@@ -70,19 +75,19 @@ fn main() {
 Unlike a transparent alias (`type Bytes = []const u8`), `struct Cents { raw: i64 }` forbids passing a raw `i64` where `Cents` is expected, with zero runtime overhead and no extra language syntax.
 
 ## Updating map entries in place
-`totals: map[[]const u8]Cents` binds to the active region on first insert, with built-in byte-slice hashing and equality. `#upsert(&totals, row.name, Cents{})` returns a `*Cents` pointer to the category's total, inserting zero when absent, so each row takes one lookup. `totals["food"]` returns `Cents!` and fails when absent: `totals["food"] catch Cents{}`.
+`totals: map[[]const u8]Cents` binds to the active region on first insert, with built-in byte-slice hashing and equality. `#get(&totals, row.name)` returns `*Cents!` (failing when absent), and `#set(&totals, row.name, row.total)` inserts or overwrites (panicking safely on OOM; use `#try_reserve` up front to handle exhaustion).
 
 ## Who owns what
-A `map[str]V` copies string keys into its region on insert, so a key can come from a buffer you overwrite next. Both `totals` and `rows` live in the same `region`, and everything they allocate disappears together at `}`.
+Maps store keys directly without hidden clones; when inserting a `str` key from an inner scratch region, explicitly `mem.clone(key)` into the map's region. Both `totals` and `rows` live in the same `region`, and everything they allocate disappears together at `}`.
 
 ## Slicing and iterating dynamic arrays
 A dynamic array `[..]T` iterates directly with `for row in rows` (or `for *row in rows` to mutate in place), and `rows[..]` hands an ordinary `[]Row` slice to `sort.sort_by`.
 
-> Pitfall: Within a function, mutating a container (`#push`, `#pop`, `#delete`, `#clear`, `#reserve`, `m[k] = v`, `#upsert`) invalidates local borrows (`&rows[i]`, `rows[..]`, `&m[k]`). The compiler catches uses of invalidated borrows at compile time.
+> Pitfall: Within a function, mutating a container (`#push`, `#pop`, `#remove`, `#delete`, `#clear`, `#reserve`, `#set`) invalidates local borrows (`&rows[i]`, `rows[..]`, `#get(&m, k)`). The compiler catches uses of invalidated borrows at compile time.
 
 # Read the code
-`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month with `#upsert`, and prints aligned reports. See [Collections](../../guide/collections.md) for chunk lists, intrusive lists, priority queues, and ring buffers.
+`examples/06-ledger` parses CSV with `core/encoding/csv` without floating point, totals expenses by category and month with `#get`/`#set`, and prints aligned reports. See [Collections](../../guide/collections.md) for chunk lists, intrusive lists, priority queues, and ring buffers.
 
 # Try it
-- Print the food total with `totals["food"] catch 0`.
+- Print the food total with `#get(&totals, "food")`.
 - Format each total as dollars and cents (`$900.00`) using `strings.Builder`.

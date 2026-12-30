@@ -1190,7 +1190,7 @@ static bool pattern_old_shape(const DynSource *s) {
   if (nodes[last].kind == EXP_PREFIX && nodes[last].start < nodes[last].end && s->text[nodes[last].start] == '&')
     return true;
   unsigned kind = nodes[second].kind;
-  return kind == EXP_NUMBER || kind == EXP_BINARY || kind == EXP_SLICE || kind == EXP_SIZE;
+  return kind == EXP_NUMBER || kind == EXP_BINARY || kind == EXP_SLICE;
 }
 /* A call of a reshaped_apis member with its old argument count, or of a
    reordered_apis member in its old shape: reports the hint with the rewrite

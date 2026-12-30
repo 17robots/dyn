@@ -232,8 +232,8 @@ fn uring_try_init(queue: *Queue) bool in region {
   state.cq_tail = #cast(*const atomic.AtomicU32, cu + cq_off_tail)
   state.cq_mask = (#cast(*const u32, cu + cq_off_mask)).*
   state.cqes = cu + cq_off_cqes
-  state.slots = #alloc([]UringSlot, queue.entries.len)
-  state.dirty_list = #alloc([]u32, queue.entries.len)
+  state.slots = #alloc_many(UringSlot, queue.entries.len)
+  state.dirty_list = #alloc_many(u32, queue.entries.len)
   queue.handle = ring_fd
   queue.native_state = state
   return true
@@ -342,7 +342,7 @@ fn uring_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
     slot.armed = true
   }
 
-  events := #alloc([]Event, queue.batch)
+  events := #alloc_many(Event, queue.batch)
   ready_count: usize = 0
   timed_out := false
 

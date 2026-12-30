@@ -764,7 +764,7 @@ pub fn verify_cert_chain_at(
     fail .PermissionDenied
   }
   region scratch {
-    parsed_chain := #alloc([]ParsedCert, chain_ders.len)
+    parsed_chain := #alloc_many(ParsedCert, chain_ders.len)
     for i in 0..chain_ders.len {
       parsed_chain[i] = parse_cert(chain_ders[i]) catch err {
         case err {
@@ -953,7 +953,7 @@ fn cache_install_roots(cache: *RootsCache, env_file: str, roots: []const []const
   in cache.mem {
     copied := clone_roots(roots)
     if env_file.len > 0 {
-      saved_path := #alloc([]u8, env_file.len)
+      saved_path := #alloc_many(u8, env_file.len)
       _ = slice.copy(saved_path, #cast([]const u8, env_file))
       cache.path = #cast(str, saved_path)
       cache.size = meta.size
@@ -994,13 +994,13 @@ fn load_default_system_roots() []const []const u8!io.IoErr in region out {
 }
 
 fn clone_roots(src: []const []const u8) []const []const u8 in region {
-  dst := #alloc([][]const u8, src.len)
+  dst := #alloc_many([]const u8, src.len)
   total: usize = 0
   for i in 0..src.len {
     total += src[i].len
   }
   if total == 0 { return dst }
-  blob := #alloc([]u8, total)
+  blob := #alloc_many(u8, total)
   at: usize = 0
   for i in 0..src.len {
     n := src[i].len

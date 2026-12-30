@@ -13,7 +13,7 @@ SOURCE = '''use "std/console"
 
 fn main() {
   region {
-    xs := #alloc([]f32, 1000)
+    xs := #alloc_many(f32, 1000)
     for i in 0..1000 {
       xs[i] = #cast(f32, i) * 0.5
     }

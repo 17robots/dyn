@@ -144,7 +144,7 @@ fn failed(failure: Failure) bool {
 
 fn check(ok: bool){if !ok {#panic("font vendor contract")}}
 fn save(glyphs: []const hb.Glyph, path: str) in region {
- output := #alloc([]u8, 4+glyphs.len*24)
+ output := #alloc_many(u8, 4+glyphs.len*24)
  binary.store_u32_le(output[..4],#cast(u32,glyphs.len))
  for i in 0..glyphs.len{glyph := glyphs[i]
  values: [6]u32 = [glyph.index,glyph.cluster,#cast(u32,glyph.x_advance),#cast(u32,glyph.y_advance),#cast(u32,glyph.x_offset),#cast(u32,glyph.y_offset)]
@@ -189,7 +189,7 @@ fn main(){
   bitmap := ft_bitmap(font.face)
   check(!failed(bitmap.failure) && bitmap.value.width > 0 && bitmap.value.height > 0)
   value := bitmap.value
-  output := #alloc([]u8, 24+#cast(usize,value.width)*#cast(usize,value.height))
+  output := #alloc_many(u8, 24+#cast(usize,value.width)*#cast(usize,value.height))
   fields: [6]u32 = [#cast(u32,value.width),#cast(u32,value.height),#cast(u32,value.left),#cast(u32,value.top),#cast(u32,value.advance_x),#cast(u32,value.advance_y)]
   for i in 0..6 {binary.store_u32_le(output[i*4..i*4+4],fields[i])}
   for row in 0..value.height {for x in 0..value.width {output[24+#cast(usize,row*value.width+x)] = value.pixels[#cast(usize,row)*value.stride+#cast(usize,x)]}}
@@ -260,7 +260,7 @@ fn main(){
   for glyph in arabic.value {ui.glyph(&context,viewport,glyph.index,(pen+#cast(i64,glyph.x_offset))/64,40-#cast(i64,glyph.y_offset)/64,ui.Color{r:255,g:255,b:255,a:255})
   pen += #cast(i64,glyph.x_advance)}
   ui.end(&context)
-  pixels := #alloc([]u8, #cast(usize,256*64*4))
+  pixels := #alloc_many(u8, #cast(usize,256*64*4))
   surface := software.Surface{pixels:pixels,width:256,height:64,stride:256*4}
   check(!failed(software_render(&surface,ui.first(&context),ft.renderer(&adapter)).failure))
   ink: usize = 0

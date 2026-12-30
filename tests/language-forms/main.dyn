@@ -25,8 +25,10 @@ struct Stats { count: i64 }
 
 const MAX_HEALTH := 100
 
-struct Speed { value: f32 = 1.5, level: u8 = 1 }
-struct Player { name: []const u8 = "anon", health: i32 = MAX_HEALTH, armor: i32, speed: Speed }
+struct Speed { value: f32, level: u8 }
+struct Player { name: []const u8, health: i32, armor: i32, speed: Speed }
+const DefaultSpeed := Speed{ value: 1.5, level: 1 }
+const DefaultPlayer := Player{ name: "anon", health: MAX_HEALTH, speed: DefaultSpeed }
 
 enum(i32) Errno { Ok = 0, NoEnt = 2, Intr = 4, Io, NoMem = 12 }
 
@@ -102,21 +104,23 @@ fn main() {
   check(kind_of(5) + kind_of(2.5) + kind_of("hey") + kind_of(true) == 1108, "boxed literals")
   // Names never shadow, but a name is free again once its block ends.
   check(reused(2) == 4 && reused(-1) == 4, "reused names")
-  // Field defaults: literals, declarations, #alloc and #init.
+  // Zero initialization and const templates.
   fresh := Player{}
-  given := Player{ health: 5, speed: Speed{ level: 9 } }
+  given := Player{ health: 5, speed: Speed{ value: 1.5, level: 9 } }
   declared: Player
-  check(fresh.health == 100 && fresh.armor == 0 && fresh.speed.level == 1 && fresh.name.len == 4, "literal defaults")
-  check(given.health == 5 && given.speed.level == 9 && given.speed.value == 1.5, "partial defaults")
-  check(declared.health == 100 && declared.speed.level == 1, "declared defaults")
+  check(fresh.health == 0 && fresh.armor == 0 && fresh.speed.level == 0 && fresh.name.len == 0, "zero literal")
+  check(given.health == 5 && given.speed.level == 9 && given.speed.value == 1.5, "partial literal")
+  check(declared.health == 0 && declared.speed.level == 0, "declared zero")
+  check(DefaultPlayer.health == 100 && DefaultPlayer.speed.level == 1 && DefaultPlayer.name.len == 4, "const template")
   storage: [4096]u8
   region storage[..] {
     pushed := #alloc(Player)
     plain := #alloc(Stats)
-    check(pushed.health == 100 && pushed.speed.value == 1.5 && plain.count == 0, "pushed defaults")
-    pushed.health = 1
-    #init(pushed)
-    check(pushed.health == 100, "#init")
+    check(pushed.health == 0 && pushed.speed.value == 0.0 && plain.count == 0, "alloc zero")
+    pushed.* = DefaultPlayer
+    check(pushed.health == 100, "template assign")
+    pushed.* = .{}
+    check(pushed.health == 0, "zero assign")
   }
   // Explicit enum values.
   errno := enums.from_int<Errno>(5) catch Errno.Ok
@@ -133,24 +137,26 @@ fn main() {
   check(twice(21) == 42, "instance value")
   region {
     by_errno: map[Errno]u32
-    by_errno[Errno.Io] = 5
+    #set(&by_errno, Errno.Io, 5)
     switches: map[u16]bool
-    switches[7] = true
+    #set(&switches, 7, true)
     names: map[[]const u8]u32
-    names["ada"] = 3
-    spelled := #alloc([]u8, 3)
+    #set(&names, "ada", 3)
+    spelled := #alloc_many(u8, 3)
     spelled[0] = 'a'
     spelled[1] = 'd'
     spelled[2] = 'a'
     same: []const u8 = spelled
     check((same in names) && #typeof([]const u8).kind == TypeKind.Slice, "text keys by content")
-    check((by_errno[Errno.Io] catch 0) == 5 && (switches[7] catch false) && !(8 in switches), "map keys")
+    pe := #get(&by_errno, Errno.Io) catch nil
+    ps := #get(&switches, 7) catch nil
+    check(pe != nil && pe.* == 5 && ps != nil && ps.* && !(8 in switches), "map keys")
     // #typeof fields are constants, and an if on one takes its branch.
     check(classify<u8>() == 1 && classify<i64>() == 8 && classify<[]const u8>() == 100 && classify<Errno>() == 200, "constant branches")
     check(#typeof([]u8).element_id == #typeof(u8).id && #typeof(u16).size == 2, "reflection constants")
     // Bool keys compare by truth as the language reads it, not by byte.
     truths: map[bool]u32
-    truths[true] = 1
+    #set(&truths, true, 1)
     stored: u8 = 3
     odd_true := #cast(*const bool, &stored).*
     check(odd_true && (odd_true in truths) && !(false in truths), "bool keys")
@@ -162,8 +168,8 @@ fn classify<T>() usize {
   if #typeof(T).kind == TypeKind.Slice {
     return 100
   } else if #typeof(T).kind == TypeKind.Enum { return 200 }
-  if #sizeof(T) == 8 { return 8 }
-  return #sizeof(T)
+  if #typeof(T).size == 8 { return 8 }
+  return #typeof(T).size
 }
 
 fn doubled<T>(value: T) T {

@@ -5,6 +5,7 @@
 use "core/fmt"
 use strings "core/strings"
 use bytes "core/bytes"
+use "core/math"
 
 pub struct Skip {}
 pub struct Col { name: str }
@@ -80,7 +81,7 @@ fn csv_write_cell<T>(w: *Writer, value: *const T, end_record: bool) !io.IoErr {
             #if v.type_id != 0 {
               fail .InvalidInput
             } else {
-              try write_field(w, #cast([]const u8, v.name), end_record)
+              try write_field(w, v.name, end_record)
             }
           }
         }
@@ -94,7 +95,7 @@ fn csv_write_cell<T>(w: *Writer, value: *const T, end_record: bool) !io.IoErr {
 fn csv_field_count<T: struct>() usize {
   total: usize = 0
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       _ = f.name
       total += 1
     }
@@ -109,13 +110,13 @@ pub fn write_header<T: struct>(w: *Writer) !io.IoErr {
   if total == 0 { return }
   seen: usize = 0
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       seen += 1
       col_name: str
-      #if #meta(f, Col) {
+      #if #has_meta(f, Col) {
         col_name = #metaof(f, Col).name
       } else {
-        col_name = #cast(str, f.name)
+        col_name = f.name
       }
       try write_field(w, #cast([]const u8, col_name), seen == total)
     }
@@ -128,7 +129,7 @@ pub fn write_row<T: struct>(w: *Writer, row: T) !io.IoErr {
   if total == 0 { return }
   seen: usize = 0
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       seen += 1
       try csv_write_cell(w, &#field(row, f), seen == total)
     }
@@ -147,7 +148,7 @@ pub fn marshal_rows<T: struct>(rows: []const T) str!io.IoErr in region out {
     raw := strings.bytes(&b)
     in out {
       if raw.len == 0 { return "" }
-      result := #alloc([]u8, raw.len)
+      result := #try_alloc_many(u8, raw.len) catch { fail .Capacity }
       _ = slice.copy(result, raw)
       return #cast(str, result)
     }
@@ -160,7 +161,7 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
       if text.len == 0 {
         dst.* = ""
       } else {
-        copied := #alloc([]u8, text.len)
+        copied := #try_alloc_many(u8, text.len) catch { fail .TooLarge(at) }
         _ = slice.copy(copied, text)
         dst.* = #cast(str, copied)
       }
@@ -170,7 +171,7 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
         empty: []const u8
         dst.* = empty
       } else {
-        copied := #alloc([]u8, text.len)
+        copied := #try_alloc_many(u8, text.len) catch { fail .TooLarge(at) }
         _ = slice.copy(copied, text)
         dst.* = copied
       }
@@ -180,7 +181,7 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
         empty: []u8
         dst.* = empty
       } else {
-        copied := #alloc([]u8, text.len)
+        copied := #try_alloc_many(u8, text.len) catch { fail .TooLarge(at) }
         _ = slice.copy(copied, text)
         dst.* = copied
       }
@@ -229,7 +230,7 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
         matched := false
         #for v in #typeof(T).variants {
           #if v.type_id == 0 {
-            if !matched && bytes.equal(text, #cast([]const u8, v.name)) {
+            if !matched && bytes.equal(text, v.name) {
               dst.* = #variant(T, v)
               matched = true
             }
@@ -243,25 +244,25 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
   }
 }
 
-fn csv_clone_cell<T>(dst: *T) in region {
+fn csv_clone_cell<T>(dst: *T) !parse.ParseErr in region {
   #case T {
     str => {
       if dst.len > 0 {
-        copied := #alloc([]u8, dst.len)
+        copied := #try_alloc_many(u8, dst.len) catch { fail .TooLarge(0) }
         _ = slice.copy(copied, #cast([]const u8, dst.*))
         dst.* = #cast(str, copied)
       }
     }
     []const u8 => {
       if dst.len > 0 {
-        copied := #alloc([]u8, dst.len)
+        copied := #try_alloc_many(u8, dst.len) catch { fail .TooLarge(0) }
         _ = slice.copy(copied, dst.*)
         dst.* = copied
       }
     }
     []u8 => {
       if dst.len > 0 {
-        copied := #alloc([]u8, dst.len)
+        copied := #try_alloc_many(u8, dst.len) catch { fail .TooLarge(0) }
         _ = slice.copy(copied, dst.*)
         dst.* = copied
       }
@@ -270,15 +271,15 @@ fn csv_clone_cell<T>(dst: *T) in region {
   }
 }
 
-fn csv_clone_row<T: struct>(row: *T) in region {
+fn csv_clone_row<T: struct>(row: *T) !parse.ParseErr in region {
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
-      csv_clone_cell(&#field(row, f))
+    #if !#has_meta(f, Skip) {
+      try csv_clone_cell(&#field(row, f))
     }
   }
 }
 
-const CsvUnmapped: usize = #max(usize)
+const CsvUnmapped: usize = math.max_value<usize>()
 
 // Parses CSV text with a header row and decodes each subsequent row into a T,
 // matching columns to struct fields by #meta(csv.Col).name or field name in any
@@ -289,14 +290,14 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
     empty: []T
     return empty
   }
-  region scratch {
-    field_buf := #alloc([]u8, raw.len)
+  region scratch(from: &out) {
+    field_buf := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
     scan := scanner(raw)
 
     // Parse header row and build column -> field slot mapping.
     col_cap: usize = 16
     col_len: usize = 0
-    col_map := #alloc([]usize, col_cap)
+    col_map := #try_alloc_many(usize, col_cap) catch { fail .TooLarge(0) }
     for {
       more := try next(&scan, field_buf)
       if !more { break }
@@ -304,13 +305,13 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
       matched_slot := CsvUnmapped
       slot: usize = 0
       #for f in #typeof(T).fields {
-        #if !#meta(f, Skip) {
+        #if !#has_meta(f, Skip) {
           if matched_slot == CsvUnmapped {
             col_name: str
-            #if #meta(f, Col) {
+            #if #has_meta(f, Col) {
               col_name = #metaof(f, Col).name
             } else {
-              col_name = #cast(str, f.name)
+              col_name = f.name
             }
             if bytes.equal(field.text, #cast([]const u8, col_name)) {
               matched_slot = slot
@@ -320,9 +321,9 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
         }
       }
       if col_len == col_cap {
-        if col_cap > #max(usize) / 2 { fail .TooLarge(scan.offset) }
+        if col_cap > math.max_value<usize>() / 2 { fail .TooLarge(scan.offset) }
         next_cap := col_cap * 2
-        next_map := #alloc([]usize, next_cap)
+        next_map := #try_alloc_many(usize, next_cap) catch { fail .TooLarge(scan.offset) }
         for j in 0..col_len { next_map[j] = col_map[j] }
         col_map = next_map
         col_cap = next_cap
@@ -335,7 +336,7 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
     // Parse data rows in scratch, then clone strings and final slice into out.
     row_cap: usize = 16
     row_len: usize = 0
-    rows := #alloc([]T, row_cap)
+    rows := #try_alloc_many(T, row_cap) catch { fail .TooLarge(scan.offset) }
     for {
       row_start := scan.offset
       more := try next(&scan, field_buf)
@@ -354,7 +355,7 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
           target := col_map[col]
           slot: usize = 0
           #for f in #typeof(T).fields {
-            #if !#meta(f, Skip) {
+            #if !#has_meta(f, Skip) {
               if slot == target {
                 try csv_decode_cell(field.text, &#field(row, f), field_at)
               }
@@ -370,9 +371,9 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
         field = scan.item
       }
       if row_len == row_cap {
-        if row_cap > #max(usize) / 2 { fail .TooLarge(scan.offset) }
+        if row_cap > math.max_value<usize>() / 2 { fail .TooLarge(scan.offset) }
         next_cap := row_cap * 2
-        next_rows := #alloc([]T, next_cap)
+        next_rows := #try_alloc_many(T, next_cap) catch { fail .TooLarge(scan.offset) }
         for j in 0..row_len { next_rows[j] = rows[j] }
         rows = next_rows
         row_cap = next_cap
@@ -386,10 +387,10 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
         empty: []T
         return empty
       }
-      result := #alloc([]T, row_len)
+      result := #try_alloc_many(T, row_len) catch { fail .TooLarge(scan.offset) }
       for i in 0..row_len {
         result[i] = rows[i]
-        csv_clone_row(&result[i])
+        try csv_clone_row(&result[i])
       }
       return result
     }

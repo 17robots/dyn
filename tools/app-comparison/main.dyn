@@ -242,7 +242,7 @@ fn serve() {
   config.connections_per_worker = 64
   region {
     state := #alloc(App)
-    workers := #alloc([]evented.Worker, 4)
+    workers := #alloc_many(evented.Worker, 4)
     evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, handle, state) catch { #panic("start server") }
     console.println("port {}", evented.local_port(workers))
     for atomic.load_u32(&state.quit, atomic.SeqCst) == 0 {

@@ -11,7 +11,7 @@ struct Holder {
 holders: [8]Holder
 pub fn allocate(slot: usize, size: usize) usize {
   in holders[slot].mem {
-    buf := #alloc([]u8, size)
+    buf := #alloc_many(u8, size)
     return #cast(usize, &buf[0])
   }
 }
@@ -22,7 +22,7 @@ pub fn release(slot: usize) bool {
 pub fn fixed() bool {
   bytes: [64]u8
   region bytes[..] {
-    buf := #alloc([]u8, 32)
+    buf := #alloc_many(u8, 32)
     buf[0] = 55
     buf[31] = 77
     return buf[0] == 55 && buf[31] == 77
@@ -31,21 +31,21 @@ pub fn fixed() bool {
 pub fn fixed_overflow() {
   bytes: [16]u8
   region bytes[..] {
-    _ = #alloc([]u8, 32)
+    _ = #alloc_many(u8, 32)
   }
 }
 pub fn growing() bool {
   h: Holder
   in h.mem {
-    first := #alloc([]u64, 4096)
+    first := #alloc_many(u64, 4096)
     first[0] = 42
-    second := #alloc([]u64, 4096)
+    second := #alloc_many(u64, 4096)
     second[0] = 17
     if first[0] != 42 || second[0] != 17 { return false }
   }
   #clear(&h.mem)
   in h.mem {
-    reused := #alloc([]u64, 4096)
+    reused := #alloc_many(u64, 4096)
     if reused[0] != 0 { return false }
   }
   return true
@@ -55,9 +55,11 @@ pub fn containers() bool {
     xs: [..]u64
     for i in 0..256 { #push(&xs, #cast(u64, i * 3)) }
     m: map[str]u64
-    m["a"] = xs[10]
-    m["b"] = xs[20]
-    return xs.len == 256 && (m["a"] catch 0) == 30 && (m["b"] catch 0) == 60
+    #set(&m, "a", xs[10])
+    #set(&m, "b", xs[20])
+    pa := #get(&m, "a") catch nil
+    pb := #get(&m, "b") catch nil
+    return xs.len == 256 && pa != nil && pa.* == 30 && pb != nil && pb.* == 60
   }
 }
 pub fn multiply(a: u64, b: u64) u64 { return a * b }

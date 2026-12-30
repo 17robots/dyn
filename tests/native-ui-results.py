@@ -138,7 +138,7 @@ fn main() {
  // A glyph wider than hardware textures succeeds when only one pixel is visible.
  check(renderer.max_texture > 0 && renderer.max_texture < 1048576)
  region {
-  wide := Wide{pixels:#alloc([]u8, #cast(usize,renderer.max_texture)+1)}
+  wide := Wide{pixels:#alloc_many(u8, #cast(usize,renderer.max_texture)+1)}
   wide.pixels[0] = 255
   single := ui.Command{kind:ui.Kind.Glyph,bounds:ui.Rect{width:32,height:32},clip:ui.Rect{x:2,y:2,width:1,height:1},glyph_x:2,glyph_y:2,color:ui.Color{r:255,a:255}}
   check(!failed(gpu_render(&renderer,&single,32,32,software.Font{data:&wide,glyph:wide_bitmap,line_height:1})))

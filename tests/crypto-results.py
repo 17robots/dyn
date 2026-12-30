@@ -31,7 +31,7 @@ fn main() {
  backing: [2048]u8
  slice.fill(backing[..], 165)
  region backing[..] {
-  prefix := #alloc([]u8, 7)
+  prefix := #alloc_many(u8, 7)
   slice.fill(prefix, 77)
   key: [32]u8
   nonce: [12]u8
@@ -272,7 +272,7 @@ def run(project, release, panic=False):
                    check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=15)
     if panic:
-        assert result.returncode != 0 and "fixed buffer capacity exceeded" in result.stderr, result
+        assert result.returncode != 0 and "region:" in result.stderr, result
     elif result.returncode:
         raise AssertionError(f"{project.name}: {result.stdout}\n{result.stderr}")
 

@@ -145,7 +145,7 @@ fn main() {
   stored: rawptr = &task
   back := #cast(*Task, identity(&task))
   if back.id != 7 || stored != identity(&task) { #panic("rawptr round trip") }
-  heap := #cast(*Task, libc_malloc(#sizeof(Task)))
+  heap := #cast(*Task, libc_malloc(#typeof(Task).size))
   libc_free(heap)
 }
 '''})

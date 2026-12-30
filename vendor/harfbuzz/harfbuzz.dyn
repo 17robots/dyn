@@ -5,6 +5,7 @@ use io "core/io"
 // table/object lifetime. Buffer glyphs borrow native storage until mutation;
 // shape copies them into the active region. HarfBuzz shapes one directional run:
 // paragraph bidi resolution, fallback and line breaking belong to the caller.
+use "core/math"
 pub const LeftToRight: u32 = 4
 pub const RightToLeft: u32 = 5
 pub const TopToBottom: u32 = 6
@@ -146,8 +147,8 @@ pub fn shape_run_with_buffer(api: *const Api, reusable_buffer: rawptr, font: raw
   if count != positions_count || (count != 0 && (infos == nil || positions == nil)) {
     fail .Library(0)
   }
-  if #cast(u64, count) > #cast(u64, #max(usize) / #sizeof(Glyph)) { fail .Capacity }
-  glyphs := #alloc([]Glyph, #cast(usize, count))
+  if #cast(u64, count) > #cast(u64, math.max_value<usize>() / #typeof(Glyph).size) { fail .Capacity }
+  glyphs := #alloc_many(Glyph, #cast(usize, count))
   info_view := #slice(infos, count)
   position_view := #slice(positions, count)
   for i in 0..glyphs.len {

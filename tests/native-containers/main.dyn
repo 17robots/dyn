@@ -22,18 +22,19 @@ fn main() {
     table: map[u64]u64
     for i in 0..128 {
       k := #cast(u64, i)
-      table[k] = k * k
+      #set(&table, k, k * k)
     }
     expect(table.len == 128, "map length after insert")
     for i in 0..128 {
       k := #cast(u64, i)
       expect(k in table, "map membership after rehash")
-      v := table[k] catch { #panic("missing key after rehash") }
-      expect(v == k * k, "map value after rehash")
+      vp := #get(&table, k) catch { #panic("missing key after rehash") }
+      expect(vp.* == k * k, "map value after rehash")
     }
     for i in 0..64 {
       k := #cast(u64, i * 2)
-      expect(#delete(&table, k), "map delete existing")
+      v := #delete(&table, k) catch { #panic("map delete existing") }
+      expect(v == k * k, "map delete returned value")
     }
     expect(table.len == 64, "map length after delete")
     for i in 0..128 {
@@ -41,8 +42,8 @@ fn main() {
       if (i & 1) == 0 {
         expect(!(k in table), "deleted key absent")
       } else {
-        v := table[k] catch { #panic("retained key missing") }
-        expect(v == k * k, "retained key intact")
+        vp := #get(&table, k) catch { #panic("retained key missing") }
+        expect(vp.* == k * k, "retained key intact")
       }
     }
   }

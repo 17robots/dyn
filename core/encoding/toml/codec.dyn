@@ -4,6 +4,7 @@
 
 use "core/fmt"
 use "core/slice"
+use "core/math"
 
 pub struct Skip {}
 pub struct Name { text: str }
@@ -67,7 +68,7 @@ fn toml_emit_i64(b: *strings.Builder, v: i64) in region {
 }
 
 fn toml_emit_u64(b: *strings.Builder, v: u64) !io.IoErr in region {
-  if v > #cast(u64, #max(i64)) { fail .InvalidInput }
+  if v > #cast(u64, math.max_value<i64>()) { fail .InvalidInput }
   buf: [32]u8
   fb := fmt.buffer(buf[..])
   fmt.write_u64(&fb, v)
@@ -149,9 +150,9 @@ fn toml_emit_inline<T>(b: *strings.Builder, value: *const T, depth: usize) !io.I
         strings.push_byte(b, '{')
         first := true
         #for f in #typeof(T).fields {
-          #if !#meta(f, Skip) {
+          #if !#has_meta(f, Skip) {
             should_write := true
-            #if #meta(f, OmitEmpty) {
+            #if #has_meta(f, OmitEmpty) {
               should_write = !is_toml_empty(&#field(value, f))
             }
             #if #typeof(#field(value, f)).kind == TypeKind.Pointer {
@@ -161,10 +162,10 @@ fn toml_emit_inline<T>(b: *strings.Builder, value: *const T, depth: usize) !io.I
               if !first { strings.push(b, ", ") }
               first = false
               field_key: str
-              #if #meta(f, Name) {
+              #if #has_meta(f, Name) {
                 field_key = #metaof(f, Name).text
               } else {
-                field_key = #cast(str, f.name)
+                field_key = f.name
               }
               try toml_emit_key(b, field_key)
               strings.push(b, " = ")
@@ -189,10 +190,10 @@ fn toml_emit_inline<T>(b: *strings.Builder, value: *const T, depth: usize) !io.I
         #case value.* {
           _(p, v) => {
             #if v.type_id == 0 {
-              emit_string(b, #cast([]const u8, v.name))
+              emit_string(b, v.name)
             } else {
               strings.push_byte(b, '{')
-              try toml_emit_key(b, #cast(str, v.name))
+              try toml_emit_key(b, v.name)
               strings.push(b, " = ")
               try toml_emit_inline(b, &p, depth + 1)
               strings.push_byte(b, '}')
@@ -210,9 +211,9 @@ fn toml_write_table<T: struct>(b: *strings.Builder, value: *const T, prefix: str
   if depth >= TomlCodecMaxDepth { fail .InvalidInput }
   // Pass 1: emit non-struct fields as `key = value` lines.
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && #typeof(#field(value, f)).kind != TypeKind.Struct {
+    #if !#has_meta(f, Skip) && #typeof(#field(value, f)).kind != TypeKind.Struct {
       should_write := true
-      #if #meta(f, OmitEmpty) {
+      #if #has_meta(f, OmitEmpty) {
         should_write = !is_toml_empty(&#field(value, f))
       }
       #if #typeof(#field(value, f)).kind == TypeKind.Pointer {
@@ -220,10 +221,10 @@ fn toml_write_table<T: struct>(b: *strings.Builder, value: *const T, prefix: str
       }
       if should_write {
         field_key: str
-        #if #meta(f, Name) {
+        #if #has_meta(f, Name) {
           field_key = #metaof(f, Name).text
         } else {
-          field_key = #cast(str, f.name)
+          field_key = f.name
         }
         try toml_emit_key(b, field_key)
         strings.push(b, " = ")
@@ -234,12 +235,12 @@ fn toml_write_table<T: struct>(b: *strings.Builder, value: *const T, prefix: str
   }
   // Pass 2: emit direct nested struct fields as `[section]` headers.
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && #typeof(#field(value, f)).kind == TypeKind.Struct {
+    #if !#has_meta(f, Skip) && #typeof(#field(value, f)).kind == TypeKind.Struct {
       field_key: str
-      #if #meta(f, Name) {
+      #if #has_meta(f, Name) {
         field_key = #metaof(f, Name).text
       } else {
-        field_key = #cast(str, f.name)
+        field_key = f.name
       }
       key_buf := strings.make_builder(32)
       if prefix.len > 0 {
@@ -264,13 +265,13 @@ pub fn marshal<T>(value: T) str!io.IoErr in region out {
   #if #typeof(T).kind != TypeKind.Struct {
     fail .InvalidInput
   } else {
-    region scratch {
+    region scratch(from: &out) {
       b := strings.make_builder(128)
       try toml_write_table(&b, &value, "", 0)
       raw := strings.bytes(&b)
       in out {
         if raw.len == 0 { return "" }
-        result := #alloc([]u8, raw.len)
+        result := #try_alloc_many(u8, raw.len) catch { fail .Capacity }
         _ = slice.copy(result, raw)
         return #cast(str, result)
       }
@@ -297,17 +298,17 @@ fn toml_decode_i64(value: *const Value) i64!parse.ParseErr {
   if cleaned.len >= 3 && cleaned[0] == '0' {
     if cleaned[1] == 'x' {
       v := try parse.value_base_bytes<u64>(cleaned[2..], 16)
-      if v > #cast(u64, #max(i64)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<i64>()) { fail .TooLarge(0) }
       return #cast(i64, v)
     }
     if cleaned[1] == 'o' {
       v := try parse.value_base_bytes<u64>(cleaned[2..], 8)
-      if v > #cast(u64, #max(i64)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<i64>()) { fail .TooLarge(0) }
       return #cast(i64, v)
     }
     if cleaned[1] == 'b' {
       v := try parse.value_base_bytes<u64>(cleaned[2..], 2)
-      if v > #cast(u64, #max(i64)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<i64>()) { fail .TooLarge(0) }
       return #cast(i64, v)
     }
   }
@@ -352,11 +353,10 @@ fn decode_slice_elems<E>(value: *const Value, strict: bool, depth: usize) []E!pa
     empty: []E
     return empty
   }
-  elems := #alloc([]E, n)
+  elems := #try_alloc_many(E, n) catch { fail .TooLarge(0) }
   idx: usize = 0
   child := value.first
   for child != nil {
-    #init(&elems[idx])
     try decode_typed(child, &elems[idx], strict, depth + 1)
     idx += 1
     child = child.next
@@ -375,43 +375,43 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
     i64 => { dst.* = try toml_decode_i64(value) }
     i32 => {
       v := try toml_decode_i64(value)
-      if v < #cast(i64, #min(i32)) || v > #cast(i64, #max(i32)) { fail .TooLarge(0) }
+      if v < #cast(i64, math.min_value<i32>()) || v > #cast(i64, math.max_value<i32>()) { fail .TooLarge(0) }
       dst.* = #cast(i32, v)
     }
     i16 => {
       v := try toml_decode_i64(value)
-      if v < #cast(i64, #min(i16)) || v > #cast(i64, #max(i16)) { fail .TooLarge(0) }
+      if v < #cast(i64, math.min_value<i16>()) || v > #cast(i64, math.max_value<i16>()) { fail .TooLarge(0) }
       dst.* = #cast(i16, v)
     }
     i8 => {
       v := try toml_decode_i64(value)
-      if v < #cast(i64, #min(i8)) || v > #cast(i64, #max(i8)) { fail .TooLarge(0) }
+      if v < #cast(i64, math.min_value<i8>()) || v > #cast(i64, math.max_value<i8>()) { fail .TooLarge(0) }
       dst.* = #cast(i8, v)
     }
     isize => {
       v := try toml_decode_i64(value)
-      if v < #cast(i64, #min(isize)) || v > #cast(i64, #max(isize)) { fail .TooLarge(0) }
+      if v < #cast(i64, math.min_value<isize>()) || v > #cast(i64, math.max_value<isize>()) { fail .TooLarge(0) }
       dst.* = #cast(isize, v)
     }
     u64 => { dst.* = try toml_decode_u64(value) }
     u32 => {
       v := try toml_decode_u64(value)
-      if v > #cast(u64, #max(u32)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<u32>()) { fail .TooLarge(0) }
       dst.* = #cast(u32, v)
     }
     u16 => {
       v := try toml_decode_u64(value)
-      if v > #cast(u64, #max(u16)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<u16>()) { fail .TooLarge(0) }
       dst.* = #cast(u16, v)
     }
     u8 => {
       v := try toml_decode_u64(value)
-      if v > #cast(u64, #max(u8)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<u8>()) { fail .TooLarge(0) }
       dst.* = #cast(u8, v)
     }
     usize => {
       v := try toml_decode_u64(value)
-      if v > #cast(u64, #max(usize)) { fail .TooLarge(0) }
+      if v > #cast(u64, math.max_value<usize>()) { fail .TooLarge(0) }
       dst.* = #cast(usize, v)
     }
     f64 => { dst.* = try toml_decode_f64(value) }
@@ -435,7 +435,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
           empty: []u8
           dst.* = empty
         } else {
-          copied := #alloc([]u8, value.text.len)
+          copied := #try_alloc_many(u8, value.text.len) catch { fail .TooLarge(0) }
           _ = slice.copy(copied, value.text)
           dst.* = copied
         }
@@ -455,13 +455,13 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
             for child != nil {
               known := false
               #for f in info.fields {
-                #if !#meta(f, Skip) {
+                #if !#has_meta(f, Skip) {
                   if !known {
                     field_key: str
-                    #if #meta(f, Name) {
+                    #if #has_meta(f, Name) {
                       field_key = #metaof(f, Name).text
                     } else {
-                      field_key = #cast(str, f.name)
+                      field_key = f.name
                     }
                     if bytes.equal(child.key, #cast([]const u8, field_key)) {
                       known = true
@@ -474,12 +474,12 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
             }
           }
           #for f in info.fields {
-            #if !#meta(f, Skip) {
+            #if !#has_meta(f, Skip) {
               field_key: str
-              #if #meta(f, Name) {
+              #if #has_meta(f, Name) {
                 field_key = #metaof(f, Name).text
               } else {
-                field_key = #cast(str, f.name)
+                field_key = f.name
               }
               child := member(value, #cast([]const u8, field_key))
               if child.kind != .Missing {
@@ -503,7 +503,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
           dst.* = try decode_slice_elems<#type(info.element_id)>(value, strict, depth)
         }
         .Pointer => {
-          ptr := #alloc(#type(info.element_id))
+          ptr := #try_alloc(#type(info.element_id)) catch { fail .TooLarge(0) }
           try decode_typed(value, ptr, strict, depth + 1)
           dst.* = ptr
         }
@@ -512,13 +512,13 @@ fn decode_typed<T>(value: *const Value, dst: *T, strict: bool, depth: usize) !pa
           payload_node: *const Value = nil
           #for v in info.variants {
             #if v.type_id == 0 {
-              if !matched && value.kind == .String && bytes.equal(value.text, #cast([]const u8, v.name)) {
+              if !matched && value.kind == .String && bytes.equal(value.text, v.name) {
                 dst.* = #variant(T, v)
                 matched = true
               }
             } else {
               if !matched && value.kind == .Table && value.first != nil && value.first.next == nil {
-                if bytes.equal(value.first.key, #cast([]const u8, v.name)) {
+                if bytes.equal(value.first.key, v.name) {
                   dst.* = #variant(T, v)()
                   payload_node = value.first
                   matched = true

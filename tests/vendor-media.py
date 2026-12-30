@@ -385,7 +385,7 @@ fn atlas_smoke(api: *gl.Api) {
   api.bind_vertex_array(vao)
   api.bind_buffer(gl.ArrayBuffer, vbo)
   vertices: [6]f32 = [-1.0, -1.0, 3.0, -1.0, -1.0, 3.0]
-  api.buffer_data(gl.ArrayBuffer, #cast(isize, #sizeof(vertices)), &vertices[0], gl.DynamicDraw)
+  api.buffer_data(gl.ArrayBuffer, #cast(isize, #typeof(vertices).size), &vertices[0], gl.DynamicDraw)
   api.enable_vertex_attribute(0)
   api.vertex_attribute(0, 2, gl.Float, 0, 8, nil)
   api.active_texture(gl.Texture0)
@@ -527,7 +527,7 @@ fn main() {
   api.bind_vertex_array(vao)
   api.bind_buffer(gl.ArrayBuffer, vbo)
   vertices: [6]f32 = [-0.8, -0.8, 0.8, -0.8, 0.0, 0.8]
-  api.buffer_data(gl.ArrayBuffer, #cast(isize, #sizeof(vertices)), #cast(rawptr, &vertices[0]), gl.StaticDraw)
+  api.buffer_data(gl.ArrayBuffer, #cast(isize, #typeof(vertices).size), #cast(rawptr, &vertices[0]), gl.StaticDraw)
   api.enable_vertex_attribute(0)
   api.vertex_attribute(0, 2, gl.Float, 0, 8, nil)
   event := sdl3.Event{}
@@ -620,7 +620,7 @@ extern fn edit_size "oracle_edit_size"() usize
 extern fn color_size "oracle_color_size"() usize
 extern fn surface_valid "oracle_surface"(surface: sdl3.Surface) i32
 fn main() {
-  if #sizeof(ts.Node) != node_size() || #alignof(ts.Node) != node_align() || #sizeof(ts.Edit) != edit_size() || #sizeof(sdl3.Color) != color_size() { #panic("provider ABI mismatch") }
+  if #typeof(ts.Node).size != node_size() || #typeof(ts.Node).alignment != node_align() || #typeof(ts.Edit).size != edit_size() || #typeof(sdl3.Color).size != color_size() { #panic("provider ABI mismatch") }
   backing: [65536]u8
   region backing[..] {
     args := linux.process_arguments()

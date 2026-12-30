@@ -2576,7 +2576,8 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
      the cold dyn_region_alloc call for nil/fixed/limited/zero/large/refill. */
   if (callee && !ctx->debug_mode && !ilp32 && !ctx->wasm && !is_bare && !ctx->runtime_support &&
       callee->foreign && callee->param_count == 3 && e->item_count == 3 &&
-      result == DYN_TYPE_RAWPTR && !strcmp(callee->name, "dyn_region_alloc") &&
+      result == DYN_TYPE_RAWPTR &&
+      (!strcmp(callee->name, "dyn_region_alloc") || !strcmp(callee->name, "dyn_region_try_alloc")) &&
       !(ssa_region_queries_live(s) & 2)) {
     DynExprId sz_expr = ir->items[e->item_start + 1].expression;
     DynExprId al_expr = ir->items[e->item_start + 2].expression;
@@ -3072,7 +3073,8 @@ static int32_t ssa_call(Ssa *s, const DynIrExpr *e, int32_t *second, unsigned de
   }
   int32_t v = ssa_emit(s, SO_RESULT, ssa_class(result), call, -1, -1, float_type(result) ? X_XMM0 : 0, rmeta);
   if (!s->failed && !indirect && callee && result == DYN_TYPE_RAWPTR &&
-      !strcmp(callee->name, "dyn_region_alloc") && e->item_count == 3) {
+      (!strcmp(callee->name, "dyn_region_alloc") || !strcmp(callee->name, "dyn_region_try_alloc")) &&
+      e->item_count == 3) {
     DynExprId al_expr = ir->items[e->item_start + 2].expression;
     if (al_expr < ir->expression_count && ir->expressions[al_expr].kind == DYN_EXPR_INT) {
       uint64_t ca = ir->expressions[al_expr].integer;
@@ -3487,7 +3489,6 @@ static bool ssa_mentions_local(Ssa *s, DynExprId id, uint64_t local, unsigned de
   if (ssa_mentions_local(s, e->left, local, depth + 1) ||
       ssa_mentions_local(s, e->right, local, depth + 1)) return true;
   if (e->kind == DYN_EXPR_SLICE && ssa_mentions_local(s, (DynExprId)e->integer, local, depth + 1)) return true;
-  if (e->kind == DYN_EXPR_OFFSET) return false;
   if ((uint64_t)e->item_start + e->item_count > ir->item_count) return true;
   for (uint32_t i = 0; i < e->item_count; ++i)
     if (ssa_mentions_local(s, ir->items[e->item_start + i].expression, local, depth + 1)) return true;
@@ -3589,7 +3590,7 @@ static void ssa_assign(Ssa *s, const DynIrStmt *st) {
     uint32_t size, alignment;
     if (!layout(ir, type, &size, &alignment, 0)) { SSA_GIVE_UP(s); return; }
     int32_t address = ssa_address(s, st->target, 0);
-    /* A literal of constants, such as #init's T{}, is built in place: it
+    /* A literal of constants, such as a fresh T{}, is built in place: it
        reads no memory the stores could change, so no temporary is needed. */
     if (ssa_constant_literal(ir, st->expression, 0)) {
       ssa_initialize(s, address, type, st->expression, 0);
@@ -5251,7 +5252,7 @@ static bool ssa_stmts_const_enum_tag(const BackendContext *ctx, const DynIrProgr
       if (!ssa_stmts_const_enum_tag(ctx, ir, s->body_start, s->body_count, type, tag, has_tag, &lret, depth + 1, fn_depth, budget))
         return false;
     } else if (s->kind != DYN_STMT_LOCAL && s->kind != DYN_STMT_ASSIGN && s->kind != DYN_STMT_EXPR &&
-               s->kind != DYN_STMT_BREAK && s->kind != DYN_STMT_CONTINUE && s->kind != DYN_STMT_ASSERT &&
+               s->kind != DYN_STMT_BREAK && s->kind != DYN_STMT_CONTINUE && s->kind != DYN_STMT_ASSERT && s->kind != DYN_STMT_TYPE_ALIAS &&
                s->kind != DYN_STMT_DEFER && s->kind != DYN_STMT_ERRDEFER && s->kind != DYN_STMT_PANIC) {
       return false;
     }
@@ -5947,7 +5948,6 @@ static void ssa_find_addresses(Ssa *s, DynExprId id, bool address, unsigned dept
   ssa_find_addresses(s, e->right, false, depth + 1);
   if (e->kind == DYN_EXPR_SLICE) ssa_find_addresses(s, (DynExprId)e->integer, false, depth + 1);
   if ((uint64_t)e->item_start + e->item_count > ir->item_count) { SSA_GIVE_UP(s); return; }
-  if (e->kind == DYN_EXPR_OFFSET) return;
   for (uint32_t i = 0; i < e->item_count; ++i) ssa_find_addresses(s, ir->items[e->item_start + i].expression, false, depth + 1);
 }
 static void ssa_scan(Ssa *s, uint32_t start, uint32_t count, unsigned depth) {

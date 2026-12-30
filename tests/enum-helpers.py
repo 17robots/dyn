@@ -27,5 +27,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-enum-helpers-') as temporary:
     (bad / 'main.dyn').write_text('use "core/enums"\nenum Shape { Dot, Circle(f64) }\n'
                                   'fn main() {\n  for s in enums.all<Shape>() {\n    _ = s\n  }\n}\n')
     result = subprocess.run([DYN, 'check', str(bad)], capture_output=True, text=True, timeout=120)
-    assert result.returncode != 0 and 'Shape has payloads' in result.stdout + result.stderr, result
+    assert result.returncode != 0 and 'enum without payloads' in result.stdout + result.stderr and 'Shape' in result.stdout + result.stderr, result
 print('PASS enums: from_int, name and all; or_zero division (debug/release/arm/wasi)')

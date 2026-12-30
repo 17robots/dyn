@@ -1,5 +1,6 @@
 use "core/fmt"
 use utf8 "core/unicode/utf8"
+use "core/math"
 
 // Field metadata tags for JSON serialization and deserialization:
 //   struct User {
@@ -64,7 +65,7 @@ pub fn region_writer(capacity: usize) Writer in region {
   cap: usize = capacity
   if cap < 64 { cap = 64 }
   return Writer{
-    buffer: fmt.buffer(#alloc([]u8, cap)),
+    buffer: fmt.buffer(#alloc_many(u8, cap)),
     out: stash_active_region(),
   }
 }
@@ -82,7 +83,7 @@ pub fn finish_sink(target: *Writer) !io.IoErr {
 
 fn grow_region(target: *Writer, need: usize) {
   if target.out == nil || failed(target) { return }
-  if need > #max(usize) - target.buffer.length {
+  if need > math.max_value<usize>() - target.buffer.length {
     rejected(target, "buffer size overflow")
     return
   }
@@ -90,7 +91,7 @@ fn grow_region(target: *Writer, need: usize) {
   if want <= target.buffer.data.len { return }
   cap: usize = 64
   if target.buffer.data.len > 0 {
-    if target.buffer.data.len > #max(usize) / 2 {
+    if target.buffer.data.len > math.max_value<usize>() / 2 {
       cap = want
     } else {
       cap = target.buffer.data.len * 2
@@ -136,7 +137,7 @@ fn drain(target: *Writer) {
       return
     }
   }
-  if pending.len > #max(usize) - target.flushed {
+  if pending.len > math.max_value<usize>() - target.flushed {
     rejected(target, "flushed size overflow")
     return
   }
@@ -172,7 +173,7 @@ fn put(target: *Writer, value: []const u8) {
   if target.sink.write == nil {
     // Only counting: nothing needs the bytes.
     if !failed(target) {
-      if value.len > #max(usize) - target.flushed {
+      if value.len > math.max_value<usize>() - target.flushed {
         rejected(target, "flushed size overflow")
         return
       }
@@ -192,7 +193,7 @@ fn put(target: *Writer, value: []const u8) {
           return
         }
       }
-      if value.len > #max(usize) - target.flushed {
+      if value.len > math.max_value<usize>() - target.flushed {
         rejected(target, "flushed size overflow")
         return
       }
@@ -217,7 +218,7 @@ fn put_byte(target: *Writer, value: u8) {
   }
   if target.sink.write == nil {
     if !failed(target) {
-      if target.flushed == #max(usize) {
+      if target.flushed == math.max_value<usize>() {
         rejected(target, "flushed size overflow")
         return
       }
@@ -240,7 +241,7 @@ const Spaces: []const u8 = "                                "
 fn newline(target: *Writer, level: usize) {
   if target.indent == 0 { return }
   put_byte(target, '\n')
-  if level > #max(usize) / target.indent {
+  if level > math.max_value<usize>() / target.indent {
     rejected(target, "indent size overflow")
     return
   }
@@ -592,17 +593,17 @@ fn write_struct_at<T: struct>(target: *Writer, value: *const T, depth: usize) {
   }
   object_begin(target)
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       should_write := true
-      #if #meta(f, OmitEmpty) {
+      #if #has_meta(f, OmitEmpty) {
         should_write = !is_json_empty(&#field(value, f))
       }
       if should_write {
         field_key: str
-        #if #meta(f, Name) {
+        #if #has_meta(f, Name) {
           field_key = #metaof(f, Name).text
         } else {
-          field_key = #cast(str, f.name)
+          field_key = f.name
         }
         key(target, field_key)
         write_typed(target, &#field(value, f), depth + 1)
@@ -664,10 +665,10 @@ fn write_typed<T>(target: *Writer, value: *const T, depth: usize) {
         #case value.* {
           _(p, v) => {
             #if v.type_id == 0 {
-              text(target, #cast(str, v.name))
+              text(target, v.name)
             } else {
               object_begin(target)
-              key(target, #cast(str, v.name))
+              key(target, v.name)
               write_typed(target, &p, depth + 1)
               object_end(target)
             }
@@ -745,7 +746,7 @@ fn drain_finish(target: *Writer) !io.IoErr {
   if target.sink.write != nil && pending.len != 0 {
     try io.write(target.sink, pending)
   }
-  if pending.len > #max(usize) - target.flushed {
+  if pending.len > math.max_value<usize>() - target.flushed {
     rejected(target, "flushed size overflow")
     return
   }

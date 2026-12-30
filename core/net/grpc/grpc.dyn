@@ -5,6 +5,7 @@ use io "core/io"
 use parse "core/parse"
 use fmt "core/fmt"
 use protobuf "core/encoding/protobuf"
+use "core/math"
 
 pub const ContentType := "application/grpc"
 pub const FrameHeaderLen: usize = 5
@@ -94,7 +95,7 @@ pub struct Frame {
 // Returns the total bytes written (5 + payload.len), or fails with Capacity.
 pub fn encode_frame_to(dst: []u8, compressed: bool, payload: []const u8) usize!io.IoErr {
   if #cast(u64, payload.len) > 0xffffffff { fail .Capacity }
-  if payload.len > #max(usize) - FrameHeaderLen { fail .Capacity }
+  if payload.len > math.max_value<usize>() - FrameHeaderLen { fail .Capacity }
   total := FrameHeaderLen + payload.len
   if dst.len < total { fail .Capacity }
   if compressed {
@@ -116,9 +117,9 @@ pub fn encode_frame_to(dst: []u8, compressed: bool, payload: []const u8) usize!i
 // Allocates a length-prefixed gRPC frame in the active region.
 pub fn encode_frame(compressed: bool, payload: []const u8) []u8!io.IoErr in region {
   if #cast(u64, payload.len) > 0xffffffff { fail .Capacity }
-  if payload.len > #max(usize) - FrameHeaderLen { fail .Capacity }
+  if payload.len > math.max_value<usize>() - FrameHeaderLen { fail .Capacity }
   total := FrameHeaderLen + payload.len
-  buf := #alloc([]u8, total)
+  buf := #alloc_many(u8, total)
   _ = try encode_frame_to(buf, compressed, payload)
   return buf
 }
@@ -131,7 +132,7 @@ pub fn frame_total_len(data: []const u8) usize!parse.ParseErr {
     (#cast(u64, data[2]) << 16) |
     (#cast(u64, data[3]) << 8) |
     #cast(u64, data[4])
-  max_size := #cast(u64, #max(usize))
+  max_size := #cast(u64, math.max_value<usize>())
   if plen > max_size - FrameHeaderLen { fail .TooLarge(1) }
   return FrameHeaderLen + #cast(usize, plen)
 }
@@ -169,7 +170,7 @@ pub fn format_timeout_ms(ms: u64) str!io.IoErr in region {
   scratch: [24]u8
   digits := fmt.u64_decimal_to(scratch[..], value)
   if digits.len == 0 { fail .Capacity }
-  buf := #alloc([]u8, digits.len + 1)
+  buf := #alloc_many(u8, digits.len + 1)
   for i in 0..digits.len {
     buf[i] = digits[i]
   }
@@ -199,7 +200,7 @@ pub fn parse_timeout_ns(header: str) u64!parse.ParseErr {
     'n' => { mult = 1 }
     _ => { fail .Invalid(num_len) }
   }
-  if value > #max(u64) / mult { fail .TooLarge(0) }
+  if value > math.max_value<u64>() / mult { fail .TooLarge(0) }
   return value * mult
 }
 
@@ -226,9 +227,9 @@ pub fn format_method_path(service: str, method: str) str!io.IoErr in region {
   for i in 0..method.len {
     if method[i] == '/' || method[i] <= ' ' { fail .InvalidInput }
   }
-  if service.len > #max(usize) - 2 || method.len > #max(usize) - 2 - service.len { fail .Capacity }
+  if service.len > math.max_value<usize>() - 2 || method.len > math.max_value<usize>() - 2 - service.len { fail .Capacity }
   total := 2 + service.len + method.len
-  buf := #alloc([]u8, total)
+  buf := #alloc_many(u8, total)
   buf[0] = '/'
   for i in 0..service.len {
     buf[1 + i] = service[i]

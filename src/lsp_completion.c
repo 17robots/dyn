@@ -958,7 +958,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
       }
       if (after_typeof) {
         static const struct { const char *label, *detail; } ti_fields[] = {
-          {"id", "u64"}, {"kind", "TypeKind"}, {"name", "[]const u8"},
+          {"id", "u64"}, {"kind", "TypeKind"}, {"name", "str"},
           {"size", "usize"}, {"alignment", "usize"}, {"signed", "bool"},
           {"element_id", "u64"}, {"key_id", "u64"}, {"length", "usize"},
           {"is_const", "bool"}, {"fields", "[]const TypeMember"},

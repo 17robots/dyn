@@ -192,7 +192,7 @@ pub fn dyn_tls_prepare_thread(stack_base: usize, stack_size: *usize) usize {
     block := (top - 48) & ~#cast(usize, 15)
     if block <= stack_base + 256 { return 0 }
     #cast(*usize, block).* = block
-    #cast(*usize, block + #sizeof(usize)).* = 0
+    #cast(*usize, block + #typeof(usize).size).* = 0
     if tls_tcb_has_canary() {
       #cast(*u64, block + 40).* = current_stack_guard()
     }

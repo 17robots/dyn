@@ -60,7 +60,7 @@ fn good(input: []const u8, expected: []const u8, mode: usize) {
  backing: [8192]u8
  slice.fill(backing[..], 99)
  region backing[..] {
-  prefix := #alloc([]u8, 7)
+  prefix := #alloc_many(u8, 7)
   slice.fill(prefix, 99)
   r := convert(input, mode)
   converted(r, expected)
@@ -69,14 +69,14 @@ fn good(input: []const u8, expected: []const u8, mode: usize) {
 }
 fn chained(input: []const u8, expected: []const u8, mode: usize, prior: bool) {
  region {
-  prefix := #alloc([]u8, 3)
+  prefix := #alloc_many(u8, 3)
   slice.fill(prefix, 91)
   guard: []u8
   if prior {
-   guard = #alloc([]u8, 257)
+   guard = #alloc_many(u8, 257)
    slice.fill(guard, 73)
   }
-  owned_input := #alloc([]u8, input.len)
+  owned_input := #alloc_many(u8, input.len)
   _ = slice.copy(owned_input, input)
   r := convert(owned_input, mode)
   converted(r, expected)
@@ -90,7 +90,7 @@ fn bad(input: []const u8, off: usize) {
   backing: [256]u8
   slice.fill(backing[..], 99)
   region backing[..] {
-   prefix := #alloc([]u8, 7)
+   prefix := #alloc_many(u8, 7)
    slice.fill(prefix, 99)
    r := convert(input, mode)
    require(r.failure.kind != Kind.Ok && r.value.len == 0 && r.failure.kind == Kind.InvalidInput && r.offset == off, "invalid diagnostics")
@@ -197,7 +197,7 @@ def main():
     '''.replace('OPERATION', operation))
                 build(work, mode)
                 result = subprocess.run([str(work / 'run')], capture_output=True, timeout=10)
-                assert result.returncode != 0 and b'fixed buffer capacity exceeded' in result.stderr, (mode, operation, result)
+                assert result.returncode != 0 and b'region:' in result.stderr, (mode, operation, result)
             print(f'PASS Unicode exhaustion panics {mode}: fold/normalize', flush=True)
 
 if __name__ == '__main__':

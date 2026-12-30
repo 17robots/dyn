@@ -7,6 +7,7 @@ use "core/slice"
 // internal allocations/workers. Close before releasing region; never move state.
 // Input bytes must remain alive and unchanged until decoder_close.
 // samples counts interleaved stereo values; ended is the end of the input.
+use "core/math"
 pub struct Read { samples: usize, ended: bool }
 
 // Records miniaudio's result code: -2 bad arguments, -4 out of memory, any
@@ -153,10 +154,10 @@ extern fn native_mix "dyn_ma_mix"(state: rawptr, output: *f32, frames: u64, read
 // Zeroed storage for a native state from the active region, at the alignment
 // the native side reports.
 fn native_storage(size: usize, alignment: usize) rawptr in region {
-  if size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > #max(usize) - alignment {
+  if size == 0 || alignment == 0 || (alignment & (alignment - 1)) != 0 || alignment > 4096 || size > math.max_value<usize>() - alignment {
     #panic("native state has an invalid size or alignment")
   }
-  storage := #alloc([]u8, size + alignment - 1)
+  storage := #alloc_many(u8, size + alignment - 1)
   slice.zero(storage)
   skip := (alignment - (#cast(usize, &storage[0]) & (alignment - 1))) & (alignment - 1)
   return &storage[skip]

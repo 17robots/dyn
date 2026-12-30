@@ -16,7 +16,7 @@ CLEAN = '''use "std/process"
 fn main() {
   program := process.start()
   in program.mem {
-    bytes := #alloc([]u8, 32)
+    bytes := #alloc_many(u8, 32)
     bytes[0] = 7
   }
 }
@@ -26,10 +26,10 @@ SCOPED = '''use "std/process"
 fn main() {
   program := process.start()
   in program.mem {
-    _ = #alloc([]u8, 32)
+    _ = #alloc_many(u8, 32)
   }
   region cache {
-    buf := #alloc([]u8, 16)
+    buf := #alloc_many(u8, 16)
     buf[0] = 42
   }
 }

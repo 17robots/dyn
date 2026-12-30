@@ -131,7 +131,7 @@ pub fn parse(source: []const u8) []Entry!parse.ParseErr in region {
     count += 1
   }
   if count == 0 { return empty }
-  entries := #alloc([]Entry, count)
+  entries := #try_alloc_many(Entry, count) catch { fail .TooLarge(0) }
   state = scanner(source)
   for i in 0..count {
     _ = try next(&state)

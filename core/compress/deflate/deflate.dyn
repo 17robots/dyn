@@ -3,6 +3,7 @@ use "core/io"
 use "core/slice"
 use hashing "core/hash"
 use binary "core/encoding/binary"
+use "core/mem"
 
 // One step of an incremental codec. ended is set once the stream is whole;
 // until then the codec needs more input, or, when full is set, more room.
@@ -753,22 +754,23 @@ pub fn decompress(input: []const u8) Inflated!parse.ParseErr in region out {
   if capacity > 4 * 1024 * 1024 && input.len < 1024 * 1024 {
     capacity = 4 * 1024 * 1024
   }
-  region scratch {
-    space := #alloc([]u8, capacity)
+  region scratch(from: &out) {
+    space := #try_alloc_many(u8, capacity) catch { fail .TooLarge(0) }
     engine := InflateState{}
     for {
       engine.full = false
       progress := resume_impl(&engine, space, input, false)
       if progress.ended {
         in out {
-          return Inflated{ value: #clone(space[..progress.written]), consumed: progress.consumed }
+          cloned := mem.try_clone(space[..progress.written]) catch { fail .TooLarge(progress.consumed) }
+          return Inflated{ value: cloned, consumed: progress.consumed }
         }
       }
       if !engine.full { fail .Invalid(progress.consumed) }
       if capacity >= MaxDecompressSize { fail .TooLarge(progress.consumed) }
       next_cap := capacity * 2
       if next_cap > MaxDecompressSize { next_cap = MaxDecompressSize }
-      next_space := #alloc([]u8, next_cap)
+      next_space := #try_alloc_many(u8, next_cap) catch { fail .TooLarge(progress.consumed) }
       _ = slice.copy(next_space[..progress.written], space[..progress.written])
       space = next_space
       capacity = next_cap

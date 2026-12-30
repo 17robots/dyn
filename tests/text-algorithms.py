@@ -356,7 +356,7 @@ fn main() {
   zero := jsonrpc.header(0)
   panic.assert(bytes.equal(zero.bytes[..zero.length], "Content-Length: 0\r\n\r\n"), "header 0")
   big := jsonrpc.header(18446744073709551615)
-  panic.assert(big.length == jsonrpc.HeaderLimit || #sizeof(usize) == 4, "longest header")
+  panic.assert(big.length == jsonrpc.HeaderLimit || #typeof(usize).size == 4, "longest header")
   some := jsonrpc.header(1234)
   panic.assert(bytes.equal(some.bytes[..some.length], "Content-Length: 1234\r\n\r\n"), "header 1234")
   // Two messages in one buffer, then each byte of a message arriving alone.
@@ -408,9 +408,9 @@ fn main() {
   exactly := jsonrpc.decode(&fits, "Content-Length: 100\r\n\r\n") catch { #panic("max_body fits") }
   panic.assert(!exactly.ready && exactly.needed == 123, "max_body itself fits")
   fresh := jsonrpc.Decoder{}
-  #init(&long)
-  again := jsonrpc.decode(&long, "Content-Length: 2\r\n\r\n{}") catch { #panic("init restarts") }
-  panic.assert(again.ready && long.max_header == fresh.max_header, "init restarts")
+  long = jsonrpc.Decoder{}
+  again := jsonrpc.decode(&long, "Content-Length: 2\r\n\r\n{}") catch { #panic("reset restarts") }
+  panic.assert(again.ready && long.max_header == fresh.max_header, "reset restarts")
 }
 '''
 run('jsonrpc', JSONRPC)

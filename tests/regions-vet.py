@@ -57,12 +57,13 @@ print('PASS vet:unused-in-region')
 
 # 3. Loop-local allocation in outer region
 out = run_vet(r'''
+use "core/mem"
 fn main() {
   region outer {
     total: usize = 0
     for i in 0..10 {
       _ = i
-      tmp := #clone("scratch")
+      tmp := mem.clone("scratch")
       total += tmp.len
     }
     _ = total
@@ -77,10 +78,10 @@ out = run_vet(r'''
 fn main() {
   region {
     m: map[str]i64
-    m["a"] = 1
+    #set(&m, "a", 1)
     if "a" in m {
-      v := m["a"] catch 0
-      _ = v
+      p := #get(&m, "a") catch nil
+      _ = p
     }
   }
 }
@@ -90,12 +91,13 @@ print('PASS vet:redundant-map-lookup')
 
 # 5. Clean idiomatic code triggers ZERO region warnings
 out = run_vet(r'''
+use "core/mem"
 struct Doc {
   title: str,
   mem: region,
 }
 fn make_tag(s: str) str in region {
-  return #clone(s)
+  return mem.clone(s)
 }
 fn main() {
   region app {
@@ -104,18 +106,18 @@ fn main() {
     for i in 0..4 {
       _ = i
       region scratch(from: &app) {
-        tmp := #clone("scratch")
+        tmp := mem.clone("scratch")
         _ = tmp.len
       }
       s := make_tag("kept")
       #push(&kept, s)
     }
     m: map[str]i64
-    #upsert(&m, "a", 0).* += 1
-    v := m["a"] catch 0
-    _ = v
+    #set(&m, "a", 1)
+    p := #get(&m, "a") catch nil
+    _ = p
     d: Doc
-    in d.mem { d.title = #clone("ok") }
+    in d.mem { d.title = mem.clone("ok") }
     _ = d.title.len
   }
 }
@@ -194,6 +196,7 @@ print('PASS vet:clean-outside-mutex')
 with tempfile.TemporaryDirectory(prefix='dyn-region-stats-') as td:
     p = Path(td) / 'main.dyn'
     p.write_text(r'''
+use "core/mem"
 struct Item {
   name: str,
   mem: region,
@@ -204,7 +207,7 @@ fn main() {
     #reserve(&xs, 32)
     for i in 0..32 { #push(&xs, i) }
     it: Item
-    in it.mem { it.name = #clone("tiny") }
+    in it.mem { it.name = mem.clone("tiny") }
     total: usize = 0
     for i in 0..1000 {
       _ = i
@@ -229,6 +232,7 @@ print('PASS region-stats')
 with tempfile.TemporaryDirectory(prefix='dyn-alloc-count-') as td:
     d = Path(td)
     (d / 'main.dyn').write_text(r'''
+use "core/mem"
 use "std/testing"
 
 fn test_alloc_count() {
@@ -240,8 +244,8 @@ fn test_alloc_count() {
     testing.expect_equal(testing.alloc_count(m0), 0, "zero allocs")
 
     m1 := testing.alloc_begin()
-    a := #clone("hello")
-    b := #clone("world")
+    a := mem.clone("hello")
+    b := mem.clone("world")
     _ = a.len + b.len
     testing.expect_equal(testing.alloc_count(m1), 2, "two clones = two allocs")
     testing.expect_alloc_count_at_most(m1, 2, "at most 2 allocs")
@@ -257,8 +261,8 @@ fn bench_zero() {
 
 fn bench_two_clones() {
   region {
-    a := #clone("hello")
-    b := #clone("world")
+    a := mem.clone("hello")
+    b := mem.clone("world")
     _ = a.len + b.len
   }
 }
@@ -279,7 +283,7 @@ fn main() {
   region {
     m: map[usize]usize
     for i in 0..10 {
-      m[i] = i
+      #set(&m, i, i)
     }
     _ = m.len
   }
@@ -295,7 +299,7 @@ fn main() {
     m: map[usize]usize
     #reserve(&m, 10)
     for i in 0..10 {
-      m[i] = i
+      #set(&m, i, i)
     }
     _ = m.len
   }
@@ -323,8 +327,9 @@ print('PASS vet:loop-local-container')
 
 # 10d. Loop-local allocation inside `catch` in outer region
 out = run_vet(r'''
+use "core/mem"
 fn make_one() str! in region {
-  return #clone("abc")
+  return mem.clone("abc")
 }
 fn main() {
   region outer {
@@ -343,8 +348,9 @@ print('PASS vet:loop-local-catch-alloc')
 
 # 10e. Discarded allocating statement in outer-region loop
 out = run_vet(r'''
+use "core/mem"
 fn work_alloc(x: usize) in region {
-  s := #clone("tmp")
+  s := mem.clone("tmp")
   _ = s.len + x
 }
 fn main() {
@@ -455,10 +461,11 @@ print('PASS vet:blocking-io-in-mutex')
 
 # 10k. `testing.expect` failure-message formatting in a test loop is NOT flagged
 out = run_vet(r'''
+use "core/mem"
 use "std/testing"
 fn make_msg(i: usize) str in region {
   _ = i
-  return #clone("mismatch")
+  return mem.clone("mismatch")
 }
 fn main() {
   region {
@@ -490,6 +497,7 @@ print('PASS vet:cond-loop-missing-reserve')
 
 # 10m. Shallow-copying a pointer-bearing struct from a param into a region allocation
 out = run_vet(r'''
+use "core/mem"
 struct Node {
   kind: i32,
   text: str,
@@ -497,7 +505,7 @@ struct Node {
 fn clone_node(src: *const Node) *Node in region {
   out := #alloc(Node)
   out.* = src.*
-  out.text = #clone(src.text)
+  out.text = mem.clone(src.text)
   return out
 }
 fn main() {
@@ -512,13 +520,14 @@ print('PASS vet:shallow-struct-copy-in-region')
 
 # 10n. Explicit struct literal construction in `in region` is clean
 out = run_vet(r'''
+use "core/mem"
 struct Node {
   kind: i32,
   text: str,
 }
 fn clone_node(src: *const Node) *Node in region {
   out := #alloc(Node)
-  out.* = .{ kind: src.kind, text: #clone(src.text) }
+  out.* = .{ kind: src.kind, text: mem.clone(src.text) }
   return out
 }
 fn main() {
@@ -580,6 +589,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-bench-budget-') as td:
     d = Path(td)
     budget_file = d / 'alloc-budget.tsv'
     src_v1 = r'''
+use "core/mem"
 fn bench_zero() {
   s: usize = 0
   for i in 0..10 { s += i }
@@ -587,8 +597,8 @@ fn bench_zero() {
 }
 fn bench_two_clones() {
   region {
-    a := #clone("hello")
-    b := #clone("world")
+    a := mem.clone("hello")
+    b := mem.clone("world")
     _ = a.len + b.len
   }
 }
@@ -612,7 +622,7 @@ fn bench_two_clones() {
                           capture_output=True, text=True, timeout=30, env=env)
     assert r_ok.returncode == 0 and 'budget result: ok. 2 checked; 0 regressions' in r_ok.stdout, (r_ok.returncode, r_ok.stdout, r_ok.stderr)
     # Introduce an allocation regression: fails with exit 1
-    src_v2 = src_v1.replace('b := #clone("world")', 'b := #clone("world")\n    c := #clone("extra")\n    _ = c.len')
+    src_v2 = src_v1.replace('b := mem.clone("world")', 'b := mem.clone("world")\n    c := mem.clone("extra")\n    _ = c.len')
     (d / 'main.dyn').write_text(src_v2)
     r_reg = subprocess.run([DYN, 'bench', '--iterations', '20', '--budget', str(budget_file), str(d)],
                            capture_output=True, text=True, timeout=30, env=env)
@@ -621,15 +631,15 @@ fn bench_two_clones() {
 print('PASS bench:alloc-regression-budget')
 
 # 13. New region configuration & lifecycle guards (9 guards + clean cases)
-# 13a. Guard 1: zero_on_exit: true on a large region (>= 1 MiB) — lexical & struct default
+# 13a. Guard 1: zero_on_exit: true on a large region (>= 1 MiB) — lexical & struct initializer
 out = run_vet(r'''
 struct BigVault {
   buf: []u8,
-  mem: region = region(limit: 2 * 1024 * 1024, zero_on_exit: true),
+  mem: region,
 }
 fn main() {
   region big(limit: 4 * 1024 * 1024, zero_on_exit: true) {
-    v: BigVault
+    v := BigVault{ mem: region(limit: 2 * 1024 * 1024, zero_on_exit: true) }
     _ = v.buf.len
   }
 }
@@ -661,9 +671,10 @@ print('PASS vet:large-reserve-in-zero-on-exit')
 
 # 13f. Guard 6: contradictory block > limit
 out = run_vet(r'''
+use "core/mem"
 fn main() {
   region r(block: 128 * 1024, limit: 64 * 1024) {
-    s := #clone("x")
+    s := mem.clone("x")
     _ = s.len
   }
 }
@@ -673,10 +684,11 @@ print('PASS vet:block-exceeds-limit')
 
 # 13g. Guard 7: oversized stack buffer (>= 64 KiB) backing a fixed region
 out = run_vet(r'''
+use "core/mem"
 fn main() {
   buf: [65536]u8
   region scratch(buf[..]) {
-    s := #clone("x")
+    s := mem.clone("x")
     _ = s.len
   }
 }
@@ -686,6 +698,7 @@ print('PASS vet:oversized-stack-fixed-region')
 
 # 13h. Guard 8: defer registered before a region referencing a local initialized inside it
 out = run_vet(r'''
+use "core/mem"
 struct Handle {
   fd: i32,
 }
@@ -700,7 +713,7 @@ fn main() {
   defer close_h(&h)
   region r {
     h = open_h()
-    s := #clone("ok")
+    s := mem.clone("ok")
     _ = s.len
   }
 }
@@ -710,6 +723,7 @@ print('PASS vet:defer-before-region-uaf')
 
 # 13i. Guard 8 clean: resource opened before defer and merely used inside a scratch region
 out = run_vet(r'''
+use "core/mem"
 struct Handle {
   fd: i32,
 }
@@ -727,7 +741,7 @@ fn main() {
   defer close_h(&h)
   region scratch {
     _ = read_h(&h)
-    s := #clone("ok")
+    s := mem.clone("ok")
     _ = s.len
   }
 }
@@ -749,22 +763,23 @@ print('PASS vet:main-process-lifetime-zero-on-exit')
 
 # 13k. Guard 9 + Guards 1-7 clean: tight secret stack region, T0 boot + T1 app split
 out = run_vet(r'''
+use "core/mem"
 fn serve() {}
 fn main() {
   buf: [4096]u8
   region sec(buf[..], label: "app.sec", zero_on_exit: true) {
     xs: [..]u64
     #reserve(&xs, 32)
-    s := #clone("secret")
+    s := mem.clone("secret")
     _ = xs.len + s.len
   }
   region boot(label: "app.boot", limit: 256 * 1024, zero_on_exit: true) {
-    tok := #clone("boot-token")
+    tok := mem.clone("boot-token")
     _ = tok.len
   }
   region app(label: "app.root") {
     region table(label: "app.table", limit: 8 * 1024 * 1024) {
-      data := #alloc([]u8, 1024)
+      data := #alloc_many(u8, 1024)
       _ = data.len
     }
     serve()

@@ -2,6 +2,8 @@ use parse "core/parse"
 use io "core/io"
 use binary "core/encoding/binary"
 use image "core/image"
+use "core/math"
+use "core/mem"
 
 // A QOI header: the image's size, the channels the file stores (3 or 4) and
 // whether its color space is sRGB (otherwise every channel is linear).
@@ -235,11 +237,12 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if info.width == 0 { fail .Invalid(0) }
   size := image.pixel_bytes(info.width, info.height, 4)
   if size == 0 { fail .TooLarge(0) }
-  region scratch {
-    pixels := #alloc([]u8, size)
+  region scratch(from: &out) {
+    pixels := #try_alloc_many(u8, size) catch { fail .TooLarge(0) }
     try decode_into(info, pixels, source)
     in out {
-      return image.Image{ info: image.Info{ width: info.width, height: info.height, channels: 4 }, pixels: #clone(pixels) }
+      cloned := mem.try_clone(pixels) catch { fail .TooLarge(0) }
+      return image.Image{ info: image.Info{ width: info.width, height: info.height, channels: 4 }, pixels: cloned }
     }
   }
 }
@@ -251,10 +254,13 @@ pub fn encode(pixels: []const u8, width: usize, height: usize, channels: u8, srg
   }
   size := image.pixel_bytes(width, height, channels)
   bound_pixels := image.pixel_bytes(width, height, channels + 1)
-  if size == 0 || bound_pixels == 0 || bound_pixels > #max(usize) - 22 { fail .Capacity }
+  if size == 0 || bound_pixels == 0 || bound_pixels > math.max_value<usize>() - 22 { fail .Capacity }
   if size != pixels.len { fail .InvalidInput }
-  region scratch {
-    encoded := encode_into(#alloc([]u8, bound_pixels + 22), pixels, width, height, channels, srgb)
-    in out { return #clone(encoded) }
+  region scratch(from: &out) {
+    buf := #try_alloc_many(u8, bound_pixels + 22) catch { fail .Capacity }
+    encoded := encode_into(buf, pixels, width, height, channels, srgb)
+    in out {
+      return mem.try_clone(encoded) catch { fail .Capacity }
+    }
   }
 }

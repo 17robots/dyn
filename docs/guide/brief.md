@@ -22,6 +22,7 @@ those. A `suggestion:` line is a guess to check by hand.
 use "std/console"
 use "std/fs"
 use "std/process"
+use "core/mem"
 use "core/strings"
 
 struct Tally {
@@ -49,7 +50,7 @@ fn main() i32 {
   region {
     text: str = "one two\nthree\n"
     if program.args.len > 1 {
-      path := #clone(program.args[1])
+      path := mem.clone(program.args[1])
       text = fs.read_text(path) catch err {
         console.eprintln("count: {}: {}", path, err)
         return 1
@@ -68,7 +69,7 @@ fn main() i32 {
   holds `fn main()`, `fn main() i32`, or a fallible entry (`!E`, `!`, `i32!E`).
   Imports are `use "std/console"` and every imported name is qualified: `console.println`, `io.IoErr`.
 - One statement per line, no semicolons. `x := value` declares, `x: T`
-  declares a zero (or field-default) value. No shadowing: pick a new name.
+  declares a zero (or struct field-default) value. No shadowing: pick a new name.
 - Struct literals name their type (`Tally{ lines: 1 }`), or use `.{ lines: 1 }`
   where the struct type is already known. An enum variant may
   hold a value: `enum Shape { Dot, Circle(f64) }`. Write `Shape.Circle(1.5)`,
@@ -119,7 +120,8 @@ fn main() i32 {
    `errdefer`); the caller's error type must include it. `f() catch fallback`
    substitutes a value on failure. `f() catch err { ... }` handles it in a
    block: on a value-returning call the block must exit with `return`, `fail`,
-   `break`, `continue`, or `#panic` (a void call can fall through, e.g. `catch {}`).
+   `break`, `continue`, or `#panic` (void calls and discarded `_ = f() catch { ... }`
+   calls can fall through, e.g. `catch {}`; value fallbacks are disallowed with `_ =`).
 3. `if err == .NotFound { ... }` or `case err { .NotFound => ... _ => ... }`
    reacts to one kind. `io.IoErr` is the error of `core/io`, `std/fs` and
    `std/process`; `console.println("{}", err)` prints its meaning, such as
@@ -148,11 +150,11 @@ overflow: check `fmt.overflowed(&buffer)` once, or let `finish` fail.
   with `in out { ... }` from an inner scratch region). A plain `fn` without `in region` or a `region` block
   cannot heap-allocate.
 - Struct-owned `mem: region` fields (`nocopy`, moved with `#take`) auto-release on scope exit, overwrite,
-  `#delete`, and `#clear`. Enter with `in doc.mem { ... }`.
-- Region builtins: `#alloc(T)`, `#alloc(val)`, `#alloc([]T, n)`, `#try_alloc(...)`, `#clone(val)`, `#clear(&r)`.
-- Built-in containers (bound to the active `region`): `[..]T` (`#push`, `#pop`, `#delete`, `#reserve`, `#clear`,
-  `#clone`, `xs[i]`, `xs[..]`, `for x in xs`) and `map[K]V` (`m[k] = v`, `m[k]` -> `V!`, `k in m`, `#upsert`,
-  `#delete`, `for k, v in m`). Sets are `map[K]bool`. Inspect usage with `--region-stats`.
+  `#clear`, and discarded `#remove` / `#delete` / `_ =`. Enter with `in doc.mem { ... }`.
+- Region builtins: `#alloc(T) -> *T`, `#alloc_many(T, n) -> []T`, `#clear(&r)` (panic safely on OOM/limit); fallible `#try_alloc(T) -> *T!`, `#try_alloc_many(T, n) -> []T!`, `#try_reserve(&c, n) -> !` return `!` for capped regions or untrusted sizes. Deep-clone via `core/mem` (`mem.clone`, `mem.clone_array`, `mem.clone_map`, plus `try_*`).
+- Built-in containers (bound to the active `region`): `[..]T` (`#push`, `#pop` -> `T!`, `#remove` -> `T`, `#reserve`, `#try_reserve` -> `!`, `#clear`,
+  `xs[i]`, `xs[..]`, `for x in xs`) and `map[K]V` (`#set(&m, k, v)` -> `*V`, `#get(&m, k)` -> `*V!`, `k in m`,
+  `#delete(&m, k)` -> `V!`, `#reserve`, `#try_reserve` -> `!`, `#clear`, `for k, v in m`). Sets are `map[K]bool`. Inspect usage with `--region-stats`.
 
 ## Where things are
 
@@ -205,7 +207,7 @@ From Go, Rust, Zig and C:
 | `f()?`, `err != nil` | `try f()`, `f() catch err { ... }` |
 | `malloc`, `Box::new`, `allocator.create` | `#alloc(T)` (inside a `region`) |
 | `Vec<T>`, `ArrayList(T)`, `append` | `items: [..]T`, `#push(&items, v)` (inside a `region`) |
-| `HashMap<K, V>`, `map[K]V` (Go) | `m: map[K]V`, `m[k] = v`, `m[k] catch def`, `#upsert(&m, k, init)` |
+| `HashMap<K, V>`, `map[K]V` (Go) | `m: map[K]V`, `#set(&m, k, v)`, `#get(&m, k)` -> `*V!` |
 | `fmt.Printf("%d", n)`, `println!("{}", n)` | `console.println("{}", n)` |
 | `printf("%#lx", n)`, `println!("{:#x}", n)` | `console.println("0x{x}", n)` |
 | `printf("%-8s %6.2f", s, x)`, `{:<8} {:>6.2}` | `console.println("{:<8} {:6.2}", s, x)` |

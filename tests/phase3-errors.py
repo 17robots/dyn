@@ -641,7 +641,7 @@ REJECTED = {
         'only be used in a fallible function',
     ),
     'try incompatible err': (
-        'enum A { X }\nenum B { Y }\nfn f() i32!A { return 1 }\nfn g() i32!B { return try f() }\nfn main() { _ = g() catch 0 }\n',
+        'enum A { X }\nenum B { Y }\nfn f() i32!A { return 1 }\nfn g() i32!B { return try f() }\nfn main() { _ = g() catch {} }\n',
         'cannot propagate',
     ),
     'try in defer': (

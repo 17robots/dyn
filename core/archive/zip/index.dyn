@@ -2,6 +2,7 @@
 // Stored and DEFLATE payloads, with signed or unsigned ZIP32 data descriptors.
 // ZIP64, encryption, multi-disk and self-extracting offset correction are unsupported.
 use bytes "core/bytes"
+use "core/math"
 
 struct Central { entry: Entry, next: usize, error: io.IoErr, ok: bool }
 fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize) Central {
@@ -57,7 +58,7 @@ fn central_entry(source: []const u8, at: usize, limit: usize, data_limit: usize)
 // Payload CRCs are verified by extract, without allocating or decompressing here.
 // Failures are as for next, at the offending record.
 pub fn open_checked(source: []const u8) ArchiveReader!io.IoErr {
-  if source.len > (#max(usize) >> 1) { fail .Capacity }
+  if source.len > (math.max_value<usize>() >> 1) { fail .Capacity }
   if source.len < 22 { fail .InvalidInput }
   end := source.len - 22
   floor: usize = 0

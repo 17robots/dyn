@@ -203,7 +203,7 @@ fn main() i32 {
     shared.address = socket.ipv4(octets[0], octets[1], octets[2], octets[3], #cast(u16, port))
     shared.request = fmt.bytes(&request)
     count := #cast(usize, connections)
-    clients := #alloc([]Client, count)
+    clients := #alloc_many(Client, count)
     started: usize = 0
     for i in 0..count {
       clients[i].shared = shared
@@ -220,7 +220,7 @@ fn main() i32 {
     end_time := now_micros()
     elapsed: u64 = 0
     if end_time > begin { elapsed = end_time - begin }
-    buckets := #alloc([]u64, BucketCount)
+    buckets := #alloc_many(u64, BucketCount)
     requests: u64 = 0
     errors: u64 = 0
     for i in 0..started {

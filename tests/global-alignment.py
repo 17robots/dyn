@@ -138,9 +138,9 @@ pub holder: Holder
 fn increment(value: usize) usize {{ return value + 1 }}
 pub const pointers: [4]fn(usize) usize = [increment, increment, increment, increment]
 fn main() {{
-  if #sizeof([17]u8) != 17 || #alignof([17]u8) != 1 ||
-     #alignof([4][9]i64) != 8 || #sizeof(Holder) != 19 ||
-     #alignof(Holder) != 1 {{ #panic("source layout changed") }}
+  if #typeof([17]u8).size != 17 || #typeof([17]u8).alignment != 1 ||
+     #typeof([4][9]i64).alignment != 8 || #typeof(Holder).size != 19 ||
+     #typeof(Holder).alignment != 1 {{ #panic("source layout changed") }}
   if initialized[0] != 19 || initialized[1] != 23 || initialized[2] != 29 {{ #panic("initializer") }}
   preceding[0] = 7
   tiny[14] = 5

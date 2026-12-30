@@ -18,6 +18,7 @@ CORE_TEST_SRC = r'''
 use "core/bytes"
 use "core/fmt"
 use "core/io"
+use "core/math"
 use "core/panic"
 use "core/strings"
 use cbor "core/encoding/cbor"
@@ -55,7 +56,7 @@ struct CborRecord {
   uval: u64,
   ratio: f64,
   half: f32,
-  flag: bool = true,
+  flag: bool,
   title: str,
   raw: []const u8,
   skip_me: i32 #meta(cbor.Skip),
@@ -78,7 +79,7 @@ fn test_cbor() {
     raw_bytes: [4]u8 = [0xde, 0xad, 0xbe, 0xef]
     rec := CborRecord{
       id: -42,
-      neg_min: #min(i64),
+      neg_min: math.min_value<i64>(),
       uval: 0x123456789abcdef0,
       ratio: 3.14159265358979,
       half: 1.5,
@@ -97,7 +98,7 @@ fn test_cbor() {
     encoded := cbor.marshal(rec) catch { #panic("cbor marshal") }
     back := cbor.unmarshal<CborRecord>(encoded) catch { #panic("cbor unmarshal") }
     panic.assert(back.id == -42, "cbor id")
-    panic.assert(back.neg_min == #min(i64), "cbor min i64")
+    panic.assert(back.neg_min == math.min_value<i64>(), "cbor min i64")
     panic.assert(back.uval == 0x123456789abcdef0, "cbor u64")
     panic.assert(back.ratio == 3.14159265358979, "cbor f64")
     panic.assert(back.half == 1.5, "cbor f32")
@@ -152,7 +153,7 @@ fn test_cbor() {
     ]
     raw_extra := cbor.encode(toks[..]) catch { #panic("cbor encode extra") }
     back3 := cbor.unmarshal<CborRecord>(raw_extra) catch { #panic("cbor unmarshal extra") }
-    panic.assert(back3.id == 123 && back3.title == "ok" && back3.flag == true, "cbor unknown skip")
+    panic.assert(back3.id == 123 && back3.title == "ok" && back3.flag == false, "cbor unknown skip")
   }
 }
 
@@ -170,7 +171,7 @@ struct MpRecord {
   big_u: u64,
   pi: f64,
   f: f32,
-  ok: bool = true,
+  ok: bool,
   name: str,
   blob: []const u8,
   ignored: i32 #meta(msgpack.Skip),
@@ -240,7 +241,7 @@ fn test_msgpack() {
     ]
     raw_extra := msgpack.encode(toks[..]) catch { #panic("mp encode extra") }
     back2 := msgpack.unmarshal<MpRecord>(raw_extra) catch { #panic("mp unmarshal extra") }
-    panic.assert(back2.id == 55 && back2.ok == true, "mp unknown skip")
+    panic.assert(back2.id == 55 && back2.ok == false, "mp unknown skip")
   }
 }
 
@@ -249,7 +250,7 @@ fn test_msgpack() {
 struct TomlServer {
   host: str,
   port: u16,
-  tls: bool = true,
+  tls: bool,
 }
 
 struct TomlEndpoint {
@@ -261,7 +262,7 @@ struct TomlConfig {
   title: str #meta(toml.Name{ text: "app-title" }),
   version: i32,
   ratio: f64,
-  enabled: bool = true,
+  enabled: bool,
   level: Level,
   secret: i32 #meta(toml.Skip),
   optional_tag: str #meta(toml.OmitEmpty),
@@ -364,7 +365,7 @@ struct CsvUser {
   id: i64 #meta(csv.Col{ name: "user_id" }),
   name: str,
   score: f64,
-  active: bool = true,
+  active: bool,
   level: Level,
   internal: i32 #meta(csv.Skip),
 }
@@ -392,11 +393,11 @@ fn test_csv() {
     panic.assert(back[0].id == 1 && back[0].name == "Ada, Lovelace" && back[0].score == 99.5 && back[0].active && back[0].level == .High && back[0].internal == 0, "csv row 0")
     panic.assert(back[1].id == 2 && back[1].name == "Grace \"Hopper\"" && back[1].score == 100.0 && !back[1].active && back[1].level == .Medium, "csv row 1")
 
-    // Reordered columns + unknown column + omitted column (keeps default active=true)
+    // Reordered columns + unknown column + omitted column (stays zero active=false)
     reordered := "level,extra_col,name,user_id,score\nLow,ignored,\"Line1\nLine2\",42,12.5\n"
     back2 := csv.unmarshal_rows<CsvUser>(reordered) catch { #panic("csv reordered") }
     panic.assert(back2.len == 1, "csv reordered len")
-    panic.assert(back2[0].id == 42 && back2[0].name == "Line1\nLine2" && back2[0].score == 12.5 && back2[0].active == true && back2[0].level == .Low, "csv reordered values")
+    panic.assert(back2[0].id == 42 && back2[0].name == "Line1\nLine2" && back2[0].score == 12.5 && back2[0].active == false && back2[0].level == .Low, "csv reordered values")
   }
 }
 
@@ -481,7 +482,7 @@ fn test_protobuf() {
       protobuf.Field{ number: 101, wire: .EndGroup },
     ]
     unknown_wire := protobuf.encode(extra_fields[..]) catch { #panic("proto encode unknown") }
-    combined := #alloc([]u8, wire.len + unknown_wire.len)
+    combined := #alloc_many(u8, wire.len + unknown_wire.len)
     for i in 0..wire.len { combined[i] = wire[i] }
     for i in 0..unknown_wire.len { combined[wire.len + i] = unknown_wire[i] }
     back_u := protobuf.unmarshal<ProtoMsg>(combined) catch { #panic("proto unmarshal unknown") }
@@ -555,7 +556,7 @@ fn test_binary() {
     panic.assert(binary.load_f64_be(buf[..]) == 98765.4321, "f64 be")
 
     // Test SLEB128 edge cases
-    sleb_vals: [_]i64 = [0, 1, -1, 63, 64, -64, -65, 123456, -123456, #max(i64), #min(i64)]
+    sleb_vals: [_]i64 = [0, 1, -1, 63, 64, -64, -65, 123456, -123456, math.max_value<i64>(), math.min_value<i64>()]
     sbuf: [16]u8
     for v in sleb_vals {
       enc := binary.sleb128_encode(sbuf[..], v)
@@ -632,7 +633,7 @@ struct XmlBook {
   edition: u16 #meta(xml.Attr),
   title: str,
   price: f64,
-  available: bool = true,
+  available: bool,
   level: Level,
   author: XmlAuthor,
   tags: []const str #meta(xml.Name{ text: "tag" }),

@@ -253,7 +253,10 @@ fn allocate_planes(decoder: *Decoder) bool in region {
       return false
     }
     total += size
-    component.pixels = #alloc([]u8, #cast(usize, size))
+    component.pixels = #try_alloc_many(u8, #cast(usize, size)) catch {
+      decoder.kind = .TooLarge
+      return false
+    }
   }
   return true
 }
@@ -370,7 +373,7 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
       decoder.basis[x * 8 + u] = factor * math.cos(#cast(f64, ((2 * x + 1) * u)) * 3.14159265358979323846 / 16.0)
     }
   }
-  region scratch {
+  region scratch(from: &out) {
     for decoder.at < source.len {
       if source[decoder.at] != 255 { fail .Invalid(decoder.at) }
       for decoder.at < source.len && source[decoder.at] == 255 {
@@ -413,7 +416,7 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
           }
         }
         in out {
-          pixels := #alloc([]u8, decoder.width * decoder.height * 4)
+          pixels := #try_alloc_many(u8, decoder.width * decoder.height * 4) catch { fail .TooLarge(decoder.at) }
           for y in 0..decoder.height {
             for x in 0..decoder.width {
               dst := (y * decoder.width + x) * 4

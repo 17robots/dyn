@@ -146,7 +146,7 @@ pub fn quic_server_context_create(certificate: []const u8, key: []const u8) Cont
 // A nonblocking listener on a bound, nonblocking UDP socket; nil on failure.
 // The socket stays the caller's.
 pub fn quic_listen(context: Context, descriptor: isize) rawptr {
-  if descriptor < 0 || descriptor > #max(i32) { return nil }
+  if descriptor < 0 || descriptor > math.max_value<i32>() { return nil }
   listener := native.ssl_new_listener(context, 0)
   if listener == nil { return nil }
   bio := bio_new_dgram(#cast(i32, descriptor), 0)
@@ -243,13 +243,13 @@ pub fn quic_writable(stream: rawptr) usize {
 
 pub fn quic_reset_stream(stream: rawptr, code: u64) {
   arguments := StreamResetArguments{ code: code }
-  _ = native.ssl_stream_reset(stream, &arguments, #sizeof(StreamResetArguments))
+  _ = native.ssl_stream_reset(stream, &arguments, #typeof(StreamResetArguments).size)
 }
 
 // Whether the connection has closed or is closing.
 pub fn quic_closed(connection: rawptr) bool {
   info := CloseInfo{}
-  return native.ssl_get_conn_close_info(connection, &info, #sizeof(CloseInfo)) == 1
+  return native.ssl_get_conn_close_info(connection, &info, #typeof(CloseInfo).size) == 1
 }
 
 pub fn quic_free(ssl: rawptr) {
@@ -262,7 +262,7 @@ pub fn quic_free(ssl: rawptr) {
 // finishes the close in the background.
 pub fn quic_close(connection: rawptr, code: u64) {
   arguments := ShutdownArguments{ code: code }
-  _ = native.ssl_shutdown_ex(connection, ShutdownNoBlock, &arguments, #sizeof(ShutdownArguments))
+  _ = native.ssl_shutdown_ex(connection, ShutdownNoBlock, &arguments, #typeof(ShutdownArguments).size)
   ssl_free(connection)
 }
 

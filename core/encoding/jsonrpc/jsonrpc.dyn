@@ -11,6 +11,7 @@
 // (see core/encoding/json). Nothing allocates.
 use parse "core/parse"
 use bytes "core/bytes"
+use "core/math"
 
 // The longest header that header makes: "Content-Length: ", 20 digits and
 // "\r\n\r\n".
@@ -49,17 +50,20 @@ pub fn header(body_length: usize) Header {
   return result
 }
 
+const DefaultMaxHeader: usize = 8192
+const DefaultMaxBody: usize = 8388608
+
 // Finds frames at the start of a buffer of received bytes. Zero is a fresh
 // decoder with the default limits; set them before the first decode.
 //
-// A decoder that fails stays failed and returns the same failure; #init it
-// to start over (after resynchronizing the stream, which framing alone
-// cannot do).
+// A decoder that fails stays failed and returns the same failure; assign
+// Decoder{} to start over (after resynchronizing the stream, which framing
+// alone cannot do).
 pub struct Decoder {
-  // The most bytes a header may take, its final empty line included.
-  max_header: usize = 8192,
-  // The largest Content-Length accepted.
-  max_body: usize = 8388608,
+  // The most bytes a header may take, its final empty line included (0 = 8192).
+  max_header: usize,
+  // The largest Content-Length accepted (0 = 8388608).
+  max_body: usize,
   // Bytes already searched for the end of the header.
   scanned: usize,
   // Header and body sizes once the header has been read, else 0.
@@ -67,6 +71,16 @@ pub struct Decoder {
   body_length: usize,
   failed: bool,
   failure: parse.ParseErr,
+}
+
+fn decoder_max_header(decoder: *const Decoder) usize {
+  if decoder.max_header == 0 { return DefaultMaxHeader }
+  return decoder.max_header
+}
+
+fn decoder_max_body(decoder: *const Decoder) usize {
+  if decoder.max_body == 0 { return DefaultMaxBody }
+  return decoder.max_body
 }
 
 // The result of decode. When ready, body is the message body, borrowing the
@@ -89,13 +103,14 @@ pub struct Frame { ready: bool, body: []const u8, length: usize, needed: usize }
 // compare without ASCII case.
 pub fn decode(decoder: *Decoder, buffered: []const u8) Frame!parse.ParseErr {
   if decoder.failed { fail decoder.failure }
+  max_hdr := decoder_max_header(decoder)
   if decoder.header_length == 0 {
     end := header_end(decoder, buffered)
     if end == 0 {
-      if buffered.len >= decoder.max_header { fail stop(decoder, .TooLarge(decoder.max_header)) }
+      if buffered.len >= max_hdr { fail stop(decoder, .TooLarge(max_hdr)) }
       return Frame{}
     }
-    if end > decoder.max_header { fail stop(decoder, .TooLarge(decoder.max_header)) }
+    if end > max_hdr { fail stop(decoder, .TooLarge(max_hdr)) }
     body := content_length(decoder, buffered[..end]) catch err { fail stop(decoder, err) }
     decoder.header_length = end
     decoder.body_length = body
@@ -118,8 +133,9 @@ fn stop(decoder: *Decoder, failure: parse.ParseErr) parse.ParseErr {
 // The offset just past "\r\n\r\n" within the first max_header bytes, or 0.
 fn header_end(decoder: *Decoder, buffered: []const u8) usize {
   limit := buffered.len
-  if limit > decoder.max_header {
-    limit = decoder.max_header
+  max_hdr := decoder_max_header(decoder)
+  if limit > max_hdr {
+    limit = max_hdr
   }
   at: usize = 0
   if decoder.scanned > 3 && decoder.scanned <= limit {
@@ -170,9 +186,9 @@ fn content_length(decoder: *const Decoder, header_text: []const u8) usize!parse.
         byte := header_text[digit_at]
         if byte < '0' || byte > '9' { fail .Invalid(digit_at) }
         digit: usize = byte - '0'
-        if length > (#max(usize) - digit) / 10 { fail .TooLarge(digit_at) }
+        if length > (math.max_value<usize>() - digit) / 10 { fail .TooLarge(digit_at) }
         length = length * 10 + digit
-        if length > decoder.max_body { fail .TooLarge(digit_at) }
+        if length > decoder_max_body(decoder) { fail .TooLarge(digit_at) }
       }
     }
     at = end + 2

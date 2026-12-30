@@ -84,14 +84,15 @@ use socket "std/net/socket"
 use tls13 "std/net/tls"
 use process "std/process"
 
+use "core/mem"
 fn main() {
   prog := process.start()
   region {
-    _ = tls13.load_system_roots() catch []
+    _ = tls13.load_system_roots() catch {}
     pem := fs.read_all(prog.args[1], 1024 * 1024) catch { #panic("read root") }
     anchors := tls13.load_pem_roots(pem) catch { #panic("parse pem") }
     port := parse.value<u16>(prog.args[2]) catch { #panic("port") }
-    host := #clone(prog.args[3])
+    host := mem.clone(prog.args[3])
     expect_fail := prog.args.len > 4 && prog.args[4] == "fail"
 
     addr := socket.ipv4(127, 0, 0, 1, port)

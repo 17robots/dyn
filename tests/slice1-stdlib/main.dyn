@@ -126,9 +126,9 @@ fn test_region_allocations() {
     pv := #alloc(Item)
     pv.* = Item{ id: 88, x: -5 }
     if p.id != 77 || pv.id != 88 || pv.x != -5 { #panic("fixed region value wrong") }
-    arr := #alloc([]u64, 8)
+    arr := #alloc_many(u64, 8)
     if arr.len != 8 || arr[7] != 0 { #panic("fixed region array bad") }
-    raw := #alloc([]u8, 32)
+    raw := #alloc_many(u8, 32)
     if raw.len != 32 { #panic("fixed region bytes bad") }
   }
 }
@@ -146,10 +146,10 @@ fn test_region_dynamic_and_arrays() {
     }
 
     // Large allocation (> 64 KiB) backed by the region.
-    big := #alloc([]u64, 16384)
+    big := #alloc_many(u64, 16384)
     if big.len != 16384 || big[0] != 0 || big[16383] != 0 { #panic("bad large array") }
     big[1234] = 9999
-    grown := #alloc([]u64, 20000)
+    grown := #alloc_many(u64, 20000)
     _ = slice.copy(grown[..big.len], big)
     if grown[1234] != 9999 || grown[19999] != 0 { #panic("bad grown array") }
   }

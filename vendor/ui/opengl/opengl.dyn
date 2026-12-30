@@ -96,7 +96,7 @@ pub fn close(renderer: *Renderer) {
 fn quad(renderer: *Renderer, x, y, right, bottom: f32, tint: ui.Color) {
   vertices: [24]f32 = [x, y, 0.0, 0.0, right, y, 1.0, 0.0, right, bottom, 1.0, 1.0, x, y, 0.0, 0.0, right, bottom, 1.0, 1.0, x, bottom, 0.0, 1.0]
   renderer.api.uniform_4f(renderer.tint, #cast(f32, tint.r) / 255.0, #cast(f32, tint.g) / 255.0, #cast(f32, tint.b) / 255.0, #cast(f32, tint.a) / 255.0)
-  renderer.api.buffer_data(gl.ArrayBuffer, #cast(isize, #sizeof(vertices)), &vertices[0], gl.DynamicDraw)
+  renderer.api.buffer_data(gl.ArrayBuffer, #cast(isize, #typeof(vertices).size), &vertices[0], gl.DynamicDraw)
   renderer.api.draw_arrays(gl.Triangles, 0, 6)
 }
 fn glyph(renderer: *Renderer, clip: ui.Rect, tint: ui.Color, font: software.Font, codepoint: u32, x, y: i64) i64 {

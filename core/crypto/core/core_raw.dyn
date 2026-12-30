@@ -27,8 +27,8 @@ pub fn zeroize(data: []u8) {
 // can wipe secret stack state without #raw pointer casts.
 pub fn zeroize_value<T>(target: *T) {
   #assert(!#typeof(T).has_pointers, "core.zeroize_value: T holds pointers")
-  if #sizeof(T) == 0 { return }
-  zeroize(#slice(#cast(*u8, target), #sizeof(T)))
+  if #typeof(T).size == 0 { return }
+  zeroize(#slice(#cast(*u8, target), #typeof(T).size))
 }
 
 // Whether left and right hold the same bytes, in time that depends only on

@@ -2,6 +2,7 @@ use chacha "core/crypto/chacha20"
 use poly "core/crypto/poly1305"
 use binary "core/encoding/binary"
 use core "core/crypto/core"
+use "core/math"
 // RFC 8439 AEAD. Key:32, nonce:12, tag:16 bytes. Never reuse a nonce/key pair.
 // Caller owns all storage. Input/output may be exactly the same slice, but no
 // partial overlap is allowed. Other output/input overlaps are rejected before
@@ -10,7 +11,7 @@ use core "core/crypto/core"
 // Counter zero is reserved for the MAC key, which leaves 2^32 - 1 blocks of
 // 64 bytes for the payload.
 fn valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) bool {
-  return core.aead_valid(sealing, output, tag, input, aad, key, nonce, 12, 12, 274877906880, #max(u64))
+  return core.aead_valid(sealing, output, tag, input, aad, key, nonce, 12, 12, 274877906880, math.max_value<u64>())
 }
 // Sizes are checked by the callers, so the primitives below cannot fail.
 fn mac(ciphertext: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) [16]u8! {

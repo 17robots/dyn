@@ -1,5 +1,6 @@
 #raw
 use io "core/io"
+use "core/math"
 
 // A read-only view of the whole file, owned by the caller until unmap. The
 // bytes reflect the file when mapped; another writer may change them later.
@@ -12,7 +13,7 @@ pub fn map(file: *const File) []const u8!io.IoErr {
   info := try file_metadata(file)
   if !is_file(info) { fail .InvalidInput }
   if info.size == 0 { return empty }
-  if info.size > #max(usize) { fail .Capacity }
+  if info.size > math.max_value<usize>() { fail .Capacity }
   size := #cast(usize, info.size)
   address := native_map(file.descriptor, size)
   if address >= -4095 && address < 0 { fail native_err(address) }

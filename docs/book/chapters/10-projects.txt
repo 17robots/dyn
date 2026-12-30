@@ -24,7 +24,7 @@ use "std/console"
 fn main() {
   region scratch {
     title: str = "Fish & <Chips>"
-    writer := html.writer(#alloc([]u8, 6 * title.len + 64))
+    writer := html.writer(#alloc_many(u8, 6 * title.len + 64))
     html.markup(&writer, html.trusted("<h1>"))
     html.text(&writer, title)
     html.markup(&writer, html.trusted("</h1>"))

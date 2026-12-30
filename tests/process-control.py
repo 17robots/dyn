@@ -269,7 +269,7 @@ fn search() in region {
 fn search_posix() in region {
   shell := process.find_executable("sh") catch { #panic("sh on PATH") }
   check(strings.ends_with(shell, "/sh"), "sh path")
-  entries := #alloc([]u8, Fixture.len * 2 + 4)
+  entries := #alloc_many(u8, Fixture.len * 2 + 4)
   used := slice.copy(entries, "::")
   used += slice.copy(entries[used..], #cast([]const u8, Fixture))
   entries[used] = 58
@@ -282,7 +282,7 @@ fn search_posix() in region {
   check(find_in("tool", "").not_found, "an empty search")
   direct := process.find_executable_in(tool, "") catch { #panic("direct") }
   check(direct == tool, "a path is itself")
-  plain := #alloc([]u8, Fixture.len + 6)
+  plain := #alloc_many(u8, Fixture.len + 6)
   _ = slice.copy(plain, #cast([]const u8, Fixture))
   _ = slice.copy(plain[Fixture.len..], "/plain")
   check(find_in(#cast(str, plain), list).not_found, "a path without execute bits")
@@ -290,7 +290,7 @@ fn search_posix() in region {
 fn search_windows() in region {
   shell := process.find_executable("cmd") catch { #panic("cmd on PATH") }
   shell_bytes := #cast([]const u8, shell)
-  lowered := #alloc([]u8, shell.len)
+  lowered := #alloc_many(u8, shell.len)
   for at in 0..shell.len {
     byte := shell_bytes[at]
     if byte >= 65 && byte <= 90 {
@@ -299,7 +299,7 @@ fn search_windows() in region {
     lowered[at] = byte
   }
   check(bytes.ends_with(lowered, "\\cmd.exe"), "cmd path")
-  entries := #alloc([]u8, Fixture.len * 2 + 8)
+  entries := #alloc_many(u8, Fixture.len * 2 + 8)
   used := slice.copy(entries, ";;\"")
   used += slice.copy(entries[used..], #cast([]const u8, Fixture))
   used += slice.copy(entries[used..], "\";")
@@ -338,7 +338,7 @@ fn quoting() in region {
   if Posix {
     quoted := process.shell_command(tricky[..])
     check(process.shell_quote("it's") == "'it'\\''s'", "shell_quote")
-    script := #alloc([]u8, quoted.len + 32)
+    script := #alloc_many(u8, quoted.len + 32)
     used := slice.copy(script, "printf '<%s>' ")
     used += slice.copy(script[used..], #cast([]const u8, quoted))
     shell: [3]str = ["/bin/sh", "-c", #cast(str, script[..used])]

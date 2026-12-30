@@ -50,7 +50,7 @@ fn generic_width<T>() usize {
   #case T {
     u8 => return 1
     u16 => return 2
-    _ => return #sizeof(T)
+    _ => return #typeof(T).size
   }
 }
 

@@ -239,18 +239,18 @@ pub fn decode_to<T>(state: *Source, dst: *T) {
       dst.* = take_bool(state)
     }
     .Integer => {
-      #if #sizeof(T) == 1 {
+      #if #typeof(T).size == 1 {
         #if info.signed { dst.* = #cast(T, take_i8(state)) } else { dst.* = #cast(T, take_u8(state)) }
-      } else #if #sizeof(T) == 2 {
+      } else #if #typeof(T).size == 2 {
         #if info.signed { dst.* = #cast(T, take_i16(state)) } else { dst.* = #cast(T, take_u16(state)) }
-      } else #if #sizeof(T) == 4 {
+      } else #if #typeof(T).size == 4 {
         #if info.signed { dst.* = #cast(T, take_i32(state)) } else { dst.* = #cast(T, take_u32(state)) }
       } else {
         #if info.signed { dst.* = #cast(T, take_i64(state)) } else { dst.* = #cast(T, take_u64(state)) }
       }
     }
     .Float => {
-      #if #sizeof(T) == 4 {
+      #if #typeof(T).size == 4 {
         dst.* = #cast(T, take_f32(state))
       } else {
         dst.* = #cast(T, take_f64(state))
@@ -268,7 +268,8 @@ pub fn decode_to<T>(state: *Source, dst: *T) {
     }
     _ => {
       _ = state
-      #init(dst)
+      zero: T
+      dst.* = zero
     }
   }
 }

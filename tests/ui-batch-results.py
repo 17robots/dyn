@@ -140,14 +140,14 @@ fn main() {
   build(state, &context)
   build(state, &context)
   font := software.Font{ glyph: bitmap, line_height: 12 }
-  pixels := #alloc([]u8, #cast(usize, 61440))
+  pixels := #alloc_many(u8, #cast(usize, 61440))
   surface := software.Surface{ pixels: pixels, width: 160, height: 96, stride: 640 }
   check(!failed(software_render(&surface, ui.first(&context), font)), "software")
-  vertices := #alloc([]f32, #cast(usize, 86016))
+  vertices := #alloc_many(f32, #cast(usize, 86016))
   api.clear_color(0.0, 0.0, 0.0, 0.0)
   api.clear(gl.ColorBufferBit)
   check(!failed(gpu_render_batch(batch, ui.first(&context), 160, 96, font, vertices)), "batch render")
-  actual := #alloc([]u8, #cast(usize, 61440))
+  actual := #alloc_many(u8, #cast(usize, 61440))
   api.read_pixels(0, 0, 160, 96, gl.Rgba, gl.UnsignedByte, &actual[0])
   worst: i32 = 0
   for y in 0..96 {

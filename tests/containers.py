@@ -55,7 +55,7 @@ struct EntityList { first: *EntityChunk, last: *EntityChunk, total: usize }
 
 fn main() {
   region {
-    entities := #alloc([]Entity, 8)
+    entities := #alloc_many(Entity, 8)
     first_free: *Entity
     for i in 0..8 {
       list.free_push(&first_free, &entities[7 - i])

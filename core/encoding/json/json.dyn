@@ -3,8 +3,10 @@ use "core/io"
 use "core/bytes"
 use "core/encoding/json/scan"
 use "core/slice"
+use "core/math"
+use "core/mem"
 
-struct Cursor { source: []const u8, at: usize, failed: bool, borrow: bool }
+struct Cursor { source: []const u8, at: usize, failed: bool, borrow: bool, oom: bool }
 
 // A value's kind. Missing comes first, so a zeroed Value (the Nil stub
 // lookups return on a miss) is Missing; it is not a JSON null.
@@ -91,6 +93,15 @@ pub fn next_token(state: *Tokenizer) Token {
 
 fn node(kind: Kind) *Value in region {
   result := #alloc(Value)
+  result.kind = kind
+  return result
+}
+
+fn try_node(cursor: *Cursor, kind: Kind) *Value in region {
+  result := #try_alloc(Value) catch {
+    cursor.oom = true
+    return nil
+  }
   result.kind = kind
   return result
 }
@@ -215,12 +226,12 @@ fn decoded_string_escaped_large(cursor: *Cursor, start: usize, esc_pos: usize, e
     decoded := prefix_len + tail_decoded
     cursor.at = end + 1
     if decoded == 0 { return #cast([]const u8, "") }
-    output := #alloc([]u8, decoded)
+    output := #try_alloc_many(u8, decoded) catch { return oom_string(cursor) }
     _ = slice.copy(output, stack_buf[..decoded])
     return output
   }
   region scratch {
-    output := #alloc([]u8, len)
+    output := #try_alloc_many(u8, len) catch { return oom_string(cursor) }
     if prefix_len > 0 {
       _ = slice.copy(output[..prefix_len], cursor.source[start..esc_pos])
     }
@@ -230,7 +241,7 @@ fn decoded_string_escaped_large(cursor: *Cursor, start: usize, esc_pos: usize, e
     decoded := prefix_len + tail_decoded
     cursor.at = end + 1
     in out {
-      return #clone(output[..decoded])
+      return mem.try_clone(output[..decoded]) catch { return oom_string(cursor) }
     }
   }
 }
@@ -251,7 +262,7 @@ fn decoded_string_escaped(cursor: *Cursor, start: usize, esc_pos: usize, end: us
   decoded := prefix_len + tail_decoded
   cursor.at = end + 1
   if decoded == 0 { return #cast([]const u8, "") }
-  output := #alloc([]u8, decoded)
+  output := #try_alloc_many(u8, decoded) catch { return oom_string(cursor) }
   _ = slice.copy(output, stack_buf[..decoded])
   return output
 }
@@ -270,7 +281,7 @@ fn decoded_string_owned(cursor: *Cursor) []const u8 in region out {
   if fast_end < source.len && source[fast_end] == '"' {
     cursor.at = fast_end + 1
     if prefix == 0 { return #cast([]const u8, "") }
-    output := #alloc([]u8, prefix)
+    output := #try_alloc_many(u8, prefix) catch { return oom_string(cursor) }
     _ = slice.copy(output, source[start..fast_end])
     return output
   }
@@ -283,7 +294,7 @@ fn decoded_string_owned(cursor: *Cursor) []const u8 in region out {
   }
   if body.escape == end {
     cursor.at = end + 1
-    output := #alloc([]u8, end - start)
+    output := #try_alloc_many(u8, end - start) catch { return oom_string(cursor) }
     _ = slice.copy(output, source[start..end])
     return output
   }
@@ -322,6 +333,12 @@ fn failed_string(cursor: *Cursor) []const u8 {
   return #cast([]const u8, "")
 }
 
+fn oom_string(cursor: *Cursor) []const u8 {
+  cursor.failed = true
+  cursor.oom = true
+  return #cast([]const u8, "")
+}
+
 fn parse_number_owned(cursor: *Cursor, source: []const u8, start: usize, byte: u8) *Value in region {
   end := start
   if byte >= '1' && byte <= '9' {
@@ -344,9 +361,13 @@ fn parse_number_owned(cursor: *Cursor, source: []const u8, start: usize, byte: u
     if !number(cursor) { return nil }
     end = cursor.at
   }
-  number_node := node(.Number)
+  number_node := try_node(cursor, .Number)
+  if number_node == nil { return nil }
   raw_num := source[start..end]
-  num_copy := #alloc([]u8, raw_num.len)
+  num_copy := #try_alloc_many(u8, raw_num.len) catch {
+    cursor.oom = true
+    return nil
+  }
   _ = slice.copy(num_copy, raw_num)
   number_node.text = #cast(str, num_copy)
   return number_node
@@ -360,7 +381,8 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
   if byte == '"' {
     content := decoded_string_owned(cursor)
     if cursor.failed { return nil }
-    string_node := node(.String)
+    string_node := try_node(cursor, .String)
+    if string_node == nil { return nil }
     string_node.text = #cast(str, content)
     return string_node
   }
@@ -368,7 +390,8 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
     if depth >= MaximumDepth { return nil }
     object := byte == '{'
     cursor.at += 1
-    container := node(.Array)
+    container := try_node(cursor, .Array)
+    if container == nil { return nil }
     if object {
       container.kind = .Object
     }
@@ -397,22 +420,22 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
       if vbyte == '"' {
         content := decoded_string_owned(cursor)
         if cursor.failed { return nil }
-        child = node(.String)
-        child.text = #cast(str, content)
+        child = try_node(cursor, .String)
+        if child != nil { child.text = #cast(str, content) }
       } else if (vbyte >= '0' && vbyte <= '9') || vbyte == '-' {
         child = parse_number_owned(cursor, source, cursor.at, vbyte)
       } else if vbyte == 't' {
         if literal(cursor, "true") {
-          child = node(.Bool)
-          child.boolean = true
+          child = try_node(cursor, .Bool)
+          if child != nil { child.boolean = true }
         }
       } else if vbyte == 'f' {
         if literal(cursor, "false") {
-          child = node(.Bool)
+          child = try_node(cursor, .Bool)
         }
       } else if vbyte == 'n' {
         if literal(cursor, "null") {
-          child = node(.Null)
+          child = try_node(cursor, .Null)
         }
       } else if vbyte == '{' || vbyte == '[' {
         child = parse_node_owned(cursor, depth + 1)
@@ -433,18 +456,18 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
   }
   if byte == 't' {
     if !literal(cursor, "true") { return nil }
-    bool_node := node(.Bool)
+    bool_node := try_node(cursor, .Bool)
+    if bool_node == nil { return nil }
     bool_node.boolean = true
     return bool_node
   }
   if byte == 'f' {
     if !literal(cursor, "false") { return nil }
-    bool_node := node(.Bool)
-    return bool_node
+    return try_node(cursor, .Bool)
   }
   if byte == 'n' {
     if !literal(cursor, "null") { return nil }
-    return node(.Null)
+    return try_node(cursor, .Null)
   }
   return parse_number_owned(cursor, source, cursor.at, byte)
 }
@@ -456,7 +479,8 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
   if byte == '"' {
     content := decoded_string_borrowed(cursor)
     if cursor.failed { return nil }
-    string_node := node(.String)
+    string_node := try_node(cursor, .String)
+    if string_node == nil { return nil }
     string_node.text = #cast(str, content)
     return string_node
   }
@@ -464,7 +488,8 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
     if depth >= MaximumDepth { return nil }
     object := byte == '{'
     cursor.at += 1
-    container := node(.Array)
+    container := try_node(cursor, .Array)
+    if container == nil { return nil }
     if object {
       container.kind = .Object
     }
@@ -503,29 +528,30 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
   }
   if byte == 't' {
     if !literal(cursor, "true") { return nil }
-    bool_node := node(.Bool)
+    bool_node := try_node(cursor, .Bool)
+    if bool_node == nil { return nil }
     bool_node.boolean = true
     return bool_node
   }
   if byte == 'f' {
     if !literal(cursor, "false") { return nil }
-    bool_node := node(.Bool)
-    return bool_node
+    return try_node(cursor, .Bool)
   }
   if byte == 'n' {
     if !literal(cursor, "null") { return nil }
-    return node(.Null)
+    return try_node(cursor, .Null)
   }
   start := cursor.at
   if !number(cursor) { return nil }
-  number_node := node(.Number)
+  number_node := try_node(cursor, .Number)
+  if number_node == nil { return nil }
   number_node.text = #cast(str, cursor.source[start..cursor.at])
   return number_node
 }
 
 // Nodes, decoded strings, object keys, and number text all live in the active
 // region; the returned tree does not borrow source. Malformed input fails with
-// Invalid at the offending byte.
+// Invalid at the offending byte; exhausting a bounded region fails with TooLarge.
 pub fn parse(source: str) *const Value!parse.ParseErr in region {
   return try parse_bytes(#cast([]const u8, source))
 }
@@ -534,6 +560,7 @@ pub fn parse(source: str) *const Value!parse.ParseErr in region {
 pub fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region {
   cursor := Cursor{ source: source, at: 0 }
   root := parse_node_owned(&cursor, 0)
+  if cursor.oom { fail .TooLarge(cursor.at) }
   skip(&cursor)
   if root == nil || cursor.at != source.len { fail .Invalid(cursor.at) }
   return root
@@ -550,6 +577,7 @@ pub fn parse_borrowed(source: str) *const Value!parse.ParseErr in region {
 pub fn parse_borrowed_bytes(source: []const u8) *const Value!parse.ParseErr in region {
   cursor := Cursor{ source: source, at: 0, borrow: true }
   root := parse_node_borrowed(&cursor, 0)
+  if cursor.oom { fail .TooLarge(cursor.at) }
   skip(&cursor)
   if root == nil || cursor.at != source.len { fail .Invalid(cursor.at) }
   return root
@@ -759,12 +787,12 @@ struct RegionSink {
 
 fn region_sink_write_typed(s: *RegionSink, source: []const u8) usize!io.IoErr {
   if source.len == 0 { return 0 }
-  if source.len > #max(usize) - s.len { fail .Capacity }
+  if source.len > math.max_value<usize>() - s.len { fail .Capacity }
   need := s.len + source.len
   if need > s.buf.len {
     cap: usize = 4096
     if s.buf.len > 0 {
-      if s.buf.len > #max(usize) / 2 {
+      if s.buf.len > math.max_value<usize>() / 2 {
         cap = need
       } else {
         cap = s.buf.len * 2
@@ -792,12 +820,12 @@ fn encode_region(value: *const Value, indent: usize, string: str, quote: bool) s
   if !failed(&fast) {
     written := finish(&fast) catch { return empty }
     if written.len == 0 { return empty }
-    output := #alloc([]u8, written.len)
+    output := #alloc_many(u8, written.len)
     _ = slice.copy(output, #cast([]const u8, written))
     return #cast(str, output)
   }
   region scratch {
-    sink_state := RegionSink{ buf: #alloc([]u8, 4096), len: 0, reg: stash_active_region() }
+    sink_state := RegionSink{ buf: #alloc_many(u8, 4096), len: 0, reg: stash_active_region() }
     stream_buf: [1024]u8
     stream := draining(stream_buf[..], io.writer<RegionSink>(&sink_state, region_sink_write_typed), indent)
     if quote { text(&stream, string) } else { write_tree(&stream, value, 0) }
@@ -806,7 +834,7 @@ fn encode_region(value: *const Value, indent: usize, string: str, quote: bool) s
     }
     if sink_state.len == 0 { return empty }
     in out {
-      return #cast(str, #clone(sink_state.buf[..sink_state.len]))
+      return #cast(str, mem.clone(sink_state.buf[..sink_state.len]))
     }
   }
 }

@@ -32,15 +32,16 @@ struct Plain {
 
 fn reset(gpu: *Gpu) {
   gpu.count = 0
-  #init(&gpu.slots)
+  zero: [4096]u16
+  gpu.slots = zero
 }
 
 fn plain(p: *Plain) {
-  #init(p)
+  p.* = Plain{}
 }
 
 fn number(n: *u64) {
-  #init(n)
+  n.* = 0
 }
 
 fn main() {

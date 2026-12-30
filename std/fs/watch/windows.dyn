@@ -4,6 +4,7 @@ use io "core/io"
 use bytes "core/bytes"
 use utf16 "core/unicode/utf16"
 use win "std/os/windows"
+use "core/math"
 
 pub const SupportedEvents: u32 = 966
 pub const FixedWatchCapacity: usize = 16
@@ -100,7 +101,7 @@ pub fn add(state: *Watcher, path: []const u8, mask: u32) i32!io.IoErr {
   if utf16.from_utf8(wide[..], path) == 0 { fail .InvalidInput }
   slot := &state.native.slots[index]
   slot.handle = native_open(&wide[0], 1, 7, nil, 3, 1107296256, nil)
-  if #cast(usize, slot.handle) == #max(usize) {
+  if #cast(usize, slot.handle) == math.max_value<usize>() {
     slot.handle = nil
     fail io.windows_err(error())
   }

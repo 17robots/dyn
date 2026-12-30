@@ -61,7 +61,7 @@ fn health(response: *http.Response, request: *const http.Request, app: *App) !io
 // A per-request region: 4 KiB per call, automatically released on return.
 fn scratch(response: *http.Response, request: *const http.Request, app: *App) !io.IoErr {
   region {
-    block := #alloc([]u8, 4096)
+    block := #alloc_many(u8, 4096)
     out := json.writer(block)
     json.object_begin(&out)
     json.field(&out, "worker", evented.worker_index(response))

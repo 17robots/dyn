@@ -128,7 +128,9 @@ fn enter(p: *Parser, offset: usize) bool {
 }
 
 fn node(expr: Expr) *Expr in region {
-  return #alloc(expr)
+  p := #alloc(Expr)
+  p.* = expr
+  return p
 }
 
 // Reads the next token into p.current.

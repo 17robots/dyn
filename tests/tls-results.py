@@ -119,7 +119,7 @@ fn subject_err() io.IoErr in region {
 fn main() {
   backing: [16384]u8
   region backing[..] {
-    prefix := #alloc([]u8, 7)
+    prefix := #alloc_many(u8, 7)
     slice.fill(prefix, 165)
     mark := testing.alloc_begin()
     check(invalid(connection_err()))
@@ -179,7 +179,7 @@ fn subject_err(conn: tls.Certificate) io.IoErr in region {
 fn main() {
   backing: [64]u8
   region backing[..] {
-    prefix := #alloc([]u8, 7)
+    prefix := #alloc_many(u8, 7)
     slice.fill(prefix, 165)
     mark := testing.alloc_begin()
     for mode in 1..5 {
@@ -221,7 +221,7 @@ def run(path, release, panic=False):
                    env=dict(os.environ, DYN_SDK=str(ROOT)), check=True, timeout=90)
     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=15)
     if panic:
-        assert result.returncode == 101 and 'fixed buffer capacity exceeded' in result.stderr, result
+        assert result.returncode == 101 and 'region:' in result.stderr, result
     else:
         assert result.returncode == 0, (path.name, result.stdout, result.stderr)
 

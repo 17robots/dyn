@@ -129,7 +129,7 @@ fn xml_write_scalar_attr<T>(w: *Writer, attr_name: []const u8, value: *const T) 
             #if v.type_id != 0 {
               fail .InvalidInput
             } else {
-              try write_attribute(w, attr_name, #cast([]const u8, v.name))
+              try write_attribute(w, attr_name, v.name)
             }
           }
         }
@@ -207,7 +207,7 @@ fn xml_write_scalar_text<T>(w: *Writer, value: *const T) !io.IoErr {
             #if v.type_id != 0 {
               fail .InvalidInput
             } else {
-              try write_text(w, #cast([]const u8, v.name))
+              try write_text(w, v.name)
             }
           }
         }
@@ -353,17 +353,17 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
   try write_start(w, elem_name)
   // Pass 1: attributes.
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && #meta(f, Attr) {
+    #if !#has_meta(f, Skip) && #has_meta(f, Attr) {
       should_write := true
-      #if #meta(f, OmitEmpty) {
+      #if #has_meta(f, OmitEmpty) {
         should_write = !is_xml_empty(&#field(value, f))
       }
       if should_write {
         attr_name: str
-        #if #meta(f, Name) {
+        #if #has_meta(f, Name) {
           attr_name = #metaof(f, Name).text
         } else {
-          attr_name = #cast(str, f.name)
+          attr_name = f.name
         }
         try xml_write_scalar_attr(w, #cast([]const u8, attr_name), &#field(value, f))
       }
@@ -372,9 +372,9 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
   // Check whether any body content (CharData or child elements) will be written.
   has_body := false
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && !#meta(f, Attr) {
+    #if !#has_meta(f, Skip) && !#has_meta(f, Attr) {
       omit := false
-      #if #meta(f, OmitEmpty) { omit = true }
+      #if #has_meta(f, OmitEmpty) { omit = true }
       if xml_field_has_body(&#field(value, f), omit) {
         has_body = true
       }
@@ -387,20 +387,20 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
   try write_start_end(w, false)
   // Pass 2: CharData and child elements.
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) && !#meta(f, Attr) {
+    #if !#has_meta(f, Skip) && !#has_meta(f, Attr) {
       should_write := true
-      #if #meta(f, OmitEmpty) {
+      #if #has_meta(f, OmitEmpty) {
         should_write = !is_xml_empty(&#field(value, f))
       }
       if should_write {
-        #if #meta(f, CharData) {
+        #if #has_meta(f, CharData) {
           try xml_write_scalar_text(w, &#field(value, f))
         } else {
           child_name: str
-          #if #meta(f, Name) {
+          #if #has_meta(f, Name) {
             child_name = #metaof(f, Name).text
           } else {
-            child_name = #cast(str, f.name)
+            child_name = f.name
           }
           try xml_write_child_elem(w, #cast([]const u8, child_name), &#field(value, f), depth)
         }
@@ -412,14 +412,14 @@ fn xml_write_struct<T: struct>(w: *Writer, elem_name: []const u8, value: *const 
 
 // Encodes struct T as an XML element named root_name in the active region.
 pub fn marshal<T: struct>(root_name: str, value: T) str!io.IoErr in region out {
-  region scratch {
+  region scratch(from: &out) {
     b := strings.make_builder(128)
     w := writer(strings.writer(&b))
     try xml_write_struct(&w, #cast([]const u8, root_name), &value, 0)
     raw := strings.bytes(&b)
     in out {
       if raw.len == 0 { return "" }
-      result := #alloc([]u8, raw.len)
+      result := #try_alloc_many(u8, raw.len) catch { fail .Capacity }
       _ = slice.copy(result, raw)
       return #cast(str, result)
     }
@@ -490,17 +490,17 @@ fn xml_unescape(raw: []const u8) str!parse.ParseErr in region out {
     }
   }
   if !has_amp {
-    copied := #alloc([]u8, raw.len)
+    copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
     _ = slice.copy(copied, raw)
     return #cast(str, copied)
   }
-  region scratch {
+  region scratch(from: &out) {
     b := strings.make_builder(raw.len)
     try xml_unescape_into(&b, raw)
     decoded := strings.bytes(&b)
     in out {
       if decoded.len == 0 { return "" }
-      copied := #alloc([]u8, decoded.len)
+      copied := #try_alloc_many(u8, decoded.len) catch { fail .TooLarge(0) }
       _ = slice.copy(copied, decoded)
       return #cast(str, copied)
     }
@@ -524,7 +524,7 @@ fn xml_find_attr(elem: *const Node, name: []const u8) XmlAttrLookup!parse.ParseE
 }
 
 fn xml_collect_text(elem: *const Node) str!parse.ParseErr in region out {
-  region scratch {
+  region scratch(from: &out) {
     b := strings.make_builder(32)
     item: *const Node = elem.first
     for !is_missing(item) {
@@ -538,7 +538,7 @@ fn xml_collect_text(elem: *const Node) str!parse.ParseErr in region out {
     raw := strings.bytes(&b)
     in out {
       if raw.len == 0 { return "" }
-      copied := #alloc([]u8, raw.len)
+      copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
       _ = slice.copy(copied, raw)
       return #cast(str, copied)
     }
@@ -555,7 +555,7 @@ fn xml_decode_scalar<T>(text: str, dst: *T) !parse.ParseErr in region {
         empty: []u8
         dst.* = empty
       } else {
-        copied := #alloc([]u8, raw.len)
+        copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
         _ = slice.copy(copied, raw)
         dst.* = copied
       }
@@ -578,7 +578,7 @@ fn xml_decode_scalar<T>(text: str, dst: *T) !parse.ParseErr in region {
         matched := false
         #for v in #typeof(T).variants {
           #if v.type_id == 0 {
-            if !matched && bytes.equal(raw, #cast([]const u8, v.name)) {
+            if !matched && bytes.equal(raw, v.name) {
               dst.* = #variant(T, v)
               matched = true
             }
@@ -636,12 +636,11 @@ fn xml_decode_slice_children<E>(parent: *const Node, tag: []const u8, depth: usi
     empty: []E
     return empty
   }
-  elems := #alloc([]E, count)
+  elems := #try_alloc_many(E, count) catch { fail .TooLarge(0) }
   idx: usize = 0
   item = parent.first
   for !is_missing(item) {
     if item.kind == .Element && bytes.equal(item.name, tag) {
-      #init(&elems[idx])
       try xml_decode_elem_value(item, &elems[idx], depth)
       idx += 1
     }
@@ -681,7 +680,7 @@ fn xml_decode_child_field<F>(parent: *const Node, tag: []const u8, dst: *F, dept
         .Pointer => {
           ch := child(parent, tag)
           if !is_missing(ch) {
-            ptr := #alloc(#type(info.element_id))
+            ptr := #try_alloc(#type(info.element_id)) catch { fail .TooLarge(0) }
             try xml_decode_elem_value(ch, ptr, depth)
             dst.* = ptr
           }
@@ -715,19 +714,19 @@ fn xml_decode_struct<T: struct>(elem: *const Node, dst: *T, depth: usize) !parse
   if depth > XmlCodecMaxDepth { fail .TooLarge(0) }
   if is_missing(elem) || elem.kind != .Element { fail .Invalid(0) }
   #for f in #typeof(T).fields {
-    #if !#meta(f, Skip) {
+    #if !#has_meta(f, Skip) {
       field_key: str
-      #if #meta(f, Name) {
+      #if #has_meta(f, Name) {
         field_key = #metaof(f, Name).text
       } else {
-        field_key = #cast(str, f.name)
+        field_key = f.name
       }
-      #if #meta(f, Attr) {
+      #if #has_meta(f, Attr) {
         found := try xml_find_attr(elem, #cast([]const u8, field_key))
         if found.found {
           try xml_decode_scalar(found.value, &#field(dst, f))
         }
-      } else #if #meta(f, CharData) {
+      } else #if #has_meta(f, CharData) {
         try xml_decode_chardata_field(elem, &#field(dst, f))
       } else {
         try xml_decode_child_field(elem, #cast([]const u8, field_key), &#field(dst, f), depth + 1)

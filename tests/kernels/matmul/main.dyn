@@ -12,9 +12,9 @@ fn mul(a: []f64, b: []f64, c: []f64, n: usize) {
 fn main() {
   region {
     n: usize = 1500
-    a := #alloc([]f64, n * n)
-    b := #alloc([]f64, n * n)
-    c := #alloc([]f64, n * n)
+    a := #alloc_many(f64, n * n)
+    b := #alloc_many(f64, n * n)
+    c := #alloc_many(f64, n * n)
     for i in 0..n * n {
       a[i] = #cast(f64, i % 7)
       b[i] = #cast(f64, i % 11)

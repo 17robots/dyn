@@ -197,7 +197,7 @@ fn main() {
     check(para.size[1] > 20.0, "wrapped paragraph grows to multiple lines")
 
     // 2. Render via software.render_ex and verify non-empty multi-font + image + shadow + border output
-    pixels := #alloc([]u8, 320 * 240 * 4)
+    pixels := #alloc_many(u8, 320 * 240 * 4)
     surface := software.Surface{ pixels: pixels, width: 320, height: 240, stride: 320 * 4 }
     fonts: [2]software.Font = [
       software.Font{ glyph: glyph_a, line_height: 10 },
@@ -328,16 +328,16 @@ fn main() {
     ]
     images := software.ImageTable{ lookup: lookup_img }
 
-    expected := #alloc([]u8, 240 * 160 * 4)
+    expected := #alloc_many(u8, 240 * 160 * 4)
     surface := software.Surface{ pixels: expected, width: 240, height: 160, stride: 240 * 4 }
     software.render_ex(&surface, ui.first(&context), fonts[..], images) catch { #panic("software.render_ex") }
 
-    vertices := #alloc([]f32, 14 * 6 * 4096)
+    vertices := #alloc_many(f32, 14 * 6 * 4096)
     api.clear_color(0.0, 0.0, 0.0, 1.0)
     api.clear(gl.ColorBufferBit)
     gpu.render_batch_fonts(batch, ui.first(&context), 240, 160, fonts[..], vertices) catch { #panic("render_batch_fonts") }
 
-    actual := #alloc([]u8, 240 * 160 * 4)
+    actual := #alloc_many(u8, 240 * 160 * 4)
     api.read_pixels(0, 0, 240, 160, gl.Rgba, gl.UnsignedByte, &actual[0])
 
     worst: i32 = 0

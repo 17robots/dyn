@@ -50,7 +50,7 @@ fn square(job: *const Job, items: []u64) {
 
 fn main() {
   region {
-    items := #alloc([]u64, 1000)
+    items := #alloc_many(u64, 1000)
     for i in 0..1000 {
       items[i] = #cast(u64, i)
     }
@@ -122,6 +122,7 @@ fn main() {
 When a background thread produces variable-sized data (a parsed page, a decoded asset, a database result), avoid sharing a region or locking a shared container on every allocation. Instead, build the result in a `nocopy` struct owning a `mem: region` and move the entire owner across a `sync.Channel<T>` with `#take`:
 
 ```dyn
+use "core/mem"
 use "core/strings"
 use "std/console"
 use "std/sync"
@@ -130,7 +131,7 @@ use "std/thread"
 struct Page {
   title: str,
   lines: [..]str,
-  mem: region = region(limit: 64 * 1024),
+  mem: region,
 }
 
 struct LoaderJob {
@@ -140,7 +141,7 @@ struct LoaderJob {
 fn build_page(name: str, count: usize) Page {
   page := Page{ mem: region(label: name, limit: 64 * 1024) }
   in page.mem {
-    page.title = #clone(name)
+    page.title = mem.clone(name)
     #reserve(&page.lines, count)
     // Parse/format temporaries stay in a nested scratch region so only the
     // final Page contents remain inside page.mem.
@@ -148,7 +149,7 @@ fn build_page(name: str, count: usize) Page {
       region scratch {
         draft := strings.format("{}: line {}", name, i + 1)
         in page.mem {
-          #push(&page.lines, #clone(draft))
+          #push(&page.lines, mem.clone(draft))
         }
       }
     }

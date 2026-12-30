@@ -14,6 +14,7 @@ use hash "core/hash"
 use math "core/math"
 use ui "core/ui"
 use text_edits "core/text/edit"
+use "core/mem"
 pub const Clickable: u32 = 1
 pub const DrawBackground: u32 = 2
 pub const DrawBorder: u32 = 4
@@ -328,7 +329,7 @@ pub nocopy struct State {
 pub fn push_state<C>(measure: fn(*C, []const u8) f32, measure_data: *C, line_height: f32) *State in region {
   state := #alloc(State)
   state.persistent = stash_persistent_region()
-  state.buckets = #alloc([]*Box, bucket_count)
+  state.buckets = #alloc_many(*Box, bucket_count)
   state.measure = wrap_measure(measure)
   state.measure_data = measure_data
   state.line_height = line_height
@@ -579,7 +580,7 @@ pub fn build(state: *State, flags: u32, label: []const u8) *Box in region {
     seed = key_number(seed, state.id_stack[state.id_depth - 1])
   }
   shown := display_text(label)
-  copied := #clone(shown)
+  copied := mem.clone(shown)
   return build_key(state, flags, key(seed, label), copied)
 }
 

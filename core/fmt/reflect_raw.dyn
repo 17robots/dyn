@@ -29,12 +29,12 @@ fn read_enum_tag(at: usize, tag_size: usize) u64! {
 fn read_slice_header(at: usize) ReflectedSliceHeader {
   return ReflectedSliceHeader{
     data: #cast(*const usize, at).*,
-    length: #cast(*const usize, at + #sizeof(usize)).*,
+    length: #cast(*const usize, at + #typeof(usize).size).*,
   }
 }
 
 fn read_map_header(at: usize) ReflectedMapHeader {
-  w := #sizeof(usize)
+  w := #typeof(usize).size
   return ReflectedMapHeader{
     tags: #cast(*const usize, at).*,
     entries: #cast(*const usize, at + w).*,

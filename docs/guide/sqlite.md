@@ -27,7 +27,7 @@ error even though the reset completed. `clear_bindings` releases bindings in Rea
 `column_count` reports the result-column count. `column` uses zero-based indices and requires
 Row state. It returns a typed `Column`: Null, Integer, Float, Text or Blob. No implicit type
 conversions occur. Numeric values are copied; byte slices borrow the provider until the next
-step/reset/finalize. Retain bytes with `#clone(value.bytes)` in the active region when needed. Columns
+step/reset/finalize. Retain bytes with `mem.clone(value.bytes)` in the active region when needed. Columns
 outside the valid range or accessed outside Row fail without calling undefined provider APIs.
 
 `finalize(&statement)` always destroys and zeros that statement slot, even when returning an

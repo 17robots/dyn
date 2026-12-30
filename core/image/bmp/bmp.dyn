@@ -2,6 +2,7 @@ use parse "core/parse"
 use io "core/io"
 use binary "core/encoding/binary"
 use image "core/image"
+use "core/mem"
 // Windows DIB headers, uncompressed indexed/BGR and contiguous bitfields.
 // RLE, embedded JPEG/PNG and OS/2 DIB variants return Unsupported.
 fn mask_valid(mask: u32, bits: u16) bool {
@@ -94,8 +95,8 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
   if declared != 0 && (declared > source.len || declared < pixel_at + row * height) {
     fail .Invalid(2)
   }
-  region scratch {
-    pixels := #alloc([]u8, #cast(usize, width) * #cast(usize, height) * 4)
+  region scratch(from: &out) {
+    pixels := #try_alloc_many(u8, #cast(usize, width) * #cast(usize, height) * 4) catch { fail .TooLarge(pixel_at) }
     for y in 0..#cast(usize, height) {
       sy := y
       if signed_height > 0 {
@@ -140,7 +141,8 @@ pub fn decode(source: []const u8) image.Image!parse.ParseErr in region out {
       }
     }
     in out {
-      return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: #clone(pixels) }
+      cloned := mem.try_clone(pixels) catch { fail .TooLarge(pixel_at) }
+      return image.Image{ info: image.Info{ width: width, height: height, channels: 4 }, pixels: cloned }
     }
   }
 }
@@ -162,7 +164,7 @@ pub fn encode(pixels: []const u8, width, height: usize, channels: u8) []u8!io.Io
   }
   row := (width * channels + 3) & ~#cast(usize, 3)
   size := header + row * height
-  output := #alloc([]u8, size)
+  output := #try_alloc_many(u8, size) catch { fail .Capacity }
   output[0] = 66
   output[1] = 77
   binary.store_u32_le(output[2..], #cast(u32, size))

@@ -228,7 +228,7 @@ fn too_large(response: *http.Response, request: *const http.Request) !io.IoErr {
 fn main() {
   region {
     state := #alloc(App)
-    state.big = #alloc([]u8, BigSize)
+    state.big = #alloc_many(u8, BigSize)
     for i in 0..BigSize {
       state.big[i] = #cast(u8, 'a' + i % 26)
     }
@@ -253,7 +253,7 @@ fn main() {
       config.transport = &transport
       worker_count = 1
     }
-    workers := #alloc([]evented.Worker, worker_count)
+    workers := #alloc_many(evented.Worker, worker_count)
     listener := net.Listener{}
     if shared {
       evented.start_shared(workers, socket.ipv4(127, 0, 0, 1, 0), 128, config, route, state) catch { #panic("start server") }

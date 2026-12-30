@@ -88,7 +88,7 @@ fn fib(n: u64) u64 {
 }
 fn main() {
   region {
-    xs := #alloc([]u64, 10)
+    xs := #alloc_many(u64, 10)
     for i in 0..10 {
       xs[i] = #cast(u64, i) * 3
     }
@@ -149,7 +149,7 @@ struct Named {
 table: [2]Named = [Named{ name: "first", count: 1 }, Named{ name: "second", count: 2 }]
 fn main() {
   region {
-    xs := #alloc([]u8, 1000)
+    xs := #alloc_many(u8, 1000)
     xs[999] = 1
     console.println("dtb 0x{x} arena 0x{x}", boot_dtb, #cast(usize, &xs[0]))
     console.println("data 0x{x} {} {} {}", #cast(usize, &table[0]), table[0].name, table[1].name, table[1].count)

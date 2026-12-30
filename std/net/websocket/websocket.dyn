@@ -9,6 +9,7 @@ use parse "core/parse"
 use random "std/crypto/random"
 use utf8 "core/unicode/utf8"
 use "core/slice"
+use "core/math"
 
 // complete is false when input holds only part of a frame: read more.
 pub struct WebSocketFrame { payload: []const u8, opcode: u8, mask: u32, consumed: usize, final: bool, masked: bool, complete: bool }
@@ -314,7 +315,7 @@ fn scan_frame(input: []const u8) Scanned {
     if (input[2] & 128) != 0 { return Scanned{ invalid: true, offset: 2 } }
     size = 0
     for i in 0..8 {
-      if size > (#max(usize) >> 8) { return Scanned{ invalid: true, offset: 2 + i } }
+      if size > (math.max_value<usize>() >> 8) { return Scanned{ invalid: true, offset: 2 + i } }
       size = (size << 8) | input[2 + i]
     }
     at = 10
@@ -416,7 +417,7 @@ pub fn write_upgrade_response(key: []const u8) []u8 in region {
   fmt.write(&out, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ")
   fmt.write(&out, accept_value)
   fmt.write(&out, "\r\n\r\n")
-  res := #alloc([]u8, out.length)
+  res := #alloc_many(u8, out.length)
   _ = slice.copy(res, out.data[..out.length])
   return res
 }
@@ -429,7 +430,7 @@ pub fn write_frame(opcode: u8, payload: []const u8, final: bool, masked: bool, m
     empty: []u8
     return empty
   }
-  space := #alloc([]u8, head.len + payload.len)
+  space := #alloc_many(u8, head.len + payload.len)
   return frame_into(space, opcode, payload, final, masked, mask)
 }
 
@@ -447,7 +448,7 @@ pub fn decode_frame(frame: WebSocketFrame) []u8 in region {
     empty: []u8
     return empty
   }
-  output := #alloc([]u8, frame.payload.len)
+  output := #alloc_many(u8, frame.payload.len)
   _ = ws_decode_at(output, 0, frame)
   return output
 }
@@ -604,9 +605,9 @@ fn ws_read_http_head(input: io.Reader, buf: []u8) HeadRead!io.IoErr {
 pub fn accept_connection(conn: *net.Connection) WebSocketConnection!io.IoErr in region {
   input := net.connection_reader(conn)
   output := net.connection_writer(conn)
-  frames := #alloc([]u8, 16 * 1024)
-  message := #alloc([]u8, 64 * 1024)
-  control := #alloc([]u8, 1024)
+  frames := #alloc_many(u8, 16 * 1024)
+  message := #alloc_many(u8, 64 * 1024)
+  control := #alloc_many(u8, 1024)
   head := try ws_read_http_head(input, frames)
   key := try validate_upgrade_request(frames[..head.end])
   region scratch {
@@ -647,9 +648,9 @@ pub fn connect_connection(conn: *net.Connection, host: str, path: str) WebSocket
   fmt.print(&req, "GET {} HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {}\r\nSec-WebSocket-Version: 13\r\n\r\n", req_target, host, key)
   if req.broken { fail .Capacity }
   try io.write(output, fmt.bytes(&req))
-  frames := #alloc([]u8, 16 * 1024)
-  message := #alloc([]u8, 64 * 1024)
-  control := #alloc([]u8, 1024)
+  frames := #alloc_many(u8, 16 * 1024)
+  message := #alloc_many(u8, 64 * 1024)
+  control := #alloc_many(u8, 1024)
   head := try ws_read_http_head(input, frames)
   try validate_upgrade_response(frames[..head.end], key)
   ws := connection(input, output, frames, message, control, true)

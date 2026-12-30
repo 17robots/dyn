@@ -4,6 +4,7 @@
 use "core/bytes"
 use "core/path"
 use "core/strings"
+use "core/mem"
 
 const Repository: str = "https://github.com/17robots/dyn"
 
@@ -97,7 +98,7 @@ fn output_path(source: str) str in region {
 // repository work on the site: lower case, spaces to dashes, punctuation
 // other than - and _ dropped, and -1, -2... after a repeat.
 fn heading_id(r: *Render, title: str) str in region {
-  slug := #alloc([]u8, title.len)
+  slug := #alloc_many(u8, title.len)
   length: usize = 0
   for byte in title {
     if bytes.ascii_is_alpha(byte) || bytes.ascii_is_digit(byte) || byte == '-' || byte == '_' || byte >= 0x80 {
@@ -135,8 +136,8 @@ fn add_entry(r: *Render, anchor: str, title: str) {
   in keep {
     #push(&r.site.entries, .{
       page: r.page,
-      anchor: #clone(anchor),
-      title: #clone(title),
+      anchor: mem.clone(anchor),
+      title: mem.clone(title),
     })
   }
   r.awaiting_excerpt = true
@@ -157,13 +158,13 @@ fn excerpt(words: str) str {
 
 fn paragraph_words(r: *Render, words: str) in region {
   if r.description.len == 0 {
-    r.description = #clone(excerpt(words))
+    r.description = mem.clone(excerpt(words))
   }
   if r.awaiting_excerpt {
     entry := &r.site.entries[r.excerpt_entry]
     keep := r.keep
     in keep {
-      entry.excerpt = #clone(excerpt(words))
+      entry.excerpt = mem.clone(excerpt(words))
     }
     r.awaiting_excerpt = false
   }

@@ -148,7 +148,7 @@ pub fn event_poll(items: []PollDescriptor, milliseconds: i32) isize {
 }
 
 // STARTUPINFOEXW. Without EXTENDED_STARTUPINFO_PRESENT set size to
-// #offsetof(StartupInformation, attributes), the size of STARTUPINFOW.
+// reflect.field_offset<StartupInformation>("attributes"), the size of STARTUPINFOW.
 pub struct StartupInformation {
   size: u32, reserved: rawptr, desktop: rawptr, title: rawptr,
   x: u32, y: u32, width: u32, height: u32, columns: u32, rows: u32,
@@ -178,7 +178,7 @@ pub fn job_kill_on_close() rawptr!io.IoErr {
   if job == nil { fail io.windows_err(thread_error()) }
   limits := JobLimits{}
   limits.basic.flags = 8192
-  if job_limit_raw(job, 9, #cast(rawptr, &limits), #cast(u32, #sizeof(JobLimits))) == 0 {
+  if job_limit_raw(job, 9, #cast(rawptr, &limits), #cast(u32, #typeof(JobLimits).size)) == 0 {
     code := thread_error()
     _ = close_handle_raw(job)
     fail io.windows_err(code)

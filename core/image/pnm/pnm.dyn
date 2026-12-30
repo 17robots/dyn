@@ -1,6 +1,8 @@
 use parse "core/parse"
 use io "core/io"
 use image "core/image"
+use "core/math"
+use "core/mem"
 // P2/P3/P5/P6 portable graymaps/pixmaps. Samples up to 65535 are rounded
 // to 8 bits, without changing transfer functions. decode reads one image;
 // consumed permits concatenated raw images. Binary headers consume exactly
@@ -68,7 +70,7 @@ pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
   if source[1] == '3' || source[1] == '6' {
     channels = 3
   }
-  if #cast(u64, width) * #cast(u64, height) > #cast(u64, #max(usize) / channels) {
+  if #cast(u64, width) * #cast(u64, height) > #cast(u64, math.max_value<usize>() / channels) {
     fail .TooLarge(cursor.at)
   }
   count := #cast(usize, width) * #cast(usize, height) * channels
@@ -84,8 +86,8 @@ pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
   if (!plain && count > (source.len - cursor.at) / stride) || (plain && count > source.len - cursor.at) {
     fail .Invalid(cursor.at)
   }
-  region scratch {
-    pixels := #alloc([]u8, count)
+  region scratch(from: &out) {
+    pixels := #try_alloc_many(u8, count) catch { fail .TooLarge(cursor.at) }
     for i in 0..count {
       value: u32 = 0
       if plain {
@@ -105,7 +107,8 @@ pub fn decode(source: []const u8) Decoded!parse.ParseErr in region out {
       skip(&cursor)
     }
     in out {
-      return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: #cast(u8, channels) }, pixels: #clone(pixels) }, consumed: cursor.at }
+      cloned := mem.try_clone(pixels) catch { fail .TooLarge(cursor.at) }
+      return Decoded{ image: image.Image{ info: image.Info{ width: width, height: height, channels: #cast(u8, channels) }, pixels: cloned }, consumed: cursor.at }
     }
   }
 }
@@ -131,12 +134,12 @@ pub fn encode(pixels: []const u8, width: usize, height: usize, channels: u8) []u
   empty: []u8
   if width == 0 || height == 0 || (channels != 1 && channels != 3) { fail .InvalidInput }
   header := 9 + digits(width) + digits(height)
-  if #cast(u64, width) * #cast(u64, height) > #cast(u64, (#max(usize) - header) / channels) {
+  if #cast(u64, width) * #cast(u64, height) > #cast(u64, (math.max_value<usize>() - header) / channels) {
     fail .Capacity
   }
   count := width * height * channels
   if pixels.len != count { fail .InvalidInput }
-  output := #alloc([]u8, header + count)
+  output := #try_alloc_many(u8, header + count) catch { fail .Capacity }
   output[0] = 'P'
   output[1] = '5'
   if channels == 3 {

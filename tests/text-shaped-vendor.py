@@ -111,7 +111,7 @@ fn context_select(data:rawptr,text:[]const u8) layout.Face {
 }
 fn reject(data:rawptr,text:[]const u8) layout.Face {return layout.Face{}}
 fn save(result:*const layout.Layout,path:str) in region {
- out:=#alloc([]u8, 4+result.glyphs.len*32)
+ out:=#alloc_many(u8, 4+result.glyphs.len*32)
  binary.store_u32_le(out[..4],#cast(u32,result.glyphs.len))
  for i in 0..result.glyphs.len {
   g:=result.glyphs[i]
@@ -184,7 +184,7 @@ fn main() {
   alias:=layout_build(wrapped.value.text,font,&h.api,&b.api,layout.Options{})
   check(!failed(alias.failure) && bytes.equal(alias.value.text,wrapped.value.text))
   // A long unwrapped editor line must not perform a source scan per glyph.
-  long_text:=#alloc([]u8, 20000)
+  long_text:=#alloc_many(u8, 20000)
   for i in 0..long_text.len {long_text[i]=120}
   long_line:=layout_build(long_text,font,&h.api,&b.api,layout.Options{})
   check(!failed(long_line.failure) && long_line.value.glyphs.len==20000 && long_line.value.lines.len==1)

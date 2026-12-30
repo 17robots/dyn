@@ -60,7 +60,7 @@ fn main() {
   joined(&empty)
   storage: [4096]u8
   region storage[..] {
-    _ = #alloc([]u8, 7)
+    _ = #alloc_many(u8, 7)
     stack: [131072]u8
     no_entry: fn(rawptr) = nil
     nil_mark := testing.alloc_begin()
@@ -92,7 +92,7 @@ fn main() {
     nodes := testing.alloc_used(mark)
     if nodes <= owned_used { #panic("second node allocation") }
     // A later region allocation must neither move nor overwrite either descriptor.
-    tail := #alloc([]u8, 64)
+    tail := #alloc_many(u8, 64)
     for *byte in tail { byte.* = 99 }
     retained := testing.alloc_used(mark)
     atomic.store_u32(&first.gate, 1, atomic.SeqCst)
@@ -152,7 +152,7 @@ def main():
                 output = build(work, EXHAUSTION.replace('SPAWN\n', '_ = ' + call + ' catch { #panic("spawn failed") }\n'), mode)
                 result = subprocess.run([str(output)], capture_output=True, timeout=10)
                 diagnostic = result.stdout + result.stderr
-                assert result.returncode == 101 and b'fixed buffer capacity exceeded' in diagnostic, (mode, diagnostic)
+                assert result.returncode == 101 and b'region:' in diagnostic, (mode, diagnostic)
                 assert b'WORKER_STARTED' not in diagnostic and b'SPAWN_RETURNED' not in diagnostic, diagnostic
             print('PASS native thread results and region exhaustion ' + mode, flush=True)
             if args.cross:

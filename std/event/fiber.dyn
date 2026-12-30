@@ -44,9 +44,9 @@ pub fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region {
   q := try open(capacity)
   return Scheduler{
     queue: #take(&q),
-    tasks: #alloc([]Task, capacity),
-    ready: #alloc([]u32, capacity),
-    timers: #alloc([]u32, capacity),
+    tasks: #alloc_many(Task, capacity),
+    ready: #alloc_many(u32, capacity),
+    timers: #alloc_many(u32, capacity),
     free_head: -1,
     running_task: -1,
   }

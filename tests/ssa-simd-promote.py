@@ -118,8 +118,8 @@ fn check(ok: bool, msg: str) {
 
 fn main() {
   region {
-    a4 := #alloc([]f32x4, 16)
-    b4 := #alloc([]f32x4, 16)
+    a4 := #alloc_many(f32x4, 16)
+    b4 := #alloc_many(f32x4, 16)
     for i in 0..16 {
       a4[i] = [1.0, 2.0, 3.0, 4.0]
       b4[i] = [2.0, 3.0, 4.0, 5.0]
@@ -131,8 +131,8 @@ fn main() {
     // x=[1,1,1,1], y=[2,2,2,2]: v0=3, v1=4, v2=6, v3=7, v4=9, v5=10, ..., v15=25 -> lane sum = 224 -> 4*224 + 4 = 900
     check(fs4([1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0]) == 900.0, "spill_and_call_v4")
 
-    w := #alloc([]f32, 26)
-    x := #alloc([]f32, 13)
+    w := #alloc_many(f32, 26)
+    x := #alloc_many(f32, 13)
     for i in 0..26 { w[i] = 2.0 }
     for i in 0..13 { x[i] = 3.0 }
     sd: fn([]const f32, []const f32, usize, usize) f32 = strided_dot
@@ -156,7 +156,7 @@ fn main() {
 
     args := process.arguments() catch { return }
     if args.len >= 2 && args[1].len > 0 && args[1][0] == 'o' {
-      short_x := #alloc([]f32, 6)
+      short_x := #alloc_many(f32, 6)
       _ = sd(w, short_x, 0, 12)
     }
     console.println("ok")

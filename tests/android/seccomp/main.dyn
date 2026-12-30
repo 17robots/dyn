@@ -14,6 +14,7 @@ use net "std/net"
 use socket "std/net/socket"
 use random "std/crypto/random"
 use fiber "std/fiber"
+use "core/mem"
 
 struct Shared { listener: net.Listener, count: atomic.AtomicU64 }
 
@@ -53,7 +54,7 @@ fn main() {
     text := fs.read_all("work/b.txt", 100) catch { #panic("read_all") }
     info := fs.metadata("work/b.txt") catch { #panic("metadata") }
     if !bytes.equal(text, "hello") || !fs.is_file(info) { #panic("file contents") }
-    storage := #alloc([]u8, 4096)
+    storage := #alloc_many(u8, 4096)
     directory := fs.open_directory("work", storage) catch { #panic("open_directory") }
     entries: usize = 0
     for {
@@ -107,7 +108,7 @@ fn main() {
     for fiber.resume(f) == .Suspended {}
     fiber.release(f)
     // A child process: this program again.
-    self_path := #clone(program.args[0])
+    self_path := mem.clone(program.args[0])
     argv: [2]str = [self_path, "child"]
     environment: [1]str = ["DYN_SECCOMP=1"]
     captured := process.capture(self_path, argv[..], process.Options{ environment: environment[..] },

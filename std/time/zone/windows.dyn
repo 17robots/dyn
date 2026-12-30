@@ -4,6 +4,7 @@ use native_windows "std/os/windows"
 
 use io "core/io"
 use utf16 "core/unicode/utf16"
+use "core/mem"
 
 extern fn zone_information "dyn_time_zone_information"(information: *u8) u32
 
@@ -40,7 +41,7 @@ fn name(data: []const u8, at: usize, units: usize) str in region {
   buf: [384]u8
   used := utf16.to_utf8(buf[..], wide[..count])
   if used == 0 { return "" }
-  return #cast(str, #clone(buf[..used]))
+  return #cast(str, mem.clone(buf[..used]))
 }
 
 // SYSTEMTIME at offset: year, month, weekday, day (week 1-5), hour, minute, second.

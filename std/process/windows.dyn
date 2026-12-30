@@ -6,6 +6,7 @@ use "std/console"
 use utf16 "core/unicode/utf16"
 use fs "std/fs"
 use win "std/os/windows"
+use "core/mem"
 extern fn argument_command "dyn_arguments_command"() *const u16
 struct Wide { data: []u16, ok: bool }
 const PathListSeparator: u8 = 59
@@ -21,7 +22,7 @@ fn handle(value: isize) rawptr {
 }
 fn wide(source: []const u8) Wide in region {
   if source.len > 32766 { return Wide{} }
-  destination := #alloc([]u16, source.len + 1)
+  destination := #alloc_many(u16, source.len + 1)
   length := utf16.from_utf8(destination, source)
   if length == 0 { return Wide{} }
   return Wide{ data: destination[..length], ok: true }
@@ -46,10 +47,10 @@ pub fn windows_environment_block(environment: []const str) []u16!io.IoErr in reg
     capacity += item.len + 1
   }
   region scratch {
-    block := #alloc([]u16, capacity)
+    block := #alloc_many(u16, capacity)
     used: usize = 0
     // Keep a valid backing pointer even for the supported empty environment.
-    storage := #alloc([]Wide, environment.len + 1)
+    storage := #alloc_many(Wide, environment.len + 1)
     entries := storage[..environment.len]
     index: usize = 0
     for entry in environment {
@@ -75,7 +76,7 @@ pub fn windows_environment_block(environment: []const str) []u16!io.IoErr in reg
     }
     block[used] = 0
     in out {
-      return #clone(block[..used + 1])
+      return mem.clone(block[..used + 1])
     }
   }
 }
@@ -119,7 +120,7 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options) Child
         }
       }
     }
-    startup := win.StartupInformation{ size: #cast(u32, #sizeof(win.StartupInformation)), flags: 256 }
+    startup := win.StartupInformation{ size: #cast(u32, #typeof(win.StartupInformation).size), flags: 256 }
     for index in 0..3 {
       source: rawptr = nil
       if sources[index] == -1 {
@@ -147,14 +148,14 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options) Child
     size: usize = 0
     _ = win.init_attributes_raw(nil, 1, 0, &size)
     // The attribute list holds pointers: keep it 8-byte aligned.
-    attributes := #alloc([]u64, (size + 7) / 8)
+    attributes := #alloc_many(u64, (size + 7) / 8)
     startup.attributes = &attributes[0]
     if win.init_attributes_raw(startup.attributes, 1, 0, &size) == 0 {
       initialize_error := win_failure()
       fail io.windows_err(initialize_error)
     }
     defer win.delete_attributes_raw(startup.attributes)
-    if inherited_count > 0 && win.update_attributes_raw(startup.attributes, 0, 131074, &handles[0], inherited_count * #sizeof(rawptr), nil, nil) == 0 {
+    if inherited_count > 0 && win.update_attributes_raw(startup.attributes, 0, 131074, &handles[0], inherited_count * #typeof(rawptr).size, nil, nil) == 0 {
       attribute_error := win_failure()
       fail io.windows_err(attribute_error)
     }

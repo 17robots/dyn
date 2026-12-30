@@ -82,8 +82,8 @@ pub fn decode(source: []const u8) Audio!parse.ParseErr in region {
     fail .Invalid(data_offset)
   }
   sample_count := data.len / stride
-  if sample_count > #max(usize) / #sizeof(f32) { fail .TooLarge(data_offset) }
-  samples := #alloc([]f32, sample_count)
+  if sample_count > math.max_value<usize>() / #typeof(f32).size { fail .TooLarge(data_offset) }
+  samples := #try_alloc_many(f32, sample_count) catch { fail .TooLarge(data_offset) }
   for i in 0..samples.len {
     pos := i * stride
     value: f64 = 0.0
@@ -162,7 +162,7 @@ pub fn encode(audio: *const Audio, encoding: Encoding) []u8!io.IoErr in region {
       header = 80
     }
   }
-  if audio.samples.len > (4294967295 - (header - 8) - 1) / stride || audio.samples.len > (#max(usize) - header - 1) / stride {
+  if audio.samples.len > (4294967295 - (header - 8) - 1) / stride || audio.samples.len > (math.max_value<usize>() - header - 1) / stride {
     fail .Capacity
   }
   length := audio.samples.len * stride
@@ -173,7 +173,7 @@ pub fn encode(audio: *const Audio, encoding: Encoding) []u8!io.IoErr in region {
       }
     }
   }
-  output := #alloc([]u8, header + length + (length & 1))
+  output := #try_alloc_many(u8, header + length + (length & 1)) catch { fail .Capacity }
   output[0] = 82
   output[1] = 73
   output[2] = 70

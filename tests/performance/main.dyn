@@ -35,7 +35,7 @@ fn main() {
   backing: [65536]u8
   region backing[..] {
     names := chain.slots<Entry>(128)
-    entries := #alloc([]Entry, 128)
+    entries := #alloc_many(Entry, 128)
     for i in 0..128 {
       entry := &entries[i]
       entry.bytes[0] = #cast(u8, i)

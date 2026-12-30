@@ -352,7 +352,7 @@ fn flag_option(descriptor: isize, level: usize, option: usize, enabled: bool) !i
   if enabled {
     value = 1
   }
-  _ = try check(native_set_option(descriptor, level, option, &value, #sizeof(i32)))
+  _ = try check(native_set_option(descriptor, level, option, &value, #typeof(i32).size))
 }
 
 pub fn reuse_address(descriptor: isize, enabled: bool) !io.IoErr {
@@ -375,7 +375,7 @@ pub fn reuse_port(descriptor: isize, enabled: bool) !io.IoErr {
 // Completes a nonblocking connect: the connect's failure, read from SO_ERROR.
 pub fn pending_error(descriptor: isize) !io.IoErr {
   error: i32 = 0
-  length: u32 = #cast(u32, #sizeof(i32))
+  length: u32 = #cast(u32, #typeof(i32).size)
   _ = try check(native_get_option(descriptor, SocketLevel, ErrorOption, &error, &length))
   if error != 0 { fail native_err(0 - #cast(isize, error)) }
 }

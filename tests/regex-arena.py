@@ -87,7 +87,7 @@ fn main() {
       require(fixed_program.failure.kind == Kind.Ok && find(fixed_program.value, "aaa").captures[0].start == 2, "dirty backing zero initialization")
     }
     long_program := compile("^(a)*$")
-    long_text := #alloc([]u8, 100000)
+    long_text := #alloc_many(u8, 100000)
     for i in 0..long_text.len { long_text[i] = 'a' }
     long_result := find(long_program.value, long_text)
     require(long_result.end == 100000 && long_result.captures[0].start == 99999, "long Thompson repetition")
@@ -121,5 +121,5 @@ fn main() {
             output = work / 'out'
             subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)
             result = subprocess.run([str(output)], capture_output=True, timeout=30)
-            assert (result.returncode == 0 if success else result.returncode == 101 and b'fixed buffer capacity exceeded' in result.stderr), (mode, project.name, result.stdout, result.stderr)
+            assert (result.returncode == 0 if success else result.returncode == 101 and b'region:' in result.stderr), (mode, project.name, result.stdout, result.stderr)
 print(f'PASS regex arena ownership, invalid offsets, capacity panic, zero init, reuse, captures, iterator; {len(cases)} Python-re cases (debug/release)')

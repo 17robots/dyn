@@ -44,7 +44,7 @@ pub fn at<T, L>(list: *const L, index: usize) *T! {
 
 // Copies every element, in order, into one new contiguous slice in the active region.
 pub fn to_slice<T, L>(list: *const L) []T in region {
-  result := #alloc([]T, list.total)
+  result := #alloc_many(T, list.total)
   at: usize = 0
   chunk := list.first
   for chunk != nil {

@@ -72,22 +72,28 @@ fn main() {
     k1 := PaddedKey{ tag: 1, id: 100, active: true, seq: 9001 }
     k2 := PaddedKey{ tag: 1, id: 100, active: false, seq: 9001 }
     k3 := PaddedKey{ tag: 2, id: 100, active: true, seq: 9001 }
-    m[k1] = 10
-    m[k2] = 20
-    m[k3] = 30
-    console.println("padded={},{},{}", m[k1] catch -1, m[k2] catch -1, m[k3] catch -1)
+    #set(&m, k1, 10)
+    #set(&m, k2, 20)
+    #set(&m, k3, 30)
+    p1 := #get(&m, k1) catch nil
+    p2 := #get(&m, k2) catch nil
+    p3 := #get(&m, k3) catch nil
+    console.println("padded={},{},{}", p1.*, p2.*, p3.*)
 
     // Array of padded structs as key
     am: map[[2]PaddedKey]i32
     ak := [k1, k2]
-    am[ak] = 77
-    console.println("arr={}", am[[k1, k2]] catch -1)
+    #set(&am, ak, 77)
+    pa := #get(&am, [k1, k2]) catch nil
+    console.println("arr={}", pa.*)
 
     // Named custom hash + eq for struct containing str fields
     sm: map[StrPair, hash_pair, eq_pair]i32
-    sm[StrPair{ ns: "app", name: "port" }] = 8080
-    sm[StrPair{ ns: "db", name: "port" }] = 5432
-    console.println("named={},{}", sm[StrPair{ ns: "app", name: "port" }] catch -1, sm[StrPair{ ns: "db", name: "port" }] catch -1)
+    #set(&sm, StrPair{ ns: "app", name: "port" }, 8080)
+    #set(&sm, StrPair{ ns: "db", name: "port" }, 5432)
+    ps1 := #get(&sm, StrPair{ ns: "app", name: "port" }) catch nil
+    ps2 := #get(&sm, StrPair{ ns: "db", name: "port" }) catch nil
+    console.println("named={},{}", ps1.*, ps2.*)
 
     // Inline function literals directly inside map[K, hash_fn, eq_fn]V
     im: map[f32, fn(x: f32) u64 {
@@ -97,9 +103,11 @@ fn main() {
     }, fn(a, b: f32) bool {
       return a == b
     }]i32
-    im[1.5] = 15
-    im[0.0] = 100
-    console.println("inline={},{}", im[1.5] catch -1, im[-0.0] catch -1)
+    #set(&im, 1.5, 15)
+    #set(&im, 0.0, 100)
+    pi1 := #get(&im, 1.5) catch nil
+    pi2 := #get(&im, -0.0) catch nil
+    console.println("inline={},{}", pi1.*, pi2.*)
   }
 }
 '''

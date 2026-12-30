@@ -41,8 +41,8 @@ struct Person {
 }
 
 struct Opts {
-  host: str = "localhost",
-  port: u16 = 8080,
+  host: str,
+  port: u16,
 }
 
 #assert(#typeof(str).kind == TypeKind.String, "TypeKind.String")
@@ -105,9 +105,11 @@ fn main() {
 
     // map[str]i32
     ages: map[str]i32
-    ages["ada"] = 36
-    ages["grace"] = 85
-    check((ages["ada"] catch 0) == 36 && (ages["grace"] catch 0) == 85, "map[str]i32")
+    #set(&ages, "ada", 36)
+    #set(&ages, "grace", 85)
+    p_ada := #get(&ages, "ada") catch nil
+    p_grace := #get(&ages, "grace") catch nil
+    check(p_ada != nil && p_ada.* == 36 && p_grace != nil && p_grace.* == 85, "map[str]i32")
 
     // json.marshal / json.unmarshal with str field
     p := Person{ name: "ada", age: 36 }
@@ -118,7 +120,7 @@ fn main() {
     // flags.parse_struct with str field
     argv: [2]str = ["--host", "0.0.0.0"]
     opts := flags.parse_struct<Opts>(argv[..]) catch { #panic("flags") }
-    check(opts.host == "0.0.0.0" && opts.port == 8080, "flags str")
+    check(opts.host == "0.0.0.0" && opts.port == 0, "flags str")
 
     // console.println with str
     console.println("PASS str {} {}", a, p2.name)

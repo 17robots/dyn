@@ -25,6 +25,7 @@ struct Room {
   mem: region,
 }
 
+use "core/mem"
 fn check(ok: bool, what: str) {
   if !ok { #panic(what) }
 }
@@ -139,13 +140,13 @@ fn main() {
 
     r_lobby := pool.get_ref(&rooms, lobby) catch { #panic("get lobby") }
     in r_lobby.mem {
-      r_lobby.name = #clone("lobby")
+      r_lobby.name = mem.clone("lobby")
       #push(&r_lobby.messages, strings.format("hi {}", 1))
     }
 
     r_games := pool.get_ref(&rooms, games) catch { #panic("get games") }
     in r_games.mem {
-      r_games.name = #clone("games")
+      r_games.name = mem.clone("games")
       #push(&r_games.messages, strings.format("chess"))
     }
 
@@ -155,7 +156,7 @@ fn main() {
     music := pool.add(&rooms, Room{}) catch { #panic("add music") }
     r_music := pool.get_ref(&rooms, music) catch { #panic("get music") }
     in r_music.mem {
-      r_music.name = #clone("music")
+      r_music.name = mem.clone("music")
     }
     in r_games.mem {
       check(r_games.name == "games" && r_games.messages[0] == "chess", "sibling intact")
@@ -172,9 +173,9 @@ fn main() {
       h1 := pool.add(&rooms, Room{}) catch { #panic("loop h1") }
       h2 := pool.add(&rooms, Room{}) catch { #panic("loop h2") }
       r1 := pool.get_ref(&rooms, h1) catch { #panic("loop r1") }
-      in r1.mem { r1.name = #clone("one") }
+      in r1.mem { r1.name = mem.clone("one") }
       r2 := pool.get_ref(&rooms, h2) catch { #panic("loop r2") }
-      in r2.mem { r2.name = #clone("two") }
+      in r2.mem { r2.name = mem.clone("two") }
       pool.clear(&rooms)
     }
 
@@ -184,9 +185,9 @@ fn main() {
     g0 := pool.add(&grow_rooms, Room{}) catch { #panic("add g0") }
     g1 := pool.add(&grow_rooms, Room{}) catch { #panic("add g1") }
     rg0 := pool.get_ref(&grow_rooms, g0) catch { #panic("get g0") }
-    in rg0.mem { rg0.name = #clone("alpha") }
+    in rg0.mem { rg0.name = mem.clone("alpha") }
     rg1 := pool.get_ref(&grow_rooms, g1) catch { #panic("get g1") }
-    in rg1.mem { rg1.name = #clone("beta") }
+    in rg1.mem { rg1.name = mem.clone("beta") }
     pool.remove(&grow_rooms, g0)
     pool.reserve(&grow_rooms, 5)
     check(pool.capacity(&grow_rooms) == 5 && pool.len(&grow_rooms) == 1, "reserve grew to 5")

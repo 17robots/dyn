@@ -36,7 +36,7 @@ def project(root):
     lines = ['use "std/console"', '',
              'struct Record { a: u64, b: u32, name: []const u8, weight: f64 }', '',
              'fn alloc_one<T>() *T in region { return #alloc(T) }',
-             'fn alloc_many<T>(n: usize) []T in region { return #alloc([]T, n) }', '']
+             'fn alloc_many<T>(n: usize) []T in region { return #alloc_many(T, n) }', '']
     for i in range(FUNCTIONS):
         lines += [f'fn work{i}(items: []Record, seed: u64) u64 in region {{',
                   '  total: u64 = seed',

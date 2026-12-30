@@ -19,7 +19,7 @@ global_nil: cstr
 
 struct Entry {
   label: cstr,
-  empty: cstr = "",
+  empty: cstr,
 }
 
 fn cstr_len(s: cstr) usize {
@@ -43,7 +43,7 @@ fn return_cstr(flag: bool) cstr {
 }
 
 fn main() {
-  #assert(#sizeof(cstr) == #sizeof(rawptr), "cstr pointer size")
+  #assert(#typeof(cstr).size == #typeof(rawptr).size, "cstr pointer size")
 
   // Typed local and literal adaptation
   s: cstr = "hello"
@@ -69,8 +69,8 @@ fn main() {
   if global_nil != nil { #panic("global nil") }
   if s != s || s == empty { #panic("equality") }
 
-  // Struct literal with cstr field + default
-  e: Entry = .{ label: "item" }
+  // Struct literal with cstr field + explicit empty cstr
+  e: Entry = .{ label: "item", empty: "" }
   if cstr_len(e.label) != 4 || cstr_len(e.empty) != 0 { #panic("struct field") }
 
   // Explicit cast roundtrip with core/c

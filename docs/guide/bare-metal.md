@@ -184,9 +184,12 @@ script is needed:
   the blob, `/memreserve/` and `/reserved-memory` leave free; on x86_64 and
   Thumb, where Dyn knows no boot protocol, there is none until the program
   calls `dyn_region_set_heap(start, end)` with a range of its loader's memory map
-  (Limine's, UEFI's). Any bare-metal program may call `dyn_region_set_heap`
-  before its first region to choose the backing range itself, as a kernel that
-  splits RAM between regions and its page allocator does.
+  (Limine's, UEFI's), or registers its own page allocator with
+  `dyn_region_set_page_provider(alloc_fn, free_fn)` (`fn(usize) usize`, `fn(usize, usize)`).
+  Any bare-metal program may call `dyn_region_set_heap` or `dyn_region_set_page_provider`
+  before its first dynamic region to choose the backing memory itself, as a kernel that
+  splits RAM between regions and its page allocator (or backs regions directly from its
+  page allocator for out-of-order freeing) does.
 - **Symbols.** The linker defines `__dyn_stack_bottom`, `__dyn_stack_top`,
   `__dyn_stack_limit`, `__dyn_heap_start`, `__dyn_heap_end`, `__dyn_heap_boot`
   (1 with `heap.boot`), `__dyn_image_end` (the image's end, placed sections
@@ -566,11 +569,15 @@ stack overflow, and an `efi_main` program.
 
 ## Memory
 
-Built-in regions are the only allocator, as on every target. A lexical `region`
+Built-in regions are the only allocator, as on every target. By default, a `region`
 takes its backing blocks from the board's fixed heap range (or the range passed
-to `dyn_region_set_heap`). Exiting the newest region returns its memory to the
-range; exiting an older one keeps its memory reserved until every newer region
-exits too. For predictable use, nest lexical regions (`region scratch(from: &parent, limit: N) { ... }`),
+to `dyn_region_set_heap`), where exiting the newest region returns its memory to the
+range and exiting an older one keeps its memory reserved until every newer region
+exits too. Kernels that free long-lived `mem: region` objects out of order can call
+`dyn_region_set_page_provider(alloc_fn, free_fn)` once at boot (`fn(usize) usize` returning
+an address or `0` on OOM, and `fn(usize, usize)` releasing it) so every `region` allocates
+and returns blocks directly through the kernel's page allocator. For predictable local use,
+nest lexical regions (`region scratch(from: &parent, limit: N) { ... }`),
 or back a region with a static/stack buffer (`region scratch(buf[..]) { ... }`).
 
 ## Device registers
@@ -820,7 +827,7 @@ reads the script), or builds its object with `--emit-object --no-link`
 - **Entry points by name.** `export fn trap "kernel_trap"(frame: *TrapFrame)`
   gives a trap vector, an interrupt stub or a second hart's start code a
   fixed symbol to call (see the FFI guide). Pin the frame layout the
-  assembly shares with `#assert(#offsetof(TrapFrame, sepc) == 256)`.
+  assembly shares with `#assert(reflect.field_offset<TrapFrame>("sepc") == 256)`.
 - **Data the loader reads.** A mutable global with a constant initializer
   is in `.data` with its value before any code runs, so boot-protocol
   requests (Limine) and tables can be plain Dyn globals. A board's

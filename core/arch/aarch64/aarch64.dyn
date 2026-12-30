@@ -11,6 +11,7 @@
 // translation or control register, then isb() before code that depends on
 // it.
 
+use "core/reflect"
 pub fn read_sctlr_el1() usize {
   value: usize = 0
   #asm("mrs {}, sctlr_el1", value)
@@ -555,10 +556,10 @@ pub struct TrapFrame {
   reserved: usize,
 }
 
-#assert(#offsetof(TrapFrame, kind) == 248)
-#assert(#offsetof(TrapFrame, elr) == 256)
-#assert(#offsetof(TrapFrame, sp_el0) == 288)
-#assert(#sizeof(TrapFrame) == 304)
+#assert(reflect.field_offset<TrapFrame>("kind") == 248)
+#assert(reflect.field_offset<TrapFrame>("elr") == 256)
+#assert(reflect.field_offset<TrapFrame>("sp_el0") == 288)
+#assert(#typeof(TrapFrame).size == 304)
 
 pub const KindSynchronous: usize = 0
 pub const KindIrq: usize = 1

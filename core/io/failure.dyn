@@ -1,5 +1,6 @@
 // The IoErr for a native error code. A code with no portable meaning, and a
 // code of zero (as GetLastError or errno can report), is System with the code.
+use "core/math"
 pub fn linux_err(code: isize) IoErr {
   value := magnitude(code)
   if value == 2 || value == 20 { return .NotFound }
@@ -132,7 +133,7 @@ pub fn wasi_text(code: isize) str {
   }
 }
 fn magnitude(code: isize) isize {
-  if code == #min(isize) { return 0 }
+  if code == math.min_value<isize>() { return 0 }
   if code < 0 { return 0 - code }
   return code
 }

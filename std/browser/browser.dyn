@@ -20,6 +20,7 @@
 // the slot and the event's handle, and the event handle is released when
 // the callback returns.
 
+use "core/math"
 extern fn console_write "browser_console_write"(level: u32, data: usize, size: usize)
 extern fn timer_start "browser_timer_start"(milliseconds: u32, repeat: u32, slot: u32) u32
 extern fn timer_stop "browser_timer_stop"(timer: u32)
@@ -81,12 +82,12 @@ fn grow_slots() bool {
   if next_extra < 512 {
     next_extra = 512
   }
-  slot_bytes := #sizeof(Slot)
-  if next_extra > (#max(usize) - 65535) / slot_bytes { return false }
+  slot_bytes := #typeof(Slot).size
+  if next_extra > (math.max_value<usize>() - 65535) / slot_bytes { return false }
   total_bytes := next_extra * slot_bytes
   pages := (total_bytes + 65535) / 65536
   old_pages := wasm_grow_pages(pages)
-  if old_pages == #max(usize) { return false }
+  if old_pages == math.max_value<usize>() { return false }
   base_addr := old_pages * 65536
   next_slice := #slice(#cast(*Slot, base_addr), next_extra)
   for i in 0..next_extra {

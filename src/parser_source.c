@@ -468,8 +468,11 @@ static bool src_expression_start(Parser *p) {
       is(p, "-") || is(p, "&") || is(p, "!") || is(p, "~") || src_expression_builtin(p) ||
       is(p, "#meta") || is(p, "#target") ||
       /* Removed builtins still start an expression, so the parser names their replacement. */
-      is(p, "#len") || is(p, "#instance") || is(p, "#offset") || is(p, "#syscall") ||
-      is(p, "#simd_dot") || is(p, "#simd_gt") || is(p, "#simd_ge") || is(p, "#simd_shuffle_bytes");
+      is(p, "#len") || is(p, "#init") || is(p, "#sizeof") || is(p, "#alignof") ||
+      is(p, "#offsetof") || is(p, "#min") || is(p, "#max") || is(p, "#variants") ||
+      is(p, "#instance") || is(p, "#offset") || is(p, "#syscall") || is(p, "#upsert") ||
+      is(p, "#clone") ||
+      is(p, "#simd_dot") || is(p, "#simd_le") || is(p, "#simd_gt") || is(p, "#simd_ge") || is(p, "#simd_shuffle_bytes");
 }
 static uint32_t src_assert(Parser *p);
 static uint32_t src_panic(Parser *p) {
@@ -592,7 +595,7 @@ static uint32_t src_statement_body(Parser *p) {
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
           kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR &&
-          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_RESERVE && kind != EXP_UPSERT &&
+          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_REMOVE && kind != EXP_RESERVE && kind != EXP_SET &&
           kind != EXP_TIE && kind != EXP_RACE_SYNC)
         parser_fail(p, start, "invalid deferred statement");
     }
@@ -665,11 +668,11 @@ static uint32_t src_statement_body(Parser *p) {
       p->tree->nodes[value].kind != EXP_TRY && p->tree->nodes[value].kind != EXP_CATCH &&
       p->tree->nodes[value].kind != EXP_CLEAR &&
       p->tree->nodes[value].kind != EXP_PUSH && p->tree->nodes[value].kind != EXP_DELETE &&
-      p->tree->nodes[value].kind != EXP_RESERVE &&
-      p->tree->nodes[value].kind != EXP_UPSERT &&
+      p->tree->nodes[value].kind != EXP_REMOVE && p->tree->nodes[value].kind != EXP_RESERVE &&
+      p->tree->nodes[value].kind != EXP_TRY_RESERVE &&
+      p->tree->nodes[value].kind != EXP_SET &&
       p->tree->nodes[value].kind != EXP_TIE &&
-      p->tree->nodes[value].kind != EXP_RACE_SYNC &&
-      !(p->tree->nodes[value].kind == EXP_LEN && at(p, start, "#init"))) {
+      p->tree->nodes[value].kind != EXP_RACE_SYNC) {
     parser_fail(p, start, "expression is not a statement"); return NONE;
   }
   p->tree->nodes[value].flags &= ~EXP_PRIMARY;

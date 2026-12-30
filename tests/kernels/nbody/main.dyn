@@ -25,7 +25,7 @@ fn step(b: []Body, dt: f64) {
 }
 fn main() {
   region {
-    bodies := #alloc([]Body, 64)
+    bodies := #alloc_many(Body, 64)
     for i in 0..64 {
       v := #cast(f64, i)
       bodies[i] = Body{ x: v, y: v * 0.5, z: v * 0.25, m: 1.0 + v }

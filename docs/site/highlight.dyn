@@ -94,7 +94,7 @@ fn read_source(root: str, name: str) str!io.IoErr in region {
 }
 
 fn to_slice(items: *const [..]str) []str in region {
-  out_slice := #alloc([]str, items.len)
+  out_slice := #alloc_many(str, items.len)
   for word, i in items.* {
     out_slice[i] = word
   }

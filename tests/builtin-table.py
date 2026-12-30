@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-REMOVED = {'#len', '#instance', '#offset', '#step', '#syscall'}
+REMOVED = {'#len', '#instance', '#offset', '#step', '#syscall', '#init', '#sizeof', '#alignof', '#offsetof', '#min', '#max', '#variants', '#simd_le', '#upsert', '#clone'}
 
 table = re.findall(r'^  \{"(#[a-z_]+)", DYN_BUILTIN_([A-Z]+),', (ROOT / 'src/builtins.h').read_text(), re.M)
 names = {name for name, _ in table}
@@ -28,7 +28,7 @@ file_line = rule[rule.index('File directives'):]
 assert set(re.findall(r'`(#[a-z_]+)', file_line)) == directives, file_line
 language = (ROOT / 'docs/guide/language.md').read_text()
 section = language[language.index('## Builtins'):]
-section = section[:section.index('\n\n`#sizeof(T)`')]
+section = section[:section.index('\n\n`#typeof(T).size`')]
 listed = set(re.findall(r'`(#[a-z_]+)', section))
 assert listed == names, ('language.md Builtins and src/builtins.inc differ', sorted(listed ^ names))
 
@@ -40,7 +40,7 @@ def frame(message):
 
 with tempfile.TemporaryDirectory(prefix='dyn-builtin-table-') as temporary:
     path = Path(temporary) / 'main.dyn'
-    text = 'fn main() {\n  x := #sizeof(u32)\n  \n}\n'
+    text = 'fn main() {\n  x := #typeof(u32).size\n  \n}\n'
     path.write_text(text)
     uri = path.as_uri()
     wire = b''.join(frame(m) for m in (
@@ -73,5 +73,5 @@ with tempfile.TemporaryDirectory(prefix='dyn-builtin-table-') as temporary:
     snippets = [item['insertText'] for item in items if item.get('kind') == 15]
     assert snippets and not any('\t' in snippet for snippet in snippets), snippets
     hover = json.dumps(responses[3]['result'])
-    assert '#sizeof(type_or_value) -> usize' in hover and 'size in bytes' in hover, hover
+    assert '#typeof(type_or_value) -> TypeInfo' in hover and 'reflection metadata' in hover, hover
 print(f'PASS builtin table: {len(names)} builtins agree in the parser, the language server, rules.md and language.md')

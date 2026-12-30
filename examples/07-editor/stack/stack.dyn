@@ -21,7 +21,7 @@ pub fn push<T>(s: *Stack<T>, value: T) in region {
     if capacity < 8 {
       capacity = 8
     }
-    grown := #alloc([]T, capacity)
+    grown := #alloc_many(T, capacity)
     _ = slice.copy(grown, s.items)
     s.storage = grown
   }

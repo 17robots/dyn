@@ -24,7 +24,7 @@ struct Account {
   id: i64 #meta(pg.Col{ name: "acct_id" }, sqlite.Col{ name: "acct_id" }),
   name: str,
   status: Status,
-  level: i32 = 1,
+  level: i32,
   scratch: fn() #meta(pg.Skip, sqlite.Skip),
 }
 
@@ -57,7 +57,7 @@ fn main() {
     accts := pg.decode_rows<Account>(&res) catch { #panic("pg decode") }
     panic.assert(accts.len == 2, "pg len")
     panic.assert(accts[0].id == 101 && accts[0].name == "Ada" && accts[0].status == .Active && accts[0].level == 9, "pg row 0")
-    panic.assert(accts[1].id == 102 && accts[1].name == "Bob" && accts[1].status == .Banned && accts[1].level == 1, "pg row 1 default")
+    panic.assert(accts[1].id == 102 && accts[1].name == "Bob" && accts[1].status == .Banned && accts[1].level == 0, "pg row 1 zero")
 
     // 2. SQLite scan_row / query_all with Col, Skip, plain enum, and NULL default
     db := sqlite.open(":memory:") catch { #panic("sqlite open") }
@@ -71,7 +71,7 @@ fn main() {
     s_accts := sqlite.query_all<Account>(&stmt) catch { #panic("sqlite query_all") }
     panic.assert(s_accts.len == 2, "sqlite len")
     panic.assert(s_accts[0].id == 101 && s_accts[0].name == "Ada" && s_accts[0].status == .Active && s_accts[0].level == 9, "sqlite row 0")
-    panic.assert(s_accts[1].id == 102 && s_accts[1].name == "Bob" && s_accts[1].status == .Banned && s_accts[1].level == 1, "sqlite row 1 default")
+    panic.assert(s_accts[1].id == 102 && s_accts[1].name == "Bob" && s_accts[1].status == .Banned && s_accts[1].level == 0, "sqlite row 1 zero")
 
     console.println("db comptime decode ok")
   }

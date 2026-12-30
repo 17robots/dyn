@@ -75,7 +75,7 @@ fn add_path_rule(ruleset_fd: i32, path: str, rights: u64) !Err {
 
 fn native_lockdown(policy: Policy) !Err {
   attr := LandlockRulesetAttr{ handled_access_fs: AccessAllV1 }
-  ruleset := sys.syscall3(SysLandlockCreateRuleset, #cast(usize, &attr), #sizeof(LandlockRulesetAttr), 0)
+  ruleset := sys.syscall3(SysLandlockCreateRuleset, #cast(usize, &attr), #typeof(LandlockRulesetAttr).size, 0)
   if ruleset < 0 {
     // ENOSYS (-38) or EOPNOTSUPP (-95) when kernel lacks Landlock
     if ruleset == -38 || ruleset == -95 { fail Err.Unsupported }

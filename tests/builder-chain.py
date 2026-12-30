@@ -8,7 +8,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
-SOURCE = r'''use "core/slice"
+SOURCE = r'''use "core/mem"
+use "core/slice"
 use builder "core/strings"
 use bytes "core/bytes"
 fn require(ok: bool) { if !ok { #panic("builder chain contract") } }
@@ -17,13 +18,13 @@ fn moving(bounded: bool) {
     _ = bounded
     state := builder.make_builder(8)
     builder.push(&state, "abcdefgh")
-    old := #clone(builder.bytes(&state))
+    old := mem.clone(builder.bytes(&state))
     builder.reserve(&state, 64)
     require(bytes.equal(builder.bytes(&state), "abcdefgh"))
     require(bytes.equal(old, "abcdefgh"))
     for i in 0..56 { builder.push_byte(&state, #cast(u8, i)) }
     require(builder.len(&state) == 64)
-    before := #clone(builder.bytes(&state))
+    before := mem.clone(builder.bytes(&state))
     // Self-aliasing push across reallocation must preserve content.
     builder.push_bytes(&state, builder.bytes(&state))
     require(builder.len(&state) == 128)
@@ -38,14 +39,14 @@ fn moving(bounded: bool) {
 }
 fn current_block() {
   region {
-    guard := #alloc([]u8, 100)
+    guard := #alloc_many(u8, 100)
     slice.fill(guard, 91)
     state := builder.make_builder(64)
     builder.push(&state, "seed")
     builder.reserve(&state, 80)
     require(bytes.equal(builder.bytes(&state), "seed"))
     // Another allocation interleaved between builder growths must remain intact.
-    other := #alloc([]u8, 1)
+    other := #alloc_many(u8, 1)
     other[0] = 37
     builder.reserve(&state, 96)
     require(other[0] == 37)
@@ -70,12 +71,12 @@ PANICS = {
     'bounded': ('''region work(limit: 128) {
     state := builder.make_builder(8)
     builder.reserve(&state, 256)
-  }''', b'exceeded region limit'),
+  }''', b'region:'),
     'fixed': ('''backing: [64]u8
   region backing[..] {
     state := builder.make_builder(8)
     builder.reserve(&state, 128)
-  }''', b'fixed buffer capacity exceeded'),
+  }''', b'region:'),
 }
 
 

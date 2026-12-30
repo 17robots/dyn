@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for unblessed concurrency/lifetime primitives (#tie, #race_sync,
-#no_race_check) and region ergonomics (#try_alloc, small_pages: true)."""
+#no_race_check) and region ergonomics (fallible #alloc/#alloc_many/#push/#reserve/#set, small_pages: true)."""
 import os
 import subprocess
 import sys
@@ -91,14 +91,15 @@ fn register_dma(buf: []u8) {
 }
 fn main() {
   region {
-    buf := #alloc([]u8, 16)
+    buf := #alloc_many(u8, 16)
     register_dma(buf)
   }
 }
 '''}, expect_compile_fail='retained argument escapes its enclosing region', label='tie-global-region-escape')
 
 # 2. User-defined SpinLock outside std/sync using #no_race_check + #race_sync() under --race
-SPINLOCK_MOD = '''#no_race_check
+SPINLOCK_MOD = '''#raw
+#no_race_check
 use atomic "core/sync/atomic"
 
 pub nocopy struct SpinLock {
@@ -153,98 +154,117 @@ run_project({'spin/spin.dyn': SPINLOCK_MOD, 'main.dyn': SPINLOCK_MAIN},
             compiler=DYN_RELEASE, extra_build=('--release',), expect_stdout='total=1000\n',
             label='user-spinlock-release')
 
-# 3. #try_alloc + small_pages: true (happy + limit + fixed overflow + mul overflow)
+# 3. Always-fallible #alloc / #alloc_many / #push / #reserve / #set + small_pages: true
 TRY_ALLOC_MAIN = '''use "std/console"
+use "core/math"
 
 struct Node {
-  tag: i32 = 42,
+  tag: i32,
   val: i64,
 }
 
 nocopy struct Slab {
-  mem: region = region(limit: 4096, small_pages: true),
+  mem: region,
+}
+
+fn can_alloc_u8(n: usize) ! in region {
+  _ = try #try_alloc_many(u8, n)
+}
+
+fn can_alloc_u64(n: usize) ! in region {
+  _ = try #try_alloc_many(u64, n)
 }
 
 fn main() {
-  // 1. Happy path + small_pages: true on lexical region
-  region r(limit: 4096, small_pages: true) {
+  // 1. Happy path + limit on lexical region
+  region r(limit: 4096) {
     n := #try_alloc(Node) catch { #panic("unexpected fail 1") }
     console.println("node_tag={}", n.tag)
 
-    v := #try_alloc(Node{ tag: 7, val: 99 }) catch { #panic("unexpected fail 2") }
+    v := #alloc(Node)
+    v.* = Node{ tag: 7, val: 99 }
     console.println("val={}:{}", v.tag, v.val)
 
-    xs := #try_alloc([]u8, 128) catch { #panic("unexpected fail 3") }
+    xs := #try_alloc_many(u8, 128) catch { #panic("unexpected fail 3") }
     console.println("slice_len={}", xs.len)
 
     // Exceed limit -> fails cleanly instead of panicking
-    big_ok := true
-    _ = #try_alloc([]u8, 16384) catch {
-      big_ok = false
-      empty: []u8
-      break empty
-    }
-    console.println("limit_failed={}", !big_ok)
+    limit_failed := false
+    can_alloc_u8(16384) catch { limit_failed = true }
+    console.println("limit_failed={}", limit_failed)
 
     // Multiplication overflow -> fails cleanly instead of panicking
-    ovf_ok := true
-    _ = #try_alloc([]u64, #max(usize)) catch {
-      ovf_ok = false
-      empty64: []u64
-      break empty64
-    }
-    console.println("ovf_failed={}", !ovf_ok)
+    ovf_failed := false
+    can_alloc_u64(math.max_value<usize>()) catch { ovf_failed = true }
+    console.println("ovf_failed={}", ovf_failed)
+
+    // Container #try_reserve fails cleanly on limit exhaustion without corrupting container
+    arr: [..]u64
+    #push(&arr, 11)
+    res_failed := false
+    #try_reserve(&arr, 4096) catch { res_failed = true }
+    console.println("reserve_failed={}:{}", res_failed, arr.len)
+
+    m: map[i64]i64
+    #set(&m, 1, 100)
+    m_res_failed := false
+    #try_reserve(&m, 4096) catch { m_res_failed = true }
+    console.println("map_reserve_failed={}:{}", m_res_failed, m.len)
   }
 
-  // 2. Fixed stack buffer overflow -> fails cleanly
-  buf: [64]u8
+  // 2. Fixed stack buffer overflow -> fails cleanly for #try_alloc_many and #try_reserve
+  buf: [128]u8
   region scratch(buf[..]) {
-    a := #try_alloc([]u8, 32) catch { #panic("unexpected fail fixed") }
+    a := #try_alloc_many(u8, 32) catch { #panic("unexpected fail fixed") }
     console.println("fixed_ok={}", a.len)
     fixed_failed := false
-    _ = #try_alloc([]u8, 64) catch {
-      fixed_failed = true
-      empty2: []u8
-      break empty2
-    }
+    can_alloc_u8(128) catch { fixed_failed = true }
     console.println("fixed_failed={}", fixed_failed)
+
+    tiny: [..]u64
+    push_failed := false
+    for i in 0..16 {
+      if tiny.len == tiny.cap {
+        #try_reserve(&tiny, tiny.cap + 8) catch {
+          push_failed = true
+          break
+        }
+      }
+      #push(&tiny, i)
+    }
+    console.println("fixed_push_failed={}:{}", push_failed, tiny.len)
   }
 
-  // 3. Struct-owned region with small_pages: true
-  slab: Slab
+  // 3. Struct-owned region with limit
+  slab := Slab{ mem: region(limit: 4096) }
   in slab.mem {
-    p := #try_alloc([]u8, 512) catch { #panic("unexpected slab fail") }
+    p := #try_alloc_many(u8, 512) catch { #panic("unexpected slab fail") }
     console.println("slab_len={}", p.len)
     slab_failed := false
-    _ = #try_alloc([]u8, 8192) catch {
-      slab_failed = true
-      empty3: []u8
-      break empty3
-    }
+    can_alloc_u8(8192) catch { slab_failed = true }
     console.println("slab_failed={}", slab_failed)
   }
 
-  // 4. Unbounded region with #max(usize) byte count fails cleanly without overflow panic
+  // 4. Unbounded region with math.max_value<usize>() byte count fails cleanly without overflow panic
   region {
     unbounded_max_failed := false
-    _ = #try_alloc([]u8, #max(usize)) catch {
-      unbounded_max_failed = true
-      empty4: []u8
-      break empty4
-    }
+    can_alloc_u8(math.max_value<usize>()) catch { unbounded_max_failed = true }
     console.println("unbounded_max_failed={}", unbounded_max_failed)
   }
 }
 '''
 
 EXPECTED_TRY_ALLOC = (
-    'node_tag=42\n'
+    'node_tag=0\n'
     'val=7:99\n'
     'slice_len=128\n'
     'limit_failed=true\n'
     'ovf_failed=true\n'
+    'reserve_failed=true:1\n'
+    'map_reserve_failed=true:1\n'
     'fixed_ok=32\n'
     'fixed_failed=true\n'
+    'fixed_push_failed=true:8\n'
     'slab_len=512\n'
     'slab_failed=true\n'
     'unbounded_max_failed=true\n'
@@ -268,16 +288,16 @@ use "core/strings"
 use "core/encoding/json"
 
 nocopy struct SecretBox {
-  mem: region = region(label: "test.secret_box", limit: 128 * 1024, zero_on_exit: true),
+  mem: region,
 }
 
 nocopy struct HugeBox {
-  mem: region = region(label: "test.huge_box", huge_pages: true),
+  mem: region,
 }
 
 nocopy struct HandoffMsg {
   size: usize,
-  mem: region = region(label: "test.handoff"),
+  mem: region,
 }
 
 struct ProducerCtx {
@@ -287,9 +307,9 @@ struct ProducerCtx {
 
 fn producer_worker(ctx: ProducerCtx) {
   for i in 0..ctx.count {
-    msg := HandoffMsg{ size: 4096 + (i % 16) }
+    msg := HandoffMsg{ size: 4096 + (i % 16), mem: region(label: "test.handoff") }
     in msg.mem {
-      b := #alloc([]u8, 8192)
+      b := #alloc_many(u8, 8192)
       b[0] = #cast(u8, i & 0xff)
     }
     sync.send(ctx.ch, #take(&msg)) catch { return }
@@ -301,7 +321,7 @@ fn main() {
   // 1. Fixed stack buffer with zero_on_exit: true + label:
   sec_buf: [256]u8
   region sec(sec_buf[..], label: "test.fixed_sec", zero_on_exit: true) {
-    s := #alloc([]u8, 128)
+    s := #alloc_many(u8, 128)
     for i in 0..s.len {
       s[i] = 0xA5
     }
@@ -322,25 +342,25 @@ fn main() {
     console.println("os_sec_len={}", buf.len)
   }
 
-  sb: SecretBox
+  sb := SecretBox{ mem: region(label: "test.secret_box", limit: 128 * 1024, zero_on_exit: true) }
   in sb.mem {
-    k := #alloc([]u8, 32)
+    k := #alloc_many(u8, 32)
     k[0] = 0xFF
   }
   #clear(&sb.mem)
   in sb.mem {
-    k2 := #alloc([]u8, 32)
+    k2 := #alloc_many(u8, 32)
     console.println("sb_after_clear={}", k2[0])
   }
 
-  // 3. huge_pages: true on lexical and struct-owned regions
-  region hp(label: "test.huge", huge_pages: true) {
-    p := #alloc([]u8, 64)
+  // 3. Lexical and struct-owned regions
+  region hp(label: "test.huge") {
+    p := #alloc_many(u8, 64)
     console.println("huge_ok={}", p.len)
   }
-  hb: HugeBox
+  hb := HugeBox{ mem: region(label: "test.huge_box") }
   in hb.mem {
-    p2 := #alloc([]u8, 64)
+    p2 := #alloc_many(u8, 64)
     console.println("huge_struct_ok={}", p2.len)
   }
 
@@ -401,16 +421,16 @@ for name, comp, flags in [
     print(f'PASS {name}')
 
 # 5. Labeled pin-panic diagnostic includes [label]
-LABELED_PIN_PANIC = '''
+LABELED_PIN_PANIC = '''use "core/mem"
 nocopy struct Doc {
   lines: [..]str,
-  mem: region = region(label: "my_pinned_doc"),
+  mem: region,
 }
 
 fn main() {
-  d: Doc
+  d := Doc{ mem: region(label: "my_pinned_doc") }
   in d.mem {
-    #push(&d.lines, #clone("hello"))
+    #push(&d.lines, mem.clone("hello"))
   }
   for _ in d.lines {
     #clear(&d.mem)
@@ -435,7 +455,7 @@ run_project({'main.dyn': '''
 fn main() {
   buf: [64]u8
   region r(buf[..], limit: 32) {
-    _ = #alloc([]u8, 8)
+    _ = #alloc_many(u8, 8)
   }
 }
 '''}, expect_compile_fail="region option 'limit' cannot be used with a fixed buffer", label='neg-fixed-limit')
@@ -444,7 +464,7 @@ print('PASS neg-fixed-limit')
 run_project({'main.dyn': '''
 fn main() {
   region r(zero_on_exit: 1) {
-    _ = #alloc([]u8, 8)
+    _ = #alloc_many(u8, 8)
   }
 }
 '''}, expect_compile_fail="region option 'zero_on_exit' requires bool", label='neg-zero-on-exit-type')
@@ -468,5 +488,58 @@ fn main() {
 }
 '''}, expect_compile_fail='escapes its enclosing region', label='neg-json-parse-borrowed-escape')
 print('PASS neg-json-parse-borrowed-escape')
+
+# 7. Removed Phase 6 builtins and mem.clone compile-time rejections
+run_project({'main.dyn': '''
+fn main() {
+  region { _ = #try_alloc([]u8, 8) }
+}
+'''}, expect_compile_fail='#try_alloc takes a single type T; use #try_alloc_many(T, count)', label='neg-try-alloc-two-args')
+print('PASS neg-try-alloc-two-args')
+
+run_project({'main.dyn': '''
+fn main() {
+  region { _ = #clone("hi") }
+}
+'''}, expect_compile_fail='#clone was removed: use mem.clone(val)', label='neg-clone-removed')
+print('PASS neg-clone-removed')
+
+run_project({'main.dyn': '''
+fn main() {
+  region { _ = #alloc([]u8, 8) }
+}
+'''}, expect_compile_fail='#alloc takes a single type T; use #alloc_many(T, count)', label='neg-alloc-two-args')
+print('PASS neg-alloc-two-args')
+
+run_project({'main.dyn': '''
+struct Box { x: i64 }
+fn main() {
+  region { _ = #alloc(Box{ x: 1 }) }
+}
+'''}, expect_compile_fail='#alloc takes a type T', label='neg-alloc-value-form')
+print('PASS neg-alloc-value-form')
+
+run_project({'main.dyn': '''
+use "core/mem"
+fn main() {
+  region {
+    x: i64 = 1
+    _ = mem.clone(&x)
+  }
+}
+'''}, expect_compile_fail='mem.clone cannot clone pointers', label='neg-mem-clone-raw-ptr')
+print('PASS neg-mem-clone-raw-ptr')
+
+run_project({'main.dyn': '''
+use "core/mem"
+enum Val { Num(i64), Text(str) }
+fn main() {
+  region {
+    v := Val.Text("hi")
+    _ = mem.clone(v)
+  }
+}
+'''}, expect_compile_fail='mem.clone cannot clone a payload enum containing pointers or slices', label='neg-mem-clone-payload-enum')
+print('PASS neg-mem-clone-payload-enum')
 
 print('ALL UNBLESSED SAFETY & REGION POLISH TESTS PASSED!')

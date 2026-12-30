@@ -6,6 +6,8 @@ use parse "core/parse"
 // shape every codec has (compress, compress_to, compress_bound, decompress,
 // decompress_to, decoder and decoder_reader).
 // A failed decoder stays failed: later reads report the same failure.
+use "core/math"
+use "core/mem"
 pub struct Decoder {
   source_reader: io.Reader,
   compressed_storage: []u8,
@@ -23,10 +25,10 @@ pub struct Decoder {
 pub fn compress(source: []const u8, level: i32) []u8!io.IoErr in region out {
   region scratch {
     capacity := compress_bound(source.len)
-    allocation := #alloc([]u8, capacity)
+    allocation := #alloc_many(u8, capacity)
     written := try compress_to(allocation, source, level)
     in out {
-      return #clone(written)
+      return mem.clone(written)
     }
   }
 }
@@ -39,13 +41,13 @@ pub const DefaultMaxDecompress: usize = 268435456
 pub fn decompress_limit(source: []const u8, max_bytes: usize) []u8!parse.ParseErr in region out {
   size := frame_size(source) catch { fail .Invalid(0) }
   if !size.known { fail .Unsupported(0) }
-  if size.size > #cast(u64, max_bytes) || size.size > #cast(u64, #max(usize)) { fail .TooLarge(0) }
+  if size.size > #cast(u64, max_bytes) || size.size > #cast(u64, math.max_value<usize>()) { fail .TooLarge(0) }
   capacity := #cast(usize, size.size)
   region scratch {
-    allocation := #alloc([]u8, capacity)
+    allocation := #alloc_many(u8, capacity)
     written := try decompress_to(allocation, source)
     in out {
-      return #clone(written)
+      return mem.clone(written)
     }
   }
 }

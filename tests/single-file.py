@@ -29,14 +29,16 @@ with tempfile.TemporaryDirectory(prefix='dyn-single-') as directory:
     assert dyn('fmt', '--check', str(work / 'ugly.dyn')).returncode != 0
     assert dyn('fmt', str(work / 'ugly.dyn')).returncode == 0
     assert (work / 'ugly.dyn').read_text() == 'fn main() {\n  x := 1\n  _ = x\n}\n'
-    (work / 'comma.dyn').write_text('struct Cell {\n  hp: i32 = 7\n  tag: u8\n}\n\nfn main() {}\n')
+    (work / 'comma.dyn').write_text('struct Cell {\n  hp: i32\n  tag: u8\n}\n\nfn main() {}\n')
     result = dyn('check', str(work / 'comma.dyn'))
     assert "expected ',' or '}', found 'tag': is a comma missing at the end of the line above" in result.stderr, result.stderr
     (work / 'maps.dyn').write_text('use "std/console"\n\nfn main() {\n'
         '  region {\n    ids: map[u64]u32\n'
-        '    ids[9] = 4\n    words: map[str]u32\n'
-        '    #upsert(&words, "hi", 1).* += 2\n'
-        '    console.println("{} {}", ids[9] catch 0, words["hi"] catch 0)\n  }\n}\n')
+        '    #set(&ids, 9, 4)\n    words: map[str]u32\n'
+        '    #set(&words, "hi", 1)\n'
+        '    pw := #get(&words, "hi") catch nil\n    pw.* += 2\n'
+        '    pi := #get(&ids, 9) catch nil\n'
+        '    console.println("{} {}", pi.*, pw.*)\n  }\n}\n')
     result = dyn('run', str(work / 'maps.dyn'))
     assert result.stdout.endswith('4 3\n'), result
     (work / 'entry.dyn').write_text('use "std/console"\nuse "std/process"\n\n'

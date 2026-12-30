@@ -412,7 +412,7 @@ class Contracts(unittest.TestCase):
             '  return fallback\n'
             '}\n'
             'fn main() {\n'
-            '  _ = caller(1, 2, 3) catch 0\n'
+            '  _ = caller(1, 2, 3) catch {}\n'
             '}\n'
         )
         path = self.file('main.dyn', text)
@@ -445,7 +445,7 @@ class Contracts(unittest.TestCase):
         base = 'enum Color { Red, Green }\nenum MyErr { Bad, Empty }\n'
         cases = {
             'fail': (base + 'fn f(a: i32) i32!MyErr {\n  if a == 0 { fail .E$ }\n  return a\n}\n'
-                     'fn main() { _ = f(1) catch 0 }\n', {'Bad': 'Bad', 'Empty': 'Empty'}),
+                     'fn main() { _ = f(1) catch {} }\n', {'Bad': 'Bad', 'Empty': 'Empty'}),
             'case': (base + 'fn main() {\n  c := Color.Red\n  case c {\n    .$ => {}\n  }\n}\n',
                      {'Red': 'Red', 'Green': 'Green'}),
             'compare': (base + 'fn main() {\n  c := Color.Red\n  if c == .$ { }\n}\n',

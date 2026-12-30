@@ -71,7 +71,7 @@ fn fixture(encoded_path: str, expected_path: str, wrapped: bool, corrupt: bool) 
       inflated := deflate.decompress(encoded) catch { #panic("one-shot inflate") }
       require(inflated.value.len == expected.len, "one-shot inflate")
       for i in 0..inflated.value.len { require(inflated.value[i] == expected[i], "one-shot output") }
-      destination := #alloc([]u8, expected.len)
+      destination := #alloc_many(u8, expected.len)
       result: deflate.Progress
       progressive := deflate.InflateState{}
       prefix: usize = 0

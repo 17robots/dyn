@@ -108,9 +108,9 @@ CASES = (
      " 4 |     items.reserve(8)\n   |           ^~~~~~~\n"
      " fix: replace 'items.reserve(' with '#reserve(&items, '"),
     ('fn main() {\n  region {\n    m: map[str]i32\n    _ = m.get("a")\n  }\n}\n',
-     "map 'map[K]V' has no method 'get'; help: index with 'm[key]' (or 'm[key] catch default')"),
+     "map 'map[K]V' has no method 'get'; help: use '#get(&m, key)'"),
     ('fn main() {\n  region {\n    m: map[str]i32\n    m.insert("a", 1)\n  }\n}\n',
-     "map 'map[K]V' has no method 'insert'; help: assign with 'm[key] = value' (or '#upsert(&m, key, default)')"),
+     "map 'map[K]V' has no method 'insert'; help: use '#set(&m, key, value)'"),
     ('fn main() {\n  region {\n    m: map[str]i32\n    _ = m.remove("a")\n  }\n}\n',
      "map 'map[K]V' has no method 'remove'; help: use '#delete(&m, key)'\n"
      " 4 |     _ = m.remove(\"a\")\n   |           ^~~~~~\n"

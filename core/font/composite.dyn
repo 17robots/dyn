@@ -113,10 +113,10 @@ fn composite_outline(face: *const Face, data: []const u8, origin, advance: Point
       }
     }
     old_count := result.points.len
-    points := #alloc([]Point, old_count + child.points.len)
+    points := #try_alloc_many(Point, old_count + child.points.len) catch { return Outline{ kind: .TooLarge } }
     _ = slice.copy(points[..old_count], result.points)
     _ = slice.copy(points[old_count..], child.points)
-    ends := #alloc([]usize, result.ends.len + child.ends.len)
+    ends := #try_alloc_many(usize, result.ends.len + child.ends.len) catch { return Outline{ kind: .TooLarge } }
     _ = slice.copy(ends[..result.ends.len], result.ends)
     for i in 0..child.ends.len {
       ends[result.ends.len + i] = old_count + child.ends[i]

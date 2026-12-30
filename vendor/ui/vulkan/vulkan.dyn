@@ -12,6 +12,7 @@ use "core/slice"
 // No window/swapchain is owned. Render writes caller RGBA bytes after GPU wait.
 // Native device/pipeline/buffer allocations belong to Renderer; do not copy it.
 // A zero limit passed to open selects 65536 draws or 64 MiB of payload.
+use "core/math"
 pub struct Limits { draws: usize, coverage_bytes: usize }
 pub struct Renderer { handle: rawptr, limits: Limits }
 extern fn native_open "dyn_ui_vk_open"() rawptr
@@ -106,7 +107,7 @@ fn append_glyph_bitmap(build: *Build, bounds: ui.Rect, tint: ui.Color, glyph: *c
       build.kind = .Capacity
       return
     }
-    words := #alloc([]u32, width * height)
+    words := #alloc_many(u32, width * height)
     for row in 0..height {
       for x in 0..width {
         at := (source_y + row) * glyph.stride + (source_x + x) * 4
@@ -122,7 +123,7 @@ fn append_glyph_bitmap(build: *Build, bounds: ui.Rect, tint: ui.Color, glyph: *c
     return
   }
   count := width * height
-  pixels := #alloc([]u8, count)
+  pixels := #alloc_many(u8, count)
   for row in 0..height {
     for x in 0..width {
       pixels[row * width + x] = glyph.pixels[(source_y + row) * glyph.stride + source_x + x]
@@ -211,7 +212,7 @@ pub fn render_ex(renderer: *Renderer, surface: *software.Surface, commands: *con
           if !is_sdf {
             append_bytes(&build, clip, command.color, 0, [])
           } else {
-            params := #alloc([]u32, 8)
+            params := #alloc_many(u32, 8)
             params[0] = #cast(u32, command.bounds.x)
             params[1] = #cast(u32, command.bounds.y)
             params[2] = #cast(u32, command.bounds.width)
@@ -227,7 +228,7 @@ pub fn render_ex(renderer: *Renderer, surface: *software.Surface, commands: *con
             append_words(&build, clip, command.color, 3, params)
           }
         } else if command.kind == .Line {
-          params := #alloc([]u32, 5)
+          params := #alloc_many(u32, 5)
           params[0] = f32_bits(command.line[0])
           params[1] = f32_bits(command.line[1])
           params[2] = f32_bits(command.line[2])
@@ -242,7 +243,7 @@ pub fn render_ex(renderer: *Renderer, surface: *software.Surface, commands: *con
           ih := #cast(usize, img.height)
           if iw > img.pixels.len / 4 || img.stride < iw * 4 || ih > img.pixels.len / img.stride { fail .InvalidInput }
           px_count := iw * ih
-          params := #alloc([]u32, 12 + px_count)
+          params := #alloc_many(u32, 12 + px_count)
           params[0] = #cast(u32, command.bounds.x)
           params[1] = #cast(u32, command.bounds.y)
           params[2] = #cast(u32, command.bounds.width)
@@ -298,7 +299,7 @@ pub fn render_ex(renderer: *Renderer, surface: *software.Surface, commands: *con
       command = command.next
     }
     if build.count == 0 { return }
-    max_words := #max(usize) / 4
+    max_words := math.max_value<usize>() / 4
     if max_words > 0xffffffff {
       max_words = 0xffffffff
     }
@@ -324,7 +325,7 @@ pub fn render_ex(renderer: *Renderer, surface: *software.Surface, commands: *con
       payload_words += 1
     }
     if payload_words > max_words - draw_words { fail .Capacity }
-    words := #alloc([]u32, draw_words + payload_words)
+    words := #alloc_many(u32, draw_words + payload_words)
     words[2] = #cast(u32, build.count)
     words[3] = #cast(u32, draw_words)
     draw = build.first
@@ -365,7 +366,7 @@ pub fn render_ex(renderer: *Renderer, surface: *software.Surface, commands: *con
     }
     output := surface.pixels
     if surface.stride != width * 4 {
-      output = #alloc([]u8, width * height * 4)
+      output = #alloc_many(u8, width * height * 4)
       for row in 0..height {
         _ = slice.copy(output[row * width * 4..(row + 1) * width * 4], surface.pixels[row * surface.stride..row * surface.stride + width * 4])
       }

@@ -5,6 +5,7 @@
 // instruction itself plus the moves into the registers it requires.
 
 // Port I/O: in and out with the port in dx and the value in al, ax or eax.
+use "core/reflect"
 pub fn inb(port: u16) u8 {
   value: u8 = 0
   #asm("in {}, {}", value, port)
@@ -214,8 +215,8 @@ pub fn cpuid(leaf: u32, subleaf: u32) CpuidResult {
   return result
 }
 
-#assert(#sizeof(DescriptorPointer) == 10)
-#assert(#sizeof(CpuidResult) == 16)
+#assert(#typeof(DescriptorPointer).size == 10)
+#assert(#typeof(CpuidResult).size == 16)
 
 // Moves to the stack whose top is top (16-byte aligned) and calls next
 // there, which must not return (ud2 follows): a runtime "none" entry leaving
@@ -264,7 +265,7 @@ pub struct InterruptFrame {
   ss: u64,
 }
 
-#assert(#offsetof(InterruptFrame, vector) == 120)
-#assert(#offsetof(InterruptFrame, rip) == 136)
-#assert(#sizeof(InterruptFrame) == 176)
+#assert(reflect.field_offset<InterruptFrame>("vector") == 120)
+#assert(reflect.field_offset<InterruptFrame>("rip") == 136)
+#assert(#typeof(InterruptFrame).size == 176)
 

@@ -514,10 +514,6 @@ static void fn_hash_expr(const FnBodyHasher *bh, FnHash *h, DynExprId id, unsign
     if (e->integer != DYN_NO_EXPR) fn_hash_expr(bh, h, (DynExprId)e->integer, depth + 1);
     else fn_hash_u64(h, UINT64_C(0x51ce0000));
     break;
-  case DYN_EXPR_SIZE:
-  case DYN_EXPR_ALIGN:
-    fn_hash_u64(h, fn_type_hash_ro(bh->th, (DynType)e->integer));
-    break;
   case DYN_EXPR_CONVERT:
     if (e->type == DYN_TYPE_ANY && e->left < bh->ir->expression_count)
       fn_hash_u64(h, (uint64_t)bh->ir->expressions[e->left].type);
@@ -578,7 +574,8 @@ static uint64_t fn_cache_config_key(const BackendContext *ctx, const DynSource *
   bool has_region_alloc = false;
   for (size_t i = 0; i < ir->function_count; ++i) {
     const char *nm = function_name(&ir->functions[i]);
-    if (nm && !strcmp(nm, "dyn_region_alloc") && ctx->function_symbols && ctx->function_symbols[i]) {
+    if (nm && (!strcmp(nm, "dyn_region_alloc") || !strcmp(nm, "dyn_region_try_alloc")) &&
+        ctx->function_symbols && ctx->function_symbols[i]) {
       has_region_alloc = true;
       break;
     }

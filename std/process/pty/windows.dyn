@@ -86,7 +86,7 @@ fn packed_size(size: Size) u32 {
 // it is too long for Windows, InvalidInput when it is not UTF-8.
 fn wide(source: str) *u16!io.IoErr in region {
   if source.len > 32766 { fail .Capacity }
-  destination := #alloc([]u16, source.len + 1)
+  destination := #alloc_many(u16, source.len + 1)
   if utf16.from_utf8(destination, #cast([]const u8, source)) == 0 { fail .InvalidInput }
   return &destination[0]
 }
@@ -134,7 +134,7 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options, size:
     attribute_size: usize = 0
     _ = win.init_attributes_raw(nil, 1, 0, &attribute_size)
     // The attribute list holds pointers: keep it 8-byte aligned.
-    attributes := #alloc([]u64, (attribute_size + 7) / 8 + 1)
+    attributes := #alloc_many(u64, (attribute_size + 7) / 8 + 1)
     terminal := Terminal{}
     errdefer release(&terminal)
     console_input: rawptr = nil
@@ -160,12 +160,12 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options, size:
     terminal.console = handle_value(console)
     if win.init_attributes_raw(&attributes[0], 1, 0, &attribute_size) == 0 { fail win_failure() }
     defer win.delete_attributes_raw(&attributes[0])
-    if win.update_attributes_raw(&attributes[0], 0, PseudoconsoleAttribute, console, #sizeof(rawptr), nil, nil) == 0 { fail win_failure() }
+    if win.update_attributes_raw(&attributes[0], 0, PseudoconsoleAttribute, console, #typeof(rawptr).size, nil, nil) == 0 { fail win_failure() }
     job := try win.job_kill_on_close()
     terminal.job = handle_value(job)
     // Null standard handles with STARTF_USESTDHANDLES keep this process's own
     // redirected streams out: the pseudoconsole supplies the child's.
-    startup := win.StartupInformation{ size: #cast(u32, #sizeof(win.StartupInformation)), flags: UseStandardHandles, attributes: &attributes[0] }
+    startup := win.StartupInformation{ size: #cast(u32, #typeof(win.StartupInformation).size), flags: UseStandardHandles, attributes: &attributes[0] }
     information := win.ProcessInformation{}
     if win.create_process_raw(application, command, nil, nil, 0, CreateFlags, &environment[0], directory, &startup, &information) == 0 { fail win_failure() }
     terminal.process = handle_value(information.process)

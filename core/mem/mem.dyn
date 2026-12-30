@@ -1,0 +1,235 @@
+// Explicit deep-cloning into the active region.
+// Flat slices copy with memcpy (slice.copy) instead of element-by-element loops.
+// Supports scalars, strings, slices, fixed arrays, structs, and enums (including
+// payload enums). Raw pointers, function pointers, any, regions, unions, and
+// nocopy values are rejected at compile time (use clone_array / clone_map for containers).
+// `clone*` panics safely on OOM/region limit; `try_clone*` returns `!`.
+use "core/slice"
+
+pub fn clone<T>(src: T) T in region {
+  const info := #typeof(T)
+  #case info.kind {
+    .Integer, .Float, .Bool, .Simd => {
+      return src
+    }
+    .String => {
+      if src.len == 0 { return "" }
+      buf := #alloc_many(u8, src.len)
+      _ = slice.copy(buf, #cast([]const u8, src))
+      return #cast(str, buf)
+    }
+    .Slice => {
+      if src.len == 0 {
+        empty: T
+        return empty
+      }
+      const elem_info := #typeof(#type(info.element_id))
+      #if elem_info.nocopy {
+        #assert(false, "mem.clone cannot clone a slice of nocopy elements")
+      }
+      out := #alloc_many(#type(info.element_id), src.len)
+      #if !elem_info.has_pointers {
+        _ = slice.copy(out, src)
+      } else {
+        for i in 0..src.len {
+          out[i] = clone(src[i])
+        }
+      }
+      return out
+    }
+    .Array => {
+      #if info.nocopy {
+        #assert(false, "mem.clone cannot clone an array of nocopy elements")
+      }
+      #if !info.has_pointers {
+        return src
+      } else {
+        out: T
+        for i in 0..src.len {
+          out[i] = clone(src[i])
+        }
+        return out
+      }
+    }
+    .Struct => {
+      #if info.nocopy {
+        #assert(false, "mem.clone cannot clone a nocopy struct; use mem.clone_array / mem.clone_map for containers")
+      }
+      #if !info.has_pointers {
+        return src
+      } else {
+        out: T
+        #for f in info.fields {
+          #field(out, f) = clone(#field(src, f))
+        }
+        return out
+      }
+    }
+    .Enum => {
+      #if info.nocopy {
+        #assert(false, "mem.clone cannot clone a nocopy enum")
+      }
+      #if !info.has_pointers {
+        return src
+      } else {
+        #case src {
+          _(p, v) => {
+            #if v.type_id == 0 {
+              return #variant(T, v)
+            } else {
+              return #variant(T, v)(clone(p))
+            }
+          }
+        }
+      }
+    }
+    _ => {
+      #assert(false, "mem.clone cannot clone pointers, functions, any, unions, or regions")
+      out: T
+      return out
+    }
+  }
+}
+
+pub fn clone_array<T>(src: *const [..]T) [..]T in region {
+  const elem_info := #typeof(T)
+  #if elem_info.nocopy {
+    #assert(false, "mem.clone_array cannot clone [..]T with nocopy elements")
+  }
+  out: [..]T
+  if src.len == 0 { return #take(&out) }
+  #reserve(&out, src.len)
+  for i in 0..src.len {
+    #push(&out, clone(src.*[i]))
+  }
+  return #take(&out)
+}
+
+pub fn clone_map<K, V>(src: *const map[K]V) map[K]V in region {
+  const val_info := #typeof(V)
+  #if val_info.nocopy {
+    #assert(false, "mem.clone_map cannot clone map[K]V with nocopy values")
+  }
+  out: map[K]V
+  if src.len == 0 { return #take(&out) }
+  #reserve(&out, src.len)
+  for k, v in src.* {
+    #set(&out, clone(k), clone(v))
+  }
+  return #take(&out)
+}
+
+pub fn try_clone<T>(src: T) T! in region {
+  const info := #typeof(T)
+  #case info.kind {
+    .Integer, .Float, .Bool, .Simd => {
+      return src
+    }
+    .String => {
+      if src.len == 0 { return "" }
+      buf := try #try_alloc_many(u8, src.len)
+      _ = slice.copy(buf, #cast([]const u8, src))
+      return #cast(str, buf)
+    }
+    .Slice => {
+      if src.len == 0 {
+        empty: T
+        return empty
+      }
+      const elem_info := #typeof(#type(info.element_id))
+      #if elem_info.nocopy {
+        #assert(false, "mem.try_clone cannot clone a slice of nocopy elements")
+      }
+      out := try #try_alloc_many(#type(info.element_id), src.len)
+      #if !elem_info.has_pointers {
+        _ = slice.copy(out, src)
+      } else {
+        for i in 0..src.len {
+          out[i] = try try_clone(src[i])
+        }
+      }
+      return out
+    }
+    .Array => {
+      #if info.nocopy {
+        #assert(false, "mem.try_clone cannot clone an array of nocopy elements")
+      }
+      #if !info.has_pointers {
+        return src
+      } else {
+        out: T
+        for i in 0..src.len {
+          out[i] = try try_clone(src[i])
+        }
+        return out
+      }
+    }
+    .Struct => {
+      #if info.nocopy {
+        #assert(false, "mem.try_clone cannot clone a nocopy struct; use mem.try_clone_array / mem.try_clone_map for containers")
+      }
+      #if !info.has_pointers {
+        return src
+      } else {
+        out: T
+        #for f in info.fields {
+          #field(out, f) = try try_clone(#field(src, f))
+        }
+        return out
+      }
+    }
+    .Enum => {
+      #if info.nocopy {
+        #assert(false, "mem.try_clone cannot clone a nocopy enum")
+      }
+      #if !info.has_pointers {
+        return src
+      } else {
+        #case src {
+          _(p, v) => {
+            #if v.type_id == 0 {
+              return #variant(T, v)
+            } else {
+              return #variant(T, v)(try try_clone(p))
+            }
+          }
+        }
+      }
+    }
+    _ => {
+      #assert(false, "mem.try_clone cannot clone pointers, functions, any, unions, or regions")
+      out: T
+      return out
+    }
+  }
+}
+
+pub fn try_clone_array<T>(src: *const [..]T) [..]T! in region {
+  const elem_info := #typeof(T)
+  #if elem_info.nocopy {
+    #assert(false, "mem.try_clone_array cannot clone [..]T with nocopy elements")
+  }
+  out: [..]T
+  if src.len == 0 { return #take(&out) }
+  try #try_reserve(&out, src.len)
+  for i in 0..src.len {
+    #push(&out, try try_clone(src.*[i]))
+  }
+  return #take(&out)
+}
+
+pub fn try_clone_map<K, V>(src: *const map[K]V) map[K]V! in region {
+  const val_info := #typeof(V)
+  #if val_info.nocopy {
+    #assert(false, "mem.try_clone_map cannot clone map[K]V with nocopy values")
+  }
+  out: map[K]V
+  if src.len == 0 { return #take(&out) }
+  try #try_reserve(&out, src.len)
+  for k, v in src.* {
+    ck := try try_clone(k)
+    cv := try try_clone(v)
+    #set(&out, ck, cv)
+  }
+  return #take(&out)
+}

@@ -24,7 +24,7 @@ fn make_for<T>(n: usize) T in region {
   const info := #typeof(T)
   #case info.kind {
     .Slice => {
-      elems := #alloc([]#type(info.element_id), n)
+      elems := #alloc_many(#type(info.element_id), n)
       return elems
     }
     .Pointer => {
@@ -41,7 +41,7 @@ fn make_for<T>(n: usize) T in region {
       out: map[#type(info.key_id)]#type(info.element_id)
       k: #type(info.key_id)
       v: #type(info.element_id)
-      out[k] = v
+      #set(&out, k, v)
       return #take(&out)
     }
     _ => {
@@ -126,7 +126,7 @@ fn main() {
     #push(&nums, 10)
     #push(&nums, 20)
     m: map[str]i32
-    m["k"] = 7
+    #set(&m, "k", 7)
     h := Handle{ fd: 3 }
     console.println("{} {} {} {} {} {} {} {} {} {}", sl.len, ptr.*, da.len, mp.len, s, pair.a, pair.b, c, sh, int_comptime_case())
     console.println("{} {} {}", nums, m, h)

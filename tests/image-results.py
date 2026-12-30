@@ -133,8 +133,8 @@ with tempfile.TemporaryDirectory(prefix="dyn-image-results-") as directory:
         assert result.returncode == 0, (mode, result.returncode, result.stdout, result.stderr)
         print("PASS image result contracts " + mode, flush=True)
 
-# Fixed region exhaustion is a programming error, not an external-input result.
-PANIC_SOURCE = '''use png "core/image/png"
+# Fixed region exhaustion fails cleanly with TooLarge (decode) or Capacity (encode).
+EXHAUST_SOURCE = '''use png "core/image/png"
 use qoi "core/image/qoi"
 fn main() {
   backing: [1]u8
@@ -145,13 +145,18 @@ fn main() {
   }
 }
 '''
-for operation in ('_=png.decode(external[..]) catch { #panic("failed") }', '_=png.encode(pixels[..],1,1,4) catch { #panic("failed") }', '_=qoi.encode(pixels[..],1,1,4,true) catch { #panic("failed") }', '_=qoi.decode("qoif\\x00\\x00\\x00\\x01\\x00\\x00\\x00\\x01\\x04\\x00\\xc0\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x01") catch { #panic("failed") }'):
+for operation in (
+    '_ = png.decode(external[..]) catch err { if err == .TooLarge(_) { return }\n #panic("expected TooLarge") }\n #panic("expected failure")',
+    '_ = png.encode(pixels[..], 1, 1, 4) catch err { if err == .Capacity { return }\n #panic("expected Capacity") }\n #panic("expected failure")',
+    '_ = qoi.encode(pixels[..], 1, 1, 4, true) catch err { if err == .Capacity { return }\n #panic("expected Capacity") }\n #panic("expected failure")',
+    '_ = qoi.decode("qoif\\x00\\x00\\x00\\x01\\x00\\x00\\x00\\x01\\x04\\x00\\xc0\\x00\\x00\\x00\\x00\\x00\\x00\\x00\\x01") catch err { if err == .TooLarge(_) { return }\n #panic("expected TooLarge") }\n #panic("expected failure")',
+):
     with tempfile.TemporaryDirectory(prefix='dyn-image-exhaustion-') as directory:
         work = Path(directory)
-        (work/'main.dyn').write_text(PANIC_SOURCE.replace('OPERATION', operation))
+        (work/'main.dyn').write_text(EXHAUST_SOURCE.replace('OPERATION', operation))
         for mode in ('debug', 'release'):
-            output = work/'panic'
+            output = work/'exhaust'
             subprocess.run([str(DYN),'build',str(work),'--'+mode,'--quiet','--no-cache','--output',str(output)],cwd=ROOT,env=ENV,check=True,timeout=120)
             result = subprocess.run([str(output)],capture_output=True,timeout=10)
-            assert result.returncode == 101 and b'fixed buffer capacity exceeded' in result.stderr.lower(), (operation,mode,result)
-print('PASS image arena exhaustion panics (debug/release)',flush=True)
+            assert result.returncode == 0, (operation, mode, result)
+print('PASS image region exhaustion returns TooLarge/Capacity (debug/release)', flush=True)

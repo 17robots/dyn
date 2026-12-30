@@ -163,9 +163,11 @@ def test_check_memory_runtime() -> None:
             "good": ("""struct Box { x: i64 }
 fn main() {
   region outer {
-    outer_box := #alloc(Box{ x: 42 })
+    outer_box := #alloc(Box)
+    outer_box.x = 42
     region inner {
-      inner_box := #alloc(Box{ x: 7 })
+      inner_box := #alloc(Box)
+      inner_box.x = 7
       if inner_box.x != 7 { #panic("bad inner") }
     }
     if outer_box.x != 42 { #panic("bad outer") }
@@ -178,7 +180,9 @@ struct Holder { p: *Box, mem: region }
 fn main() {
   h: Holder
   in h.mem {
-    h.p = #alloc(Box{ x: 5 })
+    p := #alloc(Box)
+    p.x = 5
+    h.p = p
   }
   #clear(&h.mem)
   console.println("{}", h.p.x)
@@ -189,7 +193,7 @@ struct Holder { big: []u8, mem: region }
 fn main() {
   h: Holder
   in h.mem {
-    h.big = #alloc([]u8, 65536)
+    h.big = #alloc_many(u8, 65536)
     h.big[9000] = 1
   }
   #clear(&h.mem)
@@ -202,12 +206,12 @@ fn main() {
   h: Holder
   at: usize = 0
   in h.mem {
-    first := #alloc([]u8, 65536)
+    first := #alloc_many(u8, 65536)
     at = #cast(usize, &first[0])
   }
   #clear(&h.mem)
   in h.mem {
-    again := #alloc([]u8, 65536)
+    again := #alloc_many(u8, 65536)
     console.println("{}", at == #cast(usize, &again[0]))
   }
 }

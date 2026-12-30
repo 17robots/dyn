@@ -224,7 +224,7 @@ fn three_reg_return(flag: bool) []u8!ThreeErr in region {{
   buf: [16]u8
   buf[0] = 7
   if flag {{ fail ThreeErr.Fail }}
-  data := #alloc([]u8, 5)
+  data := #alloc_many(u8, 5)
   for i in 0..5 {{ data[i] = #cast(u8, 65 + i) }}
   return data
 }}

@@ -1,4 +1,5 @@
 use parse "core/parse"
+use "core/math"
 pub struct Element { tag: u8, content: []const u8, encoded: []const u8, constructed: bool }
 // After a failure the cursor stays failed: next fails the same way again.
 // start is where the last value next returned begins. ended turns true when
@@ -44,10 +45,10 @@ pub fn next(state: *Cursor) Element!parse.ParseErr {
   } else {
     count := #cast(usize, (first_length & 127))
     if count == 0 || count > state.source.len - at { fail failed(state, false, at - 1) }
-    if count > #sizeof(usize) { fail failed(state, true, at - 1) }
+    if count > #typeof(usize).size { fail failed(state, true, at - 1) }
     if state.source[at] == 0 { fail failed(state, false, at) }
     for i in 0..count {
-      if length > (#max(usize) - #cast(usize, state.source[at + i])) / 256 {
+      if length > (math.max_value<usize>() - state.source[at + i]) / 256 {
         fail failed(state, true, at + i)
       }
       length = length * 256 + state.source[at + i]

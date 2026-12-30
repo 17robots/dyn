@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-integer-limits-') as temporary:
         assert result.returncode == 0 and result.stdout == EXPECTED, (name, result)
     project = Path(temporary) / 'bad'
     project.mkdir()
-    (project / 'main.dyn').write_text('fn main() {\n  _ = #max(f64)\n}\n')
+    (project / 'main.dyn').write_text('use "core/math"\nfn main() {\n  _ = math.max_value<f64>()\n}\n')
     bad = subprocess.run([DYN, 'check', str(project)], capture_output=True, text=True, timeout=60)
-    assert bad.returncode != 0 and '#max requires an integer type' in bad.stderr, bad
+    assert bad.returncode != 0 and 'math.max_value requires an integer type' in bad.stderr, bad
 print('PASS integer limits and named syscalls')

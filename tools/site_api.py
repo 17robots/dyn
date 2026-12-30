@@ -115,6 +115,7 @@ fn main() {
   }
 }''',
     'core/container/pool': '''use "core/container/pool"
+use "core/mem"
 use "std/console"
 
 struct Tab {
@@ -128,7 +129,7 @@ fn main() {
     id := pool.add(&tabs, Tab{}) catch { return }
     slot := pool.get_ref(&tabs, id) catch { return }
     in slot.mem {
-      slot.title = #clone("Welcome")
+      slot.title = mem.clone("Welcome")
     }
     console.println("tab: {}", slot.title)
     pool.remove(&tabs, id)

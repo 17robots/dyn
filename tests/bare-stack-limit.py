@@ -135,7 +135,7 @@ fn deep() usize {
 
 fn main() {
   base := #cast(usize, &second[0])
-  top := base + #sizeof([8192]u64)
+  top := base + #typeof([8192]u64).size
   home := stack.bottom()
   stack.set_bottom(base)
   value := switch_call(top, shallow)

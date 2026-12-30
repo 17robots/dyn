@@ -1,5 +1,7 @@
 use io "core/io"
 use fs "std/fs"
+use "core/math"
+use "core/mem"
 
 // The running program's arguments and environment, pipes, and (spawn.dyn,
 // on every target with processes) child processes. Handles are native
@@ -75,10 +77,10 @@ pub fn environment(name: str) str!io.IoErr in region out {
   }
   raw_name := #cast([]const u8, name)
   capacity := #cast(usize, 256)
-  for capacity <= #max(usize) / 4 {
+  for capacity <= math.max_value<usize>() / 4 {
     region scratch {
       // Too small a buffer is retried bigger.
-      value := environment_native(raw_name, #alloc([]u8, capacity)) catch err {
+      value := environment_native(raw_name, #alloc_many(u8, capacity)) catch err {
         case err {
           .Capacity => {
             capacity = capacity * 2
@@ -89,7 +91,7 @@ pub fn environment(name: str) str!io.IoErr in region out {
       }
       if value.len == 0 { return "" }
       in out {
-        return #cast(str, #clone(value))
+        return #cast(str, mem.clone(value))
       }
     }
   }
@@ -124,7 +126,7 @@ pub fn current_directory() str!io.IoErr in region out {
   capacity: usize = 256
   for {
     region scratch {
-      buffer := #alloc([]u8, capacity)
+      buffer := #alloc_many(u8, capacity)
       value := current_directory_native(buffer) catch err {
         case err {
           .Capacity => {
@@ -137,7 +139,7 @@ pub fn current_directory() str!io.IoErr in region out {
       }
       if value.len == 0 { return "" }
       in out {
-        return #cast(str, #clone(value))
+        return #cast(str, mem.clone(value))
       }
     }
   }
@@ -156,5 +158,5 @@ pub fn arguments() []str!io.IoErr in region {
 fn argument_slots(count: usize) []str in region {
   empty: []str
   if count == 0 { return empty }
-  return #alloc([]str, count)
+  return #alloc_many(str, count)
 }

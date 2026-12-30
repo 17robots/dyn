@@ -11,6 +11,7 @@
 
 use io "core/io"
 use threading "std/thread"
+use "core/math"
 
 const MinimumStack: usize = 16384
 
@@ -99,7 +100,7 @@ fn run_void_entry(entry: *VoidEntry) isize {
 }
 
 fn spawn_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
-  if stack_size < MinimumStack || entry == nil || stack_size > #max(usize) - (PageSize - 1) { fail .InvalidInput }
+  if stack_size < MinimumStack || entry == nil || stack_size > math.max_value<usize>() - (PageSize - 1) { fail .InvalidInput }
   attributes := Attributes{}
   error := attr_init(&attributes)
   if error != 0 { fail native_err(error) }

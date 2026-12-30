@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
 ORACLE = r'''#raw
 use oracle_bytes "core/bytes"
+use oracle_reflect "core/reflect"
 use oracle_slice "core/slice"
 extern fn abi "dyn_xim_abi"(index: u32) usize
 fn ime_check(ok: bool, message: []const u8) { if !ok { #panic(message) } }
@@ -27,9 +28,9 @@ fn ime_clipboard_reply(host: *Window, text: []const u8) {
   clipboard_finish(host, true)
 }
 pub fn ime_oracle() {
-  ime_check(#sizeof(XimText) == abi(0) && #offsetof(XimText, feedback) == abi(1) && #offsetof(XimText, string) == abi(2), "XIMText ABI")
-  ime_check(#sizeof(PreeditDraw) == abi(3) && #offsetof(PreeditDraw, text) == abi(4), "XIM draw ABI")
-  ime_check(#sizeof(PreeditCaret) == abi(5) && #sizeof(MbState) == abi(6) && #alignof(MbState) == abi(7), "XIM caret and locale state ABI")
+  ime_check(#typeof(XimText).size == abi(0) && oracle_reflect.field_offset<XimText>("feedback") == abi(1) && oracle_reflect.field_offset<XimText>("string") == abi(2), "XIMText ABI")
+  ime_check(#typeof(PreeditDraw).size == abi(3) && oracle_reflect.field_offset<PreeditDraw>("text") == abi(4), "XIM draw ABI")
+  ime_check(#typeof(PreeditCaret).size == abi(5) && #typeof(MbState).size == abi(6) && #typeof(MbState).alignment == abi(7), "XIM caret and locale state ABI")
   locale := "C.UTF-8\0"
   ime_check(set_locale(0, &locale[0]) != nil, "UTF8 test locale")
   host := Window{}
@@ -89,7 +90,7 @@ pub fn ime_oracle() {
   desktop.owns = true
   desktop.owned_length = 1
   in desktop.owned_mem {
-    desktop.owned = #alloc([]u8, 1)
+    desktop.owned = #alloc_many(u8, 1)
   }
   defer desktop_close(&host)
   desktop.owned[0] = 'a'

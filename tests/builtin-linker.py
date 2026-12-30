@@ -56,7 +56,7 @@ fn mix(x: u64) u64 {
 }
 fn main() {
   region {
-    values := #alloc([]u8, 64)
+    values := #alloc_many(u8, 64)
     state: u64 = 1
     for i in 0..64 {
       state = mix(state + #cast(u64, i)) % 1000003

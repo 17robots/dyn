@@ -90,8 +90,8 @@ fn start(workers: usize, capacity: usize, stack_size: usize) *Pool!io.IoErr in r
   pool.lock = sync.mutex()
   pool.ready = sync.condition()
   pool.idle = sync.condition()
-  pool.tasks = #alloc([]Task, capacity)
-  pool.workers = #alloc([]*thread.Thread, workers)
+  pool.tasks = #alloc_many(Task, capacity)
+  pool.workers = #alloc_many(*thread.Thread, workers)
   for i in 0..workers {
     spawned := thread.spawn_raw(#cast(fn(rawptr), worker), pool, thread.SpawnOptions{ stack_size: stack_size }) catch err {
       stop(pool) catch {}
@@ -156,8 +156,8 @@ pub fn start_spawned(workers: usize, capacity: usize, stack_size: usize, spawner
   pool.lock = sync.mutex()
   pool.ready = sync.condition()
   pool.idle = sync.condition()
-  pool.tasks = #alloc([]Task, capacity)
-  pool.natives = #alloc([]rawptr, workers)
+  pool.tasks = #alloc_many(Task, capacity)
+  pool.natives = #alloc_many(rawptr, workers)
   pool.spawner = spawner
   for i in 0..workers {
     native := spawner.spawn(spawner.data, stack_size, #cast(fn(rawptr) isize, worker), pool)

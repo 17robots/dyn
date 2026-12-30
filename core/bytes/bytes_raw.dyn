@@ -14,29 +14,29 @@ pub fn overlaps(left: []const u8, right: []const u8) bool {
 // misaligned.
 pub fn at<T>(data: []const u8, offset: usize) *const T {
   #assert(!#typeof(T).has_pointers, "bytes.at: T holds pointers; bytes must not become pointers")
-  #assert(#sizeof(T) != 0, "bytes.at: T has no size")
-  if offset > data.len || data.len - offset < #sizeof(T) {
+  #assert(#typeof(T).size != 0, "bytes.at: T has no size")
+  if offset > data.len || data.len - offset < #typeof(T).size {
     #panic("bytes.at: the value runs past the end of the bytes")
   }
   address := #cast(usize, &data[offset])
-  if address % #alignof(T) != 0 {
+  if address % #typeof(T).alignment != 0 {
     #panic("bytes.at: the offset is not aligned for the type")
   }
   return #cast(*const T, address)
 }
 
-// data as whole Ts, writable: data.len / #sizeof(T) of them, any bytes past
+// data as whole Ts, writable: data.len / #typeof(T).size of them, any bytes past
 // the last whole T left out. Panics when data does not start at an address
 // aligned for T.
 pub fn view<T>(data: []u8) []T {
   #assert(!#typeof(T).has_pointers, "bytes.view: T holds pointers; bytes must not become pointers")
-  #assert(#sizeof(T) != 0, "bytes.view: T has no size")
-  count := data.len / #sizeof(T)
+  #assert(#typeof(T).size != 0, "bytes.view: T has no size")
+  count := data.len / #typeof(T).size
   if count == 0 {
     empty: []T
     return empty
   }
-  if #cast(usize, &data[0]) % #alignof(T) != 0 {
+  if #cast(usize, &data[0]) % #typeof(T).alignment != 0 {
     #panic("bytes.view: the bytes are not aligned for the type")
   }
   return #slice(#cast(*T, &data[0]), count)
@@ -50,5 +50,5 @@ pub fn of<T>(items: []T) []u8 {
     empty: []u8
     return empty
   }
-  return #slice(#cast(*u8, &items[0]), items.len * #sizeof(T))
+  return #slice(#cast(*u8, &items[0]), items.len * #typeof(T).size)
 }

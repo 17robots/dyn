@@ -70,8 +70,8 @@ fn main() {
     defer { pool.stop(p) catch {} }
 
     n: usize = 65536
-    src := #alloc([]i64, n)
-    dst := #alloc([]i64, n)
+    src := #alloc_many(i64, n)
+    dst := #alloc_many(i64, n)
     for i in 0..n {
       src[i] = #cast(i64, i)
     }

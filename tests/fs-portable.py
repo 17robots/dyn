@@ -268,7 +268,7 @@ fn main() {
   require(position(&source) == 5, "copy_range moved the source")
   fs.close(&ranged)
   fs.close(&source)
-  wanted := #alloc([]u8, 100014)
+  wanted := #alloc_many(u8, 100014)
   wanted[0] = 'h'
   wanted[1] = 'e'
   wanted[2] = 'a'

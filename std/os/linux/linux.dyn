@@ -5,6 +5,7 @@
 use "std/os/linux/sys"
 use "core/io"
 use "core/slice"
+use "core/math"
 
 // value, or its failure when it is a negative system result.
 fn check(value: isize) isize!io.IoErr {
@@ -47,9 +48,9 @@ pub fn process_arguments() [][]const u8 in region {
     count += 1
   }
 
-  bytes := #alloc([]u8, used)
+  bytes := #alloc_many(u8, used)
   _ = slice.copy(bytes, temporary[..used])
-  arguments := #alloc([][]const u8, count)
+  arguments := #alloc_many([]const u8, count)
   start: usize = 0
   at: usize = 0
   i = 0
@@ -103,7 +104,7 @@ pub fn fork_process() isize!io.IoErr {
 }
 
 fn terminate(text: []const u8) *u8 in region {
-  bytes := #alloc([]u8, text.len + 1)
+  bytes := #alloc_many(u8, text.len + 1)
   for i in 0..text.len {
     bytes[i] = text[i]
   }
@@ -125,7 +126,7 @@ pub fn execute(path: []const u8, arguments: [][]const u8) isize {
     path_raw := terminate(path)
     if path_raw == nil { return -28 }
     length := arguments.len
-    pointers := #alloc([]CStringPointer, length + 1)
+    pointers := #alloc_many(CStringPointer, length + 1)
     for i in 0..length {
       pointers[i] = CStringPointer{ value: terminate(arguments[i]) }
       if pointers[i].value == nil { return -28 }
@@ -258,9 +259,9 @@ pub struct Stack { bytes: []u8, code: isize }
 // A stack of size bytes, rounded up to whole pages, in its own private
 // anonymous mapping that is reserved lazily, with StackGuard bytes of no
 // access below it so an overflow faults instead of writing into the next
-// mapping. size must leave room for the guard and rounding below #max(usize).
+// mapping. size must leave room for the guard and rounding below math.max_value<usize>().
 pub fn stack_map(size: usize) Stack {
-  if size > #max(usize) - StackGuard - 4095 { return Stack{ code: -22 } }
+  if size > math.max_value<usize>() - StackGuard - 4095 { return Stack{ code: -22 } }
   usable := (size + 4095) / 4096 * 4096
   total := StackGuard + usable
   address := sys.syscall6(sys.Mmap, 0, total, 3, 16418, -1, 0)

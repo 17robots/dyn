@@ -26,7 +26,7 @@ fn main() {
       for i in 0..8 { secret[i] = 3 }
       for i in 0..12 { associated[i] = 4 }
       parameters := password.Argon2Parameters{ memory: 32, iterations: 3, parallelism: 4 }
-      workspace := #alloc([]u64, password.argon2id_workspace_words(parameters))
+      workspace := #alloc_many(u64, password.argon2id_workspace_words(parameters))
       tag: [32]u8
       password.argon2id_keyed(tag[..], secret_password[..], salt[..], secret[..], associated[..], parameters, workspace) catch { #panic("unexpected failure") }
       console.println("{}", hex.encode(tag[..]))
@@ -52,8 +52,8 @@ fn main() {
       return
     }
     parameters := password.Argon2Parameters{ memory: number(arguments[3]), iterations: number(arguments[4]), parallelism: number(arguments[5]) }
-    workspace := #alloc([]u64, password.argon2id_workspace_words(parameters))
-    hash := #alloc([]u8, number(arguments[6]))
+    workspace := #alloc_many(u64, password.argon2id_workspace_words(parameters))
+    hash := #alloc_many(u8, number(arguments[6]))
     password.argon2id(hash, #cast([]const u8, arguments[1]), #cast([]const u8, arguments[2]), parameters, workspace) catch { #panic("unexpected failure") }
     text: [512]u8
     encoded := password.argon2id_encode(text[..], parameters, #cast([]const u8, arguments[2]), hash)

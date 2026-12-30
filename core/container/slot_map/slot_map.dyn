@@ -9,13 +9,15 @@
 // Combine with list.free_push/free_pop for slot reuse. Handles are process
 // local; they are not stable IDs to serialize or a security capability.
 
+use "core/math"
 pub struct Handle { index: u32, generation: u32 }
 
 // Prepares a fresh or reused slot: gives every field except generation its
 // fresh value and marks the slot live.
 pub fn reset<T>(node: *T) {
   generation := node.generation
-  #init(node)
+  zero: T
+  node.* = zero
   if generation % 2 == 0 {
     generation = #wrapping(generation + 1)
   }
@@ -35,19 +37,19 @@ pub fn is_live<T>(node: *const T) bool {
 
 // The handle for node, which must be an element of slots.
 pub fn handle_of<T>(slots: []T, node: *const T) Handle {
-  if slots.len == 0 || #sizeof(T) == 0 {
+  if slots.len == 0 || #typeof(T).size == 0 {
     #panic("handle_of: node is not an element of slots")
   }
   base := #cast(usize, &slots[0])
   address := #cast(usize, node)
-  if address < base || (address - base) % #sizeof(T) != 0 {
+  if address < base || (address - base) % #typeof(T).size != 0 {
     #panic("handle_of: node is not an element of slots")
   }
-  index := (address - base) / #sizeof(T)
+  index := (address - base) / #typeof(T).size
   if index >= slots.len {
     #panic("handle_of: node is not an element of slots")
   }
-  if index > #cast(usize, #max(u32)) {
+  if index > #cast(usize, math.max_value<u32>()) {
     #panic("handle_of: slot index exceeds u32 range")
   }
   return Handle{ index: #cast(u32, index), generation: node.generation }

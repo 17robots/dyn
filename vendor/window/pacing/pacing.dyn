@@ -5,6 +5,7 @@
 // Mirrors dyn_window_timing in vendor/window/native/window.h.
 
 // support bits: the backend delivers frame signals, presentation feedback.
+use "core/reflect"
 pub const Signal: u32 = 1
 pub const Presentation: u32 = 2
 // flags bits of a shown frame, as the window system reports them.
@@ -34,9 +35,9 @@ pub struct Timing {
   flags: u32,
   support: u32,
 }
-#assert(#sizeof(Timing) == 80)
-#assert(#offsetof(Timing, signal_ns) == 48)
-#assert(#offsetof(Timing, flags) == 72)
+#assert(#typeof(Timing).size == 80)
+#assert(reflect.field_offset<Timing>("signal_ns") == 48)
+#assert(reflect.field_offset<Timing>("flags") == 72)
 
 // Whether the window system has asked for the next frame: true once the
 // latest requested signal has arrived, and when no request is outstanding.

@@ -154,7 +154,7 @@ fn upload_rgba_rows(api: *const gl.Api, texture: u32, pixels: []const u8, width,
   } else {
     region scratch {
       row_bytes := w * 4
-      tight := #alloc([]u8, row_bytes * h)
+      tight := #alloc_many(u8, row_bytes * h)
       for row in 0..h {
         src_at := row * stride
         dst_at := row * row_bytes
@@ -348,7 +348,7 @@ fn cached(batch: *Batch, stream: *Stream, bound_image: *u32, font: software.Font
           } else {
             region scratch {
               h := #cast(usize, bitmap.height)
-              tight := #alloc([]u8, row_bytes * h)
+              tight := #alloc_many(u8, row_bytes * h)
               for row in 0..h {
                 src_at := row * bitmap.stride
                 dst_at := row * row_bytes

@@ -541,7 +541,7 @@ uint32_t parser_return_type(Parser *p, bool stop_at_brace) {
   }
   return ok;
 }
-/* #sizeof / #alignof / #typeof / #max / #min accept either a type or a value. */
+/* #typeof accepts either a type or a value. */
 bool parser_resource_error(Parser *p) {
   return p->tree->error_kind >= EXP_ALLOCATION_ERROR;
 }
@@ -981,27 +981,40 @@ static uint32_t parse(Parser *p, int minimum) {
           at(p, token.start, "#bitcast") ? EXP_BITCAST : 0);
       primary = true;
     }
-  } else if (is(p, "#sizeof") || is(p, "#alignof") || is(p, "#typeof") || is(p, "#offsetof") ||
-             is(p, "#max") || is(p, "#min") || is(p, "#variants")) {
-    /* #max and #min share #sizeof's node and #variants #typeof's; compaction
-       tells them apart by name. */
-    ExpKind kind = is(p, "#sizeof") || is(p, "#max") || is(p, "#min") ? EXP_SIZE : is(p, "#alignof") ? EXP_ALIGN : is(p, "#typeof") || is(p, "#variants") ? EXP_TYPEOF : EXP_OFFSET;
+  } else if (is(p, "#sizeof")) {
+    parser_fail(p, token.start, "#sizeof was removed: use #typeof(T).size instead");
+    return NONE;
+  } else if (is(p, "#alignof")) {
+    parser_fail(p, token.start, "#alignof was removed: use #typeof(T).alignment instead");
+    return NONE;
+  } else if (is(p, "#offsetof")) {
+    parser_fail(p, token.start, "#offsetof was removed: use reflect.field_offset<T>(\"field\") from core/reflect instead");
+    return NONE;
+  } else if (is(p, "#min")) {
+    parser_fail(p, token.start, "#min was removed: use math.min_value<T>() from core/math instead");
+    return NONE;
+  } else if (is(p, "#max")) {
+    parser_fail(p, token.start, "#max was removed: use math.max_value<T>() from core/math instead");
+    return NONE;
+  } else if (is(p, "#variants")) {
+    parser_fail(p, token.start, "#variants was removed: use enums.all<E>() from core/enums instead");
+    return NONE;
+  } else if (is(p, "#typeof")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
-    uint32_t child = kind == EXP_OFFSET ? parser_type(p) : type_or_expr(p);
-    if (kind == EXP_OFFSET) {
-      expect(p, ","); uint32_t field = parser_name(p);
-      if (!p->tree->error) p->tree->nodes[child].next = field;
-    }
+    uint32_t child = type_or_expr(p);
     --p->bracket_depth;
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end; expect(p, ")");
-    left = parser_node(p, kind, token.start, end, child, (Token){0});
+    left = parser_node(p, EXP_TYPEOF, token.start, end, child, (Token){0});
     /* #typeof(T).kind: reflection reads fields directly. */
-    if (kind == EXP_TYPEOF) primary = true;
-  } else if (is(p, "#metaof") || is(p, "#meta")) {
-    bool is_query = is(p, "#meta");
+    primary = true;
+  } else if (is(p, "#meta")) {
+    parser_fail(p, token.start, "#meta(subject, Tag) query was replaced by #has_meta(subject, Tag)");
+    return NONE;
+  } else if (is(p, "#metaof") || is(p, "#has_meta")) {
+    bool is_query = is(p, "#has_meta");
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -1012,7 +1025,7 @@ static uint32_t parse(Parser *p, int minimum) {
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end; expect(p, ")");
     if (!p->tree->error && subject != NONE) p->tree->nodes[subject].next = meta_type;
-    left = parser_node(p, is_query ? EXP_META : EXP_METAOF, token.start, end, subject, (Token){0});
+    left = parser_node(p, is_query ? EXP_HAS_META : EXP_METAOF, token.start, end, subject, (Token){0});
     primary = true;
   } else if (is(p, "#field")) {
     parser_lex(p); expect(p, "(");
@@ -1175,8 +1188,8 @@ static uint32_t parse(Parser *p, int minimum) {
     primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
              is(p, "#fma") || is(p, "#clz") || is(p, "#ctz") || is(p, "#popcnt") ||
-             is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_shuffle") ||
-             is(p, "#simd_eq") || is(p, "#simd_lt") || is(p, "#simd_le") ||
+             is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_shuffle") || is(p, "#simd_lookup") ||
+             is(p, "#simd_eq") || is(p, "#simd_lt") ||
              is(p, "#simd_movemask")) {
     /* A math builtin names a function of the compiler's prelude, so
        #sqrt(x) parses as a call. */
@@ -1200,33 +1213,29 @@ static uint32_t parse(Parser *p, int minimum) {
     parser_fail(p, token.start, "#simd_dot was removed: use core/simd (simd.dot_f32x4 / dot_f64x2) instead");
     return NONE;
   } else if (is(p, "#swap_delete")) {
-    parser_fail(p, token.start, "#swap_delete was removed: use slice.swap_delete(&xs, index) from core/slice instead");
+    parser_fail(p, token.start, "#swap_delete was removed: use slice.swap_remove(&xs, index) from core/slice instead");
     return NONE;
   } else if (is(p, "#soa")) {
     parser_fail(p, token.start, "#soa was removed: use explicit parallel arrays in a struct instead");
+    return NONE;
+  } else if (is(p, "#simd_le")) {
+    parser_fail(p, token.start, "#simd_le was removed: use #simd_lt(a, b) | #simd_eq(a, b) instead");
     return NONE;
   } else if (is(p, "#simd_gt")) {
     parser_fail(p, token.start, "#simd_gt was removed: use #simd_lt(b, a) instead");
     return NONE;
   } else if (is(p, "#simd_ge")) {
-    parser_fail(p, token.start, "#simd_ge was removed: use #simd_le(b, a) instead");
+    parser_fail(p, token.start, "#simd_ge was removed: use #simd_lt(b, a) | #simd_eq(b, a) instead");
     return NONE;
   } else if (is(p, "#simd_shuffle_bytes")) {
-    parser_fail(p, token.start, "#simd_shuffle_bytes was removed: use #simd_shuffle(table, idx) instead");
+    parser_fail(p, token.start, "#simd_shuffle_bytes was removed: use #simd_lookup(table, idx) instead");
     return NONE;
   } else if (is(p, "#len")) {
     parser_fail(p, token.start, "#len was removed: use xs.len instead");
     return NONE;
   } else if (is(p, "#init")) {
-    ExpKind kind = EXP_LEN;
-    parser_lex(p); expect(p, "(");
-    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-    ++p->bracket_depth;
-    uint32_t child = parser_expression(p, 0);
-    --p->bracket_depth;
-    p->no_struct_literal = prev_no_struct;
-    uint32_t end = p->token.end;
-    expect(p, ")"); left = parser_node(p, kind, token.start, end, child, (Token){0});
+    parser_fail(p, token.start, "#init was removed: assign a fresh value instead (p.* = .{} or fresh: T; p.* = fresh)");
+    return NONE;
   } else if (is(p, "#take")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
@@ -1238,19 +1247,38 @@ static uint32_t parse(Parser *p, int minimum) {
     expect(p, ")"); left = parser_node(p, EXP_TAKE, token.start, end, child, (Token){0});
     primary = true;
   } else if (is(p, "#alloc") || is(p, "#try_alloc")) {
-    ExpKind akind = is(p, "#try_alloc") ? EXP_TRY_ALLOC : EXP_ALLOC;
+    bool is_try = is(p, "#try_alloc");
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
     uint32_t first = type_or_expr(p);
-    if (!p->tree->error && take(p, ",")) {
-      uint32_t count = parser_expression(p, 0);
-      if (first != NONE && !p->tree->error) p->tree->nodes[first].next = count;
+    if (!p->tree->error && is(p, ",")) {
+      parser_fail(p, p->token.start,
+                  is_try ? "#try_alloc takes a single type T; use #try_alloc_many(T, count) to allocate a slice"
+                         : "#alloc takes a single type T; use #alloc_many(T, count) to allocate a slice");
+      --p->bracket_depth;
+      p->no_struct_literal = prev_no_struct;
+      return NONE;
     }
     --p->bracket_depth;
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end;
-    expect(p, ")"); left = parser_node(p, akind, token.start, end, first, (Token){0});
+    expect(p, ")"); left = parser_node(p, is_try ? EXP_TRY_ALLOC : EXP_ALLOC, token.start, end, first, (Token){0});
+    primary = true;
+  } else if (is(p, "#alloc_many") || is(p, "#try_alloc_many")) {
+    bool is_try = is(p, "#try_alloc_many");
+    parser_lex(p); expect(p, "(");
+    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
+    ++p->bracket_depth;
+    uint32_t elem = parser_type(p);
+    expect(p, ",");
+    uint32_t count = parser_expression(p, 0);
+    --p->bracket_depth;
+    p->no_struct_literal = prev_no_struct;
+    uint32_t end = p->token.end;
+    expect(p, ")");
+    if (elem != NONE && !p->tree->error) p->tree->nodes[elem].next = count;
+    left = parser_node(p, is_try ? EXP_TRY_ALLOC_MANY : EXP_ALLOC_MANY, token.start, end, elem, (Token){0});
     primary = true;
   } else if (is(p, "#tie")) {
     parser_lex(p); expect(p, "(");
@@ -1278,8 +1306,10 @@ static uint32_t parse(Parser *p, int minimum) {
     parser_lex(p); expect(p, "(");
     uint32_t end = p->token.end;
     expect(p, ")"); left = parser_node(p, EXP_RACE_SYNC, token.start, end, NONE, (Token){0});
-  } else if (is(p, "#clear") || is(p, "#clone")) {
-    ExpKind kind = is(p, "#clear") ? EXP_CLEAR : EXP_CLONE;
+  } else if (is(p, "#clone")) {
+    parser_fail(p, token.start, "#clone was removed: use mem.clone(val) (or mem.clone_array(&xs) / mem.clone_map(&m)) from core/mem instead");
+    return NONE;
+  } else if (is(p, "#clear")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -1287,10 +1317,10 @@ static uint32_t parse(Parser *p, int minimum) {
     --p->bracket_depth;
     p->no_struct_literal = prev_no_struct;
     uint32_t end = p->token.end;
-    expect(p, ")"); left = parser_node(p, kind, token.start, end, child, (Token){0});
-    if (kind == EXP_CLONE) primary = true;
-  } else if (is(p, "#push") || is(p, "#delete") || is(p, "#reserve")) {
-    ExpKind kind = is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : EXP_RESERVE;
+    expect(p, ")"); left = parser_node(p, EXP_CLEAR, token.start, end, child, (Token){0});
+  } else if (is(p, "#push") || is(p, "#delete") || is(p, "#remove") || is(p, "#reserve") || is(p, "#try_reserve") || is(p, "#get")) {
+    ExpKind kind = is(p, "#push") ? EXP_PUSH : is(p, "#delete") ? EXP_DELETE : is(p, "#remove") ? EXP_REMOVE :
+                   is(p, "#get") ? EXP_GET : is(p, "#try_reserve") ? EXP_TRY_RESERVE : EXP_RESERVE;
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -1302,7 +1332,7 @@ static uint32_t parse(Parser *p, int minimum) {
     expect(p, ")");
     if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
     left = parser_node(p, kind, token.start, end, a0, (Token){0});
-    if (kind == EXP_DELETE) primary = true;
+    if (kind == EXP_DELETE || kind == EXP_GET || kind == EXP_TRY_RESERVE) primary = true;
   } else if (is(p, "#pop")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
@@ -1314,7 +1344,7 @@ static uint32_t parse(Parser *p, int minimum) {
     expect(p, ")");
     left = parser_node(p, EXP_POP, token.start, end, child, (Token){0});
     primary = true;
-  } else if (is(p, "#upsert")) {
+  } else if (is(p, "#set")) {
     parser_lex(p); expect(p, "(");
     bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
     ++p->bracket_depth;
@@ -1327,13 +1357,15 @@ static uint32_t parse(Parser *p, int minimum) {
     expect(p, ")");
     if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
     if (a1 != NONE && !p->tree->error) p->tree->nodes[a1].next = a2;
-    left = parser_node(p, EXP_UPSERT, token.start, end, a0, (Token){0});
-    primary = true;
+    left = parser_node(p, EXP_SET, token.start, end, a0, (Token){0});
+  } else if (is(p, "#upsert")) {
+    parser_fail(p, token.start, "#upsert was removed: use #get(&m, key) and #set(&m, key, value) instead");
+    return NONE;
   } else if (is(p, "#reverse")) {
     parser_fail(p, token.start, "#reverse was removed: write a condition loop, `i := items.len` then `for i > 0 { i -= 1; ... }`");
     return NONE;
   } else if (is(p, "#adopt")) {
-    parser_fail(p, token.start, "#adopt was removed: use a struct-owned `mem: region` with `#take`, or `in out { #clone(...) }`");
+    parser_fail(p, token.start, "#adopt was removed: use a struct-owned `mem: region` with `#take`, or `in out { mem.clone(...) }`");
     return NONE;
   } else {
     parser_fail(p, token.start, "expected expression");

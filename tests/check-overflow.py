@@ -27,8 +27,8 @@ fn main() {
   program := process.start()
   region {
     m: map[u64]u64
-    m[18446744073709551615] = 7
-    console.println("std {}", m[18446744073709551615] catch 0)
+    #set(&m, 18446744073709551615, 7)
+    console.println("std {}", (#get(&m, 18446744073709551615) catch nil).*)
   }
   high: u32 = 0x80000000
   console.println("wrapping {} {}", #wrapping(high * 2), #wrapping(high * 2 + 1))

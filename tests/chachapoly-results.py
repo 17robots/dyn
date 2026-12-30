@@ -25,7 +25,7 @@ use "core/slice"
 fn check(ok: bool) { if !ok { #panic("native AEAD contract") } }
 fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const u8, cipher: []const u8, expected: []const u8) {
  region {
- output := #alloc([]u8, message.len)
+ output := #alloc_many(u8, message.len)
  tag: [16]u8
  check(seal_ok(output,tag[..],message,aad,key,nonce))
  check(bytes.equal(output,cipher) && bytes.equal(tag[..],expected))
@@ -43,14 +43,14 @@ fn vector(key: []const u8, nonce: []const u8, aad: []const u8, message: []const 
  check(!open_ok(output,cipher,tag[..],aad,key,wrong_nonce[..nonce.len]))
  for byte in output { check(byte == 165) }
  if cipher.len != 0 {
-  changed := #alloc([]u8, cipher.len)
+  changed := #alloc_many(u8, cipher.len)
   for i in 0..cipher.len { changed[i] = cipher[i] }
   changed[0] ^= 1
   check(!open_ok(output,changed,tag[..],aad,key,nonce))
   for byte in output { check(byte == 165) }
  }
  if aad.len != 0 {
-  changed_aad := #alloc([]u8, aad.len)
+  changed_aad := #alloc_many(u8, aad.len)
   for i in 0..aad.len { changed_aad[i] = aad[i] }
   changed_aad[0] ^= 1
   check(!open_ok(output,cipher,tag[..],changed_aad,key,nonce))
@@ -115,7 +115,7 @@ SOURCE+=r''' key: [32]u8
  check(!seal_ok(storage[..1],tag[..],"x","",storage[..32],nonce[..]))
  check(!open_ok(storage[..1],"x",storage[..16],"",key[..],nonce[..]))
  for byte in storage { check(byte == 0) }
- if #sizeof(usize) == 8 {
+ if #typeof(usize).size == 8 {
   oversize_payload: u64 = 274877906881
   huge := #slice(&key[0], #cast(usize,oversize_payload))
   check(!seal_ok(huge,tag[..],huge,"",key[..],nonce[..]))

@@ -66,7 +66,7 @@ fn main() {
   expected: [5]f32 = [-1.0,-0.5,0.0,0.5,0.999969482421875]
   for i in 0..5 { check(decoded.samples[i] == expected[i]) }
   // Every individual header/data mutation must return or decode, never trap.
-  work := #alloc([]u8, reference.len)
+  work := #alloc_many(u8, reference.len)
   _ = slice.copy(work,reference)
   for at in 0..work.len {
     for bit in 0..8 {

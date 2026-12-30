@@ -58,7 +58,7 @@ pub fn decode(source: []const u8) Block!parse.ParseErr in region out {
   // Stage stripped base64 in a scratch region, then decode directly into the
   // caller's region so zero scratch leaks.
   region scratch {
-    staged := #alloc([]u8, encoded_length)
+    staged := #alloc_many(u8, encoded_length)
     pos: usize = 0
     scan := body_start
     for scan < body_end {

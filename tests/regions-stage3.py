@@ -50,6 +50,7 @@ def run_dyn(source: str, *, compiler: str = DYN_DEBUG, extra_build: list[str] | 
 
 
 HAPPY = r'''
+use "core/mem"
 use "std/console"
 
 enum LookupErr {
@@ -89,65 +90,70 @@ struct Document {
 fn doc_open(name: str, first: str) Document {
   d: Document
   in d.mem {
-    d.title = #clone(name)
-    #push(&d.lines, #clone(first))
+    d.title = mem.clone(name)
+    #push(&d.lines, mem.clone(first))
   }
   return #take(&d)
 }
 
 fn require_key(m: *const map[str]i64, k: str) i64!LookupErr {
-  return m[k] catch { fail .Missing }
+  p := #get(m, k) catch { fail .Missing }
+  return p.*
 }
 
 fn get_or<K, V>(m: *const map[K]V, k: K, def: V) V {
-  return m[k] catch def
+  p := #get(m, k) catch { return def }
+  return p.*
 }
 
 fn doc_read_title(docs: *const map[u64]Document, id: u64) str! in region {
-  d := try &docs[id]
-  return #clone(d.title)
+  d := try #get(docs, id)
+  return mem.clone(d.title)
 }
 
 fn main() {
   region app {
-    // 1. Basic map[str]i64: empty, reserve, insert, overwrite, lookup, catch, in, upsert, delete, clear, clone
+    // 1. Basic map[str]i64: empty, reserve, #set, overwrite, #get, catch, in, #delete, #clear, #clone
     hits: map[str]i64
     console.println("empty:{},{}", hits.len, hits.cap)
     #reserve(&hits, 16)
     console.println("reserved:{},{}", hits.len, hits.cap >= 16)
 
-    hits["/home"] = 10
-    hits["/about"] = 20
-    hits[""] = 99
-    hits["/home"] = 15
+    #set(&hits, "/home", 10)
+    #set(&hits, "/about", 20)
+    #set(&hits, "", 99)
+    #set(&hits, "/home", 15)
 
-    // Key from a short-lived scratch region is automatically cloned into `hits`'s region!
+    // Key from a short-lived scratch region must be explicitly cloned into `hits`'s region!
     region scratch {
-      tmp := #clone("/scratch-key")
+      tmp := mem.clone("/scratch-key")
       in app {
-        hits[tmp] = 77
+        #set(&hits, mem.clone(tmp), 77)
       }
     }
 
-    h1 := hits["/home"] catch -1
-    h2 := hits["/missing"] catch -1
-    h3 := hits[""] catch -1
-    h4 := hits["/scratch-key"] catch -1
+    h1 := get_or(&hits, "/home", -1)
+    h2 := get_or(&hits, "/missing", -1)
+    h3 := get_or(&hits, "", -1)
+    h4 := get_or(&hits, "/scratch-key", -1)
     console.println("str:{},{},{},{},{},{}", hits.len, h1, h2, h3, h4, "/about" in hits)
     console.println("miss-in:{},req:{},{}", "/nope" in hits,
                     require_key(&hits, "/about") catch -5,
                     require_key(&hits, "/nope") catch -5)
 
-    // #upsert(&m, k, init)
-    #upsert(&hits, "/count", 0).* += 1
-    #upsert(&hits, "/count", 0).* += 4
-    #upsert(&hits, "/home", 999).* += 5
-    console.println("upsert:{},{}", hits["/count"] catch -1, hits["/home"] catch -1)
+    // Explicit get-or-set pattern (replaces removed #upsert)
+    p_cnt := #get(&hits, "/count") catch nil
+    if p_cnt != nil { p_cnt.* += 1 } else { #set(&hits, "/count", 1) }
+    p_cnt2 := #get(&hits, "/count") catch nil
+    if p_cnt2 != nil { p_cnt2.* += 4 } else { #set(&hits, "/count", 4) }
+    p_home := #get(&hits, "/home") catch { #panic("missing /home") }
+    p_home.* += 5
+    console.println("upsert:{},{}", get_or(&hits, "/count", -1), get_or(&hits, "/home", -1))
 
-    // &m[k] mutable & const pointer lookup
-    p_about := &hits["/about"] catch { #panic("missing /about") }
+    // #get(&m, k) mutable & const pointer lookup
+    p_about := #get(&hits, "/about") catch { #panic("missing /about") }
     p_about.* += 2
-    console.println("ref:{}", hits["/about"] catch -1)
+    console.println("ref:{}", get_or(&hits, "/about", -1))
 
     // Iteration: for k in m, for k, v in m, for k, *v in m
     key_count: usize = 0
@@ -160,9 +166,9 @@ fn main() {
     console.println("iter:{},{},{}", key_count, sum_before, sum_after)
 
     // #clone(&hits), #delete(&hits, k), #clear(&hits)
-    cloned := #clone(&hits)
-    d1 := #delete(&hits, "/about")
-    d2 := #delete(&hits, "/about")
+    cloned := mem.clone_map(&hits)
+    d1 := #delete(&hits, "/about") catch -1
+    d2 := #delete(&hits, "/about") catch -1
     console.println("del:{},{},{},{}", d1, d2, hits.len, cloned.len)
     #clear(&hits)
     console.println("clear:{},{}", hits.len, "/home" in hits)
@@ -171,17 +177,17 @@ fn main() {
     nums: map[i64]i64
     for i in 0..500 {
       k := #cast(i64, i)
-      nums[k] = k * 3
+      #set(&nums, k, k * 3)
     }
     for i in 0..250 {
-      _ = #delete(&nums, #cast(i64, i * 2))
+      _ = #delete(&nums, #cast(i64, i * 2)) catch {}
     }
     odd_ok: usize = 0
     even_gone: usize = 0
     for i in 0..500 {
       k := #cast(i64, i)
       if i % 2 == 1 {
-        if (nums[k] catch -1) == k * 3 { odd_ok += 1 }
+        if get_or(&nums, k, #cast(i64, -1)) == k * 3 { odd_ok += 1 }
       } else {
         if !(k in nums) { even_gone += 1 }
       }
@@ -190,45 +196,46 @@ fn main() {
 
     // 3. Unique-bytes struct key `map[Point]i64` + enum key `map[Color]str`
     grid: map[Point]i64
-    grid[Point{ x: 1, y: 2 }] = 100
-    grid[Point{ x: -3, y: 4 }] = 200
+    #set(&grid, Point{ x: 1, y: 2 }, 100)
+    #set(&grid, Point{ x: -3, y: 4 }, 200)
     palette: map[Color]str
-    palette[Color.Red] = "red"
-    palette[Color.Blue] = "blue"
+    #set(&palette, Color.Red, "red")
+    #set(&palette, Color.Blue, "blue")
     console.println("struct-enum:{},{},{}",
-                    grid[Point{ x: 1, y: 2 }] catch 0,
-                    grid[Point{ x: 9, y: 9 }] catch -1,
-                    palette[Color.Blue] catch "none")
+                    get_or(&grid, Point{ x: 1, y: 2 }, #cast(i64, 0)),
+                    get_or(&grid, Point{ x: 9, y: 9 }, #cast(i64, -1)),
+                    get_or(&palette, Color.Blue, "none"))
 
     // 4. Custom hash/eq with heavy hash collisions (tests backward-shift wrap-around!)
     coll: map[ModKey, mod_hash, mod_eq]i64
     for i in 0..20 {
-      coll[ModKey{ id: #cast(u64, i) }] = #cast(i64, i * 10)
+      #set(&coll, ModKey{ id: #cast(u64, i) }, #cast(i64, i * 10))
     }
     for i in 0..10 {
-      _ = #delete(&coll, ModKey{ id: #cast(u64, i * 2) })
+      _ = #delete(&coll, ModKey{ id: #cast(u64, i * 2) }) catch {}
     }
     coll_sum: i64 = 0
     for i in 0..20 {
-      v := coll[ModKey{ id: #cast(u64, i) }] catch 0
-      coll_sum += v
+      p := #get(&coll, ModKey{ id: #cast(u64, i) }) catch nil
+      if p != nil { coll_sum += p.* }
     }
     console.println("custom:{},{}", coll.len, coll_sum)
 
-    // 5. map[u64]Document (`nocopy` + `mem: region` auto-release on overwrite, #upsert hit, #delete, #clear, exit)
+    // 5. map[u64]Document (`nocopy` + `mem: region` auto-release on overwrite, #get mutation, #delete, #clear, exit)
     docs: map[u64]Document
-    docs[1] = doc_open("a.md", "alpha")
-    docs[2] = doc_open("b.md", "beta")
-    docs[3] = doc_open("c.md", "gamma")
+    #set(&docs, 1, doc_open("a.md", "alpha"))
+    #set(&docs, 2, doc_open("b.md", "beta"))
+    #set(&docs, 3, doc_open("c.md", "gamma"))
     // Overwrite key 1 -> auto-releases old a.md region
-    docs[1] = doc_open("a2.md", "alpha2")
-    // #upsert on existing key 2 -> destroys unused fallback Document without leaking!
-    u2 := #upsert(&docs, 2, doc_open("unused.md", "nope"))
+    #set(&docs, 1, doc_open("a2.md", "alpha2"))
+    // #get on existing key 2 -> mutable pointer for in-place update without copying nocopy Document!
+    u2 := #get(&docs, 2) catch { #panic("missing doc 2") }
     in u2.mem {
-      #push(&u2.lines, #clone("beta2"))
+      #push(&u2.lines, mem.clone("beta2"))
     }
-    // Delete key 3 -> auto-releases c.md region
-    del3 := #delete(&docs, 3)
+    // Delete key 3 -> discarded Document auto-releases c.md region
+    del3 := true
+    _ = #delete(&docs, 3) catch { del3 = false }
     t1 := doc_read_title(&docs, 1) catch "err"
     t2 := doc_read_title(&docs, 2) catch "err"
     t3 := doc_read_title(&docs, 3) catch "gone"
@@ -238,7 +245,7 @@ fn main() {
     }
     console.println("docs:{},{},{},{},{},{}", del3, docs.len, t1, t2, t3, total_lines)
     #clear(&docs)
-    docs[9] = doc_open("final.md", "omega")
+    #set(&docs, 9, doc_open("final.md", "omega"))
     console.println("docs2:{},{}", docs.len, doc_read_title(&docs, 9) catch "err")
   }
 }
@@ -255,7 +262,7 @@ EXPECTED_HAPPY = (
     'upsert:5,20\n'
     'ref:22\n'
     'iter:5,223,228\n'
-    'del:true,false,4,5\n'
+    'del:23,-1,4,5\n'
     'clear:0,false\n'
     'nums:250,250,250,297\n'
     'struct-enum:100,-1,blue\n'
@@ -274,6 +281,7 @@ for name, comp, flags in [
 
 # 1b. Regression: auto-pin & region-struct overwrite must not share AST nodes under --race
 RACE_REG = r'''
+use "core/mem"
 use "std/console"
 
 struct Boxed {
@@ -287,7 +295,7 @@ struct Holder {
 }
 
 fn read_and_reset(h: *Holder) str in region {
-  out := #clone(h.box.label)
+  out := mem.clone(h.box.label)
   h.box.label = ""
   h.slot.* = Boxed{}
   return out
@@ -296,9 +304,9 @@ fn read_and_reset(h: *Holder) str in region {
 fn main() {
   region {
     b := Boxed{}
-    in b.mem { b.label = #clone("ok") }
+    in b.mem { b.label = mem.clone("ok") }
     s := Boxed{}
-    in s.mem { s.label = #clone("old") }
+    in s.mem { s.label = mem.clone("old") }
     h := Holder{ box: #take(&b), slot: &s }
     got := read_and_reset(&h)
     console.println("race:{}", got)
@@ -319,16 +327,16 @@ fn main() {
     m: map[str]usize
     for i in 0..256 {
       k := strings.format("key-{}", i)
-      m[k] = i
+      #set(&m, k, i)
     }
     sum: usize = 0
     for i in 0..256 {
       k := strings.format("key-{}", i)
-      v := m[k] catch { #panic("missing key") }
-      sum += v
+      p := #get(&m, k) catch { #panic("missing key") }
+      sum += p.*
     }
     // Loop condition reading a slice index updated each iteration.
-    xs := #alloc([]u8, 5)
+    xs := #alloc_many(u8, 5)
     xs[0] = 1
     xs[1] = 1
     xs[2] = 1
@@ -353,21 +361,22 @@ print('PASS race-loop-and-shortcircuit')
 
 # 2. Runtime panic test: deleting a pinned Document inside a map
 run_dyn(r'''#raw
+use "core/mem"
 struct Doc {
   title: str,
   mem: region,
 }
 fn wipe(docs: *map[u64]Doc, s: str) {
-  _ = #delete(docs, 1)
+  _ = #delete(docs, 1) catch {}
   _ = s
 }
 fn main() {
   region {
     docs: map[u64]Doc
     d: Doc
-    in d.mem { d.title = #clone("pinned") }
-    docs[1] = #take(&d)
-    p := &docs[1] catch { #panic("missing") }
+    in d.mem { d.title = mem.clone("pinned") }
+    #set(&docs, 1, #take(&d))
+    p := #get(&docs, 1) catch { #panic("missing") }
     in p.mem {
       s := p.title
       wipe(&docs, s)
@@ -380,6 +389,7 @@ print('PASS panic-delete-pinned-map-doc')
 # Concurrent read-borrows of a shared struct owning `mem: region` across 8 worker
 # threads must pin/unpin `active_count` atomically without racing or underflowing.
 CONCURRENT_PIN = r'''#raw
+use "core/mem"
 use "std/thread"
 use "std/console"
 
@@ -394,7 +404,7 @@ struct WorkerCtx {
 }
 
 fn measure(s: str) usize in region {
-  copy := #clone(s)
+  copy := mem.clone(s)
   return copy.len
 }
 
@@ -411,7 +421,7 @@ fn worker(ctx: *WorkerCtx) {
 fn main() {
   slot: SharedSlot
   in slot.mem {
-    slot.name = #clone("vault-primary")
+    slot.name = mem.clone("vault-primary")
   }
   ctxs: [8]WorkerCtx
   region {
@@ -454,9 +464,9 @@ fn recycle_worker(ctx: *RecycleCtx) {
     region {
       // Allocate >64 KiB across multiple default blocks so blocks spill into
       // region_overflow_blocks and are popped by other threads.
-      a := #alloc([]u64, 4096)
-      b := #alloc([]u64, 4096)
-      c := #alloc([]u64, 4096)
+      a := #alloc_many(u64, 4096)
+      b := #alloc_many(u64, 4096)
+      c := #alloc_many(u64, 4096)
       a[0] = ctx.id + #cast(u64, round)
       b[0] = a[0] + 1
       c[0] = b[0] + 1
@@ -487,14 +497,14 @@ print('PASS concurrent-overflow-race')
 # 3. Compile-time negative tests
 NEGATIVES = [
     ('insert-no-region',
-     'fn main() {\n  m: map[str]i64\n  m["a"] = 1\n}\n',
+     'fn main() {\n  m: map[str]i64\n  #set(&m, "a", 1)\n}\n',
      'requires an active region'),
-    ('upsert-no-region',
-     'fn main() {\n  m: map[str]i64\n  _ = #upsert(&m, "a", 1)\n}\n',
-     'requires an active region'),
-    ('compound-assign',
-     'fn main() {\n  region {\n    m: map[str]i64\n    m["a"] += 1\n  }\n}\n',
-     '#upsert'),
+    ('upsert-removed',
+     'fn main() {\n  region {\n    m: map[str]i64\n    _ = #upsert(&m, "a", 1)\n  }\n}\n',
+     '#upsert was removed'),
+    ('map-index-removed',
+     'fn main() {\n  region {\n    m: map[str]i64\n    _ = m["a"]\n  }\n}\n',
+     'maps are not indexable'),
     ('readonly-len',
      'fn main() {\n  region {\n    m: map[str]i64\n    m.len = 0\n  }\n}\n',
      'not assignable'),
@@ -502,10 +512,10 @@ NEGATIVES = [
      'fn main() {\n  region {\n    m: map[str]i64\n    m.cap = 0\n  }\n}\n',
      'not assignable'),
     ('const-insert',
-     'fn bad(m: *const map[str]i64) in region {\n  m["a"] = 1\n}\nfn main() {}\n',
+     'fn bad(m: *const map[str]i64) in region {\n  #set(m, "a", 1)\n}\nfn main() {}\n',
      'const'),
-    ('nocopy-val-read',
-     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    _ = docs[1]\n  }\n}\n',
+    ('nocopy-val-deref',
+     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    p := #get(&docs, 1) catch { return }\n    copy := p.*\n    _ = copy\n  }\n}\n',
      'nocopy'),
     ('nocopy-for-val',
      'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    for _, d in docs { _ = d }\n  }\n}\n',
@@ -519,20 +529,23 @@ NEGATIVES = [
     ('unhashable-float-key',
      'fn main() {\n  region {\n    m: map[f64]i64\n    _ = m.len\n  }\n}\n',
      'not default-hashable'),
-    ('invalidation-upsert-insert',
-     'fn main() {\n  region {\n    m: map[str]i64\n    p := #upsert(&m, "a", 1)\n    m["b"] = 2\n    _ = p.*\n  }\n}\n',
+    ('invalidation-get-set',
+     'fn main() {\n  region {\n    m: map[str]i64\n    #set(&m, "a", 1)\n    p := #get(&m, "a") catch { return }\n    #set(&m, "b", 2)\n    _ = p.*\n  }\n}\n',
      'container was modified'),
     ('invalidation-ref-delete',
-     'fn main() {\n  region {\n    m: map[str]i64\n    m["a"] = 1\n    p := &m["a"] catch { return }\n    _ = #delete(&m, "a")\n    _ = p.*\n  }\n}\n',
+     'fn main() {\n  region {\n    m: map[str]i64\n    #set(&m, "a", 1)\n    p := #get(&m, "a") catch { return }\n    _ = #delete(&m, "a") catch {}\n    _ = p.*\n  }\n}\n',
      'container was modified'),
     ('same-call-alias',
-     'fn mutate(m: *map[str]i64, p: *i64) in region {\n  m["b"] = 2\n  _ = p.*\n}\nfn main() {\n  region {\n    m: map[str]i64\n    mutate(&m, #upsert(&m, "a", 1))\n  }\n}\n',
+     'fn mutate(m: *map[str]i64, p: *i64) in region {\n  #set(m, "b", 2)\n  _ = p.*\n}\nfn main() {\n  region {\n    m: map[str]i64\n    #set(&m, "a", 1)\n    mutate(&m, #get(&m, "a") catch { return })\n  }\n}\n',
      'same call'),
     ('escape-val-inner',
-     'fn main() {\n  region outer {\n    m: map[i64]str\n    region inner {\n      s := #clone("hi")\n      m[1] = s\n    }\n  }\n}\n',
+     'use "core/mem"\nfn main() {\n  region outer {\n    m: map[i64]str\n    region inner {\n      s := mem.clone("hi")\n      #set(&m, 1, s)\n    }\n  }\n}\n',
      'shorter-lived'),
+    ('escape-key-inner',
+     'use "core/mem"\nfn main() {\n  region outer {\n    m: map[str]i64\n    region inner {\n      k := mem.clone("hi")\n      in outer {\n        #set(&m, k, 1)\n      }\n    }\n  }\n}\n',
+     'escapes'),
     ('clone-nocopy-val',
-     'struct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    _ = #clone(&docs)\n  }\n}\n',
+     'use "core/mem"\nstruct Doc {\n  mem: region,\n}\nfn main() {\n  region {\n    docs: map[u64]Doc\n    _ = mem.clone_map(&docs)\n  }\n}\n',
      'nocopy'),
 ]
 

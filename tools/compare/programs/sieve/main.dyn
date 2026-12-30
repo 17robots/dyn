@@ -4,7 +4,7 @@ const Limit: usize = 100000000
 
 fn main() {
   region {
-    composite := #alloc([]bool, Limit + 1)
+    composite := #alloc_many(bool, Limit + 1)
     count: usize = 0
     for i in 2..=Limit {
       if !composite[i] {

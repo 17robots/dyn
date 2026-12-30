@@ -4,6 +4,7 @@
 // scause, stval, sret); see TrapFrame in riscv64.dyn,
 // whose size (TrapFrameBytes) the stack adjustments use.
 
+use "core/reflect"
 extern fn trap_hook "dyn_hook_trap"(frame: *TrapFrame)
 extern fn hart_prepare "dyn_riscv64_hart_prepare"()
 extern fn hart_hook "dyn_hook_hart_start"(hart: usize)
@@ -67,13 +68,13 @@ fn trap_entry_code() {
     "call {}"
     "mv a0, sp"
     "tail {}"
-  }, TrapFrameDown, TrapFrameBytes, TrapFrameDown, #offsetof(TrapFrame, epc),
-    #offsetof(TrapFrame, status), #offsetof(TrapFrame, cause), #offsetof(TrapFrame, tval), trap_hook,
+  }, TrapFrameDown, TrapFrameBytes, TrapFrameDown, reflect.field_offset<TrapFrame>("epc"),
+    reflect.field_offset<TrapFrame>("status"), reflect.field_offset<TrapFrame>("cause"), reflect.field_offset<TrapFrame>("tval"), trap_hook,
     trap_return)
 }
 
 // Restores frame, which must sit right below a kernel stack's top (frame +
-// #sizeof(TrapFrame) is the top), and returns from the trap: after a trap,
+// #typeof(TrapFrame).size is the top), and returns from the trap: after a trap,
 // and the first entry to a user task. Never returns.
 pub fn trap_return(frame: *TrapFrame) {
   #asm({
@@ -119,7 +120,7 @@ pub fn trap_return(frame: *TrapFrame) {
     "ld x31, 248(sp)"
     "ld sp, 16(sp)"
     "sret"
-  }, #offsetof(TrapFrame, status), TrapFrameBytes, #offsetof(TrapFrame, epc))
+  }, reflect.field_offset<TrapFrame>("status"), TrapFrameBytes, reflect.field_offset<TrapFrame>("epc"))
 }
 
 // A second hart's start for SBI hart_start: a0 the hart id, a1 the

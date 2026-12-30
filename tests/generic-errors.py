@@ -42,7 +42,7 @@ EXPLICIT = '''fn first<T>(items: []T) T {
 }
 
 fn sizes<T>(count: usize) usize {
-  return count * #sizeof(T)
+  return count * #typeof(T).size
 }
 
 fn main() {

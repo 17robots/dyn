@@ -57,7 +57,7 @@ fn native_create_private(path: []const u8, executable: bool) isize {
   if !wide.ok { return -123 }
   descriptor: [12]u32
   private_descriptor(&descriptor, executable)
-  security := SecurityAttributes{ length: #cast(u32, #sizeof(SecurityAttributes)), descriptor: &descriptor[0] }
+  security := SecurityAttributes{ length: #cast(u32, #typeof(SecurityAttributes).size), descriptor: &descriptor[0] }
   // GENERIC_WRITE, CREATE_NEW.
   handle := #cast(isize, #cast(usize, win_open(&wide.units[0], 1073741824, 7, &security, 1, 128, nil)))
   if !native_valid(handle) { return win_last_error() }
@@ -238,7 +238,7 @@ fn native_copy_range(source: *File, offset: u64, destination: *File, length: u64
   }
   range := CloneRange{ source: pointer(source.descriptor), source_offset: #cast(i64, offset + head), destination_offset: #cast(i64, position + head), length: #cast(i64, blocks) }
   returned: u32 = 0
-  if win_control(pointer(destination.descriptor), 623428, &range, #cast(u32, #sizeof(CloneRange)), nil, 0, &returned, nil) == 0 {
+  if win_control(pointer(destination.descriptor), 623428, &range, #cast(u32, #typeof(CloneRange).size), nil, 0, &returned, nil) == 0 {
     if existing.size < end {
       _ = native_resize(destination.descriptor, existing.size)
     }

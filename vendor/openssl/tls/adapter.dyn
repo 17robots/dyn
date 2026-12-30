@@ -32,7 +32,7 @@ pub fn certificate_subject(certificate: Certificate) str!io.IoErr in region {
   for (#cast(*const u8, #cast(usize, formatted) + length)).* != 0 {
     length += 1
   }
-  output := #alloc([]u8, length)
+  output := #alloc_many(u8, length)
   source := c.array(formatted, length)
   for i in 0..length {
     output[i] = source[i]
@@ -44,7 +44,7 @@ pub fn certificate_subject(certificate: Certificate) str!io.IoErr in region {
 pub fn error_string_alloc(code: u64) str in region {
   buf: [256]u8
   text := error_string(buf[..], code)
-  output := #alloc([]u8, text.len)
+  output := #alloc_many(u8, text.len)
   for i in 0..text.len {
     output[i] = text[i]
   }

@@ -59,7 +59,7 @@ fn main() {
     // http request_body_str / response_body_str
     req := http.Request{ body: msg }
     if http.request_body_str(&req) != msg { #panic("request_body_str") }
-    resp_buf := #alloc([]u8, 2)
+    resp_buf := #alloc_many(u8, 2)
     resp_buf[0] = 'o'
     resp_buf[1] = 'k'
     cresp := http.ClientResponse{ body: resp_buf, status: 200 }

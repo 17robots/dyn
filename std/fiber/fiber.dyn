@@ -25,6 +25,7 @@
 // Each OS thread has its own running fiber and isolated-fiber panic hook, so
 // multiple threads can run and yield independent fibers concurrently.
 
+use "core/math"
 pub enum State { Suspended, Running, Done, Panicked }
 
 // Why a fiber did not start or did not finish. System carries the system's
@@ -72,7 +73,7 @@ pub fn alloc_isolated<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!Fi
 struct Stack { bytes: []u8, code: isize }
 
 fn create_untyped(stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr in region {
-  if stack_size < 4096 || work == nil || stack_size > #max(usize) - StackGuard - 65536 { fail .InvalidInput }
+  if stack_size < 4096 || work == nil || stack_size > math.max_value<usize>() - StackGuard - 65536 { fail .InvalidInput }
   stack := stack_map(stack_size)
   if stack.code < 0 { fail .System(stack.code) }
   f := #alloc(Fiber)

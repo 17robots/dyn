@@ -1,6 +1,7 @@
 use parse "core/parse"
 use math "core/math"
 use binary "core/encoding/binary"
+use "core/mem"
 
 // A face borrows immutable font bytes. Keep them alive for every lookup/raster.
 // This initial reader supports SFNT TrueType outlines and Unicode cmap 4/12.
@@ -291,7 +292,7 @@ pub fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.
     // Each off-curve point produces at most 128 flattened edges; on-curve
     // segments need one. Bound this temporary expansion explicitly.
     if count > 8192 { fail .TooLarge(0) }
-    edges := #alloc([]Edge, count * 129 + ends.len)
+    edges := #try_alloc_many(Edge, count * 129 + ends.len) catch { fail .TooLarge(0) }
     used: usize = 0
     first: usize = 0
     for last in ends {
@@ -347,7 +348,7 @@ pub fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.
     }
     if used != 0 && width * height > 16777216 / used { fail .TooLarge(0) }
     in out {
-      bitmap.pixels = #alloc([]u8, width * height)
+      bitmap.pixels = #try_alloc_many(u8, width * height) catch { fail .TooLarge(0) }
     }
     for y in 0..height {
       for x in 0..width {
@@ -397,9 +398,11 @@ pub fn atlas(face: *const Face, codepoints: []const u32, pixels_per_em: usize, w
   if line <= 0 { fail .Invalid(0) }
   scale := #cast(f64, pixels_per_em) / #cast(f64, face.units_per_em)
   region work {
+    atlas_pixels := #try_alloc_many(u8, width * height) catch { fail .TooLarge(0) }
+    atlas_glyphs := #try_alloc_many(AtlasGlyph, codepoints.len + 1) catch { fail .TooLarge(0) }
     value := Atlas{ width: width, height: height, line_height: #cast(i32, math.ceil(line * scale)),
-      pixels: #alloc([]u8, width * height),
-      glyphs: #alloc([]AtlasGlyph, codepoints.len + 1) }
+      pixels: atlas_pixels,
+      glyphs: atlas_glyphs }
     x: usize = 0
     y: usize = 0
     row: usize = 0
@@ -441,12 +444,14 @@ pub fn atlas(face: *const Face, codepoints: []const u32, pixels_per_em: usize, w
       }
     }
     in out {
+      out_pixels := mem.try_clone(value.pixels) catch { fail .TooLarge(0) }
+      out_glyphs := mem.try_clone(value.glyphs) catch { fail .TooLarge(0) }
       return Atlas{
         width: width,
         height: height,
         line_height: value.line_height,
-        pixels: #clone(value.pixels),
-        glyphs: #clone(value.glyphs),
+        pixels: out_pixels,
+        glyphs: out_glyphs,
       }
     }
   }

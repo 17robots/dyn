@@ -168,7 +168,7 @@ use "core/slice"
 g: [300]u8
 pub fn fill_g() { for i in 0..260 { g[i] = 0x5a } }
 pub fn dup_slice(src: []const u8) []u8 in region {
-  out := #alloc([]u8, src.len)
+  out := #alloc_many(u8, src.len)
   _ = slice.copy(out, src)
   return out
 }

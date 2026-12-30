@@ -1,5 +1,6 @@
 use parse "core/parse"
 use bytes "core/bytes"
+use "core/math"
 // Base32 (RFC 4648, section 6) with '=' padding. Decoding accepts either
 // case and is strict: padding is required, and unused bits must be zero.
 //
@@ -26,7 +27,7 @@ fn decode_symbol(byte: u8) u8 {
 
 // The encoded size of source_len bytes. Panics when it overflows usize.
 pub fn encoded_len(source_len: usize) usize {
-  maximum := #max(usize)
+  maximum := math.max_value<usize>()
   if source_len > maximum - 4 || (source_len + 4) / 5 > maximum / 8 {
     #panic("base32: size overflows")
   }
@@ -164,15 +165,15 @@ pub fn decode_to(destination: []u8, source: []const u8) []u8!parse.ParseErr {
 
 // Encodes source into the active region. Size overflow panics.
 pub fn encode(source: []const u8) []u8 in region {
-  return encode_to(#alloc([]u8, encoded_len(source.len)), source)
+  return encode_to(#alloc_many(u8, encoded_len(source.len)), source)
 }
 
 // Decodes validated input into the active region. Failures allocate nothing and
 // preserve source: malformed input fails with Invalid at an offending byte, or
-// at the end of a truncated group. Region exhaustion panics.
+// at the end of a truncated group. Region exhaustion fails with TooLarge.
 pub fn decode(source: []const u8) []u8!parse.ParseErr in region {
   size := try decoded_len(source)
-  output := #alloc([]u8, size)
+  output := #try_alloc_many(u8, size) catch { fail .TooLarge(0) }
   offset: usize = 0
   _ = decode_pass(output, source, true, &offset)
   return output

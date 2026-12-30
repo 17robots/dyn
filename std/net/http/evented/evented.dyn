@@ -264,16 +264,16 @@ pub fn storage_size(config: Config, worker_count: usize) usize {
 
 fn worker_storage(config: Config) usize {
   slots := slot_count(config)
-  per_connection := #sizeof(Connection) + config.receive_size + config.send_size
+  per_connection := #typeof(Connection).size + config.receive_size + config.send_size
   // Per slot: its free-list and later-list entries.
-  per_worker := slots * (per_connection + 2 * #sizeof(usize)) + config.stack_size + scratch_size(config) + config.send_size + 4096
-  per_worker += config.overflow_send_count * (config.overflow_send_size + #sizeof(usize))
-  per_worker += config.upload_count * (config.upload_size + #sizeof(usize))
-  per_worker += slots * (config.job_size + 64 + 2 * #sizeof(usize))
-  per_worker += 2 * config.http2_slots * #sizeof(usize)
-  per_worker += 2 * (config.inbox_messages * #sizeof(Post) + config.inbox_bytes) + 64
+  per_worker := slots * (per_connection + 2 * #typeof(usize).size) + config.stack_size + scratch_size(config) + config.send_size + 4096
+  per_worker += config.overflow_send_count * (config.overflow_send_size + #typeof(usize).size)
+  per_worker += config.upload_count * (config.upload_size + #typeof(usize).size)
+  per_worker += slots * (config.job_size + 64 + 2 * #typeof(usize).size)
+  per_worker += 2 * config.http2_slots * #typeof(usize).size
+  per_worker += 2 * (config.inbox_messages * #typeof(Post).size + config.inbox_bytes) + 64
   if config.compress_level > 0 {
-    per_worker += #sizeof(deflate.Encoder) + #alignof(deflate.Encoder)
+    per_worker += #typeof(deflate.Encoder).size + #typeof(deflate.Encoder).alignment
   }
   if has_http2(config) {
     per_worker += config.http2.storage_size(config)
@@ -1567,8 +1567,8 @@ fn take_connection(worker: *Worker) usize {
     config := worker.config
     reg := raw_slot_reg(worker)
     in reg {
-      connection.input = #alloc([]u8, config.receive_size)
-      connection.output = #alloc([]u8, config.send_size)
+      connection.input = #alloc_many(u8, config.receive_size)
+      connection.output = #alloc_many(u8, config.send_size)
     }
     connection.base_input = connection.input
     if config.upload_count > 0 {
@@ -1588,18 +1588,18 @@ fn take_connection(worker: *Worker) usize {
 fn start_worker(worker: *Worker) !io.IoErr in region {
   config := worker.config
   count := slot_count(config)
-  worker.connections = #alloc([]Connection, count)
-  worker.free = #alloc([]usize, count)
-  worker.later = #alloc([]usize, count)
-  worker.send_pool.backing = #alloc([]u8, config.overflow_send_count * config.overflow_send_size)
-  worker.send_pool.free = #alloc([]usize, config.overflow_send_count)
+  worker.connections = #alloc_many(Connection, count)
+  worker.free = #alloc_many(usize, count)
+  worker.later = #alloc_many(usize, count)
+  worker.send_pool.backing = #alloc_many(u8, config.overflow_send_count * config.overflow_send_size)
+  worker.send_pool.free = #alloc_many(usize, config.overflow_send_count)
   worker.send_pool.free_count = config.overflow_send_count
   worker.send_pool.block_size = config.overflow_send_size
   for i in 0..config.overflow_send_count {
     worker.send_pool.free[i] = config.overflow_send_count - 1 - i
   }
-  worker.upload_pool.backing = #alloc([]u8, config.upload_count * config.upload_size)
-  worker.upload_pool.free = #alloc([]usize, config.upload_count)
+  worker.upload_pool.backing = #alloc_many(u8, config.upload_count * config.upload_size)
+  worker.upload_pool.free = #alloc_many(usize, config.upload_count)
   worker.upload_pool.free_count = config.upload_count
   worker.upload_pool.block_size = config.upload_size
   for i in 0..config.upload_count {
@@ -1615,12 +1615,12 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   worker.free_count = count
   done_cap := count + config.http2_slots
   for half in 0..2 {
-    worker.inbox.posts[half] = #alloc([]Post, config.inbox_messages)
-    worker.inbox.bytes[half] = #alloc([]u8, config.inbox_bytes)
-    worker.inbox.done[half] = #alloc([]usize, done_cap)
+    worker.inbox.posts[half] = #alloc_many(Post, config.inbox_messages)
+    worker.inbox.bytes[half] = #alloc_many(u8, config.inbox_bytes)
+    worker.inbox.done[half] = #alloc_many(usize, done_cap)
   }
-  worker.head_staging = #alloc([]u8, 8 * 1024)
-  worker.send_staging = #alloc([]u8, config.send_size)
+  worker.head_staging = #alloc_many(u8, 8 * 1024)
+  worker.send_staging = #alloc_many(u8, config.send_size)
   if config.compress_level > 0 {
     worker.encoder = #alloc(deflate.Encoder)
   }
@@ -1852,7 +1852,7 @@ pub fn listen_handler(address: str, handler: http.Handler, options: ListenOption
   config := listen_config(options)
   count := listen_worker_count(options)
   region server {
-    workers := #alloc([]Worker, count)
+    workers := #alloc_many(Worker, count)
     try serve_raw(workers, parsed, config, handler, nil)
   }
 }
@@ -1867,7 +1867,7 @@ pub fn listen_router<T, E>(address: str, table: *http.Router<T, E>, options: Lis
   config := listen_config(options)
   count := listen_worker_count(options)
   region server {
-    workers := #alloc([]Worker, count)
+    workers := #alloc_many(Worker, count)
     try serve_router(workers, parsed, config, table)
   }
 }

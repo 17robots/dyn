@@ -55,7 +55,7 @@ fn main() {
     positioned := layout.build("AV Café Å ñ ü Ç", ui_font.layout_font(&metrics), layout.Options{ width: 416 }) catch { #panic("unexpected failure") }
     ui_font.label(&context, ui.Rect{ x: 32, y: 188, width: 416, height: 28 }, &positioned, context.style.foreground)
     ui.end(&context)
-    pixels := #alloc([]u8, #cast(usize, 480 * 240 * 4))
+    pixels := #alloc_many(u8, #cast(usize, 480 * 240 * 4))
     surface := software.Surface{ pixels: pixels, width: 480, height: 240, stride: 480 * 4 }
     software.render(&surface, ui.first(&context), ui_font.atlas_renderer(&cached)) catch { #panic("UI demo render") }
     if count != 3 {

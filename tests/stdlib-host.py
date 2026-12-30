@@ -141,7 +141,7 @@ fn main() {
   }
   invalid_child := process.Child{}
   require(fails_with(wait_kind(&invalid_child), 4), "stdlib assertion 128")
-  minimum: isize = 0 - #cast(isize, (#max(usize) >> 1)) - 1
+  minimum: isize = 0 - #cast(isize, (~#cast(usize, 0) >> 1)) - 1
   require(kind_of(io.linux_err(minimum)) == 9, "stdlib assertion 130")
   require(kind_of(io.darwin_err(minimum)) == 9, "stdlib assertion 131")
   require(kind_of(io.windows_err(minimum)) == 9, "stdlib assertion 132")

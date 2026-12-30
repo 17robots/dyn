@@ -1,6 +1,7 @@
 use "core/enums"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
+use "core/math"
 // RFC 8949: https://www.rfc-editor.org/rfc/rfc8949.html
 // Borrowed preorder tokens, with End only for indefinite containers/strings.
 // Definite arrays/maps carry element/pair counts in value. Tag wraps one item.
@@ -217,10 +218,10 @@ pub fn encoded_len(tokens: []const Token) usize!parse.ParseErr {
     try accept(&state, token, i)
     count := size(token)
     if token.kind == .Bytes || token.kind == .Text {
-      if token.bytes.len > #max(usize) - count { fail .TooLarge(i) }
+      if token.bytes.len > math.max_value<usize>() - count { fail .TooLarge(i) }
       count += token.bytes.len
     }
-    if count > #max(usize) - total { fail .TooLarge(i) }
+    if count > math.max_value<usize>() - total { fail .TooLarge(i) }
     total += count
   }
   trim(&state)
@@ -304,7 +305,7 @@ pub fn encode_to(destination: []u8, tokens: []const Token) []u8!parse.ParseErr {
 // usize) at the index of the offending token.
 pub fn encode(tokens: []const Token) []u8!parse.ParseErr in region {
   total := try encoded_len(tokens)
-  output := #alloc([]u8, total)
+  output := #try_alloc_many(u8, total) catch { fail .TooLarge(0) }
   write_tokens(output, tokens)
   return output
 }

@@ -19,7 +19,7 @@ search for a word finds the function that does it.
 | Byte search, trim, lines, ASCII case | `core/bytes` | Allocation-free slice ops (`lines`, `fields`, `find_byte`, `trim`) |
 | Parse numbers from text | `core/parse` | `parse.value<T>`; every integer in a line with `parse.integers` |
 | Allocate/split/join/build strings | `core/strings` | Region-backed `Builder`, `format`, `split`, `join` |
-| Regions, dynamic arrays, maps & sets | Built-in (`region`, `[..]T`, `map[K]V`) | Lexical `region`, `mem: region`, `#alloc`, `#clone`, `#push`, `#upsert` |
+| Regions, dynamic arrays, maps & sets | Built-in (`region`, `[..]T`, `map[K]V`) | Lexical `region`, `mem: region`, `#alloc`, `#alloc_many`, `#push`, `#get`, `#set`, `core/mem` |
 | Priority queues, pools, chunk lists, chains | `core/container/{pqueue,pool,chunk,chain}` | `pqueue.make(less)`, `pool.make`, `chunk.List`, `chain.slots` |
 | Intrusive lists, rings, slot maps | `core/container/{list,ring,slot_map}` | Zero-allocation containers (`*T!` pops and lookups) |
 | Character grids from text | `core/grid` | `grid.view(text)`, `Point`, `Steps4`/`Steps8`, `get_or`, `find` |

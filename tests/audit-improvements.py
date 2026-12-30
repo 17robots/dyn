@@ -159,7 +159,8 @@ fn main() {
   for _ in 0..4 { disc += 1 }
   check(disc == 4, "for _ discard")
   check(classify_any(#cast(i32, 1)) == 1 && classify_any(#cast(i64, 2)) == 1 && classify_any("hi") == 2, "grouped any case")
-  p_pt := #alloc(Pt{ x: 7, y: 8 })
+  p_pt := #alloc(Pt)
+  p_pt.* = Pt{ x: 7, y: 8 }
   rp: rawptr = p_pt
   check(rp == p_pt && p_pt == rp, "rawptr == *T")
 
@@ -170,7 +171,7 @@ fn main() {
   #push(&xs, 20)
   #push(&xs, 30)
   check(xs.len == 3 && xs[1] == 20, "dynarray push")
-  #delete(&xs, 1)
+  #remove(&xs, 1)
   check(xs.len == 2 && xs[1] == 30, "dynarray delete")
   #push(&xs, 40)
   check((#pop(&xs) catch 0) == 40 && xs.len == 2, "dynarray pop")
@@ -189,8 +190,10 @@ fn main() {
 
   m: map[str]i32
   #reserve(&m, 16)
-  m[strings.concat("foo", "bar")] = 42
-  check("foobar" in m && (m["foobar"] catch 0) == 42 && (m["nope"] catch -1) == -1, "map helpers")
+  #set(&m, strings.concat("foo", "bar"), 42)
+  mp := #get(&m, "foobar") catch nil
+  mn := #get(&m, "nope") catch nil
+  check("foobar" in m && mp != nil && mp.* == 42 && mn == nil, "map helpers")
   #clear(&m)
   check(m.len == 0 && !("foobar" in m), "map clear")
 

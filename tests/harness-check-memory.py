@@ -13,7 +13,7 @@ CLEAN = '''use "std/testing"
 
 fn test_nothing() {
   region {
-    buf := #alloc([]u8, 16)
+    buf := #alloc_many(u8, 16)
     buf[0] = 7
     testing.expect(buf[0] == 7, "region alloc")
   }
@@ -31,7 +31,7 @@ use "std/testing"
 fn test_stale_region() {
   saved: usize = 0
   region {
-    buf := #alloc([]u8, 16)
+    buf := #alloc_many(u8, 16)
     buf[0] = 42
     saved = #cast(usize, &buf[0])
   }

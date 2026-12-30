@@ -1,6 +1,7 @@
 // Parsing text into numbers and bools without allocating: value and
 // value_base for any integer type, f32, f64 and bool.
 
+use "core/math"
 fn digit_byte(byte: u8) bool {
   return byte >= '0' && byte <= '9'
 }
@@ -87,7 +88,7 @@ fn parse_into(text: []const u8, base: u8, target: any) bool {
     }
     *isize(p) => {
       ok := parse_i64_into(text, base, &wide)
-      if !ok || wide < #min(isize) || wide > #max(isize) { return false }
+      if !ok || wide < math.min_value<isize>() || wide > math.max_value<isize>() { return false }
       p.* = #cast(isize, wide)
       return true
     }
@@ -110,7 +111,7 @@ fn parse_into(text: []const u8, base: u8, target: any) bool {
       return unsigned_into(text, base, 18446744073709551615, p)
     }
     *usize(p) => {
-      ok := unsigned_into(text, base, #max(usize), &natural)
+      ok := unsigned_into(text, base, math.max_value<usize>(), &natural)
       p.* = #cast(usize, natural)
       return ok
     }

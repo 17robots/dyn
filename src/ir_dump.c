@@ -176,14 +176,14 @@ static void expression(Dump *d, const DynIrExpr *e) {
     K(CONVERT,"convert"); K(STRUCT,"struct"); K(FIELD,"field"); K(CALL,"call");
     K(NIL,"nil"); K(ARRAY,"array"); K(INDEX,"index"); K(SLICE,"slice");
     K(LEN,"len"); K(ENUM,"enum"); K(GLOBAL,"global"); K(FUNCTION,"function");
-    K(INDIRECT_CALL,"indirect_call"); K(SIZE,"size"); K(ALIGN,"align");
+    K(INDIRECT_CALL,"indirect_call");
     K(TYPEOF,"typeof"); K(CAST,"cast"); K(BITCAST,"bitcast");
-    K(TYPE,"type"); K(OFFSET,"offset"); K(ASM,"asm"); K(ASM_RESULT,"asm_result");
+    K(TYPE,"type"); K(ASM,"asm"); K(ASM_RESULT,"asm_result");
     /* Error and region lowering replace these with new nodes and leave the
        originals in the table, unreferenced (generic templates keep theirs too). */
-    K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source"); K(IF,"source"); K(CASE,"source");
-    K(REGION_CONFIG,"source"); K(ALLOC,"source"); K(CLEAR,"source"); K(CLONE,"source");
-    K(PUSH,"source"); K(POP,"source"); K(DELETE,"source"); K(RESERVE,"source"); K(UPSERT,"source");
+    K(TRY,"source"); K(CATCH,"source"); K(TAKE,"source");
+    K(REGION_CONFIG,"source"); K(ALLOC,"source"); K(ALLOC_MANY,"source"); K(CLEAR,"source");
+    K(PUSH,"source"); K(POP,"source"); K(DELETE,"source"); K(REMOVE,"source"); K(RESERVE,"source"); K(GET,"source"); K(SET,"source");
     K(METAOF,"source");
 #undef K
     default: d->valid=false; return;
@@ -247,20 +247,17 @@ static void expression(Dump *d, const DynIrExpr *e) {
       break;
     case DYN_EXPR_INDEX: EX("base",e->left); EX("index",e->right); break;
     case DYN_EXPR_CONVERT: case DYN_EXPR_CAST: case DYN_EXPR_BITCAST:
-    case DYN_EXPR_LEN: case DYN_EXPR_INIT: EX("operand",e->left); break;
-    case DYN_EXPR_SIZE: case DYN_EXPR_ALIGN: case DYN_EXPR_TYPEOF: case DYN_EXPR_LIMIT:
+    case DYN_EXPR_LEN: EX("operand",e->left); break;
+    case DYN_EXPR_TYPEOF:
       flag(d,"type_operand",e->boolean);
       if(e->boolean) {
         if(e->integer>UINT32_MAX) d->valid=false;
         type(d,"operand_type",(DynType)e->integer);
       } else EX("operand",e->left);
       break;
-    case DYN_EXPR_OFFSET:
-      /* Source-only nodes that sema must lower before IR. */
-      d->valid=false; break;
-    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE: case DYN_EXPR_IF: case DYN_EXPR_CASE:
-    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_TRY_ALLOC: case DYN_EXPR_CLEAR: case DYN_EXPR_CLONE:
-    case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_RESERVE: case DYN_EXPR_UPSERT:
+    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE:
+    case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_ALLOC_MANY: case DYN_EXPR_CLEAR:
+    case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_REMOVE: case DYN_EXPR_RESERVE: case DYN_EXPR_GET: case DYN_EXPR_SET:
     case DYN_EXPR_TIE: case DYN_EXPR_RACE_SYNC: case DYN_EXPR_METAOF: break;
     case DYN_EXPR_NIL: case DYN_EXPR_TYPE: break;
   }
@@ -285,7 +282,7 @@ static void statement(Dump *d,const DynIrStmt *s) {
       EX("value",s->expression); EX("target",s->target);
       if (s->target==DYN_NO_EXPR) LOCAL("local",s->local_id);
       op(d,"op",s->assignment_op); break;
-    case DYN_STMT_RETURN: case DYN_STMT_EXPR: case DYN_STMT_PANIC: case DYN_STMT_ASSERT:
+    case DYN_STMT_RETURN: case DYN_STMT_EXPR: case DYN_STMT_PANIC: case DYN_STMT_ASSERT: case DYN_STMT_TYPE_ALIAS:
       EX("expression",s->expression); break;
     case DYN_STMT_IF:
       EX("condition",s->expression); BODY("body",s->body_start,s->body_count);

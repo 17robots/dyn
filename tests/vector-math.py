@@ -26,12 +26,12 @@ struct Vertex {
 
 fn main() {
   // Plain-struct math vector layout (GPU / C vertex buffer layout).
-  check(#sizeof(math.Vec2) == 8 && #alignof(math.Vec2) == 4, "Vec2 layout")
-  check(#sizeof(math.Vec3) == 12 && #alignof(math.Vec3) == 4, "Vec3 layout")
-  check(#sizeof(math.Vec4) == 16 && #alignof(math.Vec4) == 4, "Vec4 layout")
-  check(#sizeof(math.Vec2i) == 8 && #alignof(math.Vec2i) == 4, "Vec2i layout")
-  check(#sizeof(f32x4) == 16 && #alignof(f32x4) == 16, "f32x4 layout")
-  check(#sizeof(Vertex) == 24, "Vertex packed layout")
+  check(#typeof(math.Vec2).size == 8 && #typeof(math.Vec2).alignment == 4, "Vec2 layout")
+  check(#typeof(math.Vec3).size == 12 && #typeof(math.Vec3).alignment == 4, "Vec3 layout")
+  check(#typeof(math.Vec4).size == 16 && #typeof(math.Vec4).alignment == 4, "Vec4 layout")
+  check(#typeof(math.Vec2i).size == 8 && #typeof(math.Vec2i).alignment == 4, "Vec2i layout")
+  check(#typeof(f32x4).size == 16 && #typeof(f32x4).alignment == 16, "f32x4 layout")
+  check(#typeof(Vertex).size == 24, "Vertex packed layout")
 
   // Plain-struct core/math operations
   a := math.Vec3{ x: 1.0, y: 2.0, z: 3.0 }

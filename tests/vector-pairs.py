@@ -74,8 +74,8 @@ fn bits(ps: []V) u64 {
 
 fn main() {
   region {
-  ps := #alloc([]V, 257)
-  vs := #alloc([]V, 257)
+  ps := #alloc_many(V, 257)
+  vs := #alloc_many(V, 257)
   for i in 0..257 {
     f := #cast(f32, i)
     ps[i] = V{ x: f * 0.37 - 41.0, y: 1.0 / (f + 0.5) }

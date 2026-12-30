@@ -7,6 +7,7 @@ use bytes "core/bytes"
 use parse "core/parse"
 use io "core/io"
 use strings "core/strings"
+use "core/mem"
 
 // One local-time type: seconds east of UTC, daylight flag and abbreviation.
 pub struct Type { offset: i32, dst: bool, abbreviation: str }
@@ -177,10 +178,10 @@ pub fn parse_tzif(name: str, data: []const u8) Zone!parse.ParseErr in region {
   body := at + 44
   size := transition_count * time_size + transition_count + type_count * 6 + character_count + leap_count * (time_size + 4) + standard_count + utc_count
   if type_count == 0 || type_count > 256 || body + size > data.len { fail .Invalid(0) }
-  zone := Zone{ name: #clone(name) }
-  zone.transitions = #alloc([]i64, transition_count)
-  zone.transition_types = #alloc([]u8, transition_count)
-  zone.types = #alloc([]Type, type_count)
+  zone := Zone{ name: mem.clone(name) }
+  zone.transitions = #alloc_many(i64, transition_count)
+  zone.transition_types = #alloc_many(u8, transition_count)
+  zone.types = #alloc_many(Type, type_count)
   for i in 0..transition_count {
     if time_size == 8 {
       zone.transitions[i] = read_i64(data, body + i * 8)
@@ -196,7 +197,7 @@ pub fn parse_tzif(name: str, data: []const u8) Zone!parse.ParseErr in region {
   }
   types_at := indexes + transition_count
   characters_at := types_at + type_count * 6
-  characters := #clone(#cast(str, data[characters_at..characters_at + character_count]))
+  characters := mem.clone(#cast(str, data[characters_at..characters_at + character_count]))
   for i in 0..type_count {
     entry := types_at + i * 6
     designation := #cast(usize, data[entry + 5])
@@ -272,7 +273,7 @@ fn abbreviation(cursor: *Cursor) str in region {
     }
     text := cursor.text[start..cursor.at]
     cursor.at += 1
-    return #clone(text)
+    return mem.clone(text)
   }
   for (peek(cursor) >= 'A' && peek(cursor) <= 'Z') || (peek(cursor) >= 'a' && peek(cursor) <= 'z') {
     cursor.at += 1
@@ -281,7 +282,7 @@ fn abbreviation(cursor: *Cursor) str in region {
     cursor.ok = false
     return ""
   }
-  return #clone(cursor.text[start..cursor.at])
+  return mem.clone(cursor.text[start..cursor.at])
 }
 
 // [+-]hh[:mm[:ss]] in seconds.
@@ -348,7 +349,7 @@ fn rule(cursor: *Cursor) Rule {
 // rule stopped.
 pub fn parse_posix(text: str) Zone!parse.ParseErr in region {
   cursor := Cursor{ text: text, ok: true }
-  zone := Zone{ name: #clone(text), has_rule: true }
+  zone := Zone{ name: mem.clone(text), has_rule: true }
   zone.standard.abbreviation = abbreviation(&cursor)
   zone.standard.offset = #cast(i32, -clock(&cursor, 24))
   zone.daylight = zone.standard
@@ -444,7 +445,7 @@ pub fn format(pattern: str, value: *const Local) str in region out {
   if !time.valid(date) { return "" }
   region scratch {
     capacity := pattern.len * (12 + value.abbreviation.len) + 16
-    output := #alloc([]u8, capacity)
+    output := #alloc_many(u8, capacity)
     used: usize = 0
     at: usize = 0
     ok := true
@@ -502,7 +503,7 @@ pub fn format(pattern: str, value: *const Local) str in region out {
     }
     if !ok || !time.valid(date) || used == 0 { return "" }
     in out {
-      return #cast(str, #clone(output[..used]))
+      return #cast(str, mem.clone(output[..used]))
     }
   }
 }

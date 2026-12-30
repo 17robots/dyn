@@ -138,8 +138,8 @@ with tempfile.TemporaryDirectory(prefix='dyn-tree-sitter-provider-') as temporar
     report['native_oracle'] = values
     assertions = []
     for dyn, (_, fields) in LAYOUTS.items():
-        assertions += [f'  require(#sizeof(ts.{dyn}) == {values[dyn+".size"]})',
-                       f'  require(#alignof(ts.{dyn}) == {values[dyn+".align"]})',
+        assertions += [f'  require(#typeof(ts.{dyn}).size == {values[dyn+".size"]})',
+                       f'  require(#typeof(ts.{dyn}).alignment == {values[dyn+".align"]})',
                        f'  layout_{dyn} := ts.{dyn}{{}}']
         for field in fields:
             assertions.append(f'  require(#cast(usize, &layout_{dyn}.{field}) - #cast(usize, &layout_{dyn}) == {values[dyn+"."+field]})')

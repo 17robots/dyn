@@ -5,6 +5,7 @@ use "core/c"
 // ENet 1.3.18, configurable reliable channels. Provider owns hosts/packets. Initialize once
 // before creating hosts and deinitialize after destroying all hosts. Hosts and
 // their borrowed peer handles are single-threaded. This is not encrypted transport.
+use "core/math"
 pub type Host = rawptr
 pub type Peer = rawptr
 pub type Packet = rawptr
@@ -36,7 +37,7 @@ pub fn connect(host: Host, ip: []const u8, port: u16) Peer!io.IoErr {
 // Service both endpoints. Every received packet must be destroyed, including
 // packets the app ignores. A socket failure fails with Library and ENet's code.
 pub fn service(host: Host, timeout_ms: i64) Event!io.IoErr {
-  if host == nil || timeout_ms < 0 || timeout_ms > #max(u32) { fail .InvalidInput }
+  if host == nil || timeout_ms < 0 || timeout_ms > math.max_value<u32>() { fail .InvalidInput }
   event := Event{}
   code := native_service(host, #cast(u32, timeout_ms), &event.kind, &event.peer, &event.packet, &event.channel, &event.data)
   if code < 0 { fail .Library(#cast(isize, code)) }

@@ -50,7 +50,7 @@ fn apply(lines: *[..]str, e: Edit) in region {
       for i in line.index + 1..lines.len {
         lines[i - 1] = lines[i]
       }
-      _ = #pop(lines) catch ""
+      _ = #pop(lines) catch {}
     }
     .Change(c) => {
       lines[c.index] = c.after

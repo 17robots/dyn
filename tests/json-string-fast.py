@@ -91,12 +91,12 @@ with tempfile.TemporaryDirectory(prefix='dyn-json-string-') as directory:
     (project / 'main.dyn').write_text(source)
     capacity = work / 'capacity'
     capacity.mkdir()
-    (capacity / 'main.dyn').write_text('use json "core/encoding/json"\nfn main() {\n  backing: [16]u8\n  region backing[..] {\n    _ = json.parse("\\"plain\\"") catch { return }\n  }\n}\n')
+    (capacity / 'main.dyn').write_text('use json "core/encoding/json"\nfn main() {\n  backing: [16]u8\n  region backing[..] {\n    _ = json.parse("\\"plain\\"") catch err {\n      if err == .TooLarge(_) { return }\n      #panic("expected TooLarge")\n    }\n    #panic("expected failure")\n  }\n}\n')
     for mode in ('--debug', '--release'):
         output = work / 'out'
         subprocess.run([str(DYN), 'build', str(project), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)
         subprocess.run([str(output)], check=True, timeout=30)
         subprocess.run([str(DYN), 'build', str(capacity), '--no-cache', '--quiet', '--output', str(output), mode], cwd=ROOT, check=True, timeout=120)
         result = subprocess.run([str(output)], capture_output=True, timeout=30)
-        assert result.returncode == 101 and b'fixed buffer capacity exceeded' in result.stderr, (mode, 'fixed region must panic', result.stderr)
+        assert result.returncode == 0, (mode, 'fixed region must fail TooLarge cleanly', result.stderr)
 print(f'PASS JSON owned keys/strings, UTF-8, escapes, surrogates, controls, error offsets and rollback: {len(valid)} valid/{len(invalid)} invalid (debug/release)')

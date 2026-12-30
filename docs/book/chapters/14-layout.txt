@@ -35,21 +35,21 @@ fn main() {
   version := hdr.version_flags & 0x0f
   flags := hdr.version_flags >> 4
   fb := FloatBits{ f: 1.5 }
-  console.println("header={}B version={} flags={}", #sizeof(PacketHeader), version, flags)
+  console.println("header={}B version={} flags={}", #typeof(PacketHeader).size, version, flags)
   console.println("1.5 as hex bits = 0x{x}", fb.bits)
-  console.println("counter align={}B size={}B", #alignof(PaddedCounter), #sizeof(PaddedCounter))
+  console.println("counter align={}B size={}B", #typeof(PaddedCounter).alignment, #typeof(PaddedCounter).size)
 }
 ```
 
 # Walking through it
-- `PacketHeader` lays out its 1-byte `version_flags` field directly before the 2-byte `length`, so `#sizeof(PacketHeader)` is **3 bytes** with zero padding, and explicit shifts/masks unpack the two 4-bit fields deterministically.
+- `PacketHeader` lays out its 1-byte `version_flags` field directly before the 2-byte `length`, so `#typeof(PacketHeader).size` is **3 bytes** with zero padding, and explicit shifts/masks unpack the two 4-bit fields deterministically.
 - `FloatBits{ f: 1.5 }` writes an IEEE-754 32-bit float and reads back the exact same 4 bytes as `u32` (`0x3fc00000`).
-- `align(64) struct PaddedCounter` pins `#alignof(PaddedCounter)` and `#sizeof(PaddedCounter)` to **64 bytes**, so an array `[4]PaddedCounter` places each thread's counter on its own CPU cache line — preventing **false sharing** when cores increment adjacent counters concurrently.
+- `align(64) struct PaddedCounter` pins `#typeof(PaddedCounter).alignment` and `#typeof(PaddedCounter).size` to **64 bytes**, so an array `[4]PaddedCounter` places each thread's counter on its own CPU cache line — preventing **false sharing** when cores increment adjacent counters concurrently.
 
-> Note: Use `#sizeof(T)`, `#alignof(T)`, and `#offsetof(T, field)` to verify ABI assumptions directly in tests (`dyn test`) whenever you match a C struct or wire specification. See [C interop (FFI)](../../guide/ffi.md) for calling C libraries.
+> Note: Use `#typeof(T).size`, `#typeof(T).alignment`, and `reflect.field_offset<T>("field")` (`core/reflect`) to verify ABI assumptions directly in tests (`dyn test`) whenever you match a C struct or wire specification. See [C interop (FFI)](../../guide/ffi.md) for calling C libraries.
 
 > Pitfall: Never use an untagged `union` where a tagged `enum` works. Reading the wrong field of a `union` is unchecked by the compiler; tagged `enum` values give you compile-time exhaustiveness with `case`.
 
 # Try it
-- Add an 8-bit `checksum` field to `PacketHeader` and verify `#sizeof(PacketHeader)` grows to 4 bytes.
+- Add an 8-bit `checksum` field to `PacketHeader` and verify `#typeof(PacketHeader).size` grows to 4 bytes.
 - Inspect the raw IEEE-754 bits of `-0.0` vs `0.0` using `FloatBits`.

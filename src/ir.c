@@ -47,7 +47,6 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
       {"dyn_builtin_sqrt",     DYN_MATH_INTRINSIC_SIMD_SQRT, 1, false},
       {"dyn_builtin_simd_eq",  DYN_MATH_INTRINSIC_SIMD_EQ, 2, true},
       {"dyn_builtin_simd_lt",  DYN_MATH_INTRINSIC_SIMD_LT, 2, true},
-      {"dyn_builtin_simd_le",  DYN_MATH_INTRINSIC_SIMD_LE, 2, true},
       {"dyn_builtin_fma",         DYN_MATH_INTRINSIC_SIMD_FMA, 3, false},
       {"dyn_builtin_simd_shuffle", DYN_MATH_INTRINSIC_SIMD_SHUFFLE, 6, false},
     };
@@ -75,7 +74,7 @@ static DynMathIntrinsic math_identity(const DynSource *source, const DynIrProgra
     if (fn->instance && nlen == 25 && !memcmp(np, "dyn_builtin_simd_movemask", 25) &&
         fn->param_count == 1 && fn->return_type == DYN_TYPE_U32)
       return DYN_MATH_INTRINSIC_SIMD_MOVEMASK;
-    if (nlen == 30 && !memcmp(np, "dyn_builtin_simd_shuffle_bytes", 30) &&
+    if (nlen == 23 && !memcmp(np, "dyn_builtin_simd_lookup", 23) &&
         fn->param_count == 2 && fn->return_type == DYN_TYPE_U8X16)
       return DYN_MATH_INTRINSIC_SIMD_SHUFFLE_BYTES;
     if (nlen == 25 && !memcmp(np, "dyn_builtin_simd_eq_u8x16", 25) &&
@@ -444,8 +443,7 @@ static bool validate_ir_range(const DynIrProgram *ir, size_t e0, size_t e1, size
   for (size_t i = e0; i < e1; ++i) {
     const DynIrExpr *e = &ir->expressions[i];
     /* A block catch keeps its body as a children range in item_start/count. */
-    size_t range_limit = ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
-                          e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE)
+    size_t range_limit = (e->kind == DYN_EXPR_CATCH && e->boolean)
                              ? ir->child_count : ir->item_count;
     if (e->type == DYN_TYPE_INFER || e->type == DYN_TYPE_ERROR || !valid_expr_id(ir, e->left) || !valid_expr_id(ir, e->right) || (size_t)e->item_start + e->item_count > range_limit) return false;
     if (e->kind == DYN_EXPR_NAME && e->integer >= ir->local_count) return false;

@@ -71,7 +71,7 @@ SOURCE+=r''' for i in 0..100 { output[i] = 165 }
  // Raw ChaCha counter exhaustion must reject before reading a forged span.
  before := key
  check(!xor_ok(huge,huge,key[..],key[..12],0xffffffff) && bytes.equal(key[..],before[..]))
- if #sizeof(usize) == 8 {
+ if #typeof(usize).size == 8 {
   size: u64 = 2305843009213693952
   huge_key := #slice(&key[0], #cast(usize,size))
   check(hmac.sha256(output[..],huge_key,"message").len == 0 && filled(output[..],165))

@@ -1,6 +1,8 @@
 use "core/bytes"
 use "core/container/pqueue"
+use "core/math"
 use "core/slice"
+use "core/mem"
 
 struct Empty {}
 
@@ -63,12 +65,12 @@ fn shortest(text: str) u32 {
     settled: map[Point]Empty
     best: map[Point]u32
     pqueue.push(&frontier, Step{ cost: 0, at: start })
-    best[start] = 0
+    #set(&best, start, 0)
     for !pqueue.is_empty(&frontier) {
       step := pqueue.pop(&frontier) catch { break }
       if step.at.x == goal.x && step.at.y == goal.y { return step.cost }
       if step.at in settled { continue }
-      settled[step.at] = Empty{}
+      #set(&settled, step.at, Empty{})
       for delta in steps {
         next := add(step.at, delta)
         if next.x < 0 || next.y < 0 || next.x >= width || next.y >= height { continue }
@@ -78,14 +80,17 @@ fn shortest(text: str) u32 {
           enter = byte - '0'
         }
         cost := step.cost + enter
-        if cost < (best[next] catch #max(u32)) {
-          best[next] = cost
+        prev := math.max_value<u32>()
+        bp := #get(&best, next) catch nil
+        if bp != nil { prev = bp.* }
+        if cost < prev {
+          #set(&best, next, cost)
           pqueue.push(&frontier, Step{ cost: cost, at: next })
         }
       }
     }
   }
-  return #max(u32)
+  return math.max_value<u32>()
 }
 
 fn main() {
@@ -117,9 +122,9 @@ fn main() {
 
     // Cloned text values survive buffer mutation.
     names := pqueue.make<[]const u8>(shorter)
-    buffer := #alloc([]u8, 4)
+    buffer := #alloc_many(u8, 4)
     _ = slice.copy(buffer, "abcd")
-    pqueue.push(&names, #clone(buffer[..3]))
+    pqueue.push(&names, mem.clone(buffer[..3]))
     buffer[0] = 'x'
     pqueue.push(&names, "a")
     pqueue.push(&names, "ab")
@@ -141,13 +146,17 @@ fn main() {
     check(seen.len == 0 && !(Point{} in seen))
     p12 := Point{ x: 1, y: 2 }
     check(!(p12 in seen))
-    seen[p12] = Empty{}
+    #set(&seen, p12, Empty{})
     check(p12 in seen)
     for i in 0..500 {
-      seen[Point{ x: i % 50, y: #cast(i32, i / 50) }] = Empty{}
+      #set(&seen, Point{ x: i % 50, y: #cast(i32, i / 50) }, Empty{})
     }
     check(seen.len == 500 && (Point{ x: 49, y: 9 } in seen))
-    check(#delete(&seen, Point{ x: 49, y: 9 }) && !#delete(&seen, Point{ x: 49, y: 9 }))
+    del_first := true
+    _ = #delete(&seen, Point{ x: 49, y: 9 }) catch { del_first = false }
+    del_second := true
+    _ = #delete(&seen, Point{ x: 49, y: 9 }) catch { del_second = false }
+    check(del_first && !del_second)
     total: i64 = 0
     visited: usize = 0
     for key in seen {
@@ -158,13 +167,13 @@ fn main() {
     #clear(&seen)
     check(seen.len == 0 && !(p12 in seen))
 
-    // map[str]Empty clones str keys into the active region on insert.
+    // Clone mutable buffer keys explicitly before mutating the buffer.
     words: map[str]Empty
-    word := #alloc([]u8, 3)
+    word := #alloc_many(u8, 3)
     _ = slice.copy(word, "cat")
-    words[#cast(str, word)] = Empty{}
+    #set(&words, mem.clone(#cast(str, word)), Empty{})
     word[0] = 'b'
-    words[#cast(str, word)] = Empty{}
+    #set(&words, mem.clone(#cast(str, word)), Empty{})
     check(("cat" in words) && ("bat" in words) && words.len == 2)
 
     grid := "S19\n111\n91E\n"
