@@ -1,4 +1,5 @@
 #include "dyn.h"
+#include "dyn_location.h"
 #include "frontend.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,18 +7,27 @@
 
 static void query_string(const char *s, size_t n) {
   putchar('"');
+  size_t span_start = 0;
   for (size_t i = 0; i < n; ++i) {
     unsigned char c = (unsigned char)s[i];
-    if (c == '"' || c == '\\') { putchar('\\'); putchar(c); }
-    else if (c < 32) printf("\\u%04x", c);
-    else putchar(c);
+    if (c == '"' || c == '\\' || c < 32) {
+      if (i > span_start) fwrite(s + span_start, 1, i - span_start, stdout);
+      if (c == '"' || c == '\\') {
+        char esc[2] = {'\\', (char)c};
+        fwrite(esc, 1, 2, stdout);
+      } else {
+        printf("\\u%04x", c);
+      }
+      span_start = i + 1;
+    }
   }
+  if (n > span_start) fwrite(s + span_start, 1, n - span_start, stdout);
   putchar('"');
 }
 static void query_text(const char *s) { query_string(s ? s : "", s ? strlen(s) : 0); }
-static void query_location(const DynSource *s, DynSpan span) {
+static void query_location(const DynLocationIndex *loc, const DynSource *s, DynSpan span) {
   const char *path; unsigned line, column;
-  dyn_source_location(s, span.start_byte, &path, &line, &column);
+  dyn_location_get(loc, s, span.start_byte, &path, &line, &column);
   printf("\"path\":"); query_text(path);
   printf(",\"line\":%u,\"column\":%u", line, column);
 }
@@ -78,7 +88,7 @@ static void query_comments(const DynSource *s, DynSpan span) {
   }
   query_string(text + start, end - start);
 }
-static void query_symbol(const DynSource *s, DynAstProgram *a, const char *kind,
+static void query_symbol(const DynLocationIndex *loc, const DynSource *s, DynAstProgram *a, const char *kind,
                          size_t id, DynSpan name, DynSpan span, DynType type, bool public) {
   char formatted[1024]; dyn_type_format(a, type, s, formatted, sizeof(formatted));
   printf("{\"id\":\"%s:%zu\",\"kind\":", kind, id); query_text(kind);
@@ -97,7 +107,7 @@ static void query_symbol(const DynSource *s, DynAstProgram *a, const char *kind,
   } else
     query_string("", 0);
   printf(",\"type_id\":%u,\"type\":", type); query_text(formatted);
-  printf(",\"public\":%s,", public ? "true" : "false"); query_location(s, name);
+  printf(",\"public\":%s,", public ? "true" : "false"); query_location(loc, s, name);
   printf(",\"source_comments\":"); query_comments(s, span); putchar('}');
 }
 static int query_owner(DynAstProgram *a, DynSpan span) {
@@ -121,7 +131,7 @@ static bool query_type_symbol_matches(const DynSource *s, const DynAstProgram *a
   return false;
 }
 
-static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, DynType t,
+static void query_emit_type_refs(const DynLocationIndex *loc, const DynSource *s, const DynAstProgram *a, DynType t,
                                  const char *context, DynSpan at, const char *symbol_filter,
                                  const char *file_filter, bool *comma, unsigned depth) {
   if (depth > 16 || t == DYN_TYPE_INFER || t == DYN_TYPE_ERROR) return;
@@ -129,28 +139,28 @@ static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, Dyn
   if (t >= DYN_TYPE_POINTER_BASE && t < DYN_TYPE_ARRAY_BASE) {
     uint32_t idx = t - DYN_TYPE_POINTER_BASE;
     if (idx < a->pointer_count)
-      query_emit_type_refs(s, a, a->pointers[idx].pointee, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(loc, s, a, a->pointers[idx].pointee, context, at, symbol_filter, file_filter, comma, depth + 1);
     return;
   }
   if (t >= DYN_TYPE_ARRAY_BASE && t < DYN_TYPE_SLICE_BASE) {
     uint32_t idx = t - DYN_TYPE_ARRAY_BASE;
     if (idx < a->array_count)
-      query_emit_type_refs(s, a, a->arrays[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(loc, s, a, a->arrays[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
     return;
   }
   if (t >= DYN_TYPE_SLICE_BASE && t < DYN_TYPE_FN_BASE) {
     uint32_t idx = t - DYN_TYPE_SLICE_BASE;
     if (idx < a->slice_count)
-      query_emit_type_refs(s, a, a->slices[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(loc, s, a, a->slices[idx].element, context, at, symbol_filter, file_filter, comma, depth + 1);
     return;
   }
   if (t >= DYN_TYPE_FN_BASE && t < DYN_TYPE_PARAM_BASE) {
     uint32_t idx = t - DYN_TYPE_FN_BASE;
     if (idx < a->fn_type_count) {
       const DynAstFnType *ft = &a->fn_types[idx];
-      query_emit_type_refs(s, a, ft->return_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(loc, s, a, ft->return_type, context, at, symbol_filter, file_filter, comma, depth + 1);
       for (uint32_t i = 0; i < ft->param_count; ++i)
-        query_emit_type_refs(s, a, a->fn_type_params[ft->param_start + i], context, at, symbol_filter, file_filter, comma, depth + 1);
+        query_emit_type_refs(loc, s, a, a->fn_type_params[ft->param_start + i], context, at, symbol_filter, file_filter, comma, depth + 1);
     }
     return;
   }
@@ -164,12 +174,12 @@ static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, Dyn
       if (*comma) putchar(',');
       *comma = true;
       printf("{\"symbol_id\":\"%s:%u\",\"type_id\":%u,\"context\":\"%s\",", kind, sym_id, t, context);
-      query_location(s, at);
+      query_location(loc, s, at);
       putchar('}');
     }
     if (st->template_of) {
       for (uint32_t i = 0; i < st->type_param_count && i < DYN_MAX_TYPE_PARAMS; ++i)
-        query_emit_type_refs(s, a, st->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
+        query_emit_type_refs(loc, s, a, st->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
     }
     return;
   }
@@ -178,13 +188,13 @@ static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, Dyn
     if (idx >= a->enum_count) return;
     const DynAstEnum *en = &a->enums[idx];
     if (en->is_fallible) {
-      query_emit_type_refs(s, a, en->ok_type, context, at, symbol_filter, file_filter, comma, depth + 1);
-      query_emit_type_refs(s, a, en->err_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(loc, s, a, en->ok_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+      query_emit_type_refs(loc, s, a, en->err_type, context, at, symbol_filter, file_filter, comma, depth + 1);
       return;
     }
     if (en->is_error_union) {
       for (uint32_t i = 0; i < en->variant_count; ++i)
-        query_emit_type_refs(s, a, a->variants[en->variant_start + i].payload_type, context, at, symbol_filter, file_filter, comma, depth + 1);
+        query_emit_type_refs(loc, s, a, a->variants[en->variant_start + i].payload_type, context, at, symbol_filter, file_filter, comma, depth + 1);
       return;
     }
     uint32_t sym_id = en->template_of ? en->template_of - 1 : idx;
@@ -192,12 +202,12 @@ static void query_emit_type_refs(const DynSource *s, const DynAstProgram *a, Dyn
       if (*comma) putchar(',');
       *comma = true;
       printf("{\"symbol_id\":\"enum:%u\",\"type_id\":%u,\"context\":\"%s\",", sym_id, t, context);
-      query_location(s, at);
+      query_location(loc, s, at);
       putchar('}');
     }
     if (en->template_of) {
       for (uint32_t i = 0; i < en->type_param_count && i < DYN_MAX_TYPE_PARAMS; ++i)
-        query_emit_type_refs(s, a, en->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
+        query_emit_type_refs(loc, s, a, en->type_args[i], context, at, symbol_filter, file_filter, comma, depth + 1);
     }
     return;
   }
@@ -234,6 +244,9 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
     }
   }
 
+  DynLocationIndex locations = {0};
+  (void)dyn_location_build(&locations, &merged);
+
   printf("{\"schema_version\":1,\"analysis\":\"semantic\",\"frontend\":\"" DYN_FRONTEND_STAMP "\",\"target\":");
   query_text(dyn_context_target(&merged.context)->name);
   printf(",\"source_fingerprint\":\"%016llx\",\"limitations\":["
@@ -264,7 +277,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
     if (query_span_file_matches(&merged, (name_span), file_filter) && \
         query_name_equals(&merged, (name_span), sym_filter)) { \
       if (comma) { putchar(','); } comma = true; \
-      query_symbol(&merged, &a, (kind), (id), (name_span), (full_span), (typ), (pub)); \
+      query_symbol(&locations, &merged, &a, (kind), (id), (name_span), (full_span), (typ), (pub)); \
     } \
   } while (0)
   for (size_t i = 0; i < a.function_count; ++i) {
@@ -329,27 +342,27 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
       if (sym_filter && !query_name_equals(&merged, target_name, sym_filter)) continue;
       if (comma) { putchar(','); } comma = true;
       printf("{\"symbol_id\":\"%s:%llu\",\"type_id\":%u,", kind, (unsigned long long)e->integer, e->type);
-      query_location(&merged, e->span); putchar('}');
+      query_location(&locations, &merged, e->span); putchar('}');
     }
   }
   printf("],\"type_references\":["); comma = false;
   if (!callers_filter) {
     for (size_t i = 0; i < a.function_count; ++i) {
-      query_emit_type_refs(&merged, &a, a.functions[i].return_type, "return", a.functions[i].name, sym_filter, file_filter, &comma, 0);
+      query_emit_type_refs(&locations, &merged, &a, a.functions[i].return_type, "return", a.functions[i].name, sym_filter, file_filter, &comma, 0);
       for (uint32_t j = 0; j < a.functions[i].param_count; ++j) {
         DynAstParam *p = &a.params[a.functions[i].param_start + j];
-        query_emit_type_refs(&merged, &a, p->type, "param", p->name, sym_filter, file_filter, &comma, 0);
+        query_emit_type_refs(&locations, &merged, &a, p->type, "param", p->name, sym_filter, file_filter, &comma, 0);
       }
     }
     for (size_t i = 0; i < a.struct_count; ++i) {
       if (a.structs[i].template_of) continue;
       for (uint32_t j = 0; j < a.structs[i].field_count; ++j) {
         DynAstField *f = &a.fields[a.structs[i].field_start + j];
-        query_emit_type_refs(&merged, &a, f->type, "field", f->name, sym_filter, file_filter, &comma, 0);
+        query_emit_type_refs(&locations, &merged, &a, f->type, "field", f->name, sym_filter, file_filter, &comma, 0);
       }
     }
     for (size_t i = 0; i < a.global_count; ++i)
-      query_emit_type_refs(&merged, &a, a.globals[i].type, "global", a.globals[i].name, sym_filter, file_filter, &comma, 0);
+      query_emit_type_refs(&locations, &merged, &a, a.globals[i].type, "global", a.globals[i].name, sym_filter, file_filter, &comma, 0);
   }
   printf("],\"calls\":["); comma = false;
   for (size_t i = 0; i < a.expression_count; ++i) {
@@ -375,7 +388,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
     printf(",\"kind\":\"%s\",\"effects\":\"%s\",",
       e->kind == DYN_EXPR_CALL ? "direct" : "indirect",
       e->kind == DYN_EXPR_CALL && e->integer < a.function_count && !a.functions[e->integer].foreign ? "inspect-callee" : "unknown");
-    query_location(&merged, e->span); putchar('}');
+    query_location(&locations, &merged, e->span); putchar('}');
   }
   printf("],\"types\":["); comma = false;
   const size_t counts[] = {DYN_TYPE_REGION + 1, a.struct_count, a.enum_count, a.pointer_count, a.array_count, a.slice_count, a.fn_type_count};
@@ -389,6 +402,7 @@ int dyn_query_sources(const DynSources *sources, const char *main_path, const Dy
   }
   puts("]}");
   free(caller_keep_fn);
+  dyn_location_free(&locations);
   dyn_ast_program_free(&a); dyn_source_free(&merged);
   return fflush(stdout) || ferror(stdout) ? 2 : 0;
 }

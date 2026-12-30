@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "lsp_internal.h"
+#include "dyn_location.h"
 #include "builtins.h"
 
 static void lsp_identifier_edits(const ExpSnapshotTree *tree, const LspDocument *document,
@@ -21,19 +22,18 @@ static void lsp_selection_node(const LspDocument *document, DynNode node, char *
                                size_t capacity, size_t *at);
 static bool lsp_symbol_matches(const char *name, size_t length,
                                const char *query);
-static bool lsp_span_location(LspDocument *documents, size_t count,
-                              DynSpan span, LspDocument **document,
-                              size_t *line, size_t *column);
 static DynSpan lsp_expr_definition(DynAstProgram *a, DynAstExpr *e);
 static bool lsp_same_span(DynSpan a, DynSpan b);
 static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
                                    LspOrigin **origins_out, size_t max_count,
                                    bool *oom);
-static bool lsp_function_origin(LspSemantic *semantic, uint32_t index,
-                                LspOrigin *origin);
-static size_t lsp_call_item(LspSemantic *semantic, uint32_t function,
-                            const char *data, char *body, size_t capacity,
-                            size_t at);
+static bool lsp_function_origin(LspSemantic *semantic,
+                                const DynLocationIndex *locations,
+                                uint32_t index, LspOrigin *origin);
+static size_t lsp_call_item(LspSemantic *semantic,
+                            const DynLocationIndex *locations,
+                            uint32_t function, const char *data, char *body,
+                            size_t capacity, size_t at);
 static uint32_t lsp_function_for_span(LspSemantic *semantic, DynSpan span);
 static bool lsp_call_data(const char *body, uint32_t *function, char **uri);
 static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
@@ -1000,31 +1000,6 @@ void lsp_workspace_symbols(long id, LspDocument *documents, size_t count,
   free(body);
 }
 
-static bool lsp_span_location(LspDocument *documents, size_t count,
-                              DynSpan span, LspDocument **document,
-                              size_t *line, size_t *column) {
-  size_t base = 0;
-  for (size_t i = 0; i < count; ++i) {
-    size_t length = strlen(documents[i].text);
-    if (span.start_byte >= base && span.start_byte < base + length) {
-      size_t local = span.start_byte - base;
-      *document = &documents[i];
-      *line = 0;
-      *column = 0;
-      for (size_t j = 0; j < local; ++j) {
-        if (documents[i].text[j] == '\n') {
-          ++*line;
-          *column = 0;
-        } else
-          ++*column;
-      }
-      return true;
-    }
-    base += length + 1;
-  }
-  return false;
-}
-
 typedef struct {
   size_t start, end;
 } LspByteSpan;
@@ -1078,6 +1053,24 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
           : 0;
   bool filter_spans = semantic.ok && semantic.source.map_count > 0 &&
                       doc_span_count <= 32;
+  DynLocationIndex locations = {0};
+  if (semantic.ok)
+    (void)dyn_location_build(&locations, &semantic.source);
+  bool has_req_span = false;
+  size_t req_base = 0, req_length = 0;
+  if (semantic.ok && !from_project) {
+    size_t base = 0;
+    for (size_t i = 0; i < count; ++i) {
+      size_t len = strlen(documents[i].text);
+      if (&documents[i] == requested) {
+        has_req_span = true;
+        req_base = base;
+        req_length = len;
+        break;
+      }
+      base += len + 1;
+    }
+  }
   char body[65536];
   size_t at = (size_t)lsp_bounded_printf(
       body, sizeof(body), "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
@@ -1091,8 +1084,8 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
     if (from_project) {
       const char *path = NULL;
       unsigned mapped_line = 0, mapped_column = 0;
-      dyn_source_location(&semantic.source, local->name.start_byte, &path,
-                          &mapped_line, &mapped_column);
+      dyn_location_get(&locations, &semantic.source, local->name.start_byte,
+                       &path, &mapped_line, &mapped_column);
       if (!path || !req_path || strcmp(path, req_path) || !mapped_line ||
           !mapped_column)
         continue;
@@ -1101,10 +1094,24 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
       if (line < range_start || line > range_end)
         continue;
     } else {
-      LspDocument *document = NULL;
-      if (!lsp_span_location(documents, count, local->name, &document, &line,
-                             &column) ||
-          document != requested || line < range_start || line > range_end)
+      if (!has_req_span || local->name.start_byte < req_base ||
+          local->name.start_byte >= req_base + req_length)
+        continue;
+      size_t local_offset = local->name.start_byte - req_base;
+      if (requested->line_starts && local_offset <= UINT32_MAX) {
+        DynPoint p = lsp_point(requested, (uint32_t)local_offset);
+        line = p.row;
+        column = p.column;
+      } else {
+        for (size_t j = 0; j < local_offset; ++j) {
+          if (requested->text[j] == '\n') {
+            ++line;
+            column = 0;
+          } else
+            ++column;
+        }
+      }
+      if (line < range_start || line > range_end)
         continue;
     }
     if (local->name.end_byte < local->name.start_byte)
@@ -1192,8 +1199,8 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
       DynAstParam *parameter = &semantic.ast.params[callee->param_start + j];
       const char *path = NULL;
       unsigned line = 0, column = 0;
-      dyn_source_location(&semantic.source, argument->span.start_byte, &path,
-                          &line, &column);
+      dyn_location_get(&locations, &semantic.source, argument->span.start_byte,
+                       &path, &line, &column);
       size_t zero_line = line ? line - 1 : 0;
       if (!path ||
           (strcmp(path, requested->uri) &&
@@ -1214,6 +1221,7 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
   }
   lsp_bounded_printf(body + at, sizeof(body) - at, "]}");
   lsp_send(body);
+  dyn_location_free(&locations);
   lsp_semantic_free(&semantic);
 }
 
@@ -1262,35 +1270,46 @@ bool lsp_valid_identifier(const char *name) {
   return true;
 }
 
-bool lsp_origin_identifier(const DynSource *source, DynSpan span,
-                           LspOrigin *origin) {
+static bool lsp_origin_identifier_indexed(const DynLocationIndex *loc,
+                                          const DynSource *source, DynSpan span,
+                                          LspOrigin *origin) {
   const char *path;
   unsigned line, column;
-  dyn_source_location(source, span.end_byte, &path, &line, &column);
+  if (loc)
+    dyn_location_get(loc, source, span.end_byte, &path, &line, &column);
+  else
+    dyn_source_location(source, span.end_byte, &path, &line, &column);
   if (!path || !line || !column)
     return false;
   const char *text = source->text;
   size_t length = source->length;
-  for (size_t i = 0; i < source->map_count; ++i)
-    if (span.end_byte >= source->maps[i].start &&
-        span.end_byte <= source->maps[i].end) {
-      text = source->text + source->maps[i].start;
-      length = source->maps[i].end - source->maps[i].start;
-      break;
-    }
+  size_t mi = dyn_source_map_index(source, span.end_byte);
+  if (mi != SIZE_MAX) {
+    text = source->text + source->maps[mi].start;
+    length = source->maps[mi].end - source->maps[mi].start;
+  }
   if (!text)
     return false;
   const char *text_end = text + length;
-  const char *row = text;
-  for (unsigned i = 1; row && i < line; ++i) {
-    const char *nl = memchr(row, '\n', (size_t)(text_end - row));
-    row = nl ? nl + 1 : NULL;
+  const char *row = NULL;
+  const char *row_end = NULL;
+  size_t fi = mi != SIZE_MAX ? mi + 1 : 0;
+  if (loc && fi < loc->count && line <= loc->files[fi].count) {
+    const DynLocationFile *file = &loc->files[fi];
+    row = file->text + file->lines[line - 1];
+    row_end = line < file->count ? file->text + file->lines[line] - 1 : text_end;
+  } else {
+    row = text;
+    for (unsigned i = 1; row && i < line; ++i) {
+      const char *nl = memchr(row, '\n', (size_t)(text_end - row));
+      row = nl ? nl + 1 : NULL;
+    }
+    if (!row)
+      return false;
+    row_end = memchr(row, '\n', (size_t)(text_end - row));
+    if (!row_end)
+      row_end = text_end;
   }
-  if (!row)
-    return false;
-  const char *row_end = memchr(row, '\n', (size_t)(text_end - row));
-  if (!row_end)
-    row_end = text_end;
   if ((size_t)(column - 1) > (size_t)(row_end - row))
     return false;
   const char *end = row + (column - 1), *start = end;
@@ -1311,6 +1330,11 @@ bool lsp_origin_identifier(const DynSource *source, DynSpan span,
   return valid;
 }
 
+bool lsp_origin_identifier(const DynSource *source, DynSpan span,
+                           LspOrigin *origin) {
+  return lsp_origin_identifier_indexed(NULL, source, span, origin);
+}
+
 static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
                                    LspOrigin **origins_out, size_t max_count,
                                    bool *oom) {
@@ -1327,9 +1351,14 @@ static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
         !lsp_same_span(e->span, target))
       spans[span_count++] = e->span;
   }
+  DynLocationIndex locations = {0};
+  if (span_count > 1)
+    (void)dyn_location_build(&locations, &semantic->source);
+  const DynLocationIndex *loc_ptr = locations.files ? &locations : NULL;
   for (size_t i = 0; i < span_count && count < max_count; ++i) {
     LspOrigin candidate;
-    if (!lsp_origin_identifier(&semantic->source, spans[i], &candidate))
+    if (!lsp_origin_identifier_indexed(loc_ptr, &semantic->source, spans[i],
+                                       &candidate))
       continue;
     bool duplicate = false;
     for (size_t j = 0; j < count; ++j)
@@ -1346,6 +1375,7 @@ static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
         LspOrigin *grown = realloc(origins, next_cap * sizeof(*grown));
         if (!grown) {
           free(origins);
+          dyn_location_free(&locations);
           if (oom) *oom = true;
           return 0;
         }
@@ -1355,6 +1385,7 @@ static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
       origins[count++] = candidate;
     }
   }
+  dyn_location_free(&locations);
   *origins_out = origins;
   return count;
 }
@@ -1516,18 +1547,21 @@ void lsp_semantic_rename(long id, LspSemantic *semantic, LspDocument *documents,
   free(body);
 }
 
-static bool lsp_function_origin(LspSemantic *semantic, uint32_t index,
-                                LspOrigin *origin) {
+static bool lsp_function_origin(LspSemantic *semantic,
+                                const DynLocationIndex *locations,
+                                uint32_t index, LspOrigin *origin) {
   return index < semantic->ast.function_count &&
-         lsp_origin_identifier(&semantic->source,
-                               semantic->ast.functions[index].name, origin);
+         lsp_origin_identifier_indexed(locations, &semantic->source,
+                                       semantic->ast.functions[index].name,
+                                       origin);
 }
 
-static size_t lsp_call_item(LspSemantic *semantic, uint32_t function,
-                            const char *data, char *body, size_t capacity,
-                            size_t at) {
+static size_t lsp_call_item(LspSemantic *semantic,
+                            const DynLocationIndex *locations,
+                            uint32_t function, const char *data, char *body,
+                            size_t capacity, size_t at) {
   LspOrigin origin;
-  if (!lsp_function_origin(semantic, function, &origin))
+  if (!lsp_function_origin(semantic, locations, function, &origin))
     return at;
   DynAstFn *fn = &semantic->ast.functions[function];
   char *name = json_escape(semantic->source.text + fn->name.end_byte -
@@ -1594,7 +1628,7 @@ void lsp_prepare_call_hierarchy(long id, LspDocument *documents, size_t count,
   if (found) {
     snprintf(data, data_cap, "%u|%s", function, requested->uri);
     at += (size_t)lsp_bounded_printf(body + at, body_cap - at, "[");
-    at = lsp_call_item(&semantic, function, data, body, body_cap, at);
+    at = lsp_call_item(&semantic, NULL, function, data, body, body_cap, at);
     at += (size_t)lsp_bounded_printf(body + at, body_cap - at, "]");
   } else
     at += (size_t)lsp_bounded_printf(body + at, body_cap - at, "null");
@@ -1652,7 +1686,10 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
   at = (size_t)lsp_bounded_printf(
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
-  if (semantic.ok && target < semantic.ast.function_count)
+  if (semantic.ok && target < semantic.ast.function_count) {
+    DynLocationIndex locations = {0};
+    (void)dyn_location_build(&locations, &semantic.source);
+    const DynLocationIndex *loc_ptr = locations.files ? &locations : NULL;
     for (uint32_t i = 0; i < semantic.ast.expression_count; ++i) {
       DynAstExpr *call = &semantic.ast.expressions[i];
       if (call->kind != DYN_EXPR_CALL ||
@@ -1678,14 +1715,14 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
         continue;
       const char *path = NULL;
       unsigned line = 0, column = 0;
-      dyn_source_location(&semantic.source, call->span.start_byte, &path, &line,
-                          &column);
+      dyn_location_get(&locations, &semantic.source, call->span.start_byte,
+                       &path, &line, &column);
       if (!path)
         continue;
       const char *end_path = NULL;
       unsigned end_line = 0, end_column = 0;
-      dyn_source_location(&semantic.source, call->span.end_byte, &end_path,
-                          &end_line, &end_column);
+      dyn_location_get(&locations, &semantic.source, call->span.end_byte,
+                       &end_path, &end_line, &end_column);
       unsigned start_l = line ? line - 1 : 0;
       unsigned start_c = column ? column - 1 : 0;
       unsigned end_l = start_l, end_c = start_c;
@@ -1703,7 +1740,8 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
       at += (size_t)lsp_bounded_printf(body + at, capacity - at,
                                        "%s{\"%s\":", comma ? "," : "",
                                        incoming ? "from" : "to");
-      at = lsp_call_item(&semantic, item_function, data, body, capacity, at);
+      at = lsp_call_item(&semantic, loc_ptr, item_function, data, body,
+                         capacity, at);
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,
           ",\"fromRanges\":[{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
@@ -1711,6 +1749,8 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
           start_l, start_c, end_l, end_c);
       comma = true;
     }
+    dyn_location_free(&locations);
+  }
   lsp_bounded_printf(body + at, capacity - at, "]}");
   lsp_send(body);
   free(data);
@@ -1869,10 +1909,10 @@ static bool lsp_field_source_type_with_tree(LspSemantic *semantic,
     return false;
   const char *text = semantic->source.text, *p = text + field->name.end_byte;
   size_t length = semantic->source.length;
-  const char *path;
-  unsigned source_line, source_column;
-  dyn_source_location(&semantic->source, field->name.end_byte, &path,
-                      &source_line, &source_column);
+  const char *path = NULL, *ignored_text = NULL;
+  size_t ignored_length = 0, ignored_offset = 0;
+  dyn_source_position(&semantic->source, field->name.end_byte, &path,
+                      &ignored_text, &ignored_length, &ignored_offset);
   for (size_t i = 0; i < semantic->source.map_count; ++i) {
     DynSourceMap *map = &semantic->source.maps[i];
     if (strcmp(map->path, path))
@@ -1984,9 +2024,11 @@ static void lsp_struct_hover(LspSemantic *semantic, uint32_t index, char *out,
   if (shown > 0) {
     DynAstField *first_field = &a->fields[s->field_start];
     if (first_field->name.end_byte < semantic->source.length) {
-      unsigned fline = 0, fcol = 0;
-      dyn_source_location(&semantic->source, first_field->name.end_byte,
-                          &cached_path, &fline, &fcol);
+      const char *ignored_text = NULL;
+      size_t ignored_length = 0, ignored_offset = 0;
+      dyn_source_position(&semantic->source, first_field->name.end_byte,
+                          &cached_path, &ignored_text, &ignored_length,
+                          &ignored_offset);
       cached_text = semantic->source.text;
       cached_length = semantic->source.length;
       for (size_t i = 0; cached_path && i < semantic->source.map_count; ++i) {
@@ -2489,11 +2531,13 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
   if (!text)
     return;
   ExpSnapshot *tree = lsp_parse(text, strlen(text));
+  LspDocument disk = {.text = text};
+  lsp_document_lines(&disk);
   for (DynNode wrapper = dyn_node_first(dyn_node_root(exp_snapshot_tree(tree)));
        !dyn_node_null(wrapper); wrapper = dyn_node_next(wrapper)) {
     DynDeclaration decl;
     if (!dyn_node_declaration(wrapper, &decl) ||
-        dyn_text_point(text, dyn_node_start(decl.name)).row != line)
+        lsp_point(&disk, dyn_node_start(decl.name)).row != line)
       continue;
     size_t start = dyn_node_start(wrapper), end = dyn_node_end(wrapper);
     if (decl.kind == DYN_DECL_FUNCTION) {
@@ -2577,6 +2621,7 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
     }
     break;
   }
+  free(disk.line_starts);
   exp_snapshot_release(tree);
   free(text);
   /* A module with platform files names the targets it serves. */
