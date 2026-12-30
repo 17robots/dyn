@@ -69,8 +69,10 @@ behavior (std, vendor) is not language and is documented with each module.
 
 ## Control flow
 
-17. **`if` and `for` conditions are `bool`.** There is no truthiness. `if` and `case` are
-    statements, never expressions.
+17. **`if` and `for` conditions are `bool`.** There is no truthiness. `if` (with `else`) and `case`
+    may be used as expressions: single-expression branches (`if tls { 443 } else { 80 }`, `.Ok => "ok"`)
+    produce their expression, and multi-statement blocks produce a value explicitly with `yield value`
+    (or exit with `return`, `fail`, `break`, `continue`, or `#panic`). `#if` and `#case` are statements only.
 18. **`for` has four forms:** condition, infinite, range (`a..b`, `a..=b`), and
     over an array, slice, `[..]T`, `map[K]V`, or `str` (`for value in values`, `for *value`,
     `for value, i`; for maps: `for k in m`, `for k, v in m`, `for k, *v in m`). A range steps up
@@ -92,10 +94,11 @@ behavior (std, vendor) is not language and is documented with each module.
     return `!E`, `!` or `i32!E` (printing the error and exiting non-zero on failure). Failure is a
     return value: no exceptions, no unwinding.
 24. **Every failure is handled.** `try` passes it on, `catch fallback` replaces it with a value,
-    and `catch err { ... }` handles it in a block; a block on a value-returning call must exit
-    with `return`, `fail`, `break`, `continue`, or `#panic` unless the value is discarded with
-    `_ = call() catch { ... }` (discarding forbids value fallbacks). `errdefer` runs only when the
-    function fails.
+    `catch return ...` / `catch fail ...` / `catch break` / `catch continue` / `catch #panic(...)`
+    (and `catch err fail ...`) exit on one line, and `catch err { ... }` handles it in a block; a
+    block on a value-returning call must exit with `yield value`, `return`, `fail`, `break`,
+    `continue`, or `#panic` unless the value is discarded with `_ = call() catch { ... }`
+    (discarding forbids value fallbacks and `yield`). `errdefer` runs only when the function fails.
 
 ## Memory
 

@@ -26,6 +26,24 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == '/note':
+            body = json.dumps({'title': 'hello', 'tags': ['a', 'b']}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif self.path == '/near-limit':
+            part1 = b'a' * 4500
+            part2 = b'b' * 1500
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Content-Length', str(len(part1) + len(part2)))
+            self.end_headers()
+            self.wfile.write(part1)
+            self.wfile.flush()
+            self.wfile.write(part2)
+            self.wfile.flush()
         elif self.path == '/missing':
             self.send_response(404)
             self.send_header('Content-Length', '0')
@@ -63,9 +81,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
 
-SOURCE_TEMPLATE = r'''use "core/bytes"
+SOURCE_TEMPLATE = r'''use "core/bufio"
+use "core/bytes"
+use "core/encoding/json"
+use "core/flags"
 use "core/fmt"
 use "core/io"
+use "core/slice"
 use "core/sort"
 use "core/sync/atomic"
 use "std/console"
@@ -76,6 +98,7 @@ use "std/net/http"
 use "std/process"
 use tpool "std/thread/pool"
 use "std/thread/posix"
+use "std/time"
 
 struct FsWorkerState {
   ok: atomic.AtomicU64,
@@ -93,6 +116,43 @@ fn fs_worker_check(state: *const FsWorkerState) {
 struct Item {
   id: u64,
   name: str,
+}
+
+struct NocopyNote {
+  title: str,
+  tags: [..]str,
+}
+
+enum NoteEvent {
+  Created(NocopyNote),
+  Empty,
+}
+
+struct BigFlagCfg {
+  limit: u64 = 1,
+  enabled: bool = true,
+  tags: [..]str,
+  positionals: []str,
+}
+
+struct FloatBox {
+  x: f64,
+}
+
+struct Float32Box {
+  x: f32,
+}
+
+fn keep_even(v: *const i64) bool {
+  return v.* % 2 == 0
+}
+
+fn keep_gt(v: *const i64, min: *const i64) bool {
+  return v.* > min.*
+}
+
+fn keep_nonempty_note(n: *const NocopyNote) bool {
+  return n.title.len > 0
 }
 
 struct CreateReq {
@@ -206,6 +266,138 @@ fn test_http_client() in region {
   defer http.pool_close(&pool)
   r_opt := http.client_fetch_with(&pool, "http://127.0.0.1:__PORT__/ok", http.FetchOptions{}) catch { #panic("client_fetch_with") }
   check(r_opt.status == 200 && http.response_body_str(&r_opt) == "ok", "client_fetch_with defaults")
+
+  // #1 nocopy T with http.client_fetch_json (200 and 404) + http.read_json
+  nf := http.client_fetch_json<NocopyNote>(&pool, "http://127.0.0.1:__PORT__/note", http.FetchOptions{}) catch { #panic("fetch_json nocopy 200") }
+  check(nf.ok && nf.status == 200 && nf.value.title == "hello" && nf.value.tags.len == 2, "fetch_json nocopy ok")
+  nf404 := http.client_fetch_json<NocopyNote>(&pool, "http://127.0.0.1:__PORT__/missing", http.FetchOptions{}) catch { #panic("fetch_json nocopy 404") }
+  check(!nf404.ok && nf404.status == 404, "fetch_json nocopy 404")
+
+  req := http.Request{
+    query: "q=hello+world%21&empty=",
+    body: #cast([]const u8, "name=Jane+Doe&city=New%20York"),
+  }
+  req_json := http.Request{ body: #cast([]const u8, "{\"title\":\"via-read\",\"tags\":[\"x\"]}") }
+  dec := http.read_json<NocopyNote>(&req_json) catch { #panic("http.read_json nocopy") }
+  check(dec.title == "via-read" && dec.tags.len == 1 && dec.tags[0] == "x", "http.read_json nocopy")
+
+  // #6 http.query_text / form_text (region-backed, no stack buffer)
+  q := http.query_text(&req, "q") catch { #panic("query_text") }
+  check(q == "hello world!", "query_text decoded")
+  q_fb := http.query_text_or(&req, "missing", "def") catch { #panic("query_text_or") }
+  check(q_fb == "def", "query_text_or fallback")
+  f1 := http.form_text(&req, "name") catch { #panic("form_text") }
+  check(f1 == "Jane Doe", "form_text decoded")
+  f2 := http.form_text_or(&req, "city", "none") catch { #panic("form_text_or") }
+  check(f2 == "New York", "form_text_or decoded")
+
+  // #2 client_receive_bounded near max_response_bytes (6000-byte body with 8192 limit across 2 writes)
+  near_pool := http.ClientPool{ max_response_bytes: 8192 }
+  defer http.pool_close(&near_pool)
+  near := http.client_fetch_with(&near_pool, "http://127.0.0.1:__PORT__/near-limit", http.FetchOptions{}) catch { #panic("near-limit fetch") }
+  check(near.status == 200 && near.body.len == 6000, "near-limit response accepted")
+
+  // #9 ClientPool with NoTimeout DNS resolution
+  no_to_pool := http.ClientPool{ timeout_ns: http.NoTimeout }
+  defer http.pool_close(&no_to_pool)
+  r_noto := http.client_fetch_with(&no_to_pool, "http://127.0.0.1:__PORT__/ok", http.FetchOptions{}) catch { #panic("NoTimeout fetch") }
+  check(r_noto.status == 200, "NoTimeout fetch ok")
+}
+
+fn test_ux_win_pass_helpers() in region {
+  // #1 slice.swap / reverse / zero on nocopy elements + #11 remove / insert / retain / retain_ctx
+  sa := NocopyNote{ title: "left" }
+  sb := NocopyNote{ title: "right" }
+  slice.swap(&sa, &sb)
+  check(sa.title == "right" && sb.title == "left", "slice.swap nocopy")
+
+  notes: [..]NocopyNote
+  n1 := NocopyNote{ title: "third" }
+  n2 := NocopyNote{ title: "" }
+  n3 := NocopyNote{ title: "first" }
+  #push(&notes, #take(&n1))
+  #push(&notes, #take(&n2))
+  #push(&notes, #take(&n3))
+  slice.reverse(notes[..])
+  check(notes[0].title == "first" && notes[2].title == "third", "slice.reverse nocopy")
+  slice.retain(&notes, keep_nonempty_note)
+  check(notes.len == 2 && notes[0].title == "first" && notes[1].title == "third", "slice.retain nocopy")
+  n_mid := NocopyNote{ title: "mid" }
+  slice.insert(&notes, 1, #take(&n_mid))
+  check(notes.len == 3 && notes[1].title == "mid", "slice.insert nocopy")
+  got_mid := slice.remove(&notes, 1)
+  check(got_mid.title == "mid" && notes.len == 2, "slice.remove nocopy")
+  slice.zero(notes[..])
+  check(notes[0].title == "" && notes[1].title == "", "slice.zero nocopy")
+
+  nums: [..]i64
+  #push(&nums, 1)
+  #push(&nums, 2)
+  #push(&nums, 3)
+  #push(&nums, 4)
+  #push(&nums, 5)
+  slice.retain(&nums, keep_even)
+  check(nums.len == 2 && nums[0] == 2 && nums[1] == 4, "slice.retain ints")
+  min_v: i64 = 2
+  slice.retain_ctx(&nums, keep_gt, &min_v)
+  check(nums.len == 1 && nums[0] == 4, "slice.retain_ctx ints")
+
+  // #1 json.marshal on payload enum containing nocopy struct
+  ev_note := NocopyNote{ title: "tagged" }
+  #push(&ev_note.tags, "t1")
+  ev := NoteEvent.Created(#take(&ev_note))
+  encoded := json.marshal(&ev) catch { #panic("json.marshal nocopy enum") }
+  check(bytes.contains(#cast([]const u8, encoded), "\"Created\"") && bytes.contains(#cast([]const u8, encoded), "\"tagged\""), "nocopy enum json")
+
+  // #12 json.unmarshal rejects overflowing floats instead of returning +Inf
+  inf64_failed := false
+  _ = json.unmarshal<FloatBox>("{\"x\":1e400}") catch { inf64_failed = true }
+  check(inf64_failed, "json rejects f64 overflow +Inf")
+  inf32_failed := false
+  _ = json.unmarshal<Float32Box>("{\"x\":1e100}") catch { inf32_failed = true }
+  check(inf32_failed, "json rejects f32 overflow +Inf")
+
+  // #3 process.run inherits parent env; clear_environment opts out
+  env_argv: [3]str = ["sh", "-c", "printf %s \"$DYN_UX_ENV_TEST\""]
+  env_res := process.run(env_argv[..]) catch { #panic("process.run env inherit") }
+  check(env_res.exit.code == 0 && env_res.output == "inherited-ok", "process.run inherits parent env")
+  clr_res := process.run_with(env_argv[..], process.RunOptions{ clear_environment: true }) catch { #panic("process.run_with clear_environment") }
+  check(clr_res.exit.code == 0 && clr_res.output == "", "process.run_with clear_environment empties env")
+
+  // #4 fs.write_atomic_auto / write_atomic_text_auto + #10 fs.last_error_in on link_metadata/open_directory
+  target := "__TMPDIR__/atomic_auto.txt"
+  fs.write_atomic_text_auto(target, "v1") catch { #panic("write_atomic_text_auto 1") }
+  check((fs.read_text(target) catch { #panic("read v1") }) == "v1", "atomic auto v1")
+  fs.write_atomic_text_auto(target, "v2-updated") catch { #panic("write_atomic_text_auto 2") }
+  check((fs.read_text(target) catch { #panic("read v2") }) == "v2-updated", "atomic auto v2")
+
+  fs.clear_last_error()
+  _ = fs.open("/nonexistent-first-op") catch {}
+  _ = fs.link_metadata("/nonexistent-second-op") catch {}
+  lerr := fs.last_error_in()
+  check(lerr.op == "fs.link_metadata" && lerr.subject == "/nonexistent-second-op", "fs.link_metadata updates last_error")
+
+  // #8 core/flags parse_program_args + u64 > i64 max + --enabled=false + nocopy T
+  cli_args: [4]str = ["myprog", "--limit", "18446744073709551615", "--enabled=false"]
+  parsed := flags.parse_program_args<BigFlagCfg>(cli_args[..]) catch { #panic("parse_program_args") }
+  check(parsed.limit == 18446744073709551615 && !parsed.enabled && parsed.positionals.len == 0, "flags u64 + bool=false + skip argv[0]")
+
+  // #11 std/time helpers
+  dt := time.now_utc()
+  check(dt.year >= 2020, "time.now_utc")
+  check(time.unix_seconds() > 1577836800, "time.unix_seconds")
+  iso := time.format_iso8601_str(dt)
+  check(iso.len == 20 && iso[19] == 'Z', "time.format_iso8601_str")
+  time.sleep_ms(1)
+
+  // #11 core/bufio.next_line
+  line_cur := io.cursor("alpha\r\nbeta\n")
+  lbuf: [64]u8
+  lr := bufio.reader(io.cursor_reader(&line_cur), lbuf[..])
+  l1 := bufio.next_line(&lr) catch { #panic("next_line 1") }
+  l2 := bufio.next_line(&lr) catch { #panic("next_line 2") }
+  l3 := bufio.next_line(&lr) catch { #panic("next_line 3") }
+  check(!l1.eof && l1.text == "alpha" && !l2.eof && l2.text == "beta" && l3.eof, "bufio.next_line")
 }
 
 fn test_process_run_and_pool_spawner() in region {
@@ -283,6 +475,7 @@ fn main() {
     test_redis_helpers_and_urls()
     test_http_client()
     test_process_run_and_pool_spawner()
+    test_ux_win_pass_helpers()
   }
   console.println("ok")
 }
@@ -293,11 +486,12 @@ port = server.server_address[1]
 thread = threading.Thread(target=server.serve_forever, daemon=True)
 thread.start()
 try:
-    source = SOURCE_TEMPLATE.replace('__PORT__', str(port))
     with tempfile.TemporaryDirectory(prefix='dyn-std-ergonomics-') as td:
+        source = SOURCE_TEMPLATE.replace('__PORT__', str(port)).replace('__TMPDIR__', td)
         work = Path(td) / 'ergo'
         work.mkdir()
         (work / 'main.dyn').write_text(source, encoding='utf-8')
+        ENV['DYN_UX_ENV_TEST'] = 'inherited-ok'
         for mode in ('--debug', '--release'):
             ran = subprocess.run([DYN, 'run', '--quiet', mode, str(work)], capture_output=True, text=True, env=ENV, timeout=180)
             assert ran.returncode == 0 and ran.stdout == 'ok\n', (mode, ran.stdout, ran.stderr)

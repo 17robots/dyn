@@ -107,7 +107,7 @@ static bool format_join_guard(FormatEdits *edits, const FormatTree *t, uint32_t 
   uint32_t only = nodes[block].first;
   if (only == UINT32_MAX || nodes[only].next != UINT32_MAX) return false;
   unsigned kind = nodes[only].kind;
-  if (kind != SRC_RETURN && kind != SRC_FAIL && kind != SRC_BREAK && kind != SRC_CONTINUE) return false;
+  if (kind != SRC_RETURN && kind != SRC_FAIL && kind != SRC_BREAK && kind != SRC_CONTINUE && kind != SRC_YIELD) return false;
   if (format_holds_block(nodes, only)) return false;
   const char *text = edits->text;
   size_t open = nodes[block].start, close = nodes[block].end - 1;
@@ -139,7 +139,7 @@ static void format_layout_compact(FormatEdits *edits, const FormatTree *t,
     for (uint32_t child = node->first, previous = UINT32_MAX; child != UINT32_MAX;
          previous = child, child = nodes[child].next) {
       /* } else { shares a line: only whitespace may separate them. */
-      if (node->kind == SRC_IF && nodes[child].kind == SRC_ELSE && previous != UINT32_MAX) {
+      if ((node->kind == SRC_IF || node->kind == EXP_IF) && nodes[child].kind == SRC_ELSE && previous != UINT32_MAX) {
         size_t from = nodes[previous].end, to = nodes[child].start;
         bool blank = from < to;
         for (size_t i = from; i < to && blank; ++i)
@@ -282,7 +282,8 @@ static void format_condition_parens(FormatEdits *edits, const ExpNode *nodes, ui
   if (text[open] != '(' || text[close] != ')') return;
   for (size_t i = open; i <= close; ++i)
     if (strchr("{}\n/\"`", text[i])) return;
-  if (format_holds_kind(nodes, group, EXP_CATCH) || format_holds_kind(nodes, group, EXP_STRUCT)) return;
+  if (format_holds_kind(nodes, group, EXP_CATCH) || format_holds_kind(nodes, group, EXP_STRUCT) ||
+      format_holds_kind(nodes, group, EXP_IF) || format_holds_kind(nodes, group, EXP_CASE)) return;
   size_t first = open + 1, last = close;
   while (first < close && format_space_at(text, first)) ++first;
   while (last > first && format_space_at(text, last - 1)) --last;
@@ -337,13 +338,13 @@ static void format_spacing(FormatEdits *edits, const ExpNode *nodes, uint32_t id
   case SRC_BLOCK:
     format_braces(edits, node->start, node->end - 1, true);
     break;
-  case SRC_STRUCT: case SRC_ENUM: case SRC_CASE:
+  case SRC_STRUCT: case SRC_ENUM: case SRC_CASE: case EXP_CASE:
     format_braces(edits, format_open_brace(text, nodes, id), node->end - 1, true);
     break;
   case EXP_STRUCT:
     format_braces(edits, format_open_brace(text, nodes, id), node->end - 1, false);
     break;
-  case SRC_IF:
+  case SRC_IF: case EXP_IF:
     if (node->first != UINT32_MAX) format_condition_parens(edits, nodes, node->first);
     break;
   case SRC_FOR_CONDITION:

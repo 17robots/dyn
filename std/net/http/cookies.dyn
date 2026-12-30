@@ -4,7 +4,7 @@
 // Surrounding double quotes are removed; the value borrows request.raw.
 // NotFound when the request has no such cookie.
 pub fn cookie(request: *const Request, name: str) str!io.IoErr {
-  return #cast(str, try present(find_cookie(request, #cast([]const u8, name))))
+  return #cast(str, try present(find_cookie(request, name)))
 }
 
 fn find_cookie(request: *const Request, name: []const u8) HttpHeader {
@@ -26,7 +26,7 @@ fn find_cookie(request: *const Request, name: []const u8) HttpHeader {
 // The cookie named name in one Cookie header value, such as "a=1; b=2";
 // NotFound when it is not there.
 pub fn cookie_in(header_value: str, name: str) str!io.IoErr {
-  return #cast(str, try present(find_cookie_in(#cast([]const u8, header_value), #cast([]const u8, name))))
+  return #cast(str, try present(find_cookie_in(header_value, name)))
 }
 
 fn find_cookie_in(header_value: []const u8, name: []const u8) HttpHeader {

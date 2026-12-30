@@ -1,0 +1,43 @@
+#raw
+// Typed generic constructors for custom TLS transports and dialers without requiring #raw at call sites.
+
+// Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
+pub fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport {
+  return TlsTransport{
+    handle: handle,
+    reader: reader,
+    writer: writer,
+    close: #cast(fn(rawptr), close),
+  }
+}
+
+// Configures a typed custom TLS dialer on ConnectConfig without requiring #raw at the call site.
+pub fn config_set_tls_dial<C>(
+  cfg: *ConnectConfig,
+  dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region,
+  user: *C,
+) {
+  if cfg == nil { return }
+  cfg.tls_dial = #cast(TlsDialFn, dial)
+  cfg.tls_dial_user = user
+}
+
+// Configures a typed custom TLS dialer on PoolConfig without requiring #raw at the call site.
+pub fn pool_set_tls_dial<C>(
+  cfg: *PoolConfig,
+  dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region,
+  user: *C,
+) {
+  if cfg == nil { return }
+  cfg.tls_dial = #cast(TlsDialFn, dial)
+  cfg.tls_dial_user = user
+}
+
+// Connects using a PostgreSQL URL and a typed custom TLS dialer without requiring #raw at the call site.
+pub fn connect_url_with_tls_ctx<C>(
+  url_text: str,
+  dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region,
+  user: *C,
+) *Conn!io.IoErr in region {
+  return try connect_url_with_tls(url_text, #cast(TlsDialFn, dial), user)
+}

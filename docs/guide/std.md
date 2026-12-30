@@ -74,16 +74,18 @@ search for a word finds the function that does it.
   where a missing value is normal, an `X_or(..., fallback)` form returns the
   fallback and still fails on malformed input (`http.form_or`,
   `process.environment_or`).
-- **One place for byte search.** `core/bytes` owns `equal`, `find`,
-  `find_byte`, `find_last`, `find_last_byte`, `contains`, `starts_with` and
-  `ends_with`, and the allocation-free text helpers: `trim`, `strip_prefix`,
-  ASCII classes and case, `equal_ascii_fold`. `core/parse` owns number parsing
+- **Text (`str`) vs raw bytes (`[]const u8`).** Use `core/strings` for `str`
+  work: both zero-allocation helpers (`contains`, `find`, `find_last`,
+  `starts_with`, `ends_with`, `trim`, `strip_prefix`, `strip_suffix`,
+  `glob_match`, `lines`, `fields`) and `in region` helpers (`split`, `join`,
+  `format`, `replace`, `ascii_lower`, `ascii_upper`, `Builder`). Use
+  `core/bytes` for binary `[]const u8` slices (`equal`, `find`, `find_byte`,
+  ASCII byte classes and case folding). `core/parse` owns number parsing
   (`parse.value<T>(text)` and `parse.value_base<T>(text, base)`, both
-  `T!parse.ParseErr`). `core/strings` holds text work that
-  allocates (`in region`: split, join, format, replace, `Builder`), and `core/text/scanner` reads
-  lines and fields. Every `find*` (and `sort.search`) returns `usize!`—a miss
+  `T!parse.ParseErr`), and `core/text/scanner` reads lines and fields with
+  line/column tracking. Every `find*` (and `sort.search`) returns `usize!`—a miss
   fails instead of returning a sentinel length: handle it with `try`,
-  `bytes.find(text, ",") catch text.len`, or `catch { ... }`.
+  `strings.find(text, ",") catch text.len`, or `catch { ... }`.
 - **Names say what happens to memory.** `in region` functions allocate in the
   caller's active region (`json.parse`, `strings.format`, `fs.read_all`).
   `open` and `close` acquire and give back an OS resource. `init(&x, ...)` fills
@@ -145,7 +147,7 @@ program image and the stack (see [bare metal](bare-metal.md)).
 | --- | --- |
 | `core/bytes` | Byte-slice operations, search, trimming, ASCII classes and case folding, and splitter, line and whitespace-field iterators |
 | `core/bytes/search` | Prepared KMP search |
-| `core/strings` | Split, join, format, replace, ASCII case, every integer in text (`integers`), `Builder`, and string lists in the active region; byte search, trimming and glob matching are in `core/bytes`, number parsing in `core/parse`, line scanning in `core/text/scanner` |
+| `core/strings` | String (`str`) search, trimming, prefix/suffix, `glob_match`, `lines`/`fields` iterators (allocation-free), plus `in region` split, join, format, replace, ASCII case, `integers`, `Builder`, and string lists |
 | `core/fmt` | Formatting into a bounded caller buffer: the template specs `{}` `{x}` `{X}` `{:N}` `{:<N}` `{:>N}` `{:0N}` `{:.P}` `{:N.P}` `{:08x}` (see [Format templates](language.md#format-templates)), structs and enums through `TypeInfo`, and shortest round-trip floats |
 | `core/unicode`, `core/unicode/utf8`, `utf16` | Case folding, normalization, and grapheme, word and line segmentation; strict UTF-8 and UTF-16 |
 | `core/text/scanner` | Line, field and delimiter scanner with line and column positions |

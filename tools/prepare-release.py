@@ -70,10 +70,10 @@ def prepare(version, evidence, native, output, hosts):
                 raise ValueError('Host archive hash mismatch: '+host)
             shutil.copy2(source,public/name)
             platforms[key] = public/name
+        prerelease_line = 'prerelease = true\n' if '-' in version else ''
         config = f'''[tools."github:17robots/dyn"]
 version = "{version}"
-prerelease = true
-strip_components = 1
+{prerelease_line}strip_components = 1
 bin_path = "bin"
 
 [tools."github:17robots/dyn".platforms]
@@ -90,6 +90,11 @@ bin_path = "bin"
         (output/'SHA256SUMS').write_text(checksums)
         public_checksums = checksums.replace('  public/', '  ')
         (public/'SHA256SUMS').write_text(public_checksums)
+        mise_hint = (
+            'To install with mise, run `mise use -g github:17robots/dyn@latest`, or pin this release with checksums below.'
+            if '-' not in version
+            else 'To install with mise, copy the configuration below into `mise.toml` (project) or\n`~/.config/mise/config.toml` (global), merging it with any existing configuration.\nThen run `mise install github:17robots/dyn` and `mise exec -- dyn version`.'
+        )
         notes = f'''# Dyn {version}
 {migration_notes}
 ### Quick install (Linux / macOS)
@@ -117,9 +122,7 @@ The runtime-sources archive is corresponding source for Linux's bundled GNU libr
 it is not needed to run Dyn. Licenses (`MIT OR Apache-2.0`) and dependency notices are inside each SDK.
 macOS binaries are ad-hoc signed, not notarized. Optional native providers remain external.
 
-To install with mise, copy the configuration below into `mise.toml` (project) or
-`~/.config/mise/config.toml` (global), merging it with any existing configuration.
-Then run `mise install github:17robots/dyn` and `mise exec -- dyn version`.
+{mise_hint}
 
 <details>
 <summary>Mise configuration and SHA-256 checksums</summary>

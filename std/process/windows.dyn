@@ -109,7 +109,14 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options) Child
       // An argument cannot be passed on a Windows command line.
       fail .InvalidInput
     }
-    environment := try windows_environment_block(configuration.environment)
+    env_ptr: rawptr = nil
+    // EXTENDED_STARTUPINFO_PRESENT; add CREATE_UNICODE_ENVIRONMENT when passing an explicit block.
+    flags: u32 = 524288
+    if !(configuration.inherit_environment && configuration.environment.len == 0) {
+      environment := try windows_environment_block(configuration.environment)
+      env_ptr = &environment[0]
+      flags = flags | 1024
+    }
     handles: [3]rawptr
     sources: [3]isize = [native_stream(configuration.input), native_stream(configuration.output), native_stream(configuration.error)]
     inherited_count: usize = 0
@@ -164,15 +171,13 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options) Child
     if inherited_count > 0 {
       inherit = 1
     }
-    // CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT.
-    flags: u32 = 525312
     job: rawptr = nil
     if configuration.group {
       job = try win.job_kill_on_close()
       // CREATE_SUSPENDED: nothing runs before the process is in the job.
       flags = flags | 4
     }
-    if win.create_process_raw(&application.data[0], &command.data[0], nil, nil, inherit, flags, &environment[0], directory, &startup, &information) == 0 {
+    if win.create_process_raw(&application.data[0], &command.data[0], nil, nil, inherit, flags, env_ptr, directory, &startup, &information) == 0 {
       create_error := win_failure()
       if job != nil {
         _ = win.close_handle_raw(job)

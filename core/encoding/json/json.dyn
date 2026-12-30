@@ -46,7 +46,7 @@ pub fn tokenizer(source: str) Tokenizer {
 }
 
 pub fn next_token(state: *Tokenizer) Token {
-  cursor := Cursor{ source: #cast([]const u8, state.source), at: state.offset }
+  cursor := Cursor{ source: state.source, at: state.offset }
   skip(&cursor)
   start := cursor.at
   if start == state.source.len {
@@ -201,7 +201,7 @@ fn validate_value(cursor: *Cursor, depth: usize) bool {
 }
 
 pub fn valid(source: str) bool {
-  return valid_bytes(#cast([]const u8, source))
+  return valid_bytes(source)
 }
 
 pub fn valid_bytes(source: []const u8) bool {
@@ -225,7 +225,7 @@ fn decoded_string_escaped_large(cursor: *Cursor, start: usize, esc_pos: usize, e
     }
     decoded := prefix_len + tail_decoded
     cursor.at = end + 1
-    if decoded == 0 { return #cast([]const u8, "") }
+    if decoded == 0 { return "" }
     output := #try_alloc_many(u8, decoded) catch { return oom_string(cursor) }
     _ = slice.copy(output, stack_buf[..decoded])
     return output
@@ -261,7 +261,7 @@ fn decoded_string_escaped(cursor: *Cursor, start: usize, esc_pos: usize, end: us
   }
   decoded := prefix_len + tail_decoded
   cursor.at = end + 1
-  if decoded == 0 { return #cast([]const u8, "") }
+  if decoded == 0 { return "" }
   output := #try_alloc_many(u8, decoded) catch { return oom_string(cursor) }
   _ = slice.copy(output, stack_buf[..decoded])
   return output
@@ -280,7 +280,7 @@ fn decoded_string_owned(cursor: *Cursor) []const u8 in region out {
   fast_end := start + prefix
   if fast_end < source.len && source[fast_end] == '"' {
     cursor.at = fast_end + 1
-    if prefix == 0 { return #cast([]const u8, "") }
+    if prefix == 0 { return "" }
     output := #try_alloc_many(u8, prefix) catch { return oom_string(cursor) }
     _ = slice.copy(output, source[start..fast_end])
     return output
@@ -290,7 +290,7 @@ fn decoded_string_owned(cursor: *Cursor) []const u8 in region out {
   if end == source.len { return failed_string(cursor) }
   if end == start {
     cursor.at = end + 1
-    return #cast([]const u8, "")
+    return ""
   }
   if body.escape == end {
     cursor.at = end + 1
@@ -311,7 +311,7 @@ fn decoded_string_borrowed(cursor: *Cursor) []const u8 in region out {
   fast_end := start + prefix
   if fast_end < source.len && source[fast_end] == '"' {
     cursor.at = fast_end + 1
-    if prefix == 0 { return #cast([]const u8, "") }
+    if prefix == 0 { return "" }
     return source[start..fast_end]
   }
   body := scan.string_body_from(source, start, fast_end)
@@ -319,7 +319,7 @@ fn decoded_string_borrowed(cursor: *Cursor) []const u8 in region out {
   if end == source.len { return failed_string(cursor) }
   if end == start {
     cursor.at = end + 1
-    return #cast([]const u8, "")
+    return ""
   }
   if body.escape == end {
     cursor.at = end + 1
@@ -330,13 +330,13 @@ fn decoded_string_borrowed(cursor: *Cursor) []const u8 in region out {
 
 fn failed_string(cursor: *Cursor) []const u8 {
   cursor.failed = true
-  return #cast([]const u8, "")
+  return ""
 }
 
 fn oom_string(cursor: *Cursor) []const u8 {
   cursor.failed = true
   cursor.oom = true
-  return #cast([]const u8, "")
+  return ""
 }
 
 fn parse_number_owned(cursor: *Cursor, source: []const u8, start: usize, byte: u8) *Value in region {
@@ -603,7 +603,7 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
 // region; the returned tree does not borrow source. Malformed input fails with
 // Invalid at the offending byte; exhausting a bounded region fails with TooLarge.
 pub fn parse(source: str) *const Value!parse.ParseErr in region {
-  return try parse_bytes(#cast([]const u8, source))
+  return try parse_bytes(source)
 }
 
 // Like parse, on a raw UTF-8 byte slice.
@@ -620,7 +620,7 @@ pub fn parse_bytes(source: []const u8) *const Value!parse.ParseErr in region {
 // directly instead of copying into the active region. Escaped strings are still
 // decoded into the active region. Keep source alive while the parsed Value tree is read.
 pub fn parse_borrowed(source: str) *const Value!parse.ParseErr in region {
-  return try parse_borrowed_bytes(#cast([]const u8, source))
+  return try parse_borrowed_bytes(source)
 }
 
 // Like parse_borrowed, on a raw UTF-8 byte slice.
@@ -643,7 +643,7 @@ pub fn push_bool(value: bool) *Value in region {
 }
 // Retains text as a borrowed view; caller keeps it alive.
 pub fn push_number(content: str) *Value in region {
-  cursor := Cursor{ source: #cast([]const u8, content), at: 0 }
+  cursor := Cursor{ source: content, at: 0 }
   if !number(&cursor) || cursor.at != content.len { return nil }
   result := node(.Number)
   result.text = content
@@ -734,7 +734,7 @@ fn read_into(value: *const Value, target: any) []const u8 {
     }
     *[]const u8(p) => {
       if value.kind != .String { return "is not a string" }
-      p.* = #cast([]const u8, value.text)
+      p.* = value.text
     }
     *bool(p) => {
       if value.kind != .Bool { return "is not true or false" }

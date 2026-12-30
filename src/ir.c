@@ -442,8 +442,9 @@ static bool validate_ir_range(const DynIrProgram *ir, size_t e0, size_t e1, size
                               size_t c0, size_t c1, size_t s0, size_t s1, size_t a0, size_t a1) {
   for (size_t i = e0; i < e1; ++i) {
     const DynIrExpr *e = &ir->expressions[i];
-    /* A block catch keeps its body as a children range in item_start/count. */
-    size_t range_limit = (e->kind == DYN_EXPR_CATCH && e->boolean)
+    /* Block catch / if / case expressions keep their body as a children range in item_start/count. */
+    size_t range_limit = ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
+                          e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE)
                              ? ir->child_count : ir->item_count;
     if (e->type == DYN_TYPE_INFER || e->type == DYN_TYPE_ERROR || !valid_expr_id(ir, e->left) || !valid_expr_id(ir, e->right) || (size_t)e->item_start + e->item_count > range_limit) return false;
     if (e->kind == DYN_EXPR_NAME && e->integer >= ir->local_count) return false;

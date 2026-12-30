@@ -461,7 +461,7 @@ pub fn parse_ipv6_literal(text: str) Ipv6! {
   if s.len >= 2 && s[0] == '[' && s[s.len - 1] == ']' {
     s = s[1..s.len - 1]
   }
-  zone := bytes.find_byte(#cast([]const u8, s), '%') catch s.len
+  zone := bytes.find_byte(s, '%') catch s.len
   if zone < s.len {
     zone_id := s[zone + 1..]
     if zone_id.len == 0 { fail }
@@ -998,7 +998,7 @@ pub fn system_nameservers() []socket.Ipv4Address in region out {
 pub fn lookup_ipv4(name: str, timeout: i64) []Ipv4!io.IoErr in region out {
   if name.len == 0 { fail .InvalidInput }
   parsed := parse_ipv4_literal(name) catch {
-    if bytes.equal_ascii_fold(#cast([]const u8, name), "localhost") {
+    if bytes.equal_ascii_fold(name, "localhost") {
       in out {
         one := #alloc_many(Ipv4, 1)
         one[0] = Ipv4{ a: 127, b: 0, c: 0, d: 1 }
@@ -1038,7 +1038,7 @@ pub fn lookup_ipv4(name: str, timeout: i64) []Ipv4!io.IoErr in region out {
 pub fn lookup_ipv6(name: str, timeout: i64) []Ipv6!io.IoErr in region out {
   if name.len == 0 { fail .InvalidInput }
   parsed := parse_ipv6_literal(name) catch {
-    if bytes.equal_ascii_fold(#cast([]const u8, name), "localhost") {
+    if bytes.equal_ascii_fold(name, "localhost") {
       in out {
         one := #alloc_many(Ipv6, 1)
         one[0] = Ipv6{}

@@ -298,7 +298,7 @@ pointer operands) before its value: in `a[i()] = f()`, `i()` runs first. A compo
 evaluates its target once, so `a[i()] += f()` calls `i()` once. Struct literal fields evaluate in
 written order, not declaration order.
 
-`if` and condition-form `for` require `bool`. `if` and `case` are statements only, never expressions. Bare `for {}` is an infinite loop. `break` and
+`if` and condition-form `for` require `bool`. Runtime `if` (with `else`) and `case` may also be used as expressions (single-expression branches or blocks ending with `yield value`; `#if` and `#case` remain statements only). Bare `for {}` is an infinite loop. `break` and
 `continue` act only on an enclosing loop (or a labeled loop); there is no `break value`. Block locals are inaccessible after block exit. `for value in collection` accepts fixed arrays, slices, `[..]T` dynamic arrays, and `str`, evaluates the collection once, and copies each element into
 the loop-local binding. `for *value` binds a pointer to each source element. The pointer is `*const` when the collection is
 a const slice or `*const [..]T`, so writing through it is an error there; arrays must be assignable.
@@ -471,7 +471,7 @@ See [memory](memory.md) and [collections](collections.md) for the complete rules
 
 ## Control flow and cleanup
 
-`if` and `case` are statements only, never expressions. Each statement starts on its own line; two statements on one line are a syntax error. A newline
+`if` (with `else`) and `case` may be used as statements or as expressions (using a bare single expression in `{ expr }` / `=> expr`, or `yield expr` in multi-statement blocks; `#if` and `#case` remain statements only). Each statement starts on its own line; two statements on one line are a syntax error. A newline
 ends a statement except inside `(...)` and `[...]` and right after a `,`, a `{` or a binary
 operator, so a long expression continues after `+` or `&&`, or inside parentheses. A block
 with a single statement may stay on one line, as in `if done { return }`, and so may an `if` whose

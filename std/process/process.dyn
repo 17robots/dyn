@@ -62,6 +62,24 @@ pub fn write_pipe(handle: isize, source: []const u8) usize!io.IoErr {
   if source.len == 0 { return 0 }
   return try pipe_write_native(handle, source)
 }
+
+fn pipe_read_cb(handle: *isize, destination: []u8) usize!io.IoErr {
+  return try read_pipe(handle.*, destination)
+}
+
+fn pipe_write_cb(handle: *isize, source: []const u8) usize!io.IoErr {
+  return try write_pipe(handle.*, source)
+}
+
+// Borrows a pipe input handle as a core/io.Reader.
+pub fn pipe_reader(handle: *isize) io.Reader {
+  return io.reader(handle, pipe_read_cb)
+}
+
+// Borrows a pipe output handle as a core/io.Writer.
+pub fn pipe_writer(handle: *isize) io.Writer {
+  return io.writer(handle, pipe_write_cb)
+}
 // The variable's value in the active region, or fallback when it is unset or unreadable.
 pub fn environment_or(name: str, fallback: str) str in region {
   value := environment(name) catch { return fallback }
@@ -147,7 +165,7 @@ pub fn current_directory() str!io.IoErr in region out {
 
 // Changes the current process working directory to path.
 pub fn set_current_directory(path: str) !io.IoErr {
-  try set_current_directory_native(#cast([]const u8, path))
+  try set_current_directory_native(path)
 }
 
 // Includes argv[0]. Descriptors and argument bytes belong to the active region.

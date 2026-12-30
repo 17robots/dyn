@@ -2,6 +2,7 @@
 #target(kernel: linux)
 #no_race_check
 use io "core/io"
+use os "std/os/linux"
 use "std/os/linux/sys"
 
 const CloseOnExec: usize = 524288
@@ -83,6 +84,37 @@ fn native_wait(child: isize, status: *i32, nonblocking: bool) isize {
 
 fn native_execve(path: *const u8, argv: *CString, environment: *CString) isize {
   return sys.syscall3(sys.Execve, path, argv, environment)
+}
+
+fn native_inherit_envp() *CString!io.IoErr in region {
+  data := try os.environment_block()
+  count: usize = 0
+  pos: usize = 0
+  for pos < data.len {
+    start := pos
+    for pos < data.len && data[pos] != 0 {
+      pos += 1
+    }
+    if pos > start && pos < data.len {
+      count += 1
+    }
+    pos += 1
+  }
+  slots := #alloc_many(CString, count + 1)
+  at: usize = 0
+  pos = 0
+  for pos < data.len {
+    start := pos
+    for pos < data.len && data[pos] != 0 {
+      pos += 1
+    }
+    if pos > start && pos < data.len {
+      slots[at].value = &data[start]
+      at += 1
+    }
+    pos += 1
+  }
+  return &slots[0]
 }
 
 fn native_chdir(directory: *const u8) isize {

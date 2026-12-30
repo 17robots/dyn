@@ -92,7 +92,7 @@ pub fn content_type(name: str) str {
   high := MimeTypes.len
   for low < high {
     mid := low + (high - low) / 2
-    cmp := bytes.compare(#cast([]const u8, MimeTypes[mid].extension), key)
+    cmp := bytes.compare(MimeTypes[mid].extension, key)
     if cmp == 0 { return MimeTypes[mid].content_type }
     if cmp < 0 { low = mid + 1 } else { high = mid }
   }
@@ -137,7 +137,7 @@ pub fn push_asset(path: str, body: []const u8) Asset in region out {
 }
 
 fn asset_less(left: Asset, right: Asset) bool {
-  return bytes.compare(#cast([]const u8, left.path), #cast([]const u8, right.path)) < 0
+  return bytes.compare(left.path, right.path) < 0
 }
 
 // Assets from path, body pairs, such as ("app.js", #load("static/app.js")),
@@ -175,7 +175,7 @@ pub fn find_asset(assets: *const Assets, path: str) *const Asset {
   for low < high {
     middle := low + (high - low) / 2
     candidate := &assets.items[middle]
-    cmp := bytes.compare(#cast([]const u8, candidate.path), #cast([]const u8, path))
+    cmp := bytes.compare(candidate.path, path)
     if cmp == 0 { return candidate }
     if cmp < 0 {
       low = middle + 1
@@ -211,7 +211,20 @@ fn load_tree(root: str, relative: str, assets: *Assets, maximum: usize, depth: u
     for try files.next_entry(&directory) {
       entry := directory.item
       if entry.name.len == 0 || entry.name[0] == '.' { continue }
-      if entry.kind == .Directory {
+      kind := entry.kind
+      if kind == .Unknown {
+        region stat_scratch {
+          child_tmp := paths.join(relative, entry.name)
+          stat_path := paths.join(root, child_tmp)
+          info := files.link_metadata(stat_path) catch { continue }
+          if files.is_directory(info) {
+            kind = .Directory
+          } else if files.is_file(info) {
+            kind = .File
+          }
+        }
+      }
+      if kind == .Directory {
         region sub_scratch {
           child_dir := paths.join(relative, entry.name)
           in out {
@@ -220,7 +233,7 @@ fn load_tree(root: str, relative: str, assets: *Assets, maximum: usize, depth: u
         }
         continue
       }
-      if entry.kind != .File { continue }
+      if kind != .File { continue }
       // More files than asset storage.
       if assets.count == assets.items.len { fail .Capacity }
       region file_scratch {
@@ -270,7 +283,7 @@ pub fn accepts_encoding(request: *const Request, coding: str) bool {
         params = params[p_end + 1..]
       }
     }
-    if bytes.equal_ascii_fold(name, #cast([]const u8, coding)) { return allowed }
+    if bytes.equal_ascii_fold(name, coding) { return allowed }
     if bytes.equal(name, "*") {
       wildcard = allowed
     }
@@ -305,7 +318,7 @@ fn etag_matches_value(header_value: []const u8, etag: []const u8) bool {
 pub fn etag_matches(request: *const Request, etag: str) bool {
   header := find_header(request, "If-None-Match")
   if !header.found { return false }
-  return etag_matches_value(header.value, #cast([]const u8, etag))
+  return etag_matches_value(header.value, etag)
 }
 
 // A single byte range of a representation, as a half-open interval.
@@ -380,7 +393,7 @@ fn range_current(request: *const Request, asset: *const Asset) bool {
   header := find_header(request, "If-Range")
   if !header.found { return true }
   value := trim_ows(header.value)
-  if value.len > 0 && value[0] == '"' { return bytes.equal(value, #cast([]const u8, asset.etag)) }
+  if value.len > 0 && value[0] == '"' { return bytes.equal(value, asset.etag) }
   parsed := parse_date(#cast(str, value)) catch { return false }
   return asset.modified != 0 && parsed == asset.modified
 }
@@ -413,7 +426,7 @@ pub fn serve_asset(response: *Response, request: *const Request, asset: *const A
   not_modified := false
   if_none_match := find_header(request, "If-None-Match")
   if if_none_match.found {
-    not_modified = etag_matches_value(if_none_match.value, #cast([]const u8, asset.etag))
+    not_modified = etag_matches_value(if_none_match.value, asset.etag)
   } else if asset.modified != 0 {
     since := find_header(request, "If-Modified-Since")
     if since.found {

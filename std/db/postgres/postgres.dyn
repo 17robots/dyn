@@ -355,7 +355,7 @@ fn send_simple_query(c: *Client, sql: str) !io.IoErr {
   if has_nul(sql) { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 1 { fail .Capacity }
   try queue_tagged_header(c, 'Q', sql.len + 1)
-  try client_write_buffered(c, #cast([]const u8, sql))
+  try client_write_buffered(c, sql)
   nul: [1]u8 = [0]
   try client_write_buffered(c, nul[..])
   try client_flush(c)
@@ -368,7 +368,7 @@ fn queue_parse_unnamed(c: *Client, sql: str) !io.IoErr {
   put_u32(hdr[..], 1, #cast(u32, sql.len + 8))
   hdr[5] = 0
   try client_write_buffered(c, hdr[..])
-  try client_write_buffered(c, #cast([]const u8, sql))
+  try client_write_buffered(c, sql)
   tail: [3]u8 = [0, 0, 0]
   try client_write_buffered(c, tail[..])
 }
@@ -421,7 +421,7 @@ pub fn parse_error_response(body: []const u8) PgError {
 }
 
 fn parse_error_message(body: []const u8) []const u8 {
-  return #cast([]const u8, parse_error_response(body).message)
+  return parse_error_response(body).message
 }
 
 // Encodes a PostgreSQL v3.0 StartupMessage into the active region.
@@ -537,11 +537,11 @@ fn pg_close_custom_tls(custom_tls: *bool, transport: *TlsTransport) {
 fn pg_host_from_address(address: str) str {
   if address.len == 0 { return "" }
   if address[0] == '[' {
-    close_b := bytes.find_byte(#cast([]const u8, address), ']') catch address.len
+    close_b := bytes.find_byte(address, ']') catch address.len
     if close_b > 1 && close_b < address.len { return address[1..close_b] }
     return address
   }
-  colon := bytes.find_last_byte(#cast([]const u8, address), ':') catch address.len
+  colon := bytes.find_last_byte(address, ':') catch address.len
   if colon < address.len { return address[..colon] }
   return address
 }
@@ -650,7 +650,7 @@ pub fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr {
 
           salted: [32]u8
           defer crypto.zeroize(salted[..])
-          try scram_hi(salted[..], #cast([]const u8, password), salt_buf[..salt_len], iters)
+          try scram_hi(salted[..], password, salt_buf[..salt_len], iters)
 
           // client-final-message-without-proof = "c=biws,r=" + full_nonce
           cf_wo_len := 9 + full_nonce.len
@@ -800,7 +800,7 @@ pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryR
     } else {
       put_u32(lbuf[..], 0, #cast(u32, p.value.len))
       try client_write_buffered(c, lbuf[..])
-      try client_write_buffered(c, #cast([]const u8, p.value))
+      try client_write_buffered(c, p.value)
     }
   }
   rfmt: [2]u8 = [0, 0]
@@ -834,7 +834,7 @@ pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.Io
     lbuf: [4]u8
     put_u32(lbuf[..], 0, #cast(u32, p.len))
     try client_write_buffered(c, lbuf[..])
-    try client_write_buffered(c, #cast([]const u8, p))
+    try client_write_buffered(c, p)
   }
   rfmt: [2]u8 = [0, 0]
   try client_write_buffered(c, rfmt[..])
@@ -1272,7 +1272,7 @@ pub fn exec_prepared(
   put_u32(bhdr[..], 1, #cast(u32, blen + 4))
   bhdr[5] = 0 // unnamed portal
   try client_write_buffered(c, bhdr[..])
-  try client_write_buffered(c, #cast([]const u8, stmt.name))
+  try client_write_buffered(c, stmt.name)
   bmid: [5]u8
   bmid[0] = 0
   put_u16(bmid[..], 1, 0) // default text parameter format
@@ -1282,7 +1282,7 @@ pub fn exec_prepared(
     lbuf: [4]u8
     put_u32(lbuf[..], 0, #cast(u32, p.len))
     try client_write_buffered(c, lbuf[..])
-    try client_write_buffered(c, #cast([]const u8, p))
+    try client_write_buffered(c, p)
   }
   if binary_results {
     rfmt: [4]u8 = [0, 1, 0, 1] // binary format for all result columns
@@ -1751,9 +1751,9 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
     fail .InvalidInput
   }
   // Drop #fragment first, then inspect optional ?query for sslmode.
-  h := bytes.find_byte(#cast([]const u8, rest), '#') catch rest.len
+  h := bytes.find_byte(rest, '#') catch rest.len
   rest = rest[..h]
-  q := bytes.find_byte(#cast([]const u8, rest), '?') catch rest.len
+  q := bytes.find_byte(rest, '?') catch rest.len
   query_part := ""
   if q < rest.len {
     query_part = rest[q + 1..]
@@ -1762,7 +1762,7 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
   require_tls := query_requires_tls(query_part)
 
   // Split authority and optional /database.
-  slash := bytes.find_byte(#cast([]const u8, rest), '/') catch rest.len
+  slash := bytes.find_byte(rest, '/') catch rest.len
   authority := rest[..slash]
   database := ""
   if slash < rest.len {
@@ -1774,11 +1774,11 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
   user := ""
   password := ""
   hostport := authority
-  at_pos := bytes.find_last_byte(#cast([]const u8, authority), '@') catch authority.len
+  at_pos := bytes.find_last_byte(authority, '@') catch authority.len
   if at_pos < authority.len {
     userinfo := authority[..at_pos]
     hostport = authority[at_pos + 1..]
-    colon := bytes.find_byte(#cast([]const u8, userinfo), ':') catch userinfo.len
+    colon := bytes.find_byte(userinfo, ':') catch userinfo.len
     user = userinfo[..colon]
     if colon < userinfo.len {
       password = userinfo[colon + 1..]
@@ -1789,7 +1789,7 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
   // Parse host[:port] including bracketed [ipv6] literals; default port is 5432.
   address := hostport
   if hostport[0] == '[' {
-    close_b := bytes.find_byte(#cast([]const u8, hostport), ']') catch hostport.len
+    close_b := bytes.find_byte(hostport, ']') catch hostport.len
     if close_b <= 1 || close_b >= hostport.len { fail .InvalidInput }
     if close_b + 1 == hostport.len {
       buf := #alloc_many(u8, hostport.len + 5)
@@ -1803,7 +1803,7 @@ pub fn parse_url(url_text: str) ConnectConfig!io.IoErr in region {
       if port_num == 0 { fail .InvalidInput }
     }
   } else {
-    port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
+    port_colon := bytes.find_byte(hostport, ':') catch hostport.len
     if port_colon == hostport.len {
       buf := #alloc_many(u8, hostport.len + 5)
       w := fmt.buffer(buf)

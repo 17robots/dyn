@@ -64,6 +64,14 @@ pub fn monotonic_now() Instant {
 pub fn realtime_now() Instant {
   return native_clock(false)
 }
+// Current wall-clock time in UTC as a calendar DateTime.
+pub fn now_utc() DateTime {
+  return date_time(realtime_now(), 0)
+}
+// Current Unix timestamp in whole seconds since 1970-01-01T00:00:00Z.
+pub fn unix_seconds() i64 {
+  return realtime_now().seconds
+}
 // The monotonic clock in nanoseconds, for timestamps that are only compared
 // or subtracted, like the durations they give.
 pub fn monotonic_ns() i64 {
@@ -75,6 +83,15 @@ pub fn monotonic_ns() i64 {
 pub fn sleep(duration: i64) {
   if duration <= 0 { return }
   native_sleep(duration)
+}
+// Sleeps at least milliseconds; zero or negative returns at once.
+pub fn sleep_ms(milliseconds: i64) {
+  if milliseconds <= 0 { return }
+  if milliseconds > 9223372036854775807 / Millisecond {
+    sleep(9223372036854775807)
+    return
+  }
+  sleep(milliseconds * Millisecond)
 }
 // The deadline duration from now. One past the end of time is the end of time.
 pub fn deadline_after(duration: i64) Deadline {
@@ -216,12 +233,18 @@ fn parse_iso8601_into(input: []const u8, output: *DateTime) bool {
   return true
 }
 
-// value as YYYY-MM-DDTHH:MM:SSZ in the active region, or "" when value is not
-// a valid date in years 0 through 9999.
+// value as YYYY-MM-DDTHH:MM:SSZ bytes in the active region, or an empty slice
+// when value is not a valid date in years 0 through 9999.
 pub fn format_iso8601(value: *const DateTime) []u8 in region {
   if !valid(value) || value.year < 0 || value.year > 9999 { return [] }
   space := #alloc_many(u8, 20)
   return format_iso8601_into(space, value)
+}
+
+// value as a YYYY-MM-DDTHH:MM:SSZ str in the active region, or "" when value
+// is not a valid date in years 0 through 9999.
+pub fn format_iso8601_str(value: DateTime) str in region {
+  return #cast(str, format_iso8601(&value))
 }
 
 pub enum Weekday { Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday }

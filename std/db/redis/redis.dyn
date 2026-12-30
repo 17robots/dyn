@@ -319,7 +319,7 @@ fn write_command(c: *Client, args: []const str) !io.IoErr {
     try write_buf_append(c.output, buf[..], &pos, "$")
     try write_buf_append_u64(c.output, buf[..], &pos, arg.len)
     try write_buf_append(c.output, buf[..], &pos, "\r\n")
-    try write_buf_append(c.output, buf[..], &pos, #cast([]const u8, arg))
+    try write_buf_append(c.output, buf[..], &pos, arg)
     try write_buf_append(c.output, buf[..], &pos, "\r\n")
   }
   if pos > 0 {
@@ -448,7 +448,7 @@ pub fn command(c: *Client, args: []const str) Value!io.IoErr in region out {
 pub fn exec(c: *Client, args: []const str) Value!io.IoErr in region {
   v := try command(c, args)
   if v.kind == .Error {
-    record_last_error(c, #cast([]const u8, v.text))
+    record_last_error(c, v.text)
     fail .InvalidInput
   }
   return v
@@ -522,7 +522,7 @@ pub fn get_str(c: *Client, key: str) str!io.IoErr in region {
     .SimpleString => { return v.text }
     .Null => { fail .NotFound }
     .Error => {
-      record_last_error(c, #cast([]const u8, v.text))
+      record_last_error(c, v.text)
       fail .InvalidInput
     }
     _ => { fail .InvalidInput }
@@ -732,7 +732,7 @@ pub fn pipeline_push(p: *Pipeline, args: []const str) in region {
     pipeline_append(p, "$")
     pipeline_append_u64(p, arg.len)
     pipeline_append(p, "\r\n")
-    pipeline_append(p, #cast([]const u8, arg))
+    pipeline_append(p, arg)
     pipeline_append(p, "\r\n")
   }
   p.count += 1
@@ -897,11 +897,11 @@ fn redis_close_custom_tls(custom_tls: *bool, transport: *TlsTransport) {
 fn redis_host_from_address(address: str) str {
   if address.len == 0 { return "" }
   if address[0] == '[' {
-    close_b := bytes.find_byte(#cast([]const u8, address), ']') catch address.len
+    close_b := bytes.find_byte(address, ']') catch address.len
     if close_b > 1 && close_b < address.len { return address[1..close_b] }
     return address
   }
-  colon := bytes.find_last_byte(#cast([]const u8, address), ':') catch address.len
+  colon := bytes.find_last_byte(address, ':') catch address.len
   if colon < address.len { return address[..colon] }
   return address
 }
@@ -972,12 +972,12 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
   } else {
     fail .InvalidInput
   }
-  q := bytes.find_byte(#cast([]const u8, rest), '?') catch rest.len
+  q := bytes.find_byte(rest, '?') catch rest.len
   rest = rest[..q]
-  h := bytes.find_byte(#cast([]const u8, rest), '#') catch rest.len
+  h := bytes.find_byte(rest, '#') catch rest.len
   rest = rest[..h]
 
-  slash := bytes.find_byte(#cast([]const u8, rest), '/') catch rest.len
+  slash := bytes.find_byte(rest, '/') catch rest.len
   authority := rest[..slash]
   db: u32 = 0
   if slash < rest.len && slash + 1 < rest.len {
@@ -988,11 +988,11 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
   username := ""
   password := ""
   hostport := authority
-  at_pos := bytes.find_last_byte(#cast([]const u8, authority), '@') catch authority.len
+  at_pos := bytes.find_last_byte(authority, '@') catch authority.len
   if at_pos < authority.len {
     userinfo := authority[..at_pos]
     hostport = authority[at_pos + 1..]
-    colon := bytes.find_byte(#cast([]const u8, userinfo), ':') catch userinfo.len
+    colon := bytes.find_byte(userinfo, ':') catch userinfo.len
     if colon < userinfo.len {
       username = userinfo[..colon]
       password = userinfo[colon + 1..]
@@ -1004,7 +1004,7 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
 
   address := hostport
   if hostport[0] == '[' {
-    close_b := bytes.find_byte(#cast([]const u8, hostport), ']') catch hostport.len
+    close_b := bytes.find_byte(hostport, ']') catch hostport.len
     if close_b <= 1 || close_b >= hostport.len { fail .InvalidInput }
     if close_b + 1 == hostport.len {
       buf := #alloc_many(u8, hostport.len + 5)
@@ -1018,7 +1018,7 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
       if port_num == 0 { fail .InvalidInput }
     }
   } else {
-    port_colon := bytes.find_byte(#cast([]const u8, hostport), ':') catch hostport.len
+    port_colon := bytes.find_byte(hostport, ':') catch hostport.len
     if port_colon == hostport.len {
       buf := #alloc_many(u8, hostport.len + 5)
       w := fmt.buffer(buf)

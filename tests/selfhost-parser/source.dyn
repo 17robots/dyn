@@ -45,6 +45,7 @@ const SrcRegion: u16 = 1043
 const SrcIn: u16 = 1044
 const SrcRegionClause: u16 = 1045
 const SrcRaw: u16 = 1046
+const SrcYield: u16 = 1047
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -264,6 +265,30 @@ fn src_if(p: *Parser) u32 {
   return mark(p, add_node(p, SrcIf, start, src_end(p, last, start), first), flags)
 }
 
+fn src_if_expr(p: *Parser) u32 {
+  start := p.token.start
+  first := None
+  last := None
+  expect(p, "if")
+  chain(p, &first, &last, src_condition(p))
+  chain(p, &first, &last, src_value_block(p))
+  if p.tree.failed { return None }
+  if !token_is(p, "else") {
+    fail(p, p.token.start, "expression `if` requires an `else` branch")
+    return None
+  }
+  begin := p.token.start
+  lex(p)
+  child := None
+  if token_is(p, "if") {
+    child = src_if_expr(p)
+  } else {
+    child = src_value_block(p)
+  }
+  chain(p, &first, &last, add_node(p, SrcElse, begin, src_end(p, child, begin), child))
+  return add_node(p, ExpIf, start, src_end(p, last, start), first)
+}
+
 // #step was removed: a condition loop says the same.
 fn src_step_removed(p: *Parser) u32 {
   fail(p, p.token.start, "#step was removed: write a condition loop, `i := first` then `for i < last { ...; i += step }`")
@@ -460,18 +485,22 @@ fn src_extract_case_binding(p: *Parser, comptime: bool, pattern: *u32, binding: 
   return true
 }
 
-fn src_case(p: *Parser) u32 {
+fn src_case_body(p: *Parser, is_expr: bool) u32 {
   start := p.token.start
   first := None
   last := None
   comptime := false
-  if take(p, "#case") {
+  if !is_expr && take(p, "#case") {
     comptime = true
   } else {
     expect(p, "case")
   }
   chain(p, &first, &last, src_condition(p))
   expect(p, "{")
+  prev_bracket := p.bracket_depth
+  prev_no_struct := p.no_struct_literal
+  p.bracket_depth = 0
+  p.no_struct_literal = false
   for !token_is(p, "}") && !p.tree.failed {
     begin := p.token.start
     arm_first := None
@@ -565,7 +594,21 @@ fn src_case(p: *Parser) u32 {
     }
     expect(p, "=>")
     if token_is(p, "{") {
-      chain(p, &arm_first, &arm_last, src_block(p))
+      if is_expr {
+        chain(p, &arm_first, &arm_last, src_value_block(p))
+      } else {
+        chain(p, &arm_first, &arm_last, src_block(p))
+      }
+    } else if is_expr && !token_is(p, "return") && !token_is(p, "break") && !token_is(p, "continue") &&
+              !token_is(p, "yield") && !token_is(p, "#panic") && !src_is_fail_stmt(p) {
+      sbegin := p.token.start
+      expr := expression(p, 0)
+      send := src_end(p, expr, sbegin)
+      yld := None
+      if expr != None {
+        yld = add_node(p, SrcYield, sbegin, send, expr)
+      }
+      chain(p, &arm_first, &arm_last, add_node(p, SrcBlock, sbegin, send, yld))
     } else {
       sbegin := p.token.start
       single := src_statement(p)
@@ -583,16 +626,23 @@ fn src_case(p: *Parser) u32 {
       fail(p, p.token.start, "case arms are not separated by commas")
     }
   }
+  p.bracket_depth = prev_bracket
+  p.no_struct_literal = prev_no_struct
   end := p.token.end
   expect(p, "}")
   cflags: u16 = 0
   if comptime { cflags = FlagComptime }
-  return mark(p, add_node(p, SrcCase, start, end, first), cflags)
+  kind := SrcCase
+  if is_expr { kind = ExpCase }
+  return mark(p, add_node(p, kind, start, end, first), cflags)
 }
 
+fn src_case(p: *Parser) u32 { return src_case_body(p, false) }
+fn src_case_expr(p: *Parser) u32 { return src_case_body(p, true) }
+
 fn src_expression_start(p: *Parser) bool {
-  if src_distinct_removed(p) { return false }
-  keywords: [7][]const u8 = ["return", "break", "continue", "const", "for", "defer", "type"]
+  if src_distinct_removed(p) || src_is_fail_stmt(p) { return false }
+  keywords: [9][]const u8 = ["return", "break", "continue", "yield", "const", "for", "defer", "errdefer", "type"]
   for keyword in keywords {
     if token_is(p, keyword) { return false }
   }
@@ -854,6 +904,16 @@ fn src_statement_body(p: *Parser) u32 {
     }
     return add_node(p, SrcReturn, start, src_end(p, child, end), child)
   }
+  if token_is(p, "yield") {
+    end := p.token.end
+    lex(p)
+    if p.token.newline || token_is(p, "}") || p.token.kind == .End || !src_expression_start(p) {
+      fail(p, p.token.start, "`yield` requires a value")
+      return None
+    }
+    child := expression(p, 0)
+    return add_node(p, SrcYield, start, src_end(p, child, end), child)
+  }
   if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") && (src_next_is(p, ":") || src_next_is(p, ":=")) {
     probe := p.*
     scratch := Tree{}
@@ -913,11 +973,49 @@ fn src_typed_array_literal(p: *Parser) bool {
   return next.kind != .End && #cast(usize, next.start) < p.text.len && p.text[next.start] == '{'
 }
 
-fn src_block(p: *Parser) u32 {
+fn src_is_stmt_only_start(p: *Parser) bool {
+  if token_is(p, "return") || token_is(p, "break") || token_is(p, "continue") || token_is(p, "yield") ||
+     token_is(p, "for") || token_is(p, "#for") || token_is(p, "#if") || token_is(p, "#case") ||
+     token_is(p, "defer") || token_is(p, "errdefer") || token_is(p, "const") || token_is(p, "type") ||
+     token_is(p, "#panic") || token_is(p, "#assert") || token_is(p, "in") || token_is(p, "{") ||
+     src_distinct_removed(p) || src_is_fail_stmt(p) || src_is_region_stmt(p) {
+    return true
+  }
+  if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") &&
+     (src_next_is(p, ":") || src_next_is(p, ":=")) {
+    return true
+  }
+  return false
+}
+
+fn src_block_impl(p: *Parser, allow_value_shorthand: bool) u32 {
   start := p.token.start
   first := None
   last := None
   expect(p, "{")
+  prev_bracket := p.bracket_depth
+  prev_no_struct := p.no_struct_literal
+  p.bracket_depth = 0
+  p.no_struct_literal = false
+  if allow_value_shorthand && !token_is(p, "}") && p.token.kind != .End && !p.tree.failed && !src_is_stmt_only_start(p) {
+    saved := p.*
+    count := p.tree.count
+    expr := expression(p, 0)
+    if !p.tree.failed && expr != None && token_is(p, "}") {
+      yld := add_node(p, SrcYield, p.tree.nodes[expr].start, p.tree.nodes[expr].end, expr)
+      p.bracket_depth = prev_bracket
+      p.no_struct_literal = prev_no_struct
+      end := p.token.end
+      expect(p, "}")
+      return add_node(p, SrcBlock, start, end, yld)
+    }
+    if resource_error(p) {
+      p.bracket_depth = prev_bracket
+      p.no_struct_literal = prev_no_struct
+      return None
+    }
+    restore(p, &saved, count)
+  }
   for !token_is(p, "}") && !p.tree.failed && p.token.kind != .End {
     chain(p, &first, &last, src_statement(p))
     if !p.tree.failed && !token_is(p, "}") && p.token.kind != .End && !src_line_start(p, p.token.start) {
@@ -928,10 +1026,15 @@ fn src_block(p: *Parser) u32 {
       }
     }
   }
+  p.bracket_depth = prev_bracket
+  p.no_struct_literal = prev_no_struct
   end := p.token.end
   expect(p, "}")
   return add_node(p, SrcBlock, start, end, first)
 }
+
+fn src_block(p: *Parser) u32 { return src_block_impl(p, false) }
+fn src_value_block(p: *Parser) u32 { return src_block_impl(p, true) }
 // Whether only spaces and tabs separate offset from the start of its line.
 fn src_line_start(p: *Parser, offset: u32) bool {
   at := offset

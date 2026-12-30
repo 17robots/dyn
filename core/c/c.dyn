@@ -129,9 +129,9 @@ pub fn str_from_cstr(value: cstr, maximum: usize) str!io.IoErr {
 }
 
 pub fn cstr_from_str(source: str) cstr!io.IoErr in region {
-  return try cstr_from_bytes(#cast([]const u8, source))
+  return try cstr_from_bytes(source)
 }
 
 pub fn cstr_from_str_to(destination: []u8, source: str) cstr!io.IoErr {
-  return try cstr_to(destination, #cast([]const u8, source))
+  return try cstr_to(destination, source)
 }

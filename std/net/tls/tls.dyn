@@ -25,6 +25,7 @@ use bytes "core/bytes"
 use io "core/io"
 use slice "core/slice"
 use random "std/crypto/random"
+use net "std/net"
 
 pub const CIPHER_AES_256_GCM_SHA384: u16 = 0x1302
 pub const CIPHER_CHACHA20_POLY1305_SHA256: u16 = 0x1303
@@ -1479,4 +1480,20 @@ pub fn reader(session: *Session) io.Reader {
 
 pub fn writer(session: *Session) io.Writer {
   return io.writer(session, write)
+}
+
+// Performs a TLS 1.3 client handshake directly over a std/net.Connection with
+// default ClientConfig (OS root CAs and SNI hostname verification).
+pub fn client_connect(conn: *net.Connection, hostname: str) *Session!io.IoErr in region {
+  return try client_handshake(net.connection_reader(conn), net.connection_writer(conn), ClientConfig{ hostname: hostname })
+}
+
+// Performs a TLS 1.3 client handshake directly over a std/net.Connection with explicit config.
+pub fn client_handshake_conn(conn: *net.Connection, config: ClientConfig) *Session!io.IoErr in region {
+  return try client_handshake(net.connection_reader(conn), net.connection_writer(conn), config)
+}
+
+// Performs a TLS 1.3 server handshake directly over a std/net.Connection with explicit config.
+pub fn server_handshake_conn(conn: *net.Connection, config: ServerConfig) *Session!io.IoErr in region {
+  return try server_handshake(net.connection_reader(conn), net.connection_writer(conn), config)
 }

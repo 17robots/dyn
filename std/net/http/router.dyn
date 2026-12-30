@@ -86,7 +86,7 @@ fn static_method_matches(route: str, no_head: bool, method: str, req_tag: u8) bo
 }
 
 fn hash_path(path: str) u64 {
-  return hash.wyhash(RouterHashSeed, #cast([]const u8, path))
+  return hash.wyhash(RouterHashSeed, path)
 }
 
 fn has_capture_segment(pattern: str) bool {
@@ -254,7 +254,7 @@ fn valid_route_pattern(pattern: str) bool {
   i: usize = 1
   for i < pattern.len {
     if pattern[i] == ':' {
-      end := i + (bytes.find_byte(#cast([]const u8, pattern[i..]), '/') catch pattern.len - i)
+      end := i + (bytes.find_byte(pattern[i..], '/') catch pattern.len - i)
       if end <= i + 1 { return false }
       count += 1
       i = end
@@ -264,11 +264,11 @@ fn valid_route_pattern(pattern: str) bool {
     if pattern[i] == '*' {
       // Catch-all *name must be nonempty and the final segment.
       if i + 1 >= pattern.len { return false }
-      if bytes.contains(#cast([]const u8, pattern[i + 1..]), "/") { return false }
+      if bytes.contains(pattern[i + 1..], "/") { return false }
       count += 1
       break
     }
-    next_slash := i + (bytes.find_byte(#cast([]const u8, pattern[i..]), '/') catch pattern.len - i)
+    next_slash := i + (bytes.find_byte(pattern[i..], '/') catch pattern.len - i)
     i = next_slash
     if i < pattern.len { i += 1 }
   }
@@ -281,7 +281,7 @@ fn valid_mount_prefix(prefix: str) bool {
   i: usize = 1
   for i < prefix.len {
     if prefix[i] == ':' || prefix[i] == '*' { return false }
-    next_slash := i + (bytes.find_byte(#cast([]const u8, prefix[i..]), '/') catch prefix.len - i)
+    next_slash := i + (bytes.find_byte(prefix[i..], '/') catch prefix.len - i)
     i = next_slash
     if i < prefix.len { i += 1 }
   }
@@ -795,8 +795,8 @@ fn pattern_matches_from(pattern: str, path: str, start: usize) bool {
       q += 1
       continue
     }
-    name_end := p + (bytes.find_byte(#cast([]const u8, pattern[p..]), '/') catch pattern.len - p)
-    value_end := q + (bytes.find_byte(#cast([]const u8, path[q..]), '/') catch path.len - q)
+    name_end := p + (bytes.find_byte(pattern[p..], '/') catch pattern.len - p)
+    value_end := q + (bytes.find_byte(path[q..], '/') catch path.len - q)
     if value_end == q || count >= MaxParams { return false }
     count += 1
     p = name_end
@@ -832,8 +832,8 @@ fn match_captures_from(pattern: str, path: str, start: usize, captures: []Header
       q += 1
       continue
     }
-    name_end := p + (bytes.find_byte(#cast([]const u8, pattern[p..]), '/') catch pattern.len - p)
-    value_end := q + (bytes.find_byte(#cast([]const u8, path[q..]), '/') catch path.len - q)
+    name_end := p + (bytes.find_byte(pattern[p..], '/') catch pattern.len - p)
+    value_end := q + (bytes.find_byte(path[q..], '/') catch path.len - q)
     if value_end == q || count >= captures.len { return -1 }
     captures[count] = Header{ name: pattern[p + 1..name_end], value: path[q..value_end] }
     count += 1

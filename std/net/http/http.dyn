@@ -594,7 +594,7 @@ fn head_emit(writer: *HeadWriter, piece: []const u8) !io.IoErr {
   }
 }
 fn head_emit_str(writer: *HeadWriter, piece: str) !io.IoErr {
-  try head_emit(writer, #cast([]const u8, piece))
+  try head_emit(writer, piece)
 }
 fn head_write(writer: *HeadWriter, options: ResponseOptions, status: u16, reason: str, content_type: str, body_length: usize, chunked: bool, date: str) !io.IoErr {
   number_storage: [20]u8
@@ -751,7 +751,7 @@ fn response_send(response: *Response, options: ResponseOptions, code: u16, reaso
 // borrowing request.raw; NotFound when there is none. Each call scans the
 // head. Read an optional header with catch "".
 pub fn request_header(request: *const Request, name: str) str!io.IoErr {
-  return #cast(str, try present(find_header(request, #cast([]const u8, name))))
+  return #cast(str, try present(find_header(request, name)))
 }
 
 // The head was validated when the request was framed: no second parse.
@@ -833,7 +833,7 @@ pub fn respond(response: *Response, body: []const u8, options: ResponseOptions) 
 
 // Writes the whole response with a text (str) body.
 pub fn respond_str(response: *Response, body: str, options: ResponseOptions) !io.IoErr {
-  try respond(response, #cast([]const u8, body), options)
+  try respond(response, body, options)
 }
 
 // Writes the head of a chunked response; write the body through body_writer
@@ -934,6 +934,37 @@ pub fn serve_stream(input: io.Reader, output: io.Writer, storage: []u8, handler:
     }
     if !received.request.keep_alive { return }
   }
+}
+
+// Serves HTTP/1.1 on one stream with typed application state (no #raw needed).
+pub fn serve_stream_with<T>(input: io.Reader, output: io.Writer, storage: []u8,
+  handler: fn(*Response, *const Request, *T) !io.IoErr, state: *T) !io.IoErr {
+  if handler == nil || storage.len == 0 { fail .InvalidInput }
+  srv := server(input, output, storage)
+  for {
+    received := receive(&srv) catch err {
+      reply_rejected(output, err)
+      fail err
+    }
+    if received.ended { return }
+    handler(&received.response, &received.request, state) catch err {
+      if !received.response.started {
+        received.response.closing = true
+        respond(&received.response, "internal server error\n", ResponseOptions{ status: StatusInternalServerError,
+          content_type: "text/plain; charset=utf-8" }) catch {}
+      }
+      fail err
+    }
+    if !received.request.keep_alive { return }
+  }
+}
+
+// Serves HTTP/1.1 on one stream using a Router (no #raw needed).
+pub fn serve_stream_router<T, E>(input: io.Reader, output: io.Writer, storage: []u8,
+  table: *Router<T, E>) !io.IoErr {
+  if table == nil { fail .InvalidInput }
+  if table.failed { fail table.failure }
+  try serve_stream_with(input, output, storage, dispatch<T, E>, table)
 }
 
 // 400 for a malformed request, 413 for one too large; nothing otherwise.

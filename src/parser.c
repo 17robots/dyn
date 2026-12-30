@@ -618,7 +618,16 @@ static uint32_t aggregate(Parser *p) {
     if (array) child = parser_expression(p, 0);
     else {
       uint32_t member_start = p->token.start, field = parser_name(p);
-      expect(p, ":"); uint32_t value = parser_expression(p, 0);
+      uint32_t value = NONE;
+      if (take(p, ":")) {
+        value = parser_expression(p, 0);
+      } else if (!p->tree->error && field != NONE && (is(p, ",") || is(p, "}"))) {
+        /* Field punning: Config{ port } == Config{ port: port } */
+        uint32_t fstart = p->tree->nodes[field].start, fend = p->tree->nodes[field].end;
+        value = mark(p, parser_node(p, EXP_NAME, fstart, fend, NONE, (Token){0}), EXP_PRIMARY);
+      } else {
+        expect(p, ":");
+      }
       if (p->tree->error) break;
       p->tree->nodes[field].next = value;
       child = parser_node(p, EXP_MEMBER, member_start, p->tree->nodes[value].end, field, (Token){0});
@@ -848,8 +857,19 @@ static bool catch_is_struct_literal(Parser *p) {
     return upper || adjacent;
   }
   if (probe.token.kind != NAME) return false;
-  /* A struct literal member always starts with `field:`. */
-  if (!parser_src_next_is(&probe, ":")) return false;
+  /* A struct literal member starts with `field:`, or punned `field,` / `field}`
+     when the head looks like a struct type (uppercase or adjacent `{`) and the
+     token is not a statement keyword. */
+  bool is_member = parser_src_next_is(&probe, ":");
+  if (!is_member && (upper || adjacent) &&
+      (parser_src_next_is(&probe, ",") || parser_src_next_is(&probe, "}")) &&
+      !is(&probe, "return") && !is(&probe, "break") && !is(&probe, "continue") &&
+      !is(&probe, "fail") && !is(&probe, "yield") && !is(&probe, "defer") &&
+      !is(&probe, "errdefer") && !is(&probe, "for") && !is(&probe, "if") &&
+      !is(&probe, "case") && !is(&probe, "const") && !is(&probe, "type") &&
+      !is(&probe, "region") && !is(&probe, "in"))
+    is_member = true;
+  if (!is_member) return false;
   /* Speculatively parse the whole `Name{ ... }` as a struct literal. */
   Parser lit = *p;
   ExpTree lit_tree = {0}; lit.tree = &lit_tree;
@@ -857,6 +877,19 @@ static bool catch_is_struct_literal(Parser *p) {
   bool ok = !lit_tree.error;
   free(lit_tree.nodes); free(lit_tree.errors);
   if (parser_resource_error(&lit)) parser_propagate_error(p, &lit_tree);
+  return ok;
+}
+static bool catch_is_ctrl_stmt(Parser *p) {
+  return is(p, "return") || is(p, "break") || is(p, "continue") ||
+         is(p, "yield") || is(p, "#panic") || parser_src_is_fail_stmt(p);
+}
+static bool catch_next_is_ctrl_stmt(Parser *p) {
+  Parser probe = *p;
+  ExpTree scratch = {0}; probe.tree = &scratch;
+  parser_lex(&probe);
+  bool ok = !scratch.error && !probe.token.newline && catch_is_ctrl_stmt(&probe);
+  free(scratch.nodes); free(scratch.errors);
+  if (parser_resource_error(&probe)) parser_propagate_error(p, &scratch);
   return ok;
 }
 static uint32_t parse(Parser *p, int minimum) {
@@ -892,10 +925,15 @@ static uint32_t parse(Parser *p, int minimum) {
         left = parser_node(p, EXP_REGION_CONFIG, token.start, end, first, (Token){0});
         primary = true;
       } else if (c0 == 'i' && is(p, "if")) {
-        parser_fail(p, token.start, "`if` is a statement, not an expression");
-        return NONE;
+        left = parser_src_if_expr(p);
+        if (left == NONE) return NONE;
+        primary = true;
       } else if (c0 == 'c' && is(p, "case")) {
-        parser_fail(p, token.start, "`case` is a statement, not an expression");
+        left = parser_src_case_expr(p);
+        if (left == NONE) return NONE;
+        primary = true;
+      } else if (c0 == 'y' && is(p, "yield")) {
+        parser_fail(p, token.start, "`yield` is a statement, not an expression");
         return NONE;
       } else if ((c0 == 'p' && is(p, "packed")) || (c0 == 'u' && is(p, "union"))) {
         parser_fail(p, token.start, "reserved keyword cannot be a name");
@@ -1491,12 +1529,32 @@ static uint32_t expression_tail(Parser *p, uint32_t left, bool primary, int mini
         p->tree->nodes[last].next = blk;
         left = parser_node(p, EXP_CATCH, start, p->tree->nodes[blk].end, left, token);
         primary = false;
+      } else if (catch_is_ctrl_stmt(p)) {
+        uint32_t sbegin = p->token.start;
+        uint32_t stmt = parser_src_stmt(p);
+        if (stmt == NONE) break;
+        uint32_t blk = parser_node(p, (ExpKind)SRC_BLOCK, sbegin, p->tree->nodes[stmt].end, stmt, (Token){0});
+        p->tree->nodes[last].next = blk;
+        left = parser_node(p, EXP_CATCH, start, p->tree->nodes[blk].end, left, token);
+        primary = false;
       } else if (!p->no_struct_literal && p->token.kind == NAME &&
                  !is(p, "true") && !is(p, "false") && !is(p, "nil") &&
                  parser_src_next_is(p, "{") && !catch_is_struct_literal(p)) {
         uint32_t err_name = parser_name(p);
         uint32_t blk = parser_src_block(p);
         if (err_name == NONE || blk == NONE) break;
+        p->tree->nodes[last].next = err_name;
+        p->tree->nodes[err_name].next = blk;
+        left = parser_node(p, EXP_CATCH, start, p->tree->nodes[blk].end, left, token);
+        primary = false;
+      } else if (p->token.kind == NAME &&
+                 !is(p, "true") && !is(p, "false") && !is(p, "nil") &&
+                 catch_next_is_ctrl_stmt(p)) {
+        uint32_t err_name = parser_name(p);
+        uint32_t sbegin = p->token.start;
+        uint32_t stmt = parser_src_stmt(p);
+        if (err_name == NONE || stmt == NONE) break;
+        uint32_t blk = parser_node(p, (ExpKind)SRC_BLOCK, sbegin, p->tree->nodes[stmt].end, stmt, (Token){0});
         p->tree->nodes[last].next = err_name;
         p->tree->nodes[err_name].next = blk;
         left = parser_node(p, EXP_CATCH, start, p->tree->nodes[blk].end, left, token);

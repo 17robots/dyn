@@ -1225,7 +1225,8 @@ bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                              pname, (int)(arm->binding.end_byte - arm->binding.start_byte),
                              s->text + arm->binding.start_byte);
               }
-              DynType btype = arm->pointer_binding ? sema_intern_pointer(a, payload_t, false) : payload_t;
+              bool ptr_is_mut = arm->pointer_binding && sema_mutable_case_subject(a, st->expression);
+              DynType btype = arm->pointer_binding ? sema_intern_pointer(a, payload_t, !ptr_is_mut) : payload_t;
               arm->local_id = (uint32_t)a->local_count;
               a->locals[a->local_count++] = (DynAstLocal){
                   .name = arm->binding, .depth = sema->block_depth + 1,
@@ -1237,7 +1238,8 @@ bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       uint32_t arm_local_id = arm->local_id;
       bool arm_is_ptr_borrow = arm->pointer_binding && arm_local_id != UINT32_MAX;
       if (arm_is_ptr_borrow)
-        sema_record_borrow_kind(sema, arm_local_id, sema_expr_root_local(a, st->expression), true);
+        sema_record_borrow_kind(sema, arm_local_id, sema_expr_root_local(a, st->expression),
+                                sema_mutable_case_subject(a, st->expression));
       all_terminate = sema_block(sema, a, arm->body_start, arm->body_count, s, errors, true) && all_terminate;
       st = &a->statements[stmt_id];
       if (arm_is_ptr_borrow) sema_clear_borrows_for(sema, arm_local_id);
@@ -1470,8 +1472,9 @@ bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                          pname, (int)(arm->binding.end_byte - arm->binding.start_byte),
                          s->text + arm->binding.start_byte);
           }
+          bool ptr_is_mut = arm->pointer_binding && sema_mutable_case_subject(a, st->expression);
           DynType binding_type = arm->pointer_binding
-                                     ? sema_intern_pointer(a, v->payload_type, false)
+                                     ? sema_intern_pointer(a, v->payload_type, !ptr_is_mut)
                                      : v->payload_type;
           arm->local_id = (uint32_t)a->local_count;
           a->locals[a->local_count++] =
@@ -1487,7 +1490,8 @@ bool sema_case_v2(Sema *sema, DynAstProgram *a, DynAstStmt *st,
     uint32_t arm_local_id = arm->local_id;
     bool arm_is_ptr_borrow = arm->pointer_binding && arm_local_id != UINT32_MAX;
     if (arm_is_ptr_borrow)
-      sema_record_borrow_kind(sema, arm_local_id, sema_expr_root_local(a, st->expression), true);
+      sema_record_borrow_kind(sema, arm_local_id, sema_expr_root_local(a, st->expression),
+                              sema_mutable_case_subject(a, st->expression));
     all_terminate = sema_block(sema, a, arm_body_start, arm_body_count, s,
                                errors, true) &&
                     all_terminate;

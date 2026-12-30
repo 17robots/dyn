@@ -340,5 +340,5 @@ pub fn decode(source: []const u8) []u8!parse.ParseErr in region {
 
 // Decodes validated base64 `str` input into active-region bytes.
 pub fn decode_str(source: str) []u8!parse.ParseErr in region {
-  return try decode(#cast([]const u8, source))
+  return try decode(source)
 }

@@ -11,8 +11,8 @@ dyn run examples/02-wordcount < examples/02-wordcount/poem.txt
 ## What it teaches
 
 - **Program arguments.** `program := process.start()` on main's first line
-  gives `program.args` (the program's own path first) and `program.arena`,
-  an arena that lives as long as the program.
+  gives `program.args` (the program's own path first) and `program.mem`,
+  a region that lives as long as the program.
 - **Exit codes.** `fn main() i32` returns the process exit status.
 - **Failures with `try` and `catch`.** `count_file` returns `!io.IoErr`:
   nothing, or why it failed. `try` passes a failure from `fs.open` or

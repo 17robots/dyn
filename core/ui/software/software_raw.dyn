@@ -1,0 +1,12 @@
+#raw
+// Typed generic constructors for Font and ImageTable without requiring #raw at call sites.
+
+// Constructs a software Font from a typed state pointer and glyph callback without #raw.
+pub fn font<C>(data: *C, glyph: fn(*C, u32) Glyph, line_height: i32) Font {
+  return Font{ data: data, glyph: #cast(fn(rawptr, u32) Glyph, glyph), line_height: line_height }
+}
+
+// Constructs a software ImageTable from a typed state pointer and lookup callback without #raw.
+pub fn image_table<C>(data: *C, lookup: fn(*C, u32) Image) ImageTable {
+  return ImageTable{ data: data, lookup: #cast(fn(rawptr, u32) Image, lookup) }
+}

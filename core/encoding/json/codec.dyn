@@ -75,7 +75,11 @@ pub fn write_value<T>(destination: io.Writer, value: T) !io.IoErr {
 
 fn decode_number_value<N>(value: *const Value) N!parse.ParseErr {
   if value.kind != .Number { fail .Invalid(0) }
-  return try parse.value<N>(value.text)
+  parsed := try parse.value<N>(value.text)
+  #if #typeof(N).kind == TypeKind.Float {
+    if parsed != parsed || parsed - parsed != 0.0 { fail .TooLarge(0) }
+  }
+  return parsed
 }
 
 struct CloneStrings {}

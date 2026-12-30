@@ -68,7 +68,7 @@ pub fn parse_date(text: str) i64!parse.ParseErr {
     text[16] != ' ' || text[19] != ':' || text[22] != ':' || text[25..] != " GMT" { fail .Invalid(0) }
   month: usize = 12
   for i in 0..12 {
-    if bytes.equal(#cast([]const u8, text[8..11]), MonthNames[i * 3..i * 3 + 3]) {
+    if bytes.equal(text[8..11], MonthNames[i * 3..i * 3 + 3]) {
       month = i
       break
     }

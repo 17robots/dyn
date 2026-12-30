@@ -3839,7 +3839,8 @@ static void inline_merge_worker(void *raw, unsigned id, unsigned total) {
       DynIrExpr e = c->expressions[k];
       e.left = INLINE_SHIFT(e.left, be, de);
       e.right = INLINE_SHIFT(e.right, be, de);
-      if (e.kind == DYN_EXPR_CATCH && e.boolean)
+      if ((e.kind == DYN_EXPR_CATCH && e.boolean) ||
+          e.kind == DYN_EXPR_IF || e.kind == DYN_EXPR_CASE)
         e.item_start = INLINE_SHIFT(e.item_start, bc, dc);
       else
         e.item_start = INLINE_SHIFT(e.item_start, bi, di);

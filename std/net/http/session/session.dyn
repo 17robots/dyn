@@ -58,7 +58,7 @@ pub fn cached(cache: *Cache, shared: *Shared, token: str, now: i64) Session!io.I
   // No session token, or not cached.
   if token.len != TokenLength { fail .NotFound }
   slot := slot_of(cache, token)
-  if slot.expires <= now || !crypto.equal_constant_time(slot.token[..], #cast([]const u8, token)) { fail .NotFound }
+  if slot.expires <= now || !crypto.equal_constant_time(slot.token[..], token) { fail .NotFound }
   return Session{ user: slot.user, csrf: #cast(str, slot.csrf[..]), data: slot.data[..slot.data_length] }
 }
 
@@ -104,7 +104,7 @@ pub fn forget(shared: *Shared) http.Cookie {
 // Whether presented (a form field or header) is the session's CSRF secret,
 // compared in constant time. Always false for an empty Session.
 pub fn csrf_ok(session: *const Session, presented: str) bool {
-  return session.csrf.len == CsrfLength && crypto.equal_constant_time(#cast([]const u8, presented), #cast([]const u8, session.csrf))
+  return session.csrf.len == CsrfLength && crypto.equal_constant_time(presented, session.csrf)
 }
 
 fn hex_nibble(c: u8) usize {

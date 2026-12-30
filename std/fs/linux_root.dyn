@@ -8,11 +8,11 @@ struct OpenHow { flags: u64, mode: u64, resolve: u64 }
 // RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS). Returns true when opened, or
 // false on ENOSYS so root.dyn falls back to the portable directory walk.
 fn native_open_in_root(root: Root, name: str, out: *File) bool!io.IoErr {
-  dir_fd := open_flags(#cast([]const u8, root.path), directory_flag, 0)
+  dir_fd := open_flags(root.path, directory_flag, 0)
   if dir_fd < 0 { fail native_err(dir_fd) }
   defer { _ = sys.syscall1(sys.Close, dir_fd) }
   storage: [4096]u8
-  raw := terminated(#cast([]const u8, name), storage[..])
+  raw := terminated(name, storage[..])
   if raw == nil { fail .InvalidInput }
   // O_RDONLY | O_CLOEXEC, RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS.
   how := OpenHow{ flags: 524288, resolve: 14 }

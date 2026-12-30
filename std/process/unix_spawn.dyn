@@ -13,6 +13,7 @@ fn spawn_native(path: str, arguments: []const str, configuration: Options) Child
   process := try unix.spawn(path, arguments, configuration.environment, unix.StartOptions{
     input: native_stream(configuration.input), output: native_stream(configuration.output),
     error: native_stream(configuration.error), directory: configuration.directory, group: configuration.group,
+    inherit_environment: configuration.inherit_environment,
   })
   return Child{ handle: process, active: true, group: configuration.group }
 }

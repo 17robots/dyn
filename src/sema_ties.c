@@ -650,6 +650,13 @@ static TieVal tie_eval_expr(TieCtx *ctx, DynExprId id, bool in_branch, unsigned 
     if (e->type == DYN_TYPE_ERROR || !tie_type_has_region_ptrs_cached(a, ctx->tc, e->type, 0)) return tie_val_zero();
     return t;
   }
+  if (e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE) {
+    TieVal yielded = tie_val_zero();
+    if (e->item_count > 0)
+      tie_walk_block(ctx, e->item_start, e->item_count, true, &yielded, depth + 1);
+    if (e->type == DYN_TYPE_ERROR || !tie_type_has_region_ptrs_cached(a, ctx->tc, e->type, 0)) return tie_val_zero();
+    return yielded;
+  }
 
   if (e->kind == DYN_EXPR_NAME && e->integer < a->local_count) {
     if (e->type == DYN_TYPE_ERROR || !sema_type_has_pointers(a, e->type, 0)) return tie_val_zero();
@@ -907,7 +914,7 @@ static void tie_walk_block(TieCtx *ctx, uint32_t start, uint32_t count, bool in_
       tie_record_owners(ctx);
       continue;
     }
-    if (st->kind == DYN_STMT_BREAK) {
+    if (st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_YIELD) {
       if (st->expression != DYN_NO_EXPR) {
         TieVal bt = tie_eval_expr(ctx, st->expression, in_branch, depth + 1);
         if (yield_taint) *yield_taint = tie_val_or(*yield_taint, bt);
@@ -1976,7 +1983,7 @@ static void post_check_block(Sema *sema, DynAstProgram *a, PostTieCtx *pctx,
       }
       continue;
     }
-    if (st->kind == DYN_STMT_EXPR || st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_PANIC) {
+    if (st->kind == DYN_STMT_EXPR || st->kind == DYN_STMT_BREAK || st->kind == DYN_STMT_YIELD || st->kind == DYN_STMT_PANIC) {
       post_check_expr(sema, a, pctx, st->expression, s, errors, depth + 1, false);
       continue;
     }

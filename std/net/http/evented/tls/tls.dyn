@@ -19,17 +19,20 @@
 #target(kernel: linux)
 
 use io "core/io"
+use http "std/net/http"
 use evented "std/net/http/evented"
+use threading "std/thread"
+use posix "std/thread/posix"
 use openssl "vendor/openssl/tls"
 
 pub fn transport(context: openssl.Context) evented.Transport {
   return evented.Transport{
     data: context,
-    open: open,
+    open: tls_open,
     handshake: handshake,
     read: read,
     write: write,
-    close: close,
+    close: tls_close,
     protocol: protocol,
     needs_native_threads: true,
   }
@@ -55,7 +58,7 @@ fn transport_io(attempt: openssl.Attempt) evented.TransportIo {
   return evented.TransportIo{ count: attempt.count }
 }
 
-fn open(data: rawptr, descriptor: isize) rawptr {
+fn tls_open(data: rawptr, descriptor: isize) rawptr {
   connection := openssl.server_connection_alloc(data, descriptor) catch { return nil }
   return connection
 }
@@ -82,7 +85,7 @@ fn write(session: rawptr, source: []const u8) evented.TransportIo!io.IoErr {
 
 // Sends close_notify when the socket allows it without waiting, then frees
 // the session.
-fn close(session: rawptr) {
+fn tls_close(session: rawptr) {
   connection := session
   _ = openssl.shutdown(connection) catch {}
   openssl.connection_release(&connection)
@@ -95,7 +98,7 @@ const alpn_h3: []const u8 = "\x02h3"
 // A QUIC server context offering "h3" through ALPN, from PEM files. Release
 // it with tls.config_release after evented.join returns.
 pub fn quic_context(certificate: str, key: str) openssl.Context!io.IoErr {
-  context := try openssl.quic_server_context_create(#cast([]const u8, certificate), #cast([]const u8, key))
+  context := try openssl.quic_server_context_create(certificate, key)
   openssl.set_server_alpn(context, &alpn_h3) catch err {
     openssl.context_free_owned(context)
     fail err
@@ -131,6 +134,110 @@ fn quic_listen(data: rawptr, descriptor: isize) rawptr {
 fn quic_accept_stream(connection: rawptr) evented.QuicStream {
   accepted := openssl.quic_accept_stream(connection)
   return evented.QuicStream{ handle: accepted.handle, id: accepted.id, unidirectional: accepted.unidirectional }
+}
+
+// ---------------------------------------------------------------- Managed HTTPS Server
+
+// Options for open / listen* HTTPS helpers.
+pub struct ServerOptions {
+  http2: bool,
+  http3: bool,
+}
+
+// Owns all OpenSSL contexts, transports, QUIC stack, and POSIX thread spawner
+// required to serve HTTPS (and optionally HTTP/2 and HTTP/3) on evented.
+// Keep alive until evented.join returns, then release with close(&server).
+pub nocopy struct Server {
+  context: openssl.Context,
+  quic_ctx: openssl.Context,
+  transport: evented.Transport,
+  quic_stack: evented.Quic,
+  spawner: threading.Spawner,
+  http2: bool,
+  http3: bool,
+}
+
+// Loads PEM certificate and private key into a single managed Server handle.
+// Enables ALPN h2 when options.http2 or options.http3 is set, and creates a
+// matching QUIC context when options.http3 is set.
+pub fn open(certificate: str, key: str, options: ServerOptions) Server!io.IoErr {
+  ctx := try openssl.server_config_alloc(certificate, key)
+  errdefer openssl.config_release(&ctx)
+  if options.http2 || options.http3 {
+    try offer_http2(ctx)
+  }
+  qctx: openssl.Context
+  qstack := evented.Quic{}
+  if options.http3 {
+    qctx = try quic_context(certificate, key)
+    qstack = quic(qctx)
+  }
+  return Server{
+    context: ctx,
+    quic_ctx: qctx,
+    transport: transport(ctx),
+    quic_stack: qstack,
+    spawner: posix.spawner(),
+    http2: options.http2 || options.http3,
+    http3: options.http3,
+  }
+}
+
+// Wires transport, spawner, and optional HTTP/2 / HTTP/3 fields onto config.
+// The Server must remain pinned and alive until evented.join returns.
+pub fn configure(server: *const Server, config: *evented.Config) {
+  if server == nil || config == nil { return }
+  config.transport = &server.transport
+  config.spawner = &server.spawner
+  if server.http2 {
+    evented.enable_http2(config)
+  }
+  if server.http3 {
+    config.http3 = evented.http3()
+    config.quic = &server.quic_stack
+  }
+}
+
+// Releases OpenSSL contexts held by server. Idempotent.
+pub fn close(server: *Server) {
+  if server == nil { return }
+  if server.quic_ctx != nil {
+    openssl.config_release(&server.quic_ctx)
+  }
+  if server.context != nil {
+    openssl.config_release(&server.context)
+  }
+}
+
+// One-call HTTPS listener for a stateless http.Handler until SIGINT or SIGTERM.
+pub fn listen_handler(address: str, certificate: str, key: str, handler: http.Handler,
+  tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr {
+  srv := try open(certificate, key, tls_options)
+  defer close(&srv)
+  config := if options.config != nil { options.config.* } else { evented.default_config() }
+  configure(&srv, &config)
+  opts := options
+  opts.config = &config
+  try evented.listen_handler(address, handler, opts)
+}
+
+// One-call HTTPS listener for an http.Router until SIGINT or SIGTERM.
+pub fn listen_router<T, E>(address: str, certificate: str, key: str, table: *http.Router<T, E>,
+  tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr {
+  srv := try open(certificate, key, tls_options)
+  defer close(&srv)
+  config := if options.config != nil { options.config.* } else { evented.default_config() }
+  configure(&srv, &config)
+  opts := options
+  opts.config = &config
+  try evented.listen_router(address, table, opts)
+}
+
+// One-call HTTPS listener for routes and state until SIGINT or SIGTERM.
+pub fn listen<T, E>(address: str, certificate: str, key: str, routes: []const http.Route<T, E>,
+  state: *T, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr {
+  table := http.router(routes, state)
+  try listen_router(address, certificate, key, &table, tls_options, options)
 }
 
 fn quic_io(attempt: openssl.QuicAttempt) evented.QuicIo {

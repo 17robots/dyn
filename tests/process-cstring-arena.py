@@ -34,6 +34,10 @@ fn native_control_terminal(descriptor: isize) isize { return 0 }
 fn native_duplicate_to(descriptor: isize, target: isize) isize { return 0 }
 fn native_chdir(path: *const u8) isize { return 0 }
 fn native_execve(path: *const u8, arguments: *CString, environment: *CString) isize { return 0 }
+fn native_inherit_envp() *CString!io.IoErr in region {
+  slots := #alloc_many(CString, 1)
+  return &slots[0]
+}
 fn native_write(descriptor: isize, source: *const u8, count: usize) isize { return 0 }
 fn native_exit(code: isize) { #panic("unexpected child") }
 fn native_read(descriptor: isize, destination: *u8, count: usize) isize { return 0 }

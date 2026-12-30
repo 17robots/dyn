@@ -28,14 +28,14 @@ fn find_form_field(form: []const u8, name: []const u8) HttpHeader {
 // empty value). Fails with NotFound when absent, InvalidInput for bad
 // percent-encoding, Capacity when destination is too small.
 pub fn query(request: *const Request, name: str, destination: []u8) str!io.IoErr {
-  return try decoded_field(find_form_field(#cast([]const u8, request.query), #cast([]const u8, name)), destination)
+  return try decoded_field(find_form_field(request.query, name), destination)
 }
 
 // query for a parameter that may be missing: fallback when it is absent.
 // Present but malformed still fails with InvalidInput, and too long for
 // destination with Capacity.
 pub fn query_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr {
-  found := find_form_field(#cast([]const u8, request.query), #cast([]const u8, name))
+  found := find_form_field(request.query, name)
   if !found.found { return fallback }
   return try decoded_field(found, destination)
 }
@@ -54,14 +54,47 @@ fn decoded_field(found: HttpHeader, destination: []u8) str!io.IoErr {
 // Decoded urlencoded body field name into destination, by the rules of
 // query. The caller checks the content type when it matters.
 pub fn form(request: *const Request, name: str, destination: []u8) str!io.IoErr {
-  return try decoded_field(find_form_field(request.body, #cast([]const u8, name)), destination)
+  return try decoded_field(find_form_field(request.body, name), destination)
 }
 
 // form for a field that may be missing, by the rules of query_or.
 pub fn form_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr {
-  found := find_form_field(request.body, #cast([]const u8, name))
+  found := find_form_field(request.body, name)
   if !found.found { return fallback }
   return try decoded_field(found, destination)
+}
+
+fn decoded_field_region(found: HttpHeader) str!io.IoErr in region {
+  if !found.found { fail .NotFound }
+  if found.value.len == 0 { return "" }
+  storage := #try_alloc_many(u8, found.value.len) catch { fail .Capacity }
+  return try decoded_field(found, storage)
+}
+
+// Decoded query parameter name allocated in the active region (no fixed stack
+// buffer needed). Fails with NotFound when absent, InvalidInput for bad
+// percent-encoding, or Capacity on allocation failure.
+pub fn query_text(request: *const Request, name: str) str!io.IoErr in region {
+  return try decoded_field_region(find_form_field(request.query, name))
+}
+
+// query_text for a parameter that may be missing: returns fallback when absent.
+pub fn query_text_or(request: *const Request, name: str, fallback: str) str!io.IoErr in region {
+  found := find_form_field(request.query, name)
+  if !found.found { return fallback }
+  return try decoded_field_region(found)
+}
+
+// Decoded urlencoded body field name allocated in the active region.
+pub fn form_text(request: *const Request, name: str) str!io.IoErr in region {
+  return try decoded_field_region(find_form_field(request.body, name))
+}
+
+// form_text for a field that may be missing: returns fallback when absent.
+pub fn form_text_or(request: *const Request, name: str, fallback: str) str!io.IoErr in region {
+  found := find_form_field(request.body, name)
+  if !found.found { return fallback }
+  return try decoded_field_region(found)
 }
 
 // Decodes and parses a query parameter as V (integer, float or bool via

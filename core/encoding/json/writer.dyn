@@ -438,7 +438,7 @@ pub fn key(target: *Writer, name: str) {
     return
   }
   separate(target)
-  quoted(target, #cast([]const u8, name))
+  quoted(target, name)
   if target.indent == 0 {
     put_byte(target, ':')
   } else {
@@ -449,7 +449,7 @@ pub fn key(target: *Writer, name: str) {
 
 pub fn text(target: *Writer, value: str) {
   if before_value(target) {
-    quoted(target, #cast([]const u8, value))
+    quoted(target, value)
   }
 }
 
@@ -498,7 +498,7 @@ pub fn null(target: *Writer) {
 // The caller vouches that it is one valid JSON value.
 pub fn raw(target: *Writer, encoded: str) {
   if before_value(target) {
-    put(target, #cast([]const u8, encoded))
+    put(target, encoded)
   }
 }
 
@@ -682,13 +682,13 @@ fn write_typed<T>(target: *Writer, value: *const T, depth: usize) {
         }
       } else #if #typeof(T).kind == TypeKind.Enum {
         #case value.* {
-          _(p, v) => {
+          _(*p, v) => {
             #if v.type_id == 0 {
               text(target, v.name)
             } else {
               object_begin(target)
               key(target, v.name)
-              write_typed(target, &p, depth + 1)
+              write_typed(target, p, depth + 1)
               object_end(target)
             }
           }

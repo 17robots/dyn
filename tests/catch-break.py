@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Verify Option A: `break value` and expression `if`/`case` are rejected,
-while `catch fallback`, exiting `catch err { ... }`, and paren-free `T!A | B`
-work in debug, release and WebAssembly."""
+"""Verify `break value` stays rejected while `yield`, expression `if`/`case`,
+`catch fallback`, braceless `catch` control-flow, exiting/yielding `catch err { ... }`,
+and paren-free `T!A | B` work in debug, release and WebAssembly."""
 import os
 from pathlib import Path
 import shutil
@@ -29,14 +29,14 @@ fn void_union(x: i32) !E1 | E2 {
 }
 
 fn parse_or_zero(text: str) i32 {
-  return parse.value<i32>(text) catch err {
+  return parse.value(text) catch err {
     console.eprintln("bad number {}: {}", text, err)
-    return 0
+    yield 0
   }
 }
 
 fn main() {
-  a := parse.value<i32>("42") catch 0
+  a: i32 = parse.value("42") catch 0
   b := parse_or_zero("x")
   sum: i32 = 0
   outer: for i: i32 in 0..4 {
@@ -48,15 +48,21 @@ fn main() {
     }
     sum += v
   }
+  c := if a > 0 { 1 } else { 2 }
+  d := case c {
+    1 => 10
+    _ => { yield 20 }
+  }
   void_union(1) catch {}
-  console.println("{} {} {}", a, b, sum)
+  console.println("{} {} {} {}", a, b, sum, d)
 }
 '''
 
 NEGATIVES = [
     ('break_value', 'use "core/parse"\nfn main() {\n  x := parse.value<i32>("x") catch { break 0 }\n  _ = x\n}\n', '`break value` was removed'),
-    ('if_expr', 'fn main() {\n  x := if true { 1 } else { 2 }\n  _ = x\n}\n', '`if` is a statement, not an expression'),
-    ('case_expr', 'fn main() {\n  x := case 1 { 1 => 2 _ => 3 }\n  _ = x\n}\n', '`case` is a statement, not an expression'),
+    ('if_expr_no_else', 'fn main() {\n  x := if true { 1 }\n  _ = x\n}\n', 'expression `if` requires an `else` branch'),
+    ('yield_outside', 'fn main() {\n  yield 1\n}\n', '`yield` can only be used inside'),
+    ('yield_local_escape', 'fn main() {\n  p := if true { a := 1\n  yield &a } else { b := 2\n  yield &b }\n  _ = p\n}\n', 'local to this block'),
 ]
 
 WASI = ("const {WASI}=require('node:wasi');const fs=require('node:fs');"
@@ -77,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-catch-break-') as temporary:
         if runner and not shutil.which(runner[0]):
             continue
         result = subprocess.run([*runner, str(program)], capture_output=True, text=True, timeout=60)
-        assert result.returncode == 0 and result.stdout == '42 0 0\n', (name, result.stdout, result.stderr)
+        assert result.returncode == 0 and result.stdout == '42 0 0 10\n', (name, result.stdout, result.stderr)
         assert result.stderr.startswith('bad number x: '), (name, result.stderr)
 
     for name, code, needle in NEGATIVES:
@@ -87,4 +93,4 @@ with tempfile.TemporaryDirectory(prefix='dyn-catch-break-') as temporary:
         r = subprocess.run([DYN, 'check', str(d)], capture_output=True, text=True, timeout=60, env=ENV)
         assert r.returncode != 0 and needle in (r.stderr + r.stdout), (name, r.returncode, r.stderr, r.stdout)
 
-print('PASS catch/option-a: fallback, exiting catch, paren-free T!A | B, break value / expr if-case rejected')
+print('PASS catch/yield: fallback, yielding catch, expr if/case, paren-free T!A | B, break value rejected')

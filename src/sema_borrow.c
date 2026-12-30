@@ -233,6 +233,8 @@ void sema_record_expr_borrows(Sema *sema, DynAstProgram *a, uint32_t borrow_loca
       e->kind == DYN_EXPR_CATCH || e->kind == DYN_EXPR_FIELD ||
       (e->kind == DYN_EXPR_UNARY && (e->op == DYN_OP_ADDRESS || e->op == DYN_OP_DEREF))) {
     sema_record_expr_borrows(sema, a, borrow_local, e->left, depth + 1);
+    if (e->kind == DYN_EXPR_CATCH && !e->boolean && e->right != DYN_NO_EXPR)
+      sema_record_expr_borrows(sema, a, borrow_local, e->right, depth + 1);
   }
 }
 bool sema_expr_borrows_local(const Sema *sema, DynAstProgram *a, DynExprId id,
@@ -262,7 +264,10 @@ bool sema_expr_borrows_local(const Sema *sema, DynAstProgram *a, DynExprId id,
   if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_TRY ||
       e->kind == DYN_EXPR_CATCH || e->kind == DYN_EXPR_FIELD ||
       (e->kind == DYN_EXPR_UNARY && (e->op == DYN_OP_ADDRESS || e->op == DYN_OP_DEREF))) {
-    return sema_expr_borrows_local(sema, a, e->left, source_local, depth + 1);
+    if (sema_expr_borrows_local(sema, a, e->left, source_local, depth + 1)) return true;
+    if (e->kind == DYN_EXPR_CATCH && !e->boolean && e->right != DYN_NO_EXPR)
+      return sema_expr_borrows_local(sema, a, e->right, source_local, depth + 1);
+    return false;
   }
   return false;
 }
@@ -431,6 +436,46 @@ void sema_expr_region_info(const Sema *sema, DynAstProgram *a, DynExprId id,
       e->kind == DYN_EXPR_BITCAST || e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH ||
       (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF)) {
     sema_expr_region_info(sema, a, e->left, out_depth, out_owner, guard + 1);
+    if (e->kind == DYN_EXPR_CATCH && !e->boolean && e->right != DYN_NO_EXPR) {
+      uint32_t d = 0, o = UINT32_MAX;
+      sema_expr_region_info(sema, a, e->right, &d, &o, guard + 1);
+      if (d > *out_depth) { *out_depth = d; *out_owner = o; }
+    }
+    return;
+  }
+  if ((e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE) && e->item_count > 0) {
+    /* Conservative: scan yielded expressions in the statement for region depth. */
+    const DynAstStmt *st = &a->statements[a->children[e->item_start]];
+    if (st->kind == DYN_STMT_IF) {
+      for (uint32_t i = 0; i < st->body_count; ++i) {
+        const DynAstStmt *cs = &a->statements[a->children[st->body_start + i]];
+        if (cs->kind == DYN_STMT_YIELD && cs->expression != DYN_NO_EXPR) {
+          uint32_t d = 0, o = UINT32_MAX;
+          sema_expr_region_info(sema, a, cs->expression, &d, &o, guard + 1);
+          if (d > *out_depth) { *out_depth = d; *out_owner = o; }
+        }
+      }
+      for (uint32_t i = 0; i < st->else_count; ++i) {
+        const DynAstStmt *cs = &a->statements[a->children[st->else_start + i]];
+        if (cs->kind == DYN_STMT_YIELD && cs->expression != DYN_NO_EXPR) {
+          uint32_t d = 0, o = UINT32_MAX;
+          sema_expr_region_info(sema, a, cs->expression, &d, &o, guard + 1);
+          if (d > *out_depth) { *out_depth = d; *out_owner = o; }
+        }
+      }
+    } else if (st->kind == DYN_STMT_CASE) {
+      for (uint32_t j = 0; j < st->case_arm_count; ++j) {
+        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
+        for (uint32_t i = 0; i < arm->body_count; ++i) {
+          const DynAstStmt *cs = &a->statements[a->children[arm->body_start + i]];
+          if (cs->kind == DYN_STMT_YIELD && cs->expression != DYN_NO_EXPR) {
+            uint32_t d = 0, o = UINT32_MAX;
+            sema_expr_region_info(sema, a, cs->expression, &d, &o, guard + 1);
+            if (d > *out_depth) { *out_depth = d; *out_owner = o; }
+          }
+        }
+      }
+    }
     return;
   }
   if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY) {
@@ -842,6 +887,26 @@ static bool function_storage(Sema *sema, DynAstProgram *a, DynExprId id) {
   return false;
 }
 
+static bool stmt_returns_local_address(Sema *sema, DynAstProgram *a, uint32_t sid, unsigned depth) {
+  if (sid >= a->statement_count || depth > 32) return false;
+  const DynAstStmt *st = &a->statements[sid];
+  if (st->kind == DYN_STMT_YIELD) return sema_returns_local_address(sema, a, st->expression);
+  if (st->kind == DYN_STMT_IF || st->kind == DYN_STMT_FOR || st->kind == DYN_STMT_REGION || st->kind == DYN_STMT_IN) {
+    for (uint32_t i = 0; i < st->body_count; ++i)
+      if (stmt_returns_local_address(sema, a, a->children[st->body_start + i], depth + 1)) return true;
+    for (uint32_t i = 0; i < st->else_count; ++i)
+      if (stmt_returns_local_address(sema, a, a->children[st->else_start + i], depth + 1)) return true;
+  }
+  if (st->kind == DYN_STMT_CASE) {
+    for (uint32_t j = 0; j < st->case_arm_count; ++j) {
+      const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + j];
+      for (uint32_t i = 0; i < arm->body_count; ++i)
+        if (stmt_returns_local_address(sema, a, a->children[arm->body_start + i], depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
 bool sema_returns_local_address(Sema *sema, DynAstProgram *a, DynExprId id) {
   if (id == DYN_NO_EXPR || id >= a->expression_count)
     return false;
@@ -864,9 +929,65 @@ bool sema_returns_local_address(Sema *sema, DynAstProgram *a, DynExprId id) {
         type == DYN_TYPE_RAWPTR || type == DYN_TYPE_CSTR)
       return sema_returns_local_address(sema, a, e->left);
   }
+  if (e->kind == DYN_EXPR_CATCH) {
+    if (sema_returns_local_address(sema, a, e->left)) return true;
+    if (!e->boolean && e->right != DYN_NO_EXPR && sema_returns_local_address(sema, a, e->right)) return true;
+    if (e->boolean && e->catch_break) {
+      for (uint32_t i = 0; i < e->item_count; ++i)
+        if (stmt_returns_local_address(sema, a, a->children[e->item_start + i], 0)) return true;
+    }
+    return false;
+  }
+  if (e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (stmt_returns_local_address(sema, a, a->children[e->item_start + i], 0)) return true;
+    return false;
+  }
   if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY)
     for (uint32_t i = 0; i < e->item_count; ++i)
       if (sema_returns_local_address(sema, a, a->items[e->item_start + i].expression))
+        return true;
+  return false;
+}
+
+static bool inner_local_storage(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t outer_depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count) return false;
+  DynAstExpr *e = &a->expressions[id];
+  if (e->type == DYN_TYPE_ERROR) return false;
+  if (e->kind == DYN_EXPR_NAME)
+    return e->integer < a->local_count &&
+           a->locals[e->integer].owner_function == sema->current_function &&
+           a->locals[e->integer].depth > outer_depth;
+  if (e->kind == DYN_EXPR_STRUCT) return true;
+  if (e->kind == DYN_EXPR_FIELD)
+    return !dyn_type_is_pointer(sema_underlying_type(a, a->expressions[e->left].type)) &&
+           inner_local_storage(sema, a, e->left, outer_depth);
+  if (e->kind == DYN_EXPR_INDEX)
+    return dyn_type_is_array(sema_underlying_type(a, a->expressions[e->left].type)) &&
+           inner_local_storage(sema, a, e->left, outer_depth);
+  return false;
+}
+
+bool sema_yields_inner_local_address(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t outer_depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count) return false;
+  DynAstExpr *e = &a->expressions[id];
+  if (e->type == DYN_TYPE_ERROR) return false;
+  if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS)
+    return inner_local_storage(sema, a, e->left, outer_depth);
+  if (e->kind == DYN_EXPR_SLICE) {
+    DynType base = sema_underlying_type(a, a->expressions[e->left].type);
+    return (dyn_type_is_array(base) && inner_local_storage(sema, a, e->left, outer_depth)) ||
+           sema_yields_inner_local_address(sema, a, e->left, outer_depth);
+  }
+  if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST || e->kind == DYN_EXPR_BITCAST) {
+    DynType type = sema_underlying_type(a, e->type);
+    if (dyn_type_is_pointer(type) || dyn_type_is_slice(type) ||
+        type == DYN_TYPE_RAWPTR || type == DYN_TYPE_CSTR)
+      return sema_yields_inner_local_address(sema, a, e->left, outer_depth);
+  }
+  if (e->kind == DYN_EXPR_STRUCT || e->kind == DYN_EXPR_ARRAY)
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (sema_yields_inner_local_address(sema, a, a->items[e->item_start + i].expression, outer_depth))
         return true;
   return false;
 }

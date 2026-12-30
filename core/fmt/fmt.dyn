@@ -319,7 +319,7 @@ fn put_one_depth(state: *Buffer, value: any, depth: usize) bool {
       ok = put_u64(state, item)
     }
     str(item) => {
-      ok = put(state, #cast([]const u8, item))
+      ok = put(state, item)
     }
     []const u8(item) => {
       ok = put(state, item)
@@ -453,7 +453,7 @@ pub fn write(state: *Buffer, value: []const u8) {
   _ = put(state, value)
 }
 pub fn write_str(state: *Buffer, value: str) {
-  _ = put(state, #cast([]const u8, value))
+  _ = put(state, value)
 }
 pub fn write_byte(state: *Buffer, value: u8) {
   _ = put_byte(state, value)
@@ -584,7 +584,7 @@ pub fn print_arguments(state: *Buffer, template: str, arguments: []const any) {
     piece := template_piece(template, at)
     at = piece.end
     if piece.kind == .Text || piece.kind == .Stray {
-      ok = put(state, #cast([]const u8, piece.text))
+      ok = put(state, piece.text)
     } else if next_argument < arguments.len {
       ok = put_piece_value(state, piece, arguments[next_argument])
       next_argument += 1
@@ -656,7 +656,7 @@ pub fn template_piece(template: str, at: usize) Piece {
   if byte != '{' || close >= template.len || close - at > 33 || template[close] != '}' {
     return Piece{ text: template[at..at + 1], end: at + 1, kind: .Stray }
   }
-  piece := spec_piece(#cast([]const u8, template[at + 1..close]))
+  piece := spec_piece(template[at + 1..close])
   piece.text = template[at..close + 1]
   piece.end = close + 1
   return piece

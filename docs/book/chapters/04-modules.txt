@@ -67,7 +67,7 @@ fn main() {
 - A **block** (`command("done") catch { ... }`) when failure should log and return early.
 - A **default value** (`task_number("2") catch 0`) when a fallback makes sense.
 
-> Tip: Need to log an error *and* fall back to a default value? Extract a small helper function that logs and returns the default inside `catch err { ... return 0 }` — `catch` blocks on value-returning calls always exit via control flow (`return`, `fail`, `break`, `continue`, or `#panic`), and `if`/`case` are statements, never expressions.
+> Tip: Need to log an error *and* fall back to a default value? Use `yield` inside `catch err { ... yield 0 }` — `yield` supplies a fallback value from a multi-statement `catch`, `if`, or `case` block while keeping `break` dedicated to loops.
 
 In the final `case which`, there is intentionally no `_` arm. If you later add `.Remove` to `Command`, the compiler immediately points to every `case` in the codebase that needs to handle `.Remove`.
 

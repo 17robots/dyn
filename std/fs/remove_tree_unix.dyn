@@ -35,7 +35,7 @@ pub fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr {
     try check(listed)
     if item.name.len == 0 {
       frame := &frames[depth - 1]
-      try check(native_unlink_at(frame.parent, #cast([]const u8, frame.name), remove_directory_flag))
+      try check(native_unlink_at(frame.parent, frame.name, remove_directory_flag))
       close_directory(&frame.directory)
       depth -= 1
       continue

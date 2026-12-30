@@ -98,7 +98,7 @@ pub fn write(writer: Writer, source: []const u8) !IoErr {
 
 // Writes all bytes of source. A zero Writer fails with InvalidInput.
 pub fn write_str(writer: Writer, source: str) !IoErr {
-  try write(writer, #cast([]const u8, source))
+  try write(writer, source)
 }
 
 // The text io prints for value in place of fmt's form: text as it is, and
@@ -106,7 +106,7 @@ pub fn write_str(writer: Writer, source: str) !IoErr {
 fn own_text(value: any, shown: *[]const u8) bool {
   case value {
     str(item) => {
-      shown.* = #cast([]const u8, item)
+      shown.* = item
       return true
     }
     []u8(item) => {
@@ -118,7 +118,7 @@ fn own_text(value: any, shown: *[]const u8) bool {
       return true
     }
     IoErr(item) => {
-      shown.* = #cast([]const u8, text(item))
+      shown.* = text(item)
       return true
     }
     _ => {}
@@ -127,7 +127,7 @@ fn own_text(value: any, shown: *[]const u8) bool {
   if !fmt.union_member(value, &member) { return false }
   case member {
     IoErr(item) => {
-      shown.* = #cast([]const u8, text(item))
+      shown.* = text(item)
       return true
     }
     _ => { return false }
@@ -236,7 +236,7 @@ fn print_value_buffer(buffer: *fmt.Buffer, piece: fmt.Piece, value: any) bool {
   if piece.kind == .Hole && !piece.has_precision && piece.width == 0 {
     case value {
       str(item) => {
-        fmt.write(buffer, #cast([]const u8, item))
+        fmt.write(buffer, item)
         return true
       }
       []const u8(item) => {
@@ -374,6 +374,18 @@ pub fn copy(writer: Writer, reader: Reader, scratch: []u8) usize!IoErr {
   return total
 }
 
+// Copies reader to writer until EOF using an internal 1 KiB stack buffer.
+pub fn copy_all(writer: Writer, reader: Reader) usize!IoErr {
+  scratch: [1024]u8
+  return try copy(writer, reader, scratch[..])
+}
+
+// Writes a single byte to writer.
+pub fn write_byte(writer: Writer, byte: u8) !IoErr {
+  buf: [1]u8 = [byte]
+  try write(writer, buf[..])
+}
+
 // Copies exactly amount bytes; a reader that ends first fails with
 // InvalidInput.
 pub fn copy_n(writer: Writer, reader: Reader, amount: usize, scratch: []u8) !IoErr {
@@ -399,6 +411,11 @@ pub struct Cursor {
 
 pub fn cursor(data: []const u8) Cursor {
   return Cursor{ data: data, offset: 0 }
+}
+
+// Constructs a Cursor over a str without requiring a cast to []const u8.
+pub fn str_cursor(text: str) Cursor {
+  return Cursor{ data: text, offset: 0 }
 }
 
 fn cursor_read(state: *Cursor, destination: []u8) usize!IoErr {

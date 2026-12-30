@@ -42,6 +42,8 @@ typedef enum {
   EXP_METAOF,
   EXP_FN_LITERAL,
   EXP_TYPE_FROM_ID,
+  EXP_IF,
+  EXP_CASE,
   /* Keep sentinel entries last so module_cache.c accepts all node kinds. */
   EXP_KIND_END,
   EXP_KIND_LAST = EXP_KIND_END - 1
@@ -64,6 +66,7 @@ typedef enum {
   SRC_IN,
   SRC_REGION_CLAUSE,
   SRC_RAW,
+  SRC_YIELD,
   /* Keep sentinel entries last so module_cache.c accepts all node kinds. */
   SRC_KIND_END,
   SRC_KIND_LAST = SRC_KIND_END - 1

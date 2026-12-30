@@ -114,7 +114,7 @@ pub fn file_uri_from_path(path: str, style: PathStyle) str!parse.ParseErr in reg
 // escaped NUL (%00) fails: a path cannot hold one. Escapes before it are
 // checked first, so the failure is at the first bad byte.
 fn unescape(destination: []u8, used: *usize, source: str, offset: usize) !parse.ParseErr {
-  nul := bytes.find(#cast([]const u8, source), "%00") catch source.len
+  nul := bytes.find(source, "%00") catch source.len
   decoded := percent_decode_to(destination[used.*..], source[..nul], false) catch err { fail parse.shifted(err, offset) }
   used.* += decoded.len
   if nul < source.len { fail .Invalid(offset + nul) }

@@ -482,6 +482,20 @@ needs an operating system.
 - `fn reader_adapter(state: *Reader) io.Reader`
 - `fn read_until(state: *Reader, destination: []u8, delimiter: u8) []u8!io.IoErr`: The next record up to delimiter, which is consumed and left out, copied into destination;
 - `fn read_line(state: *Reader) []const u8!io.IoErr`: The next line, without its LF or CRLF;
+- `struct Line { text: str, eof: bool }`: One line read from a buffered Reader.
+- `fn next_line(state: *Reader) Line!io.IoErr`: Like read_line, returning a Line{ text: str, eof: bool } so callers do not have to inspect state.ended or cast []const u8 to str.
+- `fn writer_alloc(destination: io.Writer, capacity: usize) Writer in region`: Constructs a Writer with buffer storage allocated in the active region.
+- `fn reader_alloc(source: io.Reader, capacity: usize) Reader in region`: Constructs a Reader with buffer storage allocated in the active region.
+- `fn write(state: *Writer, source: []const u8) !io.IoErr`: Direct write convenience methods on *Writer (no writer_adapter boilerplate needed).
+- `fn write_str(state: *Writer, text: str) !io.IoErr`
+- `fn write_byte(state: *Writer, byte: u8) !io.IoErr`
+- `fn print(state: *Writer, template: str, arguments: ...any) !io.IoErr`
+- `fn println(state: *Writer, template: str, arguments: ...any) !io.IoErr`
+- `fn read(state: *Reader, destination: []u8) usize!io.IoErr`: Direct read convenience methods on *Reader (no reader_adapter boilerplate needed).
+- `fn read_byte(state: *Reader) u8!io.IoErr`
+- `fn read_line_alloc(state: *Reader, maximum: usize) Line!io.IoErr in region out`: Reads one line (stripping trailing \n or \r\n) into the active region, handling lines longer than state.storage.len up to maximum bytes (0 ...
+- `fn read_all(source: io.Reader, maximum: usize) []u8!io.IoErr in region out`: Reads all remaining bytes from source into the active region, failing with Capacity if the stream exceeds maximum bytes.
+- `fn read_all_text(source: io.Reader, maximum: usize) str!io.IoErr in region`: Reads all remaining bytes from source into the active region as str, failing with Capacity if the stream exceeds maximum bytes.
 
 ## core/bytes
 
@@ -1481,6 +1495,7 @@ needs an operating system.
 - `fn choice_option(name: str, short: u8, choices: []const str) Option`
 - `fn completion(options: []const Option) str in region`: One long-option candidate per line.
 - `fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out`: Parses command-line arguments directly into a struct T using #typeof(T).
+- `fn parse_program_args<T: struct>(program_args: []const str) T!ArgsErr in region`: Like parse_struct, skipping argv[0] when given full process arguments such as program.args from process.start() or process.arguments().
 
 ## core/fmt
 
@@ -1675,9 +1690,12 @@ needs an operating system.
 - `fn println_arguments(writer: Writer, template: str, arguments: []const any) !IoErr`: Like print_arguments, then a newline.
 - `fn println_to(writer: Writer, template: str, arguments: ...any) !IoErr`
 - `fn copy(writer: Writer, reader: Reader, scratch: []u8) usize!IoErr`: Copies reader to writer until the end of the reader, through scratch;
+- `fn copy_all(writer: Writer, reader: Reader) usize!IoErr`: Copies reader to writer until EOF using an internal 1 KiB stack buffer.
+- `fn write_byte(writer: Writer, byte: u8) !IoErr`: Writes a single byte to writer.
 - `fn copy_n(writer: Writer, reader: Reader, amount: usize, scratch: []u8) !IoErr`: Copies exactly amount bytes;
 - `struct Cursor { data: []const u8, offset: usize, }`
 - `fn cursor(data: []const u8) Cursor`
+- `fn str_cursor(text: str) Cursor`: Constructs a Cursor over a str without requiring a cast to []const u8.
 - `fn cursor_reader(state: *Cursor) Reader`
 - `fn buffer_writer(state: *fmt.Buffer) Writer`: A Writer into a fmt.Buffer, the one fixed-storage byte writer.
 - `struct ErrorContext { err: IoErr, op: str, subject: str, code: isize, detail: str, }`: Zero-allocation structured context attached to an IoErr chain.
@@ -2490,6 +2508,10 @@ needs an operating system.
 - `fn fill<T>(destination: []T, value: T)`: Sets every element of destination to value.
 - `fn reverse<T>(items: []T)`: Reverses `items` in place.
 - `fn swap_remove<T>(items: *[..]T, index: usize) T`: Removes and returns the element at `index` from a dynamic array in O(1) time by moving the last element into its slot.
+- `fn remove<T>(items: *[..]T, index: usize) T`: Removes and returns the element at `index` from a dynamic array while preserving the order of the remaining elements.
+- `fn insert<T>(items: *[..]T, index: usize, value: T) in region`: Inserts `value` at `index` in a dynamic array, shifting later elements right.
+- `fn retain<T>(items: *[..]T, keep: fn(*const T) bool)`: Keeps only elements for which `keep(&item)` returns true, preserving order.
+- `fn retain_ctx<T, C>(items: *[..]T, keep: fn(*const T, *const C) bool, context: *const C)`: Context-passing ordered retain for a dynamic array.
 
 ## core/sort
 
@@ -2705,6 +2727,7 @@ needs an operating system.
 - `struct Line { start: usize, end: usize, glyph_start: usize, glyph_count: usize, width: f64, y: f64 }`
 - `struct Layout { text: []const u8, glyphs: []Glyph, lines: []Line, width: f64, height: f64, line_height: i32 }`
 - `fn build(source: []const u8, font: Font, requested: Options) Layout!parse.ParseErr in region out`: Latin shaping consists of optional NFC composition, code-point advances and pair kerning.
+- `fn font<C>( data: *C, advance: fn(*C, u32) f64, kerning: fn(*C, u32, u32) f64, line_height: i32, ) Font`: Constructs a layout Font from a typed state pointer and metric callbacks without #raw.
 
 ## core/text/position
 
@@ -2930,6 +2953,8 @@ needs an operating system.
 - `fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8`: Coverage of a rounded rectangle at a pixel center, from its signed distance.
 - `fn render(surface: *Surface, commands: *const ui.Command, font: Font) !`: Render in order after ui.end.
 - `fn render_ex(surface: *Surface, commands: *const ui.Command, fonts: []const Font, images: ImageTable) !`: Multi-font and image-capable software renderer.
+- `fn font<C>(data: *C, glyph: fn(*C, u32) Glyph, line_height: i32) Font`: Constructs a software Font from a typed state pointer and glyph callback without #raw.
+- `fn image_table<C>(data: *C, lookup: fn(*C, u32) Image) ImageTable`: Constructs a software ImageTable from a typed state pointer and lookup callback without #raw.
 
 ## core/unicode
 
@@ -3200,6 +3225,10 @@ needs an operating system.
 - `fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region`: Runs a simple SQL query expected to return exactly one row, decoded into T.
 - `fn query_one_params<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region`: Runs a parameterized SQL query expected to return exactly one row, decoded into T.
 - `fn transaction<C>(c: *Client, context: *C, body: fn(*Client, *C) !io.IoErr) !io.IoErr`: Runs body inside a PostgreSQL transaction: executes BEGIN, calls body(c, context), rolls back on failure, and commits on success.
+- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
+- `fn config_set_tls_dial<C>( cfg: *ConnectConfig, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on ConnectConfig without requiring #raw at the call site.
+- `fn pool_set_tls_dial<C>( cfg: *PoolConfig, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on PoolConfig without requiring #raw at the call site.
+- `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a PostgreSQL URL and a typed custom TLS dialer without requiring #raw at the call site.
 
 ## std/db/redis
 
@@ -3250,6 +3279,9 @@ needs an operating system.
 - `fn parse_url(url_text: str) UrlConfig!io.IoErr in region`: Parses a Redis connection URL ("redis://[user[:pass]@]host[:port][/db]" or "rediss://...") into UrlConfig in the active region.
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a redis:// URL, connects over TCP, authenticates when credentials are present, and selects the database index when > 0.
 - `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a redis:// or rediss:// URL, connects (using dial for rediss://), authenticates when credentials are present, and selects the ...
+- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
+- `fn connect_with_tls_ctx<C>( address: str, hostname: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects over TCP with a typed custom TLS dialer without requiring #raw at the call site.
+- `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a Redis URL and a typed custom TLS dialer without requiring #raw at the call site.
 
 ## std/dynlib
 
@@ -3381,11 +3413,18 @@ needs an operating system.
 - `fn read_all(path: str, maximum: usize) []u8!io.IoErr in region`: Reads one complete file into the active region, bounded by maximum.
 - `fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region`: Reads one complete file into the active region as `str`, bounded by maximum.
 - `fn read_text(path: str) str!io.IoErr in region`: Reads a complete file into the active region as `str` (default bound: 64 MiB).
+- `fn read_bytes(path: str) []u8!io.IoErr in region`: Reads a complete file into the active region as mutable `[]u8` (default bound: 64 MiB).
 - `fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out`: Reads the rest of file into the active region, bounded by maximum.
 - `fn write_all(path: str, source: []const u8) !io.IoErr`: Creates or replaces path with source.
 - `fn write_text(path: str, text: str) !io.IoErr`: Creates or replaces path with text.
+- `fn write_str(file: *File, text: str) !io.IoErr`: Writes text directly to an open file.
+- `fn append_all(path: str, source: []const u8) !io.IoErr`: Appends source bytes to path, creating the file if it does not exist.
+- `fn append_text(path: str, text: str) !io.IoErr`: Appends text to path, creating the file if it does not exist.
 - `fn metadata(path: str) Metadata!io.IoErr`: Metadata for path, following symbolic links.
 - `fn exists(path: str) bool`: Whether path exists (following symbolic links).
+- `fn is_dir(path: str) bool`: Whether path exists and is a directory (following symbolic links).
+- `fn is_regular_file(path: str) bool`: Whether path exists and is a regular file (following symbolic links).
+- `fn remove_if_exists(path: str) !io.IoErr`: Removes path if it exists;
 - `fn file_metadata(file: *const File) Metadata!io.IoErr`: Metadata for an open file.
 - `fn is_directory(info: Metadata) bool`: Whether info describes a directory or a regular file.
 - `fn is_file(info: Metadata) bool`
@@ -3417,6 +3456,7 @@ needs an operating system.
 - `fn clone_file(source: *File, path: str, scratch: []u8) File!io.IoErr`: Creates path holding a copy of source's contents and returns it open for writing, positioned at its start.
 - `fn copy_file(source: str, destination: str, scratch: []u8) usize!io.IoErr`: Copies source to destination, replacing it, and returns the bytes copied.
 - `fn copy_file_in(source: str, destination: str) usize!io.IoErr`: Copies source to destination using a 16 KiB stack buffer and returns the bytes copied.
+- `fn clone_file_in(source: *File, path: str) File!io.IoErr`: Clones an open file into path using a 16 KiB stack buffer.
 - `fn remove_tree_in(path: str) !io.IoErr`: Recursively removes path and its contents using temporary traversal storage in a scratch region.
 - `fn symbolic_link(target: str, link: str) !io.IoErr`: Creates the symbolic link link pointing at target.
 - `fn read_link(path: str) str!io.IoErr in region out`: The target of the symbolic link at path, in the active region.
@@ -3434,6 +3474,8 @@ needs an operating system.
 - `fn atomic_abort(transaction: *AtomicFile)`: Closes and removes the temporary file.
 - `fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr`: Writes source to destination through the sibling temporary file and renames it into place, so destination is either the old file or all of ...
 - `fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr`: Writes text to destination atomically through temporary.
+- `fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr`: Writes source to destination atomically through an auto-generated random sibling temporary file (retrying on collision) and renames it into ...
+- `fn write_atomic_text_auto(destination: str, text: str) !io.IoErr`: Writes text to destination atomically through an auto-generated random sibling temporary file.
 - `enum AppDirectory { Home, Config, Cache, Data, Runtime }`: A per-user directory.
 - `fn app_directory(kind: AppDirectory) str!io.IoErr in region`: The per-user directory of kind, in the active region.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
@@ -3448,6 +3490,7 @@ needs an operating system.
 - `fn check_name(name: str) !io.IoErr`: Fails with InvalidInput unless name is a plain relative name (see Root).
 - `fn open_in(root: Root, name: str) File!io.IoErr`: Opens name inside root for reading.
 - `fn read_in(root: Root, name: str, maximum: usize) []u8!io.IoErr in region`: Reads name inside root into the active region, bounded by maximum, like read_all.
+- `fn read_text_in(root: Root, name: str, maximum: usize) str!io.IoErr in region`: Reads name inside root into the active region as str, bounded by maximum.
 - `fn metadata_in(root: Root, name: str) Metadata!io.IoErr`: Metadata for name inside root.
 
 ## std/fs/watch
@@ -3570,6 +3613,16 @@ needs an operating system.
 - `fn client_put_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out`: One-shot PUT request marshaling payload as JSON and decoding a 2xx JSON response into Res.
 - `fn client_patch_json<Res, Req>(url_text: str, payload: Req) Res!io.IoErr in region out`: One-shot PATCH request marshaling payload as JSON and decoding a 2xx JSON response into Res.
 - `fn client_delete_json<Res>(url_text: str) Res!io.IoErr in region out`: One-shot DELETE request expecting a 2xx JSON response decoded into Res.
+- `fn pool_get(pool: *ClientPool, url_text: str) ClientResponse!io.IoErr in region`: Reusable ClientPool convenience methods matching the one-shot client_* helpers while keeping keep-alive connections and cached TLS root CAs ...
+- `fn pool_post(pool: *ClientPool, url_text: str, content_type: str, body: []const u8) ClientResponse!io.IoErr in region`
+- `fn pool_put(pool: *ClientPool, url_text: str, content_type: str, body: []const u8) ClientResponse!io.IoErr in region`
+- `fn pool_patch(pool: *ClientPool, url_text: str, content_type: str, body: []const u8) ClientResponse!io.IoErr in region`
+- `fn pool_delete(pool: *ClientPool, url_text: str) ClientResponse!io.IoErr in region`
+- `fn pool_get_json<T>(pool: *ClientPool, url_text: str) T!io.IoErr in region out`
+- `fn pool_post_json<Res, Req>(pool: *ClientPool, url_text: str, payload: Req) Res!io.IoErr in region out`
+- `fn pool_put_json<Res, Req>(pool: *ClientPool, url_text: str, payload: Req) Res!io.IoErr in region out`
+- `fn pool_patch_json<Res, Req>(pool: *ClientPool, url_text: str, payload: Req) Res!io.IoErr in region out`
+- `fn pool_delete_json<Res>(pool: *ClientPool, url_text: str) Res!io.IoErr in region out`
 - `const CompressMinimum: usize = 1024`: Bodies shorter than this go out as they are: a gzip member has 18 bytes of framing, and small bodies fit one packet either way.
 - `const CompressHeaders: usize = 30`: Extra headers respond_compressed can carry besides Content-Encoding and Vary.
 - `fn respond_compressed(response: *Response, request: *const Request, body: []const u8, options: ResponseOptions, level: i32, encoder: *deflate.Encoder) !io.IoErr`: Like respond, with body gzipped at level (1-9) when that helps: the content type compresses (text, JSON, XML, SVG, JavaScript ...
@@ -3587,6 +3640,10 @@ needs an operating system.
 - `fn query_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr`: query for a parameter that may be missing: fallback when it is absent.
 - `fn form(request: *const Request, name: str, destination: []u8) str!io.IoErr`: Decoded urlencoded body field name into destination, by the rules of query.
 - `fn form_or(request: *const Request, name: str, destination: []u8, fallback: str) str!io.IoErr`: form for a field that may be missing, by the rules of query_or.
+- `fn query_text(request: *const Request, name: str) str!io.IoErr in region`: Decoded query parameter name allocated in the active region (no fixed stack buffer needed).
+- `fn query_text_or(request: *const Request, name: str, fallback: str) str!io.IoErr in region`: query_text for a parameter that may be missing: returns fallback when absent.
+- `fn form_text(request: *const Request, name: str) str!io.IoErr in region`: Decoded urlencoded body field name allocated in the active region.
+- `fn form_text_or(request: *const Request, name: str, fallback: str) str!io.IoErr in region`: form_text for a field that may be missing: returns fallback when absent.
 - `fn query_as<V>(request: *const Request, name: str) V!io.IoErr`: Decodes and parses a query parameter as V (integer, float or bool via core/parse).
 - `fn query_as_or<V>(request: *const Request, name: str, fallback: V) V!io.IoErr`: query_as for a parameter that may be missing: returns fallback when absent, and still fails when present but malformed or too long.
 - `enum Framing { None, Length, Chunked, Close }`
@@ -3656,6 +3713,8 @@ needs an operating system.
 - `fn body_finish(body: *Body) !io.IoErr`: Ends the body with the last chunk.
 - `fn body_abort(body: *Body)`: Stops the body without the last chunk, so the client sees it cut short.
 - `fn serve_stream(input: io.Reader, output: io.Writer, storage: []u8, handler: Handler, context: rawptr) !io.IoErr`: Serves HTTP/1.1 on one stream until the client closes or a request fails, one request at a time on the calling thread.
+- `fn serve_stream_with<T>(input: io.Reader, output: io.Writer, storage: []u8, handler: fn(*Response, *const Request, *T) !io.IoErr, state: *T) !io.IoErr`: Serves HTTP/1.1 on one stream with typed application state (no #raw needed).
+- `fn serve_stream_router<T, E>(input: io.Reader, output: io.Writer, storage: []u8, table: *Router<T, E>) !io.IoErr`: Serves HTTP/1.1 on one stream using a Router (no #raw needed).
 - `struct Bucket { key: u64, tokens: i64, updated: i64, used: bool }`: Token buckets keyed by a 64-bit client key (see ip_key), for rate limits such as "5 logins per minute per address".
 - `nocopy struct Limiter { lock: sync.Mutex, buckets: []Bucket, // Tokens are counted in thousandths. burst: i64, rate: i64, period_milliseconds: i64, }`
 - `fn limiter(storage: []Bucket, burst: u32, rate: u32, period: i64) Limiter`: A limiter over storage (a multiple of 8 buckets;
@@ -3703,6 +3762,8 @@ needs an operating system.
 - `struct ByteRange { start: usize, end: usize }`: A single byte range of a representation, as a half-open interval.
 - `fn byte_range(request: *const Request, length: usize) ByteRange!io.IoErr`: The byte range a Range header asks for in a representation length bytes long (RFC 9110 14.1.2): bytes=first-last, bytes=first- or ...
 - `fn serve_asset(response: *Response, request: *const Request, asset: *const Asset, cache_control: str) !io.IoErr`: Answers request with asset: 304 when If-None-Match matches (or, without If-None-Match, when If-Modified-Since is not older than modified);
+- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
+- `fn pool_set_tls_dial<C>( pool: *ClientPool, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on pool without requiring #raw at the call site.
 - `fn parse_response(input: []const u8) HttpHead!parse.ParseErr`: Parses a complete response or request head.
 - `fn parse_request(input: []const u8) HttpHead!parse.ParseErr`
 - `fn header(input: []const u8, name: str) str!io.IoErr`: The value of the first header field called name, matched without case, in a complete head.
@@ -3733,6 +3794,7 @@ needs an operating system.
 - `fn storage_size(config: Config, worker_count: usize) usize`: Bytes of backing storage start needs for this many workers.
 - `nocopy struct Worker { thread: *threading.Thread, // Handle from Config.spawner, instead of thread. native: rawptr, listener: *net.Listener, // Set by start_shared: this worker's own SO_REUSEPORT listener. own_listener: net.Listener, handler: http.Handler, context: rawptr, config: Config, connections: []Connection, free: []usize, free_count: usize, // Connections whose requests finish after this pass's events (later). later: []usize, later_count: usize, later_done: usize, // Connections touched by the current read_inbox batch and waiting to settle. dirty_list: []usize, // Per-topic subscriber hash buckets (1-based connection indices; 0 = empty). topic_buckets: []usize, topic_count: usize, // One past the highest slot ever taken. Free slots are reused last in, // first out, so scans over connections stop here, not at the capacity. slots_used: usize, send_pool: SendPool, upload_pool: SendPool, queue: event.Queue, // False while every slot is busy: the level-triggered listener would // otherwise wake the loop continuously. listening: bool, // Set by run and later on first use, and by open_stream: the loop reaches // job and stream code only through these, so a server that never defers or // streams does not link it. on_deferred: fn(*Worker, usize) bool, on_job_done: fn(*Worker, usize), on_later: fn(*Worker), on_deliver: fn(*Worker, usize, Post, []const u8), // Where response heads are composed: 8 KiB, reused by every response this // worker writes, so none zeroes a buffer of its own. head_staging: []u8, // Shared send buffer lent to a plain TCP connection for the duration of its // handler and immediate flush, so slots whose writes drain at once never // fault pages of slot_output. send_staging: []u8, // Pointer to worker_main's slot_mem region for lazily allocated per-slot buffers. slot_reg: rawptr, job_stride: usize, // Why the loop stopped, reported by join. stop_failed: bool, stop_error: io.IoErr, // Set by invoke when the handler call just made failed; handled clears it. request_failed: bool, request_error: io.IoErr, stopping: atomic.AtomicU32, // Counters are written by the worker only; read them after join. accepted: u64, requests: u64, rejected: u64, // Connections closed to make room, and connections refused with 503. evicted: u64, refused: u64, id: u32, waker: event.Waker, inbox: Inbox, // Jobs submitted and not yet finished; only the worker changes it. jobs_running: usize, // Connections in regular slots, at most connections_per_worker, and // clients parked in reserve slots. serving: usize, parked: usize, // All workers started together, and whether this one has no regular slot // free: on a shared listener, a full worker leaves accepting to the others. group: []Worker, full: atomic.AtomicU32, // Current IMF-fixdate for Date headers, refreshed once per loop pass. date: [http.DateLength]u8, date_second: i64, // Workspace for respond_gzip; nil when Config.compress_level is zero. encoder: *deflate.Encoder, h2: H2Pool, // HTTP/3: the UDP socket, QUIC listener, milliseconds to its next timer, // the QUIC connections' slots, and the Alt-Svc value for TCP responses. udp: isize, quic_listener: rawptr, quic_timer: i64, quic_deadline: i64, h3_dirty: bool, h3_connections: []usize, h3_count: usize, alt_svc: [48]u8, alt_svc_length: usize, }`
 - `fn start<T>(workers: []Worker, listener: *net.Listener, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Starts one event loop per worker, all accepting from listener (made nonblocking here).
+- `fn start_handler(workers: []Worker, listener: *net.Listener, config: Config, handler: http.Handler) !io.IoErr in region`: Stateless start with a plain http.Handler (no state pointer required).
 - `fn start_shared<T>(workers: []Worker, address: socket.Ipv4Address, backlog: usize, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Like start, but every worker owns a listener on address with SO_REUSEPORT, so the kernel spreads new connections across workers instead of ...
 - `fn local_port(workers: []Worker) u16`: Local port of the first worker's listener, or 0.
 - `fn stop(workers: []Worker)`: Asks every worker to finish its current loop pass and wakes its queue.
@@ -3741,10 +3803,15 @@ needs an operating system.
 - `fn respond_gzip(response: *http.Response, request: *const http.Request, body: []const u8, options: http.ResponseOptions) !io.IoErr`: http.respond_compressed with the worker's encoder at Config.compress_level: body is gzipped when the client accepts it and that helps.
 - `fn worker_index(response: *http.Response) usize`: Which of the started workers runs this handler, from 0: an index into per-worker state, such as one database connection each, which then ...
 - `type IoErr = io.IoErr`
-- `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, extra_arena: usize, }`: High-level options for listen and listen_handler.
+- `struct ListenOptions { workers: usize, connections_per_worker: usize, request_arena_size: usize, // Reserved for future use; currently ignored by listen/listen_router/listen_handler. extra_arena: usize, config: *const Config, }`: High-level options for listen and listen_handler.
+- `fn enable_http2(config: *Config)`: Enables HTTP/2 on config and raises receive_size to the minimum HTTP/2 frame buffer (32 KiB) when smaller so default_config() + ...
 - `fn listen_handler(address: str, handler: http.Handler, options: ListenOptions) !io.IoErr`: Listens on address with a single stateless handler until SIGINT or SIGTERM.
 - `fn listen_router<T, E>(address: str, table: *http.Router<T, E>, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a configured http.Router (including middlewares, fallback, on_error ...
 - `fn listen<T, E>(address: str, routes: []const http.Route<T, E>, state: *T, options: ListenOptions) !io.IoErr`: Listens on address ("127.0.0.1:8080", "localhost:8080" or ":8080") with a route table (http.get / post / ...) and the state every handler ...
+- `fn listen_handler_with_config(address: str, handler: http.Handler, config: Config, workers: usize) !io.IoErr`: Listens on address with an explicit Config and worker count (0 defaults to 2).
+- `fn listen_router_with_config<T, E>(address: str, table: *http.Router<T, E>, config: Config, workers: usize) !io.IoErr`: Listens on address with a Router, explicit Config, and worker count (0 defaults to 2).
+- `fn listen_with_config<T, E>(address: str, routes: []const http.Route<T, E>, state: *T, config: Config, workers: usize) !io.IoErr`: Listens on address with routes, state, explicit Config, and worker count (0 defaults to 2).
+- `fn serve_handler(workers: []Worker, address: socket.Ipv4Address, config: Config, handler: http.Handler) !io.IoErr in region`: Stateless serve with a plain http.Handler (no state pointer required).
 - `fn serve<T>(workers: []Worker, address: socket.Ipv4Address, config: Config, handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state: *T) !io.IoErr in region`: Runs the server until SIGINT or SIGTERM: watches the signals first (before any thread starts, as std/process/signal requires), starts ...
 - `fn serve_router<T, E>(workers: []Worker, address: socket.Ipv4Address, config: Config, table: *http.Router<T, E>) !io.IoErr in region`: serve with a route table.
 - `const Http2Streams: usize = 100`
@@ -3763,6 +3830,8 @@ needs an operating system.
 - `fn publish(workers: []Worker, topic: u64, payload: []const u8, binary: bool) !io.IoErr`: Queues payload for every stream and WebSocket opened with topic, on every worker.
 - `fn close_peer(workers: []Worker, peer: Peer) !io.IoErr`: Ends a stream (final chunk) or WebSocket (close frame 1000), then closes it.
 - `fn state<T>(request: *const http.Request) *T`: The state a typed start or serve bound, from a request: for the untyped hooks, such as a large_bodies handler, that receive only the ...
+- `fn set_message_context<C>(config: *Config, context: *C)`: Sets Config.message_context to a typed state pointer without requiring #raw.
+- `fn message_state<C>(msg: *const Message) *C`: Recovers the typed state pointer set via set_message_context<C> inside a WebSocket on_message callback without requiring #raw.
 - `fn open_stream(response: *http.Response, options: http.ResponseOptions, topic: u64) Peer!io.IoErr`: Starts a chunked response that stays open after the handler returns, such as text/event-stream.
 - `fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr`: Answers a WebSocket upgrade request (RFC 6455 4.2) with 101 and switches the connection to WebSocket frames;
 
@@ -3772,6 +3841,14 @@ needs an operating system.
 - `fn offer_http2(context: openssl.Context) !io.IoErr`: Offers HTTP/2 through ALPN on context;
 - `fn quic_context(certificate: str, key: str) openssl.Context!io.IoErr`: A QUIC server context offering "h3" through ALPN, from PEM files.
 - `fn quic(context: openssl.Context) evented.Quic`: The QUIC stack for Config.quic.
+- `struct ServerOptions { http2: bool, http3: bool, }`: Options for open / listen* HTTPS helpers.
+- `nocopy struct Server { context: openssl.Context, quic_ctx: openssl.Context, transport: evented.Transport, quic_stack: evented.Quic, spawner: threading.Spawner, http2: bool, http3: bool, }`: Owns all OpenSSL contexts, transports, QUIC stack, and POSIX thread spawner required to serve HTTPS (and optionally HTTP/2 and HTTP/3) on ...
+- `fn open(certificate: str, key: str, options: ServerOptions) Server!io.IoErr`: Loads PEM certificate and private key into a single managed Server handle.
+- `fn configure(server: *const Server, config: *evented.Config)`: Wires transport, spawner, and optional HTTP/2 / HTTP/3 fields onto config.
+- `fn close(server: *Server)`: Releases OpenSSL contexts held by server.
+- `fn listen_handler(address: str, certificate: str, key: str, handler: http.Handler, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr`: One-call HTTPS listener for a stateless http.Handler until SIGINT or SIGTERM.
+- `fn listen_router<T, E>(address: str, certificate: str, key: str, table: *http.Router<T, E>, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr`: One-call HTTPS listener for an http.Router until SIGINT or SIGTERM.
+- `fn listen<T, E>(address: str, certificate: str, key: str, routes: []const http.Route<T, E>, state: *T, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr`: One-call HTTPS listener for routes and state until SIGINT or SIGTERM.
 
 ## std/net/http/session
 
@@ -3902,6 +3979,9 @@ needs an operating system.
 - `fn close_notify(session: *Session) !io.IoErr`
 - `fn reader(session: *Session) io.Reader`
 - `fn writer(session: *Session) io.Writer`
+- `fn client_connect(conn: *net.Connection, hostname: str) *Session!io.IoErr in region`: Performs a TLS 1.3 client handshake directly over a std/net.Connection with default ClientConfig (OS root CAs and SNI hostname ...
+- `fn client_handshake_conn(conn: *net.Connection, config: ClientConfig) *Session!io.IoErr in region`: Performs a TLS 1.3 client handshake directly over a std/net.Connection with explicit config.
+- `fn server_handshake_conn(conn: *net.Connection, config: ServerConfig) *Session!io.IoErr in region`: Performs a TLS 1.3 server handshake directly over a std/net.Connection with explicit config.
 
 ## std/net/websocket
 
@@ -4002,6 +4082,7 @@ needs an operating system.
 - `fn fork_process() isize!io.IoErr`: fork: 0 in the child, the child's id in the parent.
 - `fn execute(path: []const u8, arguments: [][]const u8) isize`
 - `fn exit_process(status: u8)`: Ends the whole process: exit_group, so other threads end with it.
+- `fn environment_block() []const u8!io.IoErr`: Returns the cached NUL-separated initial environment block from /proc/self/environ.
 - `fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr`: Reads the process's initial environment.
 - `fn current_directory(destination: []u8) []u8!io.IoErr`: The working directory, in destination.
 - `fn set_current_directory(path: []const u8) !io.IoErr`: Changes the current process working directory to path.
@@ -4428,7 +4509,7 @@ needs an operating system.
 
 ## std/os/unix
 
-- `struct StartOptions { input: isize, output: isize, error: isize, directory: str, group: bool, session: bool, }`: What the child gets before exec.
+- `struct StartOptions { input: isize, output: isize, error: isize, directory: str, group: bool, session: bool, inherit_environment: bool, }`: What the child gets before exec.
 - `fn spawn(path: str, arguments: []const str, environment: []const str, options: StartOptions) isize!io.IoErr`: Starts path with arguments (argv[0] first) and environment (NAME=value entries;
 - `struct Waited { process: isize, wait_status: i32 }`: wait_status is the raw status;
 - `fn wait(process: isize, nonblocking: bool) Waited!io.IoErr`: Waits for process to end, through interruptions.
@@ -4538,6 +4619,8 @@ needs an operating system.
 - `fn open_pipe(options: PipeOptions) Pipe!io.IoErr`: A pipe whose chosen ends do not block: write to output, read from input, and close both with close_pipe.
 - `fn read_pipe(handle: isize, destination: []u8) usize!io.IoErr`: Reads what is available from a pipe's input end into destination, waiting for data only on a blocking end.
 - `fn write_pipe(handle: isize, source: []const u8) usize!io.IoErr`: Writes as much of source as the pipe takes and returns that count, which may be less than source.len;
+- `fn pipe_reader(handle: *isize) io.Reader`: Borrows a pipe input handle as a core/io.Reader.
+- `fn pipe_writer(handle: *isize) io.Writer`: Borrows a pipe output handle as a core/io.Writer.
 - `fn environment_or(name: str, fallback: str) str in region`: The variable's value in the active region, or fallback when it is unset or unreadable.
 - `fn environment(name: str) str!io.IoErr in region out`: The value of environment variable name, in the active region.
 - `nocopy struct Program { args: []str, mem: region }`: What process.start() returns: the arguments, argv[0] first, backed by mem.
@@ -4551,7 +4634,7 @@ needs an operating system.
 - `fn find_executable_in(name: str, search: str) str!io.IoErr in region`: The path of the program name, looked up in search, a list of directories in PATH syntax (':' between entries, ';' on Windows), in the ...
 - `struct Redirect { handle: isize, set: bool }`: Handles are native descriptors/HANDLE values.
 - `fn redirect(handle: isize) Redirect`: Connects the child's stream to handle.
-- `struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool }`: Zero is valid: inherit all three streams, the parent's environment and directory.
+- `struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool, inherit_environment: bool, }`: Zero is valid: inherit all three streams and the parent's working directory.
 - `nocopy struct Child { handle: isize, active: bool, group: bool, job: isize }`: A running child process, allocated in the active region;
 - `struct Exit { code: u32, signal: u32, finished: bool }`: How a child ended.
 - `struct Captured { output: []u8, errors: []u8, exit: Exit, timed_out: bool, limit_reached: bool }`
@@ -4564,14 +4647,18 @@ needs an operating system.
 - `fn terminate(child: *Child) !io.IoErr`: Kills child.
 - `fn terminate_tree(child: *Child) !io.IoErr`: Kills child and every process in its tree: the process group it leads on Linux and macOS, the Job Object on Windows.
 - `fn close(child: *Child)`: Ends everything child owns, and never fails: a child spawned with Options.group has its whole tree killed (on Windows the Job Object is ...
-- `struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize }`: Zero limits are unlimited.
+- `struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize, input: []const u8 }`: Zero limits are unlimited.
 - `fn capture(path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) Captured!io.IoErr in region out`: Drains both streams fairly into slices in the active region.
 - `fn capture_text(path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr in region`: Like capture, returning stdout and stderr as str views over the captured bytes.
-- `struct RunOptions { directory: str, environment: []const str, timeout: i64, output_limit: usize, error_limit: usize, group: bool, }`: Options for run_with.
+- `struct RunOptions { directory: str, environment: []const str, timeout: i64, output_limit: usize, error_limit: usize, group: bool, clear_environment: bool, input: []const u8, }`: Options for run_with.
 - `fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region out`: Runs arguments (resolving arguments[0] on PATH when it contains no separator) and captures stdout and stderr as UTF-8 text views in the ...
 - `fn run(arguments: []const str) CapturedText!io.IoErr in region`: Runs arguments with default RunOptions (PATH lookup, inherited environment and working directory) and returns captured stdout/stderr text ...
 - `fn check_exit(captured: *const CapturedText) !io.IoErr`: Fails when a captured process timed out (WouldBlock), hit an output limit (Capacity), was terminated by a signal (Interrupted), or exited ...
+- `fn check_exit_bytes(captured: *const Captured) !io.IoErr`: Fails when a raw byte-captured process timed out, hit a limit, was signaled, or exited with a nonzero status code (parallel to check_exit).
+- `fn run_with_checked(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region`: Runs arguments like run_with() and fails if the child times out, hits an output limit, is signaled, or exits with a nonzero status code.
 - `fn run_checked(arguments: []const str) CapturedText!io.IoErr in region`: Runs arguments like run() and fails if the child times out, hits an output limit, is signaled, or exits with a nonzero status code.
+- `fn status_with(arguments: []const str, options: RunOptions) Exit!io.IoErr`: Runs arguments with inherited stdio (live stdout/stderr/stdin) and returns the child's Exit status without allocating output buffers.
+- `fn status(arguments: []const str) Exit!io.IoErr`: Runs arguments with inherited stdio and default RunOptions.
 - `fn windows_environment_block(environment: []const str) []u16!io.IoErr in region out`: environment as the sorted UTF-16 block CreateProcessW takes with CREATE_UNICODE_ENVIRONMENT, in the active region: each NAME=value entry ...
 
 ## std/process/pty
@@ -4729,6 +4816,10 @@ needs an operating system.
 
 ## std/testing
 
+- `fn check_property_with<C>( options: PropertyOptions, work: []u8, predicate: fn(*C, []const u8) bool, context: *C, ) PropertyResult`: Runs property-based testing with a typed context pointer (no #raw needed).
+- `fn check_property_stateless( options: PropertyOptions, work: []u8, predicate: fn([]const u8) bool, ) PropertyResult`: Runs property-based testing with a stateless predicate (no context or #raw needed).
+- `fn fuzz_with<C>( options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn(*C, []const u8) bool, context: *C, ) FuzzResult`: Runs coverage-guided fuzzing with a typed context pointer (no #raw needed).
+- `fn fuzz_stateless( options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn([]const u8) bool, ) FuzzResult`: Runs coverage-guided fuzzing with a stateless predicate (no context or #raw needed).
 - `struct FuzzOptions { seed: u64, cases: usize, shrink_checks: usize }`
 - `struct FuzzResult { passed: bool, seed: u64, iteration: usize, corpus_entry: usize, example: []const u8, checks: usize, shrink_exhausted: bool, }`: iteration counts corpus replays first, then generated cases.
 - `fn fuzz(options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn(rawptr, []const u8) bool, context: rawptr) FuzzResult`: Runs predicate over the corpus and then options.cases mutated inputs of at most work.len / 2 bytes.
@@ -4858,14 +4949,18 @@ needs an operating system.
 - `fn since(start: Instant) i64`: Nanoseconds elapsed since start on the monotonic clock.
 - `fn monotonic_now() Instant`: The clocks.
 - `fn realtime_now() Instant`
+- `fn now_utc() DateTime`: Current wall-clock time in UTC as a calendar DateTime.
+- `fn unix_seconds() i64`: Current Unix timestamp in whole seconds since 1970-01-01T00:00:00Z.
 - `fn monotonic_ns() i64`: The monotonic clock in nanoseconds, for timestamps that are only compared or subtracted, like the durations they give.
 - `fn sleep(duration: i64)`: Sleeps at least duration nanoseconds;
+- `fn sleep_ms(milliseconds: i64)`: Sleeps at least milliseconds;
 - `fn deadline_after(duration: i64) Deadline`: The deadline duration from now.
 - `fn deadline_expired(deadline: *const Deadline) bool`
 - `fn deadline_remaining(deadline: *const Deadline) i64`: Nanoseconds left before deadline;
 - `fn valid(value: *const DateTime) bool`
 - `fn parse_iso8601(input: []const u8) DateTime!parse.ParseErr`: Parses RFC 3339 / ISO 8601 UTC or offset timestamps: `YYYY-MM-DDTHH:MM:SS[.fff...](Z|+HH:MM|-HH:MM)`.
-- `fn format_iso8601(value: *const DateTime) []u8 in region`: value as YYYY-MM-DDTHH:MM:SSZ in the active region, or "" when value is not a valid date in years 0 through 9999.
+- `fn format_iso8601(value: *const DateTime) []u8 in region`: value as YYYY-MM-DDTHH:MM:SSZ bytes in the active region, or an empty slice when value is not a valid date in years 0 through 9999.
+- `fn format_iso8601_str(value: DateTime) str in region`: value as a YYYY-MM-DDTHH:MM:SSZ str in the active region, or "" when value is not a valid date in years 0 through 9999.
 - `enum Weekday { Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday }`
 - `fn days_from_civil(year: i32, month: u8, day: u8) i64`: Days since 1970-01-01 for a proleptic Gregorian date (Hinnant's days_from_civil).
 - `fn civil_from_days(days: i64) DateTime`: The calendar date of a day count from 1970-01-01 (Hinnant's civil_from_days).

@@ -166,8 +166,8 @@ def main():
     assert 'return .{ r: 1, g: 2, b: 3 }' in fixed and 'make(.Common)' in fixed, fixed
 
     neg_cases = [
-        ('if_expr', 'fn main() {\n  x := if true { 1 } else { 2 }\n  _ = x\n}\n', 'not an expression'),
-        ('case_expr', 'fn main() {\n  x := case 1 { 1 => 2 _ => 3 }\n  _ = x\n}\n', 'not an expression'),
+        ('if_expr_no_else', 'fn main() {\n  x := if true { 1 }\n  _ = x\n}\n', 'expression `if` requires an `else` branch'),
+        ('yield_outside', 'fn main() {\n  yield 1\n}\n', '`yield` can only be used inside'),
         ('bad_main_ret', 'use "core/io"\nfn main() []const u8!io.IoErr {\n  return "no"\n}\n', 'fallible main must return'),
     ]
     for name, code, needle in neg_cases:

@@ -10,6 +10,7 @@ use "std/os/macos/sys"
 // fork (macos_fork.dyn), which returns twice and so comes from libSystem,
 // and pipe.
 extern fn native_libc_pipe "pipe"(descriptors: *i32) i32
+extern fn native_ns_get_environ "_NSGetEnviron"() **CString
 
 const DuplicateCloseOnExec: usize = 67
 const SetControllingTerminal: usize = 536900705
@@ -88,6 +89,13 @@ fn native_wait(child: isize, status: *i32, nonblocking: bool) isize {
 
 fn native_execve(path: *const u8, argv: *CString, environment: *CString) isize {
   return sys.syscall3(sys.Execve, path, argv, environment)
+}
+
+fn native_inherit_envp() *CString!io.IoErr in region {
+  ptr := native_ns_get_environ()
+  if ptr != nil && ptr.* != nil { return ptr.* }
+  slots := #alloc_many(CString, 1)
+  return &slots[0]
 }
 
 fn native_chdir(directory: *const u8) isize {

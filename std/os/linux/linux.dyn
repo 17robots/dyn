@@ -229,6 +229,11 @@ fn load_environ() []const u8!io.IoErr {
   }
 }
 
+// Returns the cached NUL-separated initial environment block from /proc/self/environ.
+pub fn environment_block() []const u8!io.IoErr {
+  return try load_environ()
+}
+
 // Reads the process's initial environment. Values are copied into caller
 // storage. NotFound when the variable is unset; Capacity when the value does
 // not fit destination.

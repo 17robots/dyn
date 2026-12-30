@@ -1,0 +1,47 @@
+#raw
+// Typed generic and stateless wrappers for check_property and fuzz without requiring #raw at call sites.
+
+fn stateless_predicate_trampoline(ctx: rawptr, data: []const u8) bool {
+  pred := #cast(fn([]const u8) bool, ctx)
+  return pred(data)
+}
+
+// Runs property-based testing with a typed context pointer (no #raw needed).
+pub fn check_property_with<C>(
+  options: PropertyOptions,
+  work: []u8,
+  predicate: fn(*C, []const u8) bool,
+  context: *C,
+) PropertyResult {
+  return check_property(options, work, #cast(fn(rawptr, []const u8) bool, predicate), context)
+}
+
+// Runs property-based testing with a stateless predicate (no context or #raw needed).
+pub fn check_property_stateless(
+  options: PropertyOptions,
+  work: []u8,
+  predicate: fn([]const u8) bool,
+) PropertyResult {
+  return check_property(options, work, stateless_predicate_trampoline, predicate)
+}
+
+// Runs coverage-guided fuzzing with a typed context pointer (no #raw needed).
+pub fn fuzz_with<C>(
+  options: FuzzOptions,
+  corpus: []const []const u8,
+  work: []u8,
+  predicate: fn(*C, []const u8) bool,
+  context: *C,
+) FuzzResult {
+  return fuzz(options, corpus, work, #cast(fn(rawptr, []const u8) bool, predicate), context)
+}
+
+// Runs coverage-guided fuzzing with a stateless predicate (no context or #raw needed).
+pub fn fuzz_stateless(
+  options: FuzzOptions,
+  corpus: []const []const u8,
+  work: []u8,
+  predicate: fn([]const u8) bool,
+) FuzzResult {
+  return fuzz(options, corpus, work, stateless_predicate_trampoline, predicate)
+}

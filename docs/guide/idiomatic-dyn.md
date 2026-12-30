@@ -361,10 +361,11 @@ defer { release(resource) }
 
 ## Control flow and data modeling
 
-`if` and `case` are statements, never expressions. Prefer early returns for invalid input and
-failure. Use `case` when modeling a closed set; every case must be exhaustive. Where the target
-type is known, write `.Variant` for enum variants and `.{ field: value }` for struct literals
-(`dyn fix` normalizes both). Use a payload enum when alternatives carry different data:
+Prefer early returns for invalid input and failure. For choosing a value, runtime `if` (with `else`)
+and `case` work as expressions (`port := if tls { 443 } else { 80 }`, or `yield value` in
+multi-statement blocks). Use `case` when modeling a closed set; every case must be exhaustive. Where the target
+type is known, write `.Variant` for enum variants, `.{ field: value }` for struct literals, and
+`Config{ port }` for field punning (`dyn fix` normalizes enum/struct shorthands). Use a payload enum when alternatives carry different data:
 
 ```dyn
 enum State { Pending, Complete(usize) }

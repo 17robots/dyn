@@ -26,7 +26,7 @@ pub fn shell_quote(text: str) str in region {
     size = checked_add_size(size, add)
   }
   result := #alloc_many(u8, size)
-  used := shell_word(result, 0, #cast([]const u8, text))
+  used := shell_word(result, 0, text)
   return #cast(str, result[..used])
 }
 
@@ -53,7 +53,7 @@ pub fn shell_command(arguments: []const str) str in region {
       result[used] = 32
       used += 1
     }
-    used = shell_word(result, used, #cast([]const u8, argument_text))
+    used = shell_word(result, used, argument_text)
   }
   return #cast(str, result[..used])
 }
@@ -141,7 +141,7 @@ pub fn windows_command_line(arguments: []const str) str!io.IoErr in region {
       if size == math.max_value<usize>() { fail .Capacity }
       size += 1
     }
-    w := windows_word(empty, 0, #cast([]const u8, argument_text), index == 0, false)
+    w := windows_word(empty, 0, argument_text, index == 0, false)
     if w > math.max_value<usize>() - size { fail .Capacity }
     size += w
     index += 1
@@ -154,7 +154,7 @@ pub fn windows_command_line(arguments: []const str) str!io.IoErr in region {
       result[used] = 32
       used += 1
     }
-    used += windows_word(result, used, #cast([]const u8, quoted_text), index == 0, true)
+    used += windows_word(result, used, quoted_text, index == 0, true)
     index += 1
   }
   return #cast(str, result)

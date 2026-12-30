@@ -21,7 +21,7 @@ struct Step { width: usize, units: usize }
 
 fn step(text: str, offset: usize, unit: Unit) Step {
   if text[offset] < 128 { return Step{ width: 1, units: 1 } }
-  decoded := utf8.decode(#cast([]const u8, text), offset)
+  decoded := utf8.decode(text, offset)
   if !decoded.valid { return Step{ width: 1, units: 1 } }
   case unit {
     .Byte => { return Step{ width: decoded.width, units: decoded.width } }

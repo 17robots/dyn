@@ -9,7 +9,8 @@ fn digit_byte(byte: u8) bool {
 // Parses the whole text as T: an integer type, f32, f64 or bool ("true" or
 // "false"). Integers accept an optional sign; floats use decimal syntax.
 // Fails with Invalid at the first byte that cannot belong to a T, or
-// TooLarge when the digits are well formed but the value does not fit T.
+// TooLarge when an integer does not fit T. Floating-point values outside the
+// finite range saturate to IEEE-754 +/-Inf (and tiny values underflow to 0.0).
 // Another T panics.
 pub fn value<T>(text: str) T!ParseErr {
   return try value_bytes<T>(#cast([]const u8, text))

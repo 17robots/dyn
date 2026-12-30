@@ -156,9 +156,9 @@ pub fn move<T>(destination: []T, source: []const T) usize {
 
 // Exchanges the values behind a and b.
 pub fn swap<T>(a, b: *T) {
-  t := a.*
-  a.* = b.*
-  b.* = t
+  t := #take(a)
+  a.* = #take(b)
+  b.* = #take(&t)
 }
 
 // Sets every element of destination to its zero value.
@@ -170,9 +170,9 @@ pub fn zero<T>(destination: []T) {
       zero_bytes(destination)
     }
   } else {
-    empty: T
     for *item in destination {
-      item.* = empty
+      empty: T
+      item.* = #take(&empty)
     }
   }
 }
@@ -197,9 +197,9 @@ pub fn reverse<T>(items: []T) {
   lo: usize = 0
   hi := items.len - 1
   for lo < hi {
-    tmp := items[lo]
-    items[lo] = items[hi]
-    items[hi] = tmp
+    tmp := #take(&items[lo])
+    items[lo] = #take(&items[hi])
+    items[hi] = #take(&tmp)
     lo += 1
     hi -= 1
   }
@@ -218,4 +218,73 @@ pub fn swap_remove<T>(items: *[..]T, index: usize) T {
   }
   _ = #pop(items) catch { return #take(&removed) }
   return #take(&removed)
+}
+
+// Removes and returns the element at `index` from a dynamic array while
+// preserving the order of the remaining elements. Panics if `index >= items.len`.
+pub fn remove<T>(items: *[..]T, index: usize) T {
+  if index >= items.len {
+    #panic("slice.remove: index out of bounds")
+  }
+  removed := #take(&items.*[index])
+  i := index
+  last := items.len - 1
+  for i < last {
+    items.*[i] = #take(&items.*[i + 1])
+    i += 1
+  }
+  _ = #pop(items) catch { return #take(&removed) }
+  return #take(&removed)
+}
+
+// Inserts `value` at `index` in a dynamic array, shifting later elements right.
+// Panics if `index > items.len`.
+pub fn insert<T>(items: *[..]T, index: usize, value: T) in region {
+  if index > items.len {
+    #panic("slice.insert: index out of bounds")
+  }
+  if index == items.len {
+    #push(items, #take(&value))
+    return
+  }
+  empty: T
+  #push(items, #take(&empty))
+  i := items.len - 1
+  for i > index {
+    items.*[i] = #take(&items.*[i - 1])
+    i -= 1
+  }
+  items.*[index] = #take(&value)
+}
+
+// Keeps only elements for which `keep(&item)` returns true, preserving order.
+pub fn retain<T>(items: *[..]T, keep: fn(*const T) bool) {
+  write: usize = 0
+  for read in 0..items.len {
+    if keep(&items.*[read]) {
+      if write != read {
+        items.*[write] = #take(&items.*[read])
+      }
+      write += 1
+    }
+  }
+  for items.len > write {
+    _ = #pop(items) catch { break }
+  }
+}
+
+// Context-passing ordered retain for a dynamic array.
+pub fn retain_ctx<T, C>(items: *[..]T, keep: fn(*const T, *const C) bool, context: *const C) {
+  write: usize = 0
+  for read in 0..items.len {
+    if keep(&items.*[read], context) {
+      if write != read {
+        items.*[write] = #take(&items.*[read])
+      }
+      write += 1
+    }
+  }
+  for items.len > write {
+    _ = #pop(items) catch { break }
+  }
 }

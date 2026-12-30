@@ -12,7 +12,7 @@ use "core/mem"
 
 // Zero-copy view of value as raw bytes.
 pub fn as_bytes(value: str) []const u8 {
-  return #cast([]const u8, value)
+  return value
 }
 
 // Zero-copy view of raw bytes as str.
@@ -22,64 +22,64 @@ pub fn from_bytes(value: []const u8) str {
 
 // Lexicographic byte comparison: -1, 0, or 1.
 pub fn compare(left: str, right: str) i32 {
-  return raw_bytes.compare(#cast([]const u8, left), #cast([]const u8, right))
+  return raw_bytes.compare(left, right)
 }
 
 // Whether left and right match ignoring ASCII letter case.
 pub fn equal_ascii_fold(left: str, right: str) bool {
-  return raw_bytes.equal_ascii_fold(#cast([]const u8, left), #cast([]const u8, right))
+  return raw_bytes.equal_ascii_fold(left, right)
 }
 
 pub fn starts_with(value: str, prefix: str) bool {
-  return raw_bytes.starts_with(#cast([]const u8, value), #cast([]const u8, prefix))
+  return raw_bytes.starts_with(value, prefix)
 }
 
 pub fn ends_with(value: str, suffix: str) bool {
-  return raw_bytes.ends_with(#cast([]const u8, value), #cast([]const u8, suffix))
+  return raw_bytes.ends_with(value, suffix)
 }
 
 pub fn contains(value: str, needle: str) bool {
-  return raw_bytes.contains(#cast([]const u8, value), #cast([]const u8, needle))
+  return raw_bytes.contains(value, needle)
 }
 
 pub fn count_occurrences(value: str, needle: str) usize {
-  return raw_bytes.count_occurrences(#cast([]const u8, value), #cast([]const u8, needle))
+  return raw_bytes.count_occurrences(value, needle)
 }
 
 pub fn find_byte(value: str, byte: u8) usize! {
-  return try raw_bytes.find_byte(#cast([]const u8, value), byte)
+  return try raw_bytes.find_byte(value, byte)
 }
 
 pub fn find_last_byte(value: str, byte: u8) usize! {
-  return try raw_bytes.find_last_byte(#cast([]const u8, value), byte)
+  return try raw_bytes.find_last_byte(value, byte)
 }
 
 pub fn find(value: str, needle: str) usize! {
-  return try raw_bytes.find(#cast([]const u8, value), #cast([]const u8, needle))
+  return try raw_bytes.find(value, needle)
 }
 
 pub fn find_last(value: str, needle: str) usize! {
-  return try raw_bytes.find_last(#cast([]const u8, value), #cast([]const u8, needle))
+  return try raw_bytes.find_last(value, needle)
 }
 
 pub fn trim(text: str) str {
-  return #cast(str, raw_bytes.trim(#cast([]const u8, text)))
+  return #cast(str, raw_bytes.trim(text))
 }
 
 pub fn trim_left(text: str) str {
-  return #cast(str, raw_bytes.trim_left(#cast([]const u8, text)))
+  return #cast(str, raw_bytes.trim_left(text))
 }
 
 pub fn trim_right(text: str) str {
-  return #cast(str, raw_bytes.trim_right(#cast([]const u8, text)))
+  return #cast(str, raw_bytes.trim_right(text))
 }
 
 pub fn strip_prefix(text: str, prefix: str) str {
-  return #cast(str, raw_bytes.strip_prefix(#cast([]const u8, text), #cast([]const u8, prefix)))
+  return #cast(str, raw_bytes.strip_prefix(text, prefix))
 }
 
 pub fn strip_suffix(text: str, suffix: str) str {
-  return #cast(str, raw_bytes.strip_suffix(#cast([]const u8, text), #cast([]const u8, suffix)))
+  return #cast(str, raw_bytes.strip_suffix(text, suffix))
 }
 
 pub struct Cut {
@@ -89,12 +89,12 @@ pub struct Cut {
 }
 
 pub fn cut(text: str, separator: str) Cut {
-  part := raw_bytes.cut(#cast([]const u8, text), #cast([]const u8, separator))
+  part := raw_bytes.cut(text, separator)
   return Cut{ before: #cast(str, part.before), after: #cast(str, part.after), found: part.found }
 }
 
 pub fn glob_match(pattern: str, text: str) bool {
-  return raw_bytes.glob_match(#cast([]const u8, pattern), #cast([]const u8, text))
+  return raw_bytes.glob_match(pattern, text)
 }
 
 pub struct Splitter {
@@ -103,7 +103,7 @@ pub struct Splitter {
 }
 
 pub fn splitter(value: str, separator: str) Splitter {
-  return Splitter{ inner: raw_bytes.splitter(#cast([]const u8, value), #cast([]const u8, separator)) }
+  return Splitter{ inner: raw_bytes.splitter(value, separator) }
 }
 
 pub fn next(state: *Splitter) bool {
@@ -118,7 +118,7 @@ pub struct Lines {
 }
 
 pub fn lines(value: str) Lines {
-  return Lines{ inner: raw_bytes.lines(#cast([]const u8, value)) }
+  return Lines{ inner: raw_bytes.lines(value) }
 }
 
 pub fn next_line(state: *Lines) bool {
@@ -133,7 +133,7 @@ pub struct Fields {
 }
 
 pub fn fields(value: str) Fields {
-  return Fields{ inner: raw_bytes.fields(#cast([]const u8, value)) }
+  return Fields{ inner: raw_bytes.fields(value) }
 }
 
 pub fn next_field(state: *Fields) bool {

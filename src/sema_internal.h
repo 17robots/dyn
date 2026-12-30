@@ -54,8 +54,21 @@ typedef struct {
   struct SemaHoist { DynExprId call, init; uint32_t local, stmt, local_stmt; } *hoists;
   size_t hoist_count, hoist_capacity;
   uint32_t defer_depth;
-  struct SemaCatchTarget { DynExprId catch_expr; DynType type; bool fixed; } catch_targets[32];
-  uint32_t catch_target_count;
+  struct SemaYieldFrame {
+    DynType expected;
+    DynType inferred;
+    uint32_t block_depth;
+    uint32_t region_depth;
+    uint32_t defer_depth;
+    uint32_t yield_stmt_start;
+    bool has_yield;
+    bool forbid_yield;
+    bool saw_error;
+    bool inferred_untyped;
+  } yield_stack[32];
+  uint32_t yield_depth;
+  uint32_t *yield_stmts;
+  size_t yield_stmt_count, yield_stmt_capacity;
   bool union_pattern;
   bool in_case_pattern;
   bool in_cond_and;
@@ -108,6 +121,7 @@ typedef struct {
   } comptime_for_stack[32];
   uint32_t comptime_for_depth;
   bool discard_catch;
+  DynType expected_fallible_ok;
 } Sema;
 
 #define SEMA_HOIST_PENDING UINT32_MAX
@@ -214,6 +228,7 @@ ConstantInt sema_constant_int_at(DynAstProgram *a, DynExprId id, unsigned follow
 ConstantUInt sema_constant_uint_at(DynAstProgram *a, DynExprId id, unsigned follow);
 uint64_t sema_reflection_type_id(const DynAstProgram *a, DynType type);
 bool sema_expr_is_lvalue(const DynAstProgram *a, DynExprId id);
+bool sema_mutable_case_subject(DynAstProgram *a, DynExprId id);
 bool sema_block(Sema *sema, DynAstProgram *a, uint32_t start, uint32_t count, const DynSource *s, unsigned *errors, bool scoped);
 bool sema_discard_name(DynSpan n, const DynSource *s);
 DynAstStruct *sema_dyn_array_info(DynAstProgram *a, DynType t);
@@ -349,6 +364,7 @@ bool sema_region_is_active_local(const Sema *sema, const DynAstProgram *a, DynEx
 void sema_check_thread_spawn_escape(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t fn, const DynSource *s, unsigned *errors);
 void sema_check_region_options(Sema *sema, DynAstProgram *a, DynExprId cfg_id, const DynSource *s, unsigned *errors);
 bool sema_returns_local_address(Sema *sema, DynAstProgram *a, DynExprId id);
+bool sema_yields_inner_local_address(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t outer_depth);
 void sema_vet_local_escape(Sema *sema, DynAstProgram *a, const DynSource *s, const DynAstStmt *st);
 
 /* sema_comptime.c exports */

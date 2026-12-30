@@ -30,6 +30,12 @@ bool el_buf_push(ErrStmtBuf *b, uint32_t stmt_id, DynAstProgram *a) {
 }
 
 typedef struct {
+  uint32_t val_local;
+  DynType out_t;
+  uint32_t loop_id;
+} ElYieldTarget;
+
+typedef struct {
   DynAstProgram *a;
   uint32_t fn_id;
   DynType fn_ret;
@@ -46,6 +52,8 @@ typedef struct {
   uint32_t str_eq_fn;
   uint8_t *scan_memo;
   uint32_t scan_len;
+  ElYieldTarget yield_stack[32];
+  uint32_t yield_depth;
   bool oom;
 } ErrLower;
 
@@ -331,6 +339,8 @@ static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefe
   switch (e->kind) {
   case DYN_EXPR_TRY:
   case DYN_EXPR_CATCH:
+  case DYN_EXPR_IF:
+  case DYN_EXPR_CASE:
   case DYN_EXPR_TAKE:
   case DYN_EXPR_TIE:
   case DYN_EXPR_RACE_SYNC:
@@ -408,6 +418,8 @@ static bool el_expr_scan_memo(const DynAstProgram *a, DynExprId id, uint8_t *mem
   switch (e->kind) {
   case DYN_EXPR_TRY:
   case DYN_EXPR_CATCH:
+  case DYN_EXPR_IF:
+  case DYN_EXPR_CASE:
   case DYN_EXPR_TAKE:
   case DYN_EXPR_TIE:
   case DYN_EXPR_RACE_SYNC:
@@ -800,7 +812,7 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
     DynType op_t = a->expressions[operand].type;
     if (!sema_type_is_fallible(a, op_t)) return operand;
     DynAstEnum in_en = a->enums[op_t - DYN_TYPE_ENUM_BASE];
-    DynType out_t = (!copy.boolean && copy.type != DYN_TYPE_ERROR && copy.type != DYN_TYPE_VOID)
+    DynType out_t = ((!copy.boolean || copy.catch_break) && copy.type != DYN_TYPE_ERROR && copy.type != DYN_TYPE_VOID)
                         ? copy.type : in_en.ok_type;
     uint32_t val_local = UINT32_MAX;
     if (in_en.ok_type != DYN_TYPE_VOID) {
@@ -827,7 +839,25 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
       err_bind = copy.catch_local;
       err_start = copy.item_start;
       err_count = copy.item_count;
-      el_lower_block(el, &err_start, &err_count, loop_depth);
+      if (copy.catch_break && el->yield_depth < 32) {
+        uint32_t yloop_id = a->loop_count++;
+        el->yield_stack[el->yield_depth++] = (ElYieldTarget){
+            .val_local = val_local, .out_t = out_t, .loop_id = yloop_id};
+        el_lower_block(el, &err_start, &err_count, loop_depth + 1);
+        --el->yield_depth;
+        uint32_t yfor = el_push_stmt(el, (DynAstStmt){
+            .kind = DYN_STMT_FOR, .span = copy.span, .declared_type = DYN_TYPE_INFER,
+            .expression = DYN_NO_EXPR, .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+            .body_start = err_start, .body_count = err_count, .loop_depth = loop_depth,
+            .loop_id = yloop_id, .target_loop_id = UINT32_MAX, .for_broken = true});
+        ErrStmtBuf wbuf;
+        el_buf_init(&wbuf);
+        el_buf_push(&wbuf, yfor, a);
+        el_commit_children(el, &wbuf, &err_start, &err_count);
+        el_buf_free(&wbuf);
+      } else {
+        el_lower_block(el, &err_start, &err_count, loop_depth);
+      }
     } else {
       ErrStmtBuf fb_buf;
       el_buf_init(&fb_buf);
@@ -858,6 +888,32 @@ static DynExprId el_lower_expr(ErrLower *el, DynExprId id, ErrStmtBuf *pre, uint
         .local_id = UINT32_MAX, .case_arm_start = astart, .case_arm_count = 2,
         .loop_depth = loop_depth, .target_loop_id = UINT32_MAX});
     el_buf_push(pre, cstmt, a);
+    return val_local != UINT32_MAX ? el_expr_name(el, val_local, out_t, copy.span)
+                                   : el_expr_bool(el, true, copy.span);
+  }
+  if (copy.kind == DYN_EXPR_IF || copy.kind == DYN_EXPR_CASE) {
+    DynType out_t = copy.type;
+    uint32_t val_local = UINT32_MAX;
+    if (out_t != DYN_TYPE_VOID && out_t != DYN_TYPE_ERROR) {
+      val_local = el_new_local(el, out_t);
+      el_buf_push(pre, el_stmt_local(el, val_local, out_t, DYN_NO_EXPR, copy.span, loop_depth), a);
+    }
+    uint32_t yloop_id = a->loop_count++;
+    uint32_t bstart = copy.item_start, bcount = copy.item_count;
+    if (el->yield_depth < 32) {
+      el->yield_stack[el->yield_depth++] = (ElYieldTarget){
+          .val_local = val_local, .out_t = out_t, .loop_id = yloop_id};
+      el_lower_block(el, &bstart, &bcount, loop_depth + 1);
+      --el->yield_depth;
+    } else {
+      el_lower_block(el, &bstart, &bcount, loop_depth + 1);
+    }
+    uint32_t yfor = el_push_stmt(el, (DynAstStmt){
+        .kind = DYN_STMT_FOR, .span = copy.span, .declared_type = DYN_TYPE_INFER,
+        .expression = DYN_NO_EXPR, .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+        .body_start = bstart, .body_count = bcount, .loop_depth = loop_depth,
+        .loop_id = yloop_id, .target_loop_id = UINT32_MAX, .for_broken = true});
+    el_buf_push(pre, yfor, a);
     return val_local != UINT32_MAX ? el_expr_name(el, val_local, out_t, copy.span)
                                    : el_expr_bool(el, true, copy.span);
   }
@@ -1761,6 +1817,23 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
       a->statements[stmt_id].body_count = nbc;
     }
     el_buf_push(out, stmt_id, a);
+    return;
+  }
+  if (st.kind == DYN_STMT_YIELD) {
+    if (el->yield_depth == 0) return;
+    ElYieldTarget y = el->yield_stack[el->yield_depth - 1];
+    DynExprId val = el_lower_expr(el, st.expression, out, loop_depth);
+    if (y.val_local != UINT32_MAX) {
+      DynType vt = a->expressions[val].type;
+      if (vt != y.out_t && vt != DYN_TYPE_ERROR && y.out_t != DYN_TYPE_ERROR)
+        val = sema_convert_expr(a, val, y.out_t);
+      el_buf_push(out, el_stmt_assign_local(el, y.val_local, val, st.span, loop_depth), a);
+    }
+    uint32_t brk = el_push_stmt(el, (DynAstStmt){
+        .kind = DYN_STMT_BREAK, .span = st.span, .expression = DYN_NO_EXPR,
+        .target = DYN_NO_EXPR, .local_id = UINT32_MAX,
+        .loop_depth = loop_depth, .target_loop_id = y.loop_id});
+    el_buf_push(out, brk, a);
     return;
   }
   if (st.kind == DYN_STMT_EXPR && st.expression != DYN_NO_EXPR) {

@@ -569,8 +569,8 @@ static void rl_collect_pins(RegLower *rl, DynExprId id, RegPinList *pins, unsign
       }
     }
   }
-  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
-    rl_collect_pins(rl, e->left, pins, depth + 1);
+  if (dyn_expr_has_block(e)) {
+    if (e->left != DYN_NO_EXPR) rl_collect_pins(rl, e->left, pins, depth + 1);
     return;
   }
   rl_collect_pins(rl, e->left, pins, depth + 1);

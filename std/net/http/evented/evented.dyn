@@ -1717,6 +1717,13 @@ pub fn start<T>(workers: []Worker, listener: *net.Listener, config: Config,
   try start_raw(workers, listener, config, bound_dispatch<T>, bind(handler, state))
 }
 
+// Stateless start with a plain http.Handler (no state pointer required).
+pub fn start_handler(workers: []Worker, listener: *net.Listener, config: Config,
+  handler: http.Handler) !io.IoErr in region {
+  if handler == nil { fail .InvalidInput }
+  try start_raw(workers, listener, config, handler, nil)
+}
+
 fn start_raw(workers: []Worker, listener: *net.Listener, config: Config,
   handler: http.Handler, context: rawptr) !io.IoErr in region {
   try valid_start(workers, config, handler)
@@ -1870,15 +1877,30 @@ pub type IoErr = io.IoErr
 
 // High-level options for listen and listen_handler. Every zero
 // field chooses a sensible default: 2 workers and default_config() limits.
+// Set config to override the base Config (for TLS, HTTP/2, compression,
+// timeouts, WebSockets, or custom limits) without dropping down to serve_router.
 pub struct ListenOptions {
   workers: usize,
   connections_per_worker: usize,
   request_arena_size: usize,
+  // Reserved for future use; currently ignored by listen/listen_router/listen_handler.
   extra_arena: usize,
+  config: *const Config,
+}
+
+// Enables HTTP/2 on config and raises receive_size to the minimum HTTP/2 frame
+// buffer (32 KiB) when smaller so default_config() + enable_http2() always
+// passes start validation.
+pub fn enable_http2(config: *Config) {
+  if config == nil { return }
+  config.http2 = http2()
+  if config.receive_size < 32 * 1024 {
+    config.receive_size = 32 * 1024
+  }
 }
 
 fn listen_config(options: ListenOptions) Config {
-  config := default_config()
+  config := if options.config != nil { options.config.* } else { default_config() }
   if options.connections_per_worker > 0 {
     config.connections_per_worker = options.connections_per_worker
   }
@@ -1927,6 +1949,27 @@ pub fn listen_router<T, E>(address: str, table: *http.Router<T, E>, options: Lis
 pub fn listen<T, E>(address: str, routes: []const http.Route<T, E>, state: *T, options: ListenOptions) !io.IoErr {
   table := http.router(routes, state)
   try listen_router(address, &table, options)
+}
+
+// Listens on address with an explicit Config and worker count (0 defaults to 2).
+pub fn listen_handler_with_config(address: str, handler: http.Handler, config: Config, workers: usize) !io.IoErr {
+  try listen_handler(address, handler, ListenOptions{ workers: workers, config: &config })
+}
+
+// Listens on address with a Router, explicit Config, and worker count (0 defaults to 2).
+pub fn listen_router_with_config<T, E>(address: str, table: *http.Router<T, E>, config: Config, workers: usize) !io.IoErr {
+  try listen_router(address, table, ListenOptions{ workers: workers, config: &config })
+}
+
+// Listens on address with routes, state, explicit Config, and worker count (0 defaults to 2).
+pub fn listen_with_config<T, E>(address: str, routes: []const http.Route<T, E>, state: *T, config: Config, workers: usize) !io.IoErr {
+  try listen(address, routes, state, ListenOptions{ workers: workers, config: &config })
+}
+
+// Stateless serve with a plain http.Handler (no state pointer required).
+pub fn serve_handler(workers: []Worker, address: socket.Ipv4Address, config: Config, handler: http.Handler) !io.IoErr in region {
+  if handler == nil { fail .InvalidInput }
+  try serve_raw(workers, address, config, handler, nil)
 }
 
 // Runs the server until SIGINT or SIGTERM: watches the signals first (before

@@ -1404,6 +1404,15 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       }
       e.right = ast_compact_expr(c1, s, a, errors);
     }
+  } else if (k == EXP_IF || k == EXP_CASE) {
+    e.kind = k == EXP_IF ? DYN_EXPR_IF : DYN_EXPR_CASE;
+    e.type = DYN_TYPE_INFER;
+    uint32_t sid = compact_stmt(node, s, a, errors, a->current_loop_depth);
+    e.item_start = (uint32_t)a->child_count;
+    if (ast_reserve_child(a)) {
+      a->children[a->child_count++] = sid;
+      e.item_count = 1;
+    }
   } else if (k == EXP_FN_LITERAL) {
     DynSpan span = compact_span(node);
     uint32_t fn_id = UINT32_MAX;
@@ -1787,7 +1796,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     st.expression = ast_compact_expr(compact_last(n), s, a, errors);
     st.assignment_op = compact_operator(n, s);
-  } else if (k == SRC_IF) {
+  } else if (k == SRC_IF || k == EXP_IF) {
     st.kind = DYN_STMT_IF;
     st.expression = ast_compact_expr(compact_child(n, 0), s, a, errors);
     if (ast_compact_flag(n, EXP_COMPTIME)) {
@@ -1827,7 +1836,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
       .boolean = true, .span = open, .left = DYN_NO_EXPR, .right = DYN_NO_EXPR};
     st.expression = (DynExprId)a->expression_count++;
     ast_compact_block(n, s, a, errors, loop_depth, &st.body_start, &st.body_count);
-  } else if (k == SRC_CASE) {
+  } else if (k == SRC_CASE || k == EXP_CASE) {
     st.is_comptime = ast_compact_flag(n, EXP_COMPTIME);
     compact_case(n, s, a, errors, loop_depth, &st);
   } else if (!(k != SRC_FOR)) {
@@ -1936,6 +1945,10 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
   } else if (k == SRC_FAIL) {
     st.kind = DYN_STMT_FAIL;
+    if (compact_count(n))
+      st.expression = ast_compact_expr(compact_child(n, 0), s, a, errors);
+  } else if (k == SRC_YIELD) {
+    st.kind = DYN_STMT_YIELD;
     if (compact_count(n))
       st.expression = ast_compact_expr(compact_child(n, 0), s, a, errors);
   } else if (k == SRC_ASSERT) {

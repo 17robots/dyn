@@ -62,6 +62,8 @@ const ExpHasMeta: u16 = 59
 const ExpMetaof: u16 = 60
 const ExpFnLiteral: u16 = 61
 const ExpTypeFromId: u16 = 62
+const ExpIf: u16 = 63
+const ExpCase: u16 = 64
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -422,13 +424,38 @@ fn catch_is_struct_literal(p: *Parser) bool {
   }
   if token_is(&probe, "}") { return upper || adjacent }
   if probe.token.kind != .Name { return false }
-  if !src_next_is(&probe, ":") { return false }
+  is_member := src_next_is(&probe, ":")
+  if !is_member && (upper || adjacent) && (src_next_is(&probe, ",") || src_next_is(&probe, "}")) {
+    if !token_is(&probe, "return") && !token_is(&probe, "break") && !token_is(&probe, "continue") &&
+       !token_is(&probe, "fail") && !token_is(&probe, "yield") && !token_is(&probe, "defer") &&
+       !token_is(&probe, "errdefer") && !token_is(&probe, "for") && !token_is(&probe, "if") &&
+       !token_is(&probe, "case") && !token_is(&probe, "const") && !token_is(&probe, "type") &&
+       !token_is(&probe, "region") && !token_is(&probe, "in") {
+      is_member = true
+    }
+  }
+  if !is_member { return false }
   lit := p.*
   lit_tree := Tree{}
   lit.tree = &lit_tree
   _ = aggregate(&lit)
   ok := !lit_tree.failed
   if resource_error(&lit) { propagate_error(p, &lit_tree) }
+  return ok
+}
+
+fn catch_is_ctrl_stmt(p: *Parser) bool {
+  return token_is(p, "return") || token_is(p, "break") || token_is(p, "continue") ||
+         token_is(p, "yield") || token_is(p, "#panic") || src_is_fail_stmt(p)
+}
+
+fn catch_next_is_ctrl_stmt(p: *Parser) bool {
+  probe := p.*
+  scratch := Tree{}
+  probe.tree = &scratch
+  lex(&probe)
+  ok := !scratch.failed && !probe.token.newline && catch_is_ctrl_stmt(&probe)
+  if resource_error(&probe) { propagate_error(p, &scratch) }
   return ok
 }
 
@@ -593,8 +620,16 @@ fn aggregate(p: *Parser) u32 {
     } else {
       member_start := p.token.start
       field := parse_name(p)
-      expect(p, ":")
-      value := expression(p, 0)
+      value := None
+      if take(p, ":") {
+        value = expression(p, 0)
+      } else if !p.tree.failed && field != None && (token_is(p, ",") || token_is(p, "}")) {
+        fstart := p.tree.nodes[field].start
+        fend := p.tree.nodes[field].end
+        value = mark(p, add_node(p, ExpName, fstart, fend, None), FlagPrimary)
+      } else {
+        expect(p, ":")
+      }
       if p.tree.failed { break }
       p.tree.nodes[field].next = value
       child = add_node(p, ExpMember, member_start, node_end(p, value), field)
@@ -708,8 +743,9 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
       primary = true
     }
   } else if token_is(p, "if") {
-    fail(p, token.start, "`if` is a statement, not an expression")
-    return None
+    left = src_if_expr(p)
+    if left == None { return None }
+    primary = true
   } else if token_is(p, "#if") {
     fail(p, token.start, "`#if` is a statement, not an expression")
     return None
@@ -717,7 +753,11 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     fail(p, token.start, "`#for` is a statement, not an expression")
     return None
   } else if token_is(p, "case") {
-    fail(p, token.start, "`case` is a statement, not an expression")
+    left = src_case_expr(p)
+    if left == None { return None }
+    primary = true
+  } else if token_is(p, "yield") {
+    fail(p, token.start, "`yield` is a statement, not an expression")
     return None
   } else if token_is(p, "#case") {
     fail(p, token.start, "`#case` is a statement, not an expression")
@@ -1411,10 +1451,28 @@ fn expression_tail(p: *Parser, operand: u32, primary_operand: bool, minimum: i32
         p.tree.nodes[left].next = blk
         left = add_node(p, ExpCatch, start, node_end(p, blk), left)
         primary = false
-      } else if p.token.kind == .Name && src_next_is(p, "{") && !catch_is_struct_literal(p) {
+      } else if catch_is_ctrl_stmt(p) {
+        sbegin := p.token.start
+        stmt := src_statement(p)
+        if stmt == None { break }
+        blk := add_node(p, SrcBlock, sbegin, node_end(p, stmt), stmt)
+        p.tree.nodes[left].next = blk
+        left = add_node(p, ExpCatch, start, node_end(p, blk), left)
+        primary = false
+      } else if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") && src_next_is(p, "{") && !catch_is_struct_literal(p) {
         ename := parse_name(p)
         blk := src_block(p)
         if ename == None || blk == None { break }
+        p.tree.nodes[left].next = ename
+        p.tree.nodes[ename].next = blk
+        left = add_node(p, ExpCatch, start, node_end(p, blk), left)
+        primary = false
+      } else if p.token.kind == .Name && !token_is(p, "true") && !token_is(p, "false") && !token_is(p, "nil") && catch_next_is_ctrl_stmt(p) {
+        ename := parse_name(p)
+        sbegin := p.token.start
+        stmt := src_statement(p)
+        if ename == None || stmt == None { break }
+        blk := add_node(p, SrcBlock, sbegin, node_end(p, stmt), stmt)
         p.tree.nodes[left].next = ename
         p.tree.nodes[ename].next = blk
         left = add_node(p, ExpCatch, start, node_end(p, blk), left)

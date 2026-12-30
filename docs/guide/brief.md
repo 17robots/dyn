@@ -22,7 +22,6 @@ those. A `suggestion:` line is a guess to check by hand.
 use "std/console"
 use "std/fs"
 use "std/process"
-use "core/mem"
 use "core/strings"
 
 struct Tally {
@@ -50,7 +49,7 @@ fn main() i32 {
   region {
     text: str = "one two\nthree\n"
     if program.args.len > 1 {
-      path := mem.clone(program.args[1])
+      path := program.args[1]
       text = fs.read_text(path) catch err {
         console.eprintln("count: {}: {}", path, err)
         return 1
@@ -90,14 +89,16 @@ fn main() i32 {
   `for value in values`, `for *value in values`, and `for value, i in values`
   (over arrays, slices, `[..]T`, `map[K]V`, and `str`).
   A label names a loop for `break` and `continue`: `outer: for { break outer }`.
-- `if` and `case` are statements, not expressions. `case` arms are `pattern => { ... }`
-  or a single statement `pattern => stmt`.
+- `if` (with `else`) and `case` work as statements or as expressions: single-expression
+  branches (`if tls { 443 } else { 80 }`, `.Ok => "ok"`) yield directly, and multi-statement
+  blocks produce a value explicitly with `yield value`. `case` statement arms are
+  `pattern => { ... }` or a single statement `pattern => stmt`.
   Enum cases list every variant or have `_`; integer and `str` cases always have
   `_`. Unit variants compare directly with `==` / `!=` (`if err == .NotFound`),
   and `if`/`for` conditions can bind a payload (`if tok == .Name(n) && ...`).
-- Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments;
-  `pool.make<Enemy>(64)` names it. Inside a generic, `#case T { ... }` picks
-  code per type at compile time.
+- Generics use `<T>`: `fn max<T>(a: T, b: T) T` infers `T` from arguments or a known
+  expected return type (`port: u16 = try parse.value(raw)`); `pool.make<Enemy>(64)` names
+  it explicitly. Inside a generic, `#case T { ... }` picks code per type at compile time.
 - Print templates: `{}` the next value, `{x}`/`{X}` hexadecimal, `{c}` an
   integer as its character (`'#'`, not `35`), `{:N}` pads to N columns
   (numbers right, text left), `{:<N}`/`{:>N}` left/right, `{:0N}`
@@ -118,10 +119,12 @@ fn main() i32 {
    `return value` succeeds.
 2. `try f()` passes a failure up to the caller (running `defer` and
    `errdefer`); the caller's error type must include it. `f() catch fallback`
-   substitutes a value on failure. `f() catch err { ... }` handles it in a
-   block: on a value-returning call the block must exit with `return`, `fail`,
-   `break`, `continue`, or `#panic` (void calls and discarded `_ = f() catch { ... }`
-   calls can fall through, e.g. `catch {}`; value fallbacks are disallowed with `_ =`).
+   substitutes a value on failure, `f() catch fail .Err` / `catch return 0` /
+   `catch break` exits on one line, and `f() catch err { ... }` handles it in a
+   block: on a value-returning call the block must exit with `yield value`,
+   `return`, `fail`, `break`, `continue`, or `#panic` (void calls and discarded
+   `_ = f() catch { ... }` calls can fall through, e.g. `catch {}`; value
+   fallbacks and `yield` are disallowed with `_ =`).
 3. `if err == .NotFound { ... }` or `case err { .NotFound => ... _ => ... }`
    reacts to one kind. `io.IoErr` is the error of `core/io`, `std/fs` and
    `std/process`; `console.println("{}", err)` prints its meaning, such as

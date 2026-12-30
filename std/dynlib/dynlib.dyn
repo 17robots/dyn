@@ -19,7 +19,7 @@ pub const Global: i32 = 256
 pub fn open(path: str, flags: i32) Handle!io.IoErr {
   storage: [4096]u8
   if path.len >= storage.len { fail .InvalidInput }
-  name := try cabi.string_into(storage[..], #cast([]const u8, path))
+  name := try cabi.string_into(storage[..], path)
   return try platform_open(name, flags)
 }
 
@@ -30,7 +30,7 @@ pub fn symbol(handle: Handle, name: str) rawptr!io.IoErr {
   if handle == nil { fail .InvalidInput }
   storage: [4096]u8
   if name.len >= storage.len { fail .InvalidInput }
-  native_name := try cabi.string_into(storage[..], #cast([]const u8, name))
+  native_name := try cabi.string_into(storage[..], name)
   return try platform_symbol(handle, native_name)
 }
 

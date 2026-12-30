@@ -108,12 +108,15 @@ join threads.
 - **One error model (`T!E`):** Return plain error enums or paren-free enum unions (`T!A | B`,
   `!A | B`; parentheses are optional). Small `T!E` values (<= 24 bytes on 64-bit targets) return
   in registers.
-- **Statement-only `if` and `case`; no `break value`:** `if` and `case` are statements only, and
-  `break` only exits loops. Use `call() catch fallback` for a fallback value, or
-  `call() catch err { ... }` to handle an error in a block (for a value-returning call, exit the
-  block with `return`, `fail`, `break`, `continue`, or `#panic`).
-- **Shorthands:** Write `.Variant` for an enum variant and `.{ field: value }` for a struct
-  literal whenever the target type is known (`dyn fix` normalizes both).
+- **Expression `if` / `case` and `yield` (no `break value`):** `break` only exits loops. Runtime
+  `if` (with `else`) and `case` work as expressions (`if tls { 443 } else { 80 }`, `.Ok => "ok"`),
+  and multi-statement value blocks in `if`, `case`, and `catch err { ... }` produce a value with
+  `yield value` (or exit via `return`, `fail`, `break`, `continue`, or `#panic`). Use braceless
+  `call() catch fail .Err` / `catch return 0` / `catch break` for one-line error exits.
+- **Shorthands:** Write `.Variant` for an enum variant, `.{ field: value }` for an inferred struct
+  literal, `Config{ port }` for field punning (`port: port`), and pass `[N]T` / `[..]T` directly to
+  read-only `[]const T` parameters. Return-type generics also infer from known target types
+  (`port: u16 = try parse.value(raw)`).
 - **Iterators:** Advance with `next(&it)` returning `bool` (infallible) or `bool!E` (fallible)
   and read `it.item`, e.g. `for try fs.next_entry(&dir) { entry := dir.item ... }` and
   `for bytes.next_line(&lines) { line := lines.item ... }` (or `bytes.next(&parts)` for

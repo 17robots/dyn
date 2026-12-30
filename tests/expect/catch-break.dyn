@@ -36,7 +36,7 @@ fn label_break() {
 
 fn falls_through() i32 {
   count: i32 = 0
-  lost := parse.value<i32>("4") catch { // error: a catch block on a call with a value must exit with return, fail, break, continue or #panic
+  lost := parse.value<i32>("4") catch { // error: a catch block on a call with a value must exit with yield, return, fail, break, continue or #panic
     count += 1
   }
   return lost + count

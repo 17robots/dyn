@@ -138,7 +138,11 @@ typedef enum {
   /* #has_meta(subject, MetaType): compile-time bool querying metadata presence. */
   DYN_EXPR_HAS_META,
   /* #field(x, f) / #variant(E, v) / #variant(v): compile-time member lookup. */
-  DYN_EXPR_COMPTIME_MEMBER
+  DYN_EXPR_COMPTIME_MEMBER,
+  /* Value-producing `if` and `case` expressions; integer holds the underlying
+     DYN_STMT_IF / DYN_STMT_CASE statement id, lowered before IR in sema_errors.c. */
+  DYN_EXPR_IF,
+  DYN_EXPR_CASE
 } DynExprKind;
 static inline bool dyn_type_is_param(DynType t) {
   return t >= DYN_TYPE_PARAM_BASE && t < DYN_TYPE_PARAM_BASE + DYN_MAX_TYPE_PARAMS;
@@ -240,9 +244,10 @@ typedef struct {
   };
 } DynAstExpr;
 _Static_assert(sizeof(DynAstExpr) <= 48, "DynAstExpr grew past 48 bytes");
-_Static_assert(DYN_EXPR_COMPTIME_MEMBER <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
+_Static_assert(DYN_EXPR_CASE <= UINT8_MAX, "DynExprKind no longer fits uint8_t");
 static inline bool dyn_expr_has_block(const DynAstExpr *e) {
-  return e->kind == DYN_EXPR_CATCH && e->boolean;
+  return (e->kind == DYN_EXPR_CATCH && e->boolean) ||
+         e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE;
 }
 _Static_assert(DYN_OP_IN <= UINT8_MAX, "DynOperator no longer fits uint8_t");
 typedef struct {
@@ -491,7 +496,8 @@ typedef enum {
   DYN_STMT_ERRDEFER,
   DYN_STMT_REGION,
   DYN_STMT_IN,
-  DYN_STMT_TYPE_ALIAS /* local `type Name = T`; sema checks shadowing, forwards to comptime blocks, leaves no-op */
+  DYN_STMT_TYPE_ALIAS, /* local `type Name = T`; sema checks shadowing, forwards to comptime blocks, leaves no-op */
+  DYN_STMT_YIELD /* `yield expr`: produces value for enclosing catch / if / case expression */
 } DynStmtKind;
 typedef struct {
   uint8_t kind;
@@ -515,7 +521,7 @@ typedef struct {
   uint32_t body_start, body_count, else_start, else_count, loop_depth, loop_id,
       target_loop_id, case_arm_start, case_arm_count;
 } DynAstStmt;
-_Static_assert(DYN_STMT_IN <= UINT8_MAX, "DynStmtKind no longer fits uint8_t");
+_Static_assert(DYN_STMT_YIELD <= UINT8_MAX, "DynStmtKind no longer fits uint8_t");
 /* A text case with more string patterns than this dispatches through integer
    cases on its length and chosen bytes instead of testing each pattern in
    turn. Sema then gives it a second hidden u32 local, local_id + 1, that holds

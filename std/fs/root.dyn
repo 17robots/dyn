@@ -119,6 +119,11 @@ pub fn read_in(root: Root, name: str, maximum: usize) []u8!io.IoErr in region {
   return try read_contents(&file, maximum)
 }
 
+// Reads name inside root into the active region as str, bounded by maximum.
+pub fn read_text_in(root: Root, name: str, maximum: usize) str!io.IoErr in region {
+  return #cast(str, try read_in(root, name, maximum))
+}
+
 // Metadata for name inside root.
 pub fn metadata_in(root: Root, name: str) Metadata!io.IoErr {
   storage: [4096]u8

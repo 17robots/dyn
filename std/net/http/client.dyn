@@ -317,7 +317,7 @@ fn client_receive_bounded(input: io.Reader, method: str, max_bytes: usize) Clien
       }
       if ended { fail .InvalidInput }
       if used >= limit { fail .Capacity }
-      if response_storage.len - used < 4096 {
+      if response_storage.len < limit && response_storage.len - used < 4096 {
         target_len: usize = 4096
         if response_storage.len > 0 {
           if response_storage.len > (math.max_value<usize>() - 4096) / 2 {
@@ -472,7 +472,7 @@ pub fn write_request_with(
 // Case-insensitive header lookup on a ClientResponse.
 pub fn client_header(response: *const ClientResponse, name: str) str!io.IoErr {
   head_end := response.raw.len - response.body.len
-  found := field_in(response.raw[..head_end], #cast([]const u8, name))
+  found := field_in(response.raw[..head_end], name)
   if !found.found { fail .NotFound }
   return #cast(str, found.value)
 }
@@ -565,9 +565,14 @@ struct AcquiredConn {
   reused: bool,
 }
 
+fn pool_dns_timeout_ns(pool: *const ClientPool) i64 {
+  if pool.timeout_ns == 0 { return DefaultTimeoutNs }
+  if pool.timeout_ns < 0 { return -1 }
+  return pool.timeout_ns
+}
+
 fn pool_resolve_ipv4(pool: *const ClientPool, host: str) []dns.Ipv4!io.IoErr in region {
-  timeout := pool.timeout_ns
-  if timeout <= 0 { timeout = 5 * clock.Second }
+  timeout := pool_dns_timeout_ns(pool)
   if pool.has_dns_server {
     parsed := dns.parse_ipv4_literal(host) catch {
       return try dns.resolve_ipv4(host, &pool.dns_server, timeout)
@@ -580,8 +585,7 @@ fn pool_resolve_ipv4(pool: *const ClientPool, host: str) []dns.Ipv4!io.IoErr in 
 }
 
 fn pool_resolve_ipv6(pool: *const ClientPool, host: str) []dns.Ipv6!io.IoErr in region {
-  timeout := pool.timeout_ns
-  if timeout <= 0 { timeout = 5 * clock.Second }
+  timeout := pool_dns_timeout_ns(pool)
   if pool.has_dns_server {
     parsed := dns.parse_ipv6_literal(host) catch {
       return try dns.resolve_ipv6(host, &pool.dns_server, timeout)
@@ -710,7 +714,7 @@ fn pool_drop_slot(pool: *ClientPool, idx: usize) {
 fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredConn!io.IoErr {
   if host.len == 0 || host.len > 256 { fail .InvalidInput }
   for *e, idx in pool.entries[..] {
-    if e.active && e.port == port && e.secure == secure && e.host_len == host.len && bytes.equal(e.host[..e.host_len], #cast([]const u8, host)) {
+    if e.active && e.port == port && e.secure == secure && e.host_len == host.len && bytes.equal(e.host[..e.host_len], host) {
       pool.use_seq += 1
       e.last_used = pool.use_seq
       return AcquiredConn{ index: idx, reused: true }
@@ -793,7 +797,7 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
 }
 
 fn format_host_header(buf: []u8, host: str, port: u16, secure: bool) str {
-  has_colon := (bytes.find_byte(#cast([]const u8, host), ':') catch host.len) < host.len
+  has_colon := (bytes.find_byte(host, ':') catch host.len) < host.len
   non_default := (secure && port != 443) || (!secure && port != 80)
   out := fmt.buffer(buf)
   if has_colon { fmt.write(&out, "[") }
@@ -833,7 +837,7 @@ fn resolve_redirect_url(base: Url, loc: str) str in region {
     return #cast(str, buf)
   }
   // Origin prefix: "scheme://host[:port]"
-  has_colon := (bytes.find_byte(#cast([]const u8, base.host), ':') catch base.host.len) < base.host.len
+  has_colon := (bytes.find_byte(base.host, ':') catch base.host.len) < base.host.len
   non_default := (base.secure && base.port != 443) || (!base.secure && base.port != 80)
   // Path-absolute: "/foo"
   if loc[0] == '/' {
@@ -995,7 +999,7 @@ pub fn client_fetch(
             }
             next_parsed := parse_url(next_url) catch { fail .InvalidInput }
             same_origin := next_parsed.secure == parsed.secure && next_parsed.port == parsed.port &&
-              bytes.equal_ascii_fold(#cast([]const u8, next_parsed.host), #cast([]const u8, parsed.host))
+              bytes.equal_ascii_fold(next_parsed.host, parsed.host)
             if !same_origin || (parsed.secure && !next_parsed.secure) {
               in loop_mem {
                 cur_headers = filter_sensitive_headers(cur_headers)
@@ -1162,13 +1166,13 @@ pub fn client_fetch_json<T>(
     }
     client_record_error(err, resp.status, "http.fetch_json", client_url_host(url_text), 0, client_status_detail(resp.status))
     empty_val: T
-    return JsonResponse<T>{ status: resp.status, ok: false, value: empty_val, raw_body: raw_body }
+    return JsonResponse<T>{ status: resp.status, ok: false, value: #take(&empty_val), raw_body: raw_body }
   }
   val := json_codec.unmarshal_bytes<T>(resp.body) catch perr {
     client_record_error(.InvalidInput, resp.status, "http.fetch_json", client_url_host(url_text), parse.offset(perr), "json decode failed")
     fail .InvalidInput
   }
-  return JsonResponse<T>{ status: resp.status, ok: true, value: val, raw_body: raw_body }
+  return JsonResponse<T>{ status: resp.status, ok: true, value: #take(&val), raw_body: raw_body }
 }
 
 // One-shot GET request expecting a 2xx JSON response decoded into T in the active region.
@@ -1259,6 +1263,132 @@ pub fn client_delete_json<Res>(url_text: str) Res!io.IoErr in region out {
     in out {
       return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
         client_record_error(.InvalidInput, resp.status, "http.delete_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+// Reusable ClientPool convenience methods matching the one-shot client_* helpers
+// while keeping keep-alive connections and cached TLS root CAs across requests.
+pub fn pool_get(pool: *ClientPool, url_text: str) ClientResponse!io.IoErr in region {
+  no_headers: []const Header
+  return try client_fetch(pool, url_text, "GET", no_headers, "", 5)
+}
+
+pub fn pool_post(pool: *ClientPool, url_text: str, content_type: str, body: []const u8) ClientResponse!io.IoErr in region {
+  if content_type.len > 0 {
+    headers: [1]Header = [Header{ name: "Content-Type", value: content_type }]
+    return try client_fetch(pool, url_text, "POST", headers[..], body, 5)
+  }
+  no_headers: []const Header
+  return try client_fetch(pool, url_text, "POST", no_headers, body, 5)
+}
+
+pub fn pool_put(pool: *ClientPool, url_text: str, content_type: str, body: []const u8) ClientResponse!io.IoErr in region {
+  if content_type.len > 0 {
+    headers: [1]Header = [Header{ name: "Content-Type", value: content_type }]
+    return try client_fetch(pool, url_text, "PUT", headers[..], body, 5)
+  }
+  no_headers: []const Header
+  return try client_fetch(pool, url_text, "PUT", no_headers, body, 5)
+}
+
+pub fn pool_patch(pool: *ClientPool, url_text: str, content_type: str, body: []const u8) ClientResponse!io.IoErr in region {
+  if content_type.len > 0 {
+    headers: [1]Header = [Header{ name: "Content-Type", value: content_type }]
+    return try client_fetch(pool, url_text, "PATCH", headers[..], body, 5)
+  }
+  no_headers: []const Header
+  return try client_fetch(pool, url_text, "PATCH", no_headers, body, 5)
+}
+
+pub fn pool_delete(pool: *ClientPool, url_text: str) ClientResponse!io.IoErr in region {
+  no_headers: []const Header
+  return try client_fetch(pool, url_text, "DELETE", no_headers, "", 5)
+}
+
+pub fn pool_get_json<T>(pool: *ClientPool, url_text: str) T!io.IoErr in region out {
+  region scratch(from: &out) {
+    headers: [1]Header = [Header{ name: "Accept", value: "application/json" }]
+    resp := try client_fetch(pool, url_text, "GET", headers[..], "", 5)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.pool_get_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<T>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.pool_get_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+pub fn pool_post_json<Res, Req>(pool: *ClientPool, url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch(from: &out) {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_fetch(pool, url_text, "POST", headers[..], #cast([]const u8, encoded), 5)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.pool_post_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.pool_post_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+pub fn pool_put_json<Res, Req>(pool: *ClientPool, url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch(from: &out) {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_fetch(pool, url_text, "PUT", headers[..], #cast([]const u8, encoded), 5)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.pool_put_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.pool_put_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+pub fn pool_patch_json<Res, Req>(pool: *ClientPool, url_text: str, payload: Req) Res!io.IoErr in region out {
+  region scratch(from: &out) {
+    encoded := try json_codec.marshal<Req>(payload)
+    headers: [2]Header = [
+      Header{ name: "Content-Type", value: "application/json" },
+      Header{ name: "Accept", value: "application/json" },
+    ]
+    resp := try client_fetch(pool, url_text, "PATCH", headers[..], #cast([]const u8, encoded), 5)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.pool_patch_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.pool_patch_json", host, parse.offset(perr), "json decode failed")
+        fail .InvalidInput
+      }
+    }
+  }
+}
+
+pub fn pool_delete_json<Res>(pool: *ClientPool, url_text: str) Res!io.IoErr in region out {
+  region scratch(from: &out) {
+    headers: [1]Header = [Header{ name: "Accept", value: "application/json" }]
+    resp := try client_fetch(pool, url_text, "DELETE", headers[..], "", 5)
+    host := client_url_host(url_text)
+    try client_check_status_op("http.pool_delete_json", host, resp.status)
+    in out {
+      return json_codec.unmarshal_bytes<Res>(resp.body) catch perr {
+        client_record_error(.InvalidInput, resp.status, "http.pool_delete_json", host, parse.offset(perr), "json decode failed")
         fail .InvalidInput
       }
     }

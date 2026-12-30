@@ -96,7 +96,7 @@ pub fn push_bytes(state: *Builder, source: []const u8) in region {
 
 // Appends source text, growing geometrically in the active region.
 pub fn push(state: *Builder, source: str) in region {
-  push_bytes(state, #cast([]const u8, source))
+  push_bytes(state, source)
 }
 
 // Appends one byte, growing geometrically in the active region.

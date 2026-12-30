@@ -162,7 +162,7 @@ pub fn open(source_path: str, shadow_dir: str) Module!io.IoErr {
   if meta.size == 0 { fail .NotFound }
   mod := Module{
     flags: dynlib.Now | dynlib.Local,
-    tag: fnv1a_bytes(14695981039346656037, #cast([]const u8, source_path)),
+    tag: fnv1a_bytes(14695981039346656037, source_path),
   }
   in mod.mem {
     mod.source_path = dupe_bytes(source_path)

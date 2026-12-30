@@ -1,0 +1,23 @@
+#raw
+// Typed generic constructors for custom TLS transports and dialers without requiring #raw at call sites.
+
+// Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
+pub fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport {
+  return TlsTransport{
+    handle: handle,
+    reader: reader,
+    writer: writer,
+    close: #cast(fn(rawptr), close),
+  }
+}
+
+// Configures a typed custom TLS dialer on pool without requiring #raw at the call site.
+pub fn pool_set_tls_dial<C>(
+  pool: *ClientPool,
+  dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region,
+  user: *C,
+) {
+  if pool == nil { return }
+  pool.tls_dial = #cast(TlsDialFn, dial)
+  pool.tls_dial_user = user
+}

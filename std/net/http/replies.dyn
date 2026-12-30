@@ -26,7 +26,7 @@ pub fn json_value<T>(response: *Response, code: u16, value: T) !io.IoErr {
 // Decodes request.body as JSON into T, allocating any decoded slices in the active region.
 pub fn read_json<T>(request: *const Request) T!io.IoErr in region {
   result := json_codec.unmarshal_bytes<T>(request.body) catch { fail .InvalidInput }
-  return result
+  return #take(&result)
 }
 
 // 303 See Other to location, setting cookies (none is fine): the answer to a

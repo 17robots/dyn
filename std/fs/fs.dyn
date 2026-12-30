@@ -2,6 +2,7 @@ use io "core/io"
 use "core/slice"
 use "core/math"
 use "core/mem"
+use csprng "std/crypto/random"
 pub type IoErr = io.IoErr
 
 // Files and directories. Every call that can fail returns T!io.IoErr.
@@ -58,6 +59,15 @@ fn check(code: isize) !io.IoErr {
   if code < 0 { fail native_err(code) }
 }
 
+// Fails with code's IoErr when code is negative, recording operation context.
+fn check_op(op: str, path: str, code: isize) !io.IoErr {
+  if code < 0 {
+    err := native_err(code)
+    record_error(op, path, err, code)
+    fail err
+  }
+}
+
 fn already_exists(code: isize) bool {
   case native_err(code) {
     .AlreadyExists => { return true }
@@ -72,10 +82,18 @@ fn opened_handle(path: str, handle: isize) File!io.IoErr {
   file.path = path
   return #take(&file)
 }
+fn opened_handle_op(op: str, path: str, handle: isize) File!io.IoErr {
+  if handle < 0 {
+    err := native_err(handle)
+    record_error(op, path, err, handle)
+    fail err
+  }
+  return try opened_handle(path, handle)
+}
 // native_open modes: 0 read, 1 create or empty, 2 append, 3 create
 // exclusively, 4 write, creating but never emptying (copy_file).
 fn opened_op(op: str, path: str, mode: u8) File!io.IoErr {
-  handle := native_open(#cast([]const u8, path), mode)
+  handle := native_open(path, mode)
   if handle < 0 {
     err := native_err(handle)
     record_error(op, path, err, handle)
@@ -128,7 +146,11 @@ pub fn read(file: *File, destination: []u8) usize!io.IoErr {
   for native_interrupted(value) {
     value = native_read(file.descriptor, destination)
   }
-  if value < 0 { fail native_err(value) }
+  if value < 0 {
+    err := native_err(value)
+    record_error("fs.read", file.path, err, value)
+    fail err
+  }
   if value == 0 {
     file.ended = true
   }
@@ -142,9 +164,16 @@ pub fn write(file: *File, source: []const u8) !io.IoErr {
   for written < source.len {
     value := native_write(file.descriptor, source[written..])
     if native_interrupted(value) { continue }
-    if value < 0 { fail native_err(value) }
+    if value < 0 {
+      err := native_err(value)
+      record_error("fs.write", file.path, err, value)
+      fail err
+    }
     // No progress: EIO.
-    if value == 0 { fail .System(-5) }
+    if value == 0 {
+      record_error("fs.write", file.path, .System(-5), -5)
+      fail .System(-5)
+    }
     written += #cast(usize, value)
   }
 }
@@ -172,15 +201,22 @@ pub const SeekEnd: usize = 2
 // SeekCurrent (1), or SeekEnd (2). Another origin fails with InvalidInput.
 pub fn seek(file: *File, offset: isize, origin: usize) usize!io.IoErr {
   try usable(file)
-  if origin > 2 { fail .InvalidInput }
+  if origin > 2 {
+    record_error("fs.seek", file.path, .InvalidInput, 0)
+    fail .InvalidInput
+  }
   value := native_seek(file.descriptor, offset, origin)
-  if value < 0 { fail native_err(value) }
+  if value < 0 {
+    err := native_err(value)
+    record_error("fs.seek", file.path, err, value)
+    fail err
+  }
   return #cast(usize, value)
 }
 // Makes written data durable.
 pub fn sync(file: *File) !io.IoErr {
   try usable(file)
-  try check(native_sync(file.descriptor))
+  try check_op("fs.sync", file.path, native_sync(file.descriptor))
 }
 
 // Reads one complete file into the active region, bounded by maximum.
@@ -192,7 +228,8 @@ pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region {
   }
   defer close(&file)
   return read_contents(&file, maximum) catch err {
-    record_error("fs.read_all", path, err, 0)
+    code := last_error_code()
+    record_error("fs.read_all", path, err, code)
     fail err
   }
 }
@@ -204,6 +241,10 @@ pub fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region {
 // Use read_text_bounded for an explicit size limit or read_all for raw mutable bytes.
 pub fn read_text(path: str) str!io.IoErr in region {
   return try read_text_bounded(path, 64 * 1024 * 1024)
+}
+// Reads a complete file into the active region as mutable `[]u8` (default bound: 64 MiB).
+pub fn read_bytes(path: str) []u8!io.IoErr in region {
+  return try read_all(path, 64 * 1024 * 1024)
 }
 // Reads the rest of file into the active region, bounded by maximum. Fails with
 // Capacity if the file is larger than maximum.
@@ -331,20 +372,46 @@ pub fn write_all(path: str, source: []const u8) !io.IoErr {
   }
   defer close(&file)
   write(&file, source) catch err {
-    record_error("fs.write_all", path, err, 0)
+    code := last_error_code()
+    record_error("fs.write_all", path, err, code)
     fail err
   }
 }
 
 // Creates or replaces path with text.
 pub fn write_text(path: str, text: str) !io.IoErr {
-  try write_all(path, #cast([]const u8, text))
+  try write_all(path, text)
+}
+
+// Writes text directly to an open file.
+pub fn write_str(file: *File, text: str) !io.IoErr {
+  try write(file, text)
+}
+
+// Appends source bytes to path, creating the file if it does not exist.
+pub fn append_all(path: str, source: []const u8) !io.IoErr {
+  file := append(path) catch err {
+    code := last_error_code()
+    record_error("fs.append_all", path, err, code)
+    fail err
+  }
+  defer close(&file)
+  write(&file, source) catch err {
+    code := last_error_code()
+    record_error("fs.append_all", path, err, code)
+    fail err
+  }
+}
+
+// Appends text to path, creating the file if it does not exist.
+pub fn append_text(path: str, text: str) !io.IoErr {
+  try append_all(path, text)
 }
 
 // Metadata for path, following symbolic links.
 pub fn metadata(path: str) Metadata!io.IoErr {
   info: Metadata
-  code := native_metadata(#cast([]const u8, path), &info)
+  code := native_metadata(path, &info)
   if code < 0 {
     err := native_err(code)
     record_error("fs.metadata", path, err, code)
@@ -358,11 +425,28 @@ pub fn exists(path: str) bool {
   _ = metadata(path) catch { return false }
   return true
 }
+// Whether path exists and is a directory (following symbolic links).
+pub fn is_dir(path: str) bool {
+  info := metadata(path) catch return false
+  return is_directory(info)
+}
+// Whether path exists and is a regular file (following symbolic links).
+pub fn is_regular_file(path: str) bool {
+  info := metadata(path) catch return false
+  return is_file(info)
+}
+// Removes path if it exists; treats NotFound as success.
+pub fn remove_if_exists(path: str) !io.IoErr {
+  remove(path) catch err {
+    if err == .NotFound { return }
+    fail err
+  }
+}
 // Metadata for an open file.
 pub fn file_metadata(file: *const File) Metadata!io.IoErr {
   try usable(file)
   info: Metadata
-  try check(native_file_metadata(file, &info))
+  try check_op("fs.file_metadata", file.path, native_file_metadata(file, &info))
   return info
 }
 // Whether info describes a directory or a regular file.
@@ -395,7 +479,7 @@ pub fn unchanged(before: Metadata, after: Metadata) bool {
 
 // Removes the file at path.
 pub fn remove(path: str) !io.IoErr {
-  code := native_remove(#cast([]const u8, path))
+  code := native_remove(path)
   if code < 0 {
     err := native_err(code)
     record_error("fs.remove", path, err, code)
@@ -404,7 +488,7 @@ pub fn remove(path: str) !io.IoErr {
 }
 // Renames old_path to new_path, replacing new_path when it exists.
 pub fn rename(old_path: str, new_path: str) !io.IoErr {
-  code := native_rename(#cast([]const u8, old_path), #cast([]const u8, new_path))
+  code := native_rename(old_path, new_path)
   if code < 0 {
     err := native_err(code)
     record_error("fs.rename", old_path, err, code)
@@ -466,11 +550,11 @@ pub fn make_directory_mode(path: str, mode: usize) !io.IoErr {
 // Creates the directory path with mode; fails with AlreadyExists when
 // anything exists there, so the caller knows it made a new directory.
 pub fn make_directory_exclusive(path: str, mode: usize) !io.IoErr {
-  try check(native_make_directory(#cast([]const u8, path), mode))
+  try check_op("fs.make_directory_exclusive", path, native_make_directory(path, mode))
 }
 // Removes the empty directory path.
 pub fn remove_directory(path: str) !io.IoErr {
-  try check(native_remove_directory(#cast([]const u8, path)))
+  try check_op("fs.remove_directory", path, native_remove_directory(path))
 }
 
 // An open directory, from open_directory. path borrows the text it was
@@ -482,7 +566,7 @@ pub nocopy struct Directory { path: str, item: DirectoryEntry, storage: []u8, st
 // entry names and must outlive the directory; 4096 bytes is plenty.
 pub fn open_directory(path: str, storage: []u8) Directory!io.IoErr {
   directory: Directory
-  try check(native_open_directory(#cast([]const u8, path), storage, &directory))
+  try check_op("fs.open_directory", path, native_open_directory(path, storage, &directory))
   directory.path = path
   return #take(&directory)
 }
@@ -497,7 +581,7 @@ pub fn open_dir(path: str) Directory!io.IoErr in region {
 // UTF-8 except that an unpaired surrogate keeps its three-byte form.
 pub fn next_entry(directory: *Directory) bool!io.IoErr {
   entry: DirectoryEntry
-  try check(native_directory_next(directory, &entry))
+  try check_op("fs.next_entry", directory.path, native_directory_next(directory, &entry))
   if entry.name.len == 0 {
     directory.item = DirectoryEntry{}
     return false
@@ -544,7 +628,7 @@ pub fn list(path: str) []DirectoryEntry!io.IoErr in region out {
 // and junctions as links.
 pub fn link_metadata(path: str) Metadata!io.IoErr {
   info: Metadata
-  try check(native_link_metadata(#cast([]const u8, path), &info))
+  try check_op("fs.link_metadata", path, native_link_metadata(path, &info))
   return info
 }
 
@@ -552,7 +636,7 @@ pub fn link_metadata(path: str) Metadata!io.IoErr {
 // itself is a symbolic link (on Windows, a symbolic link or a junction).
 // Links in the directories leading to it are still followed.
 pub fn open_no_follow(path: str) File!io.IoErr {
-  return try opened_handle(path, native_open_no_follow(#cast([]const u8, path)))
+  return try opened_handle_op("fs.open_no_follow", path, native_open_no_follow(path))
 }
 
 // Creates path for writing, readable and writable by its owner only, and
@@ -562,12 +646,12 @@ pub fn open_no_follow(path: str) File!io.IoErr {
 // account ever holds a handle; on a volume that keeps no access control
 // lists, such as FAT, it fails with Unsupported and removes the file.
 pub fn create_private(path: str) File!io.IoErr {
-  return try opened_handle(path, native_create_private(#cast([]const u8, path), false))
+  return try opened_handle_op("fs.create_private", path, native_create_private(path, false))
 }
 // Like create_private, and the owner may execute the file: mode 0o700, or
 // the Windows owner also holds FILE_EXECUTE.
 pub fn create_private_executable(path: str) File!io.IoErr {
-  return try opened_handle(path, native_create_private(#cast([]const u8, path), true))
+  return try opened_handle_op("fs.create_private_executable", path, native_create_private(path, true))
 }
 
 // Renames old_path to new_path like rename, but fails with AlreadyExists
@@ -578,7 +662,7 @@ pub fn create_private_executable(path: str) File!io.IoErr {
 // then unlinked from old_path, so a crash between the two leaves both names,
 // and a directory fails with Unsupported. Windows never copies across volumes.
 pub fn rename_exclusive(old_path: str, new_path: str) !io.IoErr {
-  try check(native_rename_exclusive(#cast([]const u8, old_path), #cast([]const u8, new_path)))
+  try check_op("fs.rename_exclusive", old_path, native_rename_exclusive(old_path, new_path))
 }
 
 // Sets the permission bits of an open file to mode, at most 0o7777 (more
@@ -587,8 +671,11 @@ pub fn rename_exclusive(old_path: str, new_path: str) !io.IoErr {
 // unchanged (create_private makes a file private there).
 pub fn set_permissions(file: *File, mode: usize) !io.IoErr {
   try usable(file)
-  if mode > 0o7777 { fail .InvalidInput }
-  try check(native_set_permissions(file, mode))
+  if mode > 0o7777 {
+    record_error("fs.set_permissions", file.path, .InvalidInput, 0)
+    fail .InvalidInput
+  }
+  try check_op("fs.set_permissions", file.path, native_set_permissions(file, mode))
 }
 // Gives file the permissions of the file at source_path (following links),
 // as an atomic save does for the temporary that replaces source_path. Linux
@@ -599,7 +686,7 @@ pub fn set_permissions(file: *File, mode: usize) !io.IoErr {
 // on a volume without access control lists it copies only the attribute.
 pub fn preserve_permissions(file: *File, source_path: str) !io.IoErr {
   try usable(file)
-  try check(native_preserve_permissions(file, #cast([]const u8, source_path)))
+  try check(native_preserve_permissions(file, source_path))
 }
 
 // Whether path (following links) is a regular file this process may run.
@@ -609,7 +696,7 @@ pub fn preserve_permissions(file: *File, source_path: str) !io.IoErr {
 pub fn is_executable(path: str) bool {
   info := metadata(path) catch { return false }
   if !is_file(info) { return false }
-  return native_executable(#cast([]const u8, path), info)
+  return native_executable(path, info)
 }
 
 // Copies length bytes of source, starting at offset, to destination at its
@@ -724,6 +811,12 @@ pub fn copy_file_in(source: str, destination: str) usize!io.IoErr {
   return try copy_file(source, destination, buf[..])
 }
 
+// Clones an open file into path using a 16 KiB stack buffer.
+pub fn clone_file_in(source: *File, path: str) File!io.IoErr {
+  buf: [16384]u8
+  return try clone_file(source, path, buf[..])
+}
+
 // Recursively removes path and its contents using temporary traversal storage
 // in a scratch region. Does not follow symbolic links.
 pub fn remove_tree_in(path: str) !io.IoErr {
@@ -740,7 +833,7 @@ pub fn remove_tree_in(path: str) !io.IoErr {
 // Developer Mode or the symbolic link privilege; without them it fails with
 // PermissionDenied.
 pub fn symbolic_link(target: str, link: str) !io.IoErr {
-  try check(native_symbolic_link(#cast([]const u8, target), #cast([]const u8, link)))
+  try check_op("fs.symbolic_link", link, native_symbolic_link(target, link))
 }
 
 // The target of the symbolic link at path, in the active region. On Windows a
@@ -750,8 +843,8 @@ pub fn read_link(path: str) str!io.IoErr in region out {
   for buf_size <= 65536 {
     region scratch {
       buf := #alloc_many(u8, buf_size)
-      count := native_read_link(#cast([]const u8, path), buf)
-      try check(count)
+      count := native_read_link(path, buf)
+      try check_op("fs.read_link", path, count)
       length := #cast(usize, count)
       if length < buf.len {
         in out {
@@ -763,6 +856,7 @@ pub fn read_link(path: str) str!io.IoErr in region out {
     }
     buf_size *= 2
   }
+  record_error("fs.read_link", path, .Capacity, 0)
   fail .Capacity
 }
 
@@ -770,7 +864,7 @@ pub fn read_link(path: str) str!io.IoErr in region out {
 // has no such call and journals renames itself: there it only checks that
 // path is a directory (NotFound otherwise).
 pub fn sync_directory(path: str) !io.IoErr {
-  try check(native_sync_directory(#cast([]const u8, path)))
+  try check_op("fs.sync_directory", path, native_sync_directory(path))
 }
 
 // Operation flags for lock; combine LockShared or LockExclusive with LockNonBlocking.
@@ -787,14 +881,17 @@ pub const LockUnlock: usize = 8
 // there, and another operation fails with InvalidInput.
 pub fn lock(file: *File, operation: usize) !io.IoErr {
   try usable(file)
-  try check(native_lock(file.descriptor, operation))
+  try check_op("fs.lock", file.path, native_lock(file.descriptor, operation))
 }
 
 // Sets the length of the file at path. A length past math.max_value<i64>() fails with
 // InvalidInput.
 pub fn truncate(path: str, length: usize) !io.IoErr {
-  if length > 9223372036854775807 { fail .InvalidInput }
-  try check(native_truncate(#cast([]const u8, path), length))
+  if length > 9223372036854775807 {
+    record_error("fs.truncate", path, .InvalidInput, 0)
+    fail .InvalidInput
+  }
+  try check_op("fs.truncate", path, native_truncate(path, length))
 }
 
 // A file written under a temporary name and renamed onto its destination
@@ -838,7 +935,7 @@ pub fn atomic_commit_durable(transaction: *AtomicFile, parent_directory: str) !i
 pub fn atomic_abort(transaction: *AtomicFile) {
   if !transaction.active { return }
   close(&transaction.file)
-  _ = native_remove(#cast([]const u8, transaction.temporary))
+  _ = native_remove(transaction.temporary)
   transaction.active = false
 }
 
@@ -853,7 +950,59 @@ pub fn write_atomic(destination: str, temporary: str, source: []const u8) !io.Io
 
 // Writes text to destination atomically through temporary.
 pub fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr {
-  try write_atomic(destination, temporary, #cast([]const u8, text))
+  try write_atomic(destination, temporary, text)
+}
+
+const AtomicHexDigits: []const u8 = "0123456789abcdef"
+
+// Writes source to destination atomically through an auto-generated random
+// sibling temporary file (retrying on collision) and renames it into place.
+pub fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr {
+  if destination.len == 0 {
+    record_error("fs.write_atomic_auto", destination, .InvalidInput, 0)
+    fail .InvalidInput
+  }
+  const suffix_len: usize = 21 // ".tmp." + 16 hex digits
+  region scratch {
+    buf := #alloc_many(u8, destination.len + suffix_len)
+    _ = slice.copy(buf[..destination.len], #cast([]const u8, destination))
+    buf[destination.len] = '.'
+    buf[destination.len + 1] = 't'
+    buf[destination.len + 2] = 'm'
+    buf[destination.len + 3] = 'p'
+    buf[destination.len + 4] = '.'
+    for _ in 0..16 {
+      entropy: [8]u8
+      csprng.fill(entropy[..]) catch {
+        record_error("fs.write_atomic_auto", destination, .InvalidInput, 0)
+        fail .InvalidInput
+      }
+      for i in 0..8 {
+        b := entropy[i]
+        buf[destination.len + 5 + i * 2] = AtomicHexDigits[b >> 4]
+        buf[destination.len + 5 + i * 2 + 1] = AtomicHexDigits[b & 0x0f]
+      }
+      tmp := #cast(str, buf)
+      transaction := atomic_begin(destination, tmp) catch err {
+        case err {
+          .AlreadyExists => { continue }
+          _ => { fail err }
+        }
+      }
+      defer atomic_abort(&transaction)
+      try write(&transaction.file, source)
+      try atomic_commit(&transaction)
+      return
+    }
+    record_error("fs.write_atomic_auto", destination, .AlreadyExists, 0)
+    fail .AlreadyExists
+  }
+}
+
+// Writes text to destination atomically through an auto-generated random
+// sibling temporary file.
+pub fn write_atomic_text_auto(destination: str, text: str) !io.IoErr {
+  try write_atomic_auto(destination, text)
 }
 
 // A per-user directory. Linux follows the XDG base directories: Home is

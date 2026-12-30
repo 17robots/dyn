@@ -670,7 +670,7 @@ fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
       entry := der.next(&entries) catch { break }
       // dNSName [2] IMPLICIT IA5String (tag 0x82)
       if !is_ip && entry.tag == 0x82 {
-        if dns_pattern_matches(entry.content, #cast([]const u8, hostname)) { return true }
+        if dns_pattern_matches(entry.content, hostname) { return true }
       }
       // iPAddress [7] IMPLICIT OCTET STRING (tag 0x87)
       if is_ip4 && entry.tag == 0x87 && entry.content.len == 4 {
@@ -683,7 +683,7 @@ fn match_hostname(cert: *const ParsedCert, hostname: str) bool {
     return false
   }
   // Fallback to Subject CN when no SAN extension is present.
-  if !is_ip && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, #cast([]const u8, hostname)) }
+  if !is_ip && cert.cn.len > 0 { return dns_pattern_matches(cert.cn, hostname) }
   return false
 }
 

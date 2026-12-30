@@ -24,7 +24,7 @@ fn connection_of(response: *http.Response) *Connection {
 
 fn worker_main(worker: *Worker) {
   region slot_mem {
-    worker.slot_reg = #cast(rawptr, &slot_mem)
+    worker.slot_reg = &slot_mem
     defer { worker.slot_reg = nil }
     worker_loop(worker)
   }
@@ -69,6 +69,18 @@ fn bind<T>(handler: fn(*http.Response, *const http.Request, *T) !io.IoErr, state
 // must be the state's type.
 pub fn state<T>(request: *const http.Request) *T {
   return #cast(*Bound<T>, request.context).state
+}
+
+// Sets Config.message_context to a typed state pointer without requiring #raw.
+pub fn set_message_context<C>(config: *Config, context: *C) {
+  if config == nil { return }
+  config.message_context = context
+}
+
+// Recovers the typed state pointer set via set_message_context<C> inside a
+// WebSocket on_message callback without requiring #raw.
+pub fn message_state<C>(msg: *const Message) *C {
+  return #cast(*C, msg.context)
 }
 
 // Zeroed, properly aligned storage for T inside a pre-allocated job slot.

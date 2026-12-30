@@ -69,7 +69,7 @@ pub fn markup(destination: *Writer, value: Trusted) {
 
 // Escaped text.
 pub fn text(destination: *Writer, value: str) {
-  write_escaped(&destination.buffer, #cast([]const u8, value))
+  write_escaped(&destination.buffer, value)
 }
 
 // Writes template with each {} replaced by the next value: Trusted template as
@@ -125,7 +125,7 @@ pub fn print(destination: *Writer, template: str, values: ...any) {
 // One value of print or render.
 fn write_value(destination: *Writer, value: any) {
   case value {
-    str(text) => { write_escaped(&destination.buffer, #cast([]const u8, text)) }
+    str(text) => { write_escaped(&destination.buffer, text) }
     []const u8(text) => { write_escaped(&destination.buffer, text) }
     []u8(text) => { write_escaped(&destination.buffer, text) }
     Trusted(markup) => { fmt.write(&destination.buffer, markup.bytes) }

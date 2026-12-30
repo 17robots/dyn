@@ -32,7 +32,8 @@
     "try",
     "type",
     "union",
-    "use"
+    "use",
+    "yield"
   ],
   "primitive_types": [
     "any",

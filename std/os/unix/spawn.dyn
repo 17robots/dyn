@@ -19,11 +19,12 @@ use io "core/io"
 pub struct StartOptions {
   input: isize, output: isize, error: isize,
   directory: str, group: bool, session: bool,
+  inherit_environment: bool,
 }
 
 // value as a NUL-terminated string in the active region; text holding NUL fails.
 fn c_string(value: str) *const u8!io.IoErr in region {
-  return try c.string_from_bytes(#cast([]const u8, value))
+  return try c.string_from_bytes(value)
 }
 
 fn c_vector(values: []const str) *CString!io.IoErr in region {
@@ -53,7 +54,12 @@ pub fn spawn(path: str, arguments: []const str, environment: []const str, option
   region scratch {
     executable := try c_string(path)
     argv := try c_vector(arguments)
-    envp := try c_vector(environment)
+    envp: *CString = nil
+    if options.inherit_environment && environment.len == 0 {
+      envp = try native_inherit_envp()
+    } else {
+      envp = try c_vector(environment)
+    }
     directory: *const u8 = nil
     if options.directory.len > 0 {
       directory = try c_string(options.directory)

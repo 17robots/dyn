@@ -681,7 +681,7 @@ pub fn send_text(state: *WebSocketConnection, text: str) !io.IoErr {
   if state.client {
     mask = try ws_random_mask()
   }
-  try connection_send(state, 1, #cast([]const u8, text), true, mask)
+  try connection_send(state, 1, text, true, mask)
 }
 
 // Sends a complete binary message (opcode 2), masking automatically for clients.

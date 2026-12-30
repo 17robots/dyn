@@ -85,7 +85,13 @@ fn parse_buffers(
       if long_option == options.len { fail .UnknownOption(argument) }
       inline := name_end < text.len
       if options[long_option].kind == .Bool {
-        if inline { fail .UnexpectedValue(argument) }
+        if inline {
+          raw_bool := text[name_end + 1..]
+          if raw_bool != "true" && raw_bool != "false" { fail .UnexpectedValue(argument) }
+          values[long_option].text = raw_bool
+        } else {
+          values[long_option].text = ""
+        }
       } else if inline {
         values[long_option].text = text[name_end + 1..]
       } else {
@@ -110,6 +116,7 @@ fn parse_buffers(
           }
           short_at = text.len
         } else {
+          values[short_option].text = ""
           short_at += 1
         }
       }
@@ -131,7 +138,7 @@ fn parse_buffers(
       text_value := values[option_index].text
       valid := true
       if definition.kind == .Integer {
-        valid = parses<i64>(text_value)
+        valid = parses<i64>(text_value) || parses<u64>(text_value)
       } else if definition.kind == .Float {
         valid = parses<f64>(text_value)
       } else if definition.kind == .Choice {
@@ -206,11 +213,11 @@ fn render_checked(destination: []u8, program: str, options: []const Option, is_u
     return TextResult{ required: measured.required, failed: true }
   }
   output := destination[..measured.required]
-  if bytes.overlaps(output, #cast([]const u8, program)) {
+  if bytes.overlaps(output, program) {
     return TextResult{ required: measured.required, failed: true }
   }
   for option in options {
-    if bytes.overlaps(output, #cast([]const u8, option.name)) {
+    if bytes.overlaps(output, option.name) {
       return TextResult{ required: measured.required, failed: true }
     }
   }
@@ -286,7 +293,7 @@ fn parse_field<F>(dst: *F, val: Value, opt_idx: usize) !ArgsErr in region {
   const info := #typeof(F)
   #case info.kind {
     .Bool => {
-      dst.* = true
+      dst.* = val.text != "false"
       return
     }
     .String => {
@@ -390,5 +397,15 @@ pub fn parse_struct<T: struct>(arguments: []const str) T!ArgsErr in region out {
       }
     }
   }
-  return result
+  return #take(&result)
+}
+
+// Like parse_struct, skipping argv[0] when given full process arguments such as
+// program.args from process.start() or process.arguments().
+pub fn parse_program_args<T: struct>(program_args: []const str) T!ArgsErr in region {
+  if program_args.len <= 1 {
+    empty: []const str
+    return try parse_struct<T>(empty)
+  }
+  return try parse_struct<T>(program_args[1..])
 }

@@ -306,6 +306,17 @@ fn line_ended(state: *Reader) []const u8 {
   return ""
 }
 
+// One line read from a buffered Reader. eof is true when the input ended
+// before another line could be read.
+pub struct Line { text: str, eof: bool }
+
+// Like read_line, returning a Line{ text: str, eof: bool } so callers do not
+// have to inspect state.ended or cast []const u8 to str.
+pub fn next_line(state: *Reader) Line!io.IoErr {
+  raw := try read_line(state)
+  return Line{ text: #cast(str, raw), eof: state.ended }
+}
+
 // Drops the rest of a line longer than the storage.
 fn line_too_long(state: *Reader) io.IoErr {
   state.start = state.end
@@ -322,4 +333,148 @@ fn compact(state: *Reader) {
   }
   state.start = 0
   state.end = count
+}
+
+// Constructs a Writer with buffer storage allocated in the active region.
+// capacity == 0 defaults to 4096 bytes.
+pub fn writer_alloc(destination: io.Writer, capacity: usize) Writer in region {
+  size := if capacity == 0 { 4096 } else { capacity }
+  return writer(destination, #alloc_many(u8, size))
+}
+
+// Constructs a Reader with buffer storage allocated in the active region.
+// capacity == 0 defaults to 4096 bytes.
+pub fn reader_alloc(source: io.Reader, capacity: usize) Reader in region {
+  size := if capacity == 0 { 4096 } else { capacity }
+  return reader(source, #alloc_many(u8, size))
+}
+
+// Direct write convenience methods on *Writer (no writer_adapter boilerplate needed).
+pub fn write(state: *Writer, source: []const u8) !io.IoErr {
+  try io.write(writer_adapter(state), source)
+}
+
+pub fn write_str(state: *Writer, text: str) !io.IoErr {
+  try io.write(writer_adapter(state), text)
+}
+
+pub fn write_byte(state: *Writer, byte: u8) !io.IoErr {
+  buf: [1]u8 = [byte]
+  try io.write(writer_adapter(state), buf[..])
+}
+
+pub fn print(state: *Writer, template: str, arguments: ...any) !io.IoErr {
+  try io.print_arguments(writer_adapter(state), template, arguments)
+}
+
+pub fn println(state: *Writer, template: str, arguments: ...any) !io.IoErr {
+  try io.println_arguments(writer_adapter(state), template, arguments)
+}
+
+// Direct read convenience methods on *Reader (no reader_adapter boilerplate needed).
+pub fn read(state: *Reader, destination: []u8) usize!io.IoErr {
+  return try io.read(reader_adapter(state), destination)
+}
+
+pub fn read_byte(state: *Reader) u8!io.IoErr {
+  buf: [1]u8
+  got := try read(state, buf[..])
+  if got == 0 { fail .InvalidInput }
+  return buf[0]
+}
+
+// Reads one line (stripping trailing \n or \r\n) into the active region,
+// handling lines longer than state.storage.len up to maximum bytes (0 = 64 KiB).
+pub fn read_line_alloc(state: *Reader, maximum: usize) Line!io.IoErr in region out {
+  limit := if maximum == 0 { 65536 } else { maximum }
+  region scratch(from: &out) {
+    acc: [..]u8
+    saw_any := false
+    for {
+      if state.start < state.end {
+        saw_any = true
+        avail := state.storage[state.start..state.end]
+        nl := bytes.find_byte(avail, '\n') catch avail.len
+        take := nl
+        if acc.len + take > limit { fail .Capacity }
+        for i in 0..take {
+          #push(&acc, avail[i])
+        }
+        if nl < avail.len {
+          state.start += nl + 1
+          if acc.len > 0 && acc[acc.len - 1] == '\r' {
+            _ = #pop(&acc) catch {}
+          }
+          break
+        }
+        state.start = state.end
+      }
+      if state.input_done {
+        if !saw_any {
+          state.ended = true
+          return Line{ text: "", eof: true }
+        }
+        break
+      }
+      state.start = 0
+      state.end = 0
+      got := try io.read(state.source, state.storage)
+      if got == 0 {
+        state.input_done = true
+        if !saw_any {
+          state.ended = true
+          return Line{ text: "", eof: true }
+        }
+        break
+      }
+      state.end = got
+    }
+    state.ended = false
+    if acc.len == 0 { return Line{ text: "", eof: false } }
+    in out {
+      copy_buf := #alloc_many(u8, acc.len)
+      _ = slice.copy(copy_buf, acc)
+      return Line{ text: #cast(str, copy_buf), eof: false }
+    }
+  }
+}
+
+// Reads all remaining bytes from source into the active region, failing with
+// Capacity if the stream exceeds maximum bytes.
+pub fn read_all(source: io.Reader, maximum: usize) []u8!io.IoErr in region out {
+  region scratch(from: &out) {
+    acc: [..]u8
+    chunk: [4096]u8
+    for {
+      remaining := maximum - acc.len
+      limit := chunk.len
+      if remaining < limit { limit = remaining }
+      if limit == 0 {
+        probe: [1]u8
+        got := try io.read(source, probe[..])
+        if got > 0 { fail .Capacity }
+        break
+      }
+      got := try io.read(source, chunk[..limit])
+      if got == 0 { break }
+      for i in 0..got {
+        #push(&acc, chunk[i])
+      }
+    }
+    if acc.len == 0 {
+      empty: []u8
+      return empty
+    }
+    in out {
+      result := #alloc_many(u8, acc.len)
+      _ = slice.copy(result, acc)
+      return result
+    }
+  }
+}
+
+// Reads all remaining bytes from source into the active region as str, failing
+// with Capacity if the stream exceeds maximum bytes.
+pub fn read_all_text(source: io.Reader, maximum: usize) str!io.IoErr in region {
+  return #cast(str, try read_all(source, maximum))
 }

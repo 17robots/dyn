@@ -11,7 +11,7 @@ const DefaultExtensions: []const u8 = ".COM;.EXE;.BAT;.CMD"
 // rules. Fails with NotFound when PATH is unset or holds no match.
 pub fn find_executable(name: str) str!io.IoErr in region {
   empty: []const u8
-  return #cast(str, try find_program(#cast([]const u8, name), empty, true))
+  return #cast(str, try find_program(name, empty, true))
 }
 
 // The path of the program name, looked up in search, a list of directories
@@ -34,7 +34,7 @@ pub fn find_executable(name: str) str!io.IoErr in region {
 // nothing matches.
 pub fn find_executable_in(name: str, search: str) str!io.IoErr in region {
   search_bytes := #cast([]const u8, search)
-  return #cast(str, try find_program(#cast([]const u8, name), search_bytes, false))
+  return #cast(str, try find_program(name, search_bytes, false))
 }
 
 fn find_program(name: []const u8, given: []const u8, from_environment: bool) []u8!io.IoErr in region out {
@@ -48,11 +48,11 @@ fn find_program(name: []const u8, given: []const u8, from_environment: bool) []u
           _ => { fail err }
         }
       }
-      search = #cast([]const u8, search_str)
+      search = search_str
     }
     extensions: []const u8 = DefaultExtensions
     if WindowsPaths {
-      extensions = #cast([]const u8, environment_or("PATHEXT", #cast(str, DefaultExtensions)))
+      extensions = environment_or("PATHEXT", #cast(str, DefaultExtensions))
       if extensions.len == 0 {
         extensions = DefaultExtensions
       }

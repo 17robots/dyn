@@ -25,7 +25,10 @@ fn native_stream(stream: Redirect) isize {
   if stream.set { return stream.handle }
   return -1
 }
-// Zero is valid: inherit all three streams, the parent's environment and directory.
+// Zero is valid: inherit all three streams and the parent's working directory.
+// An empty environment gives the child an empty environment unless
+// inherit_environment is true (process.run and process.run_with inherit by
+// default unless RunOptions.clear_environment is set).
 //
 // group starts the child at the root of its own process tree, so that
 // terminate_tree and close end it together with every descendant. On Linux
@@ -36,7 +39,15 @@ fn native_stream(stream: Redirect) isize {
 // process it creates joins the job too. A child in its own group is outside
 // the terminal's foreground group: Ctrl-C at the terminal does not reach it,
 // and on Linux and macOS reading the terminal stops it, so redirect its input.
-pub struct Options { input: Redirect, output: Redirect, error: Redirect, environment: []const str, directory: str, group: bool }
+pub struct Options {
+  input: Redirect,
+  output: Redirect,
+  error: Redirect,
+  environment: []const str,
+  directory: str,
+  group: bool,
+  inherit_environment: bool,
+}
 // A running child process, allocated in the active region; pass the pointer
 // around rather than copying the Child. active is true until a wait or close
 // reaps it. group is true from a spawn with Options.group until close; job is
@@ -62,12 +73,12 @@ pub fn errors_str(captured: *const Captured) str {
 // it). std/process/pty checks its inputs the same way.
 pub fn check_spawn(path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr {
   if path.len == 0 || arguments.len == 0 { fail .InvalidInput }
-  if has_nul(#cast([]const u8, path)) || has_nul(#cast([]const u8, directory)) { fail .InvalidInput }
+  if has_nul(path) || has_nul(directory) { fail .InvalidInput }
   for argument in arguments {
-    if has_nul(#cast([]const u8, argument)) { fail .InvalidInput }
+    if has_nul(argument) { fail .InvalidInput }
   }
   for entry in environment {
-    if entry.len == 0 || entry[0] == '=' || has_nul(#cast([]const u8, entry)) { fail .InvalidInput }
+    if entry.len == 0 || entry[0] == '=' || has_nul(entry) { fail .InvalidInput }
     equal: bool = false
     for environment_byte in entry {
       if environment_byte == '=' {
@@ -144,7 +155,7 @@ pub fn close(child: *Child) {
 // Zero limits are unlimited. timeout is nanoseconds, checked to the
 // millisecond; zero or negative is infinite. no_wait stops at the first check
 // instead.
-pub struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize }
+pub struct CaptureOptions { timeout: i64, no_wait: bool, output_limit: usize, error_limit: usize, input: []const u8 }
 
 // Drains both streams fairly into slices in the active region.
 // A timeout or limit is not a failure: the capture stops, keeps the output so
@@ -156,13 +167,26 @@ pub fn capture(path: str, arguments: []const str,
   configuration: Options, policy: CaptureOptions) Captured!io.IoErr in region out {
   config := configuration
   borrowed_input: isize = -1
+  stdin_write: isize = -1
+  stdin_read: isize = -1
   if config.input.set {
     borrowed_input = try duplicate_native(config.input.handle)
     config.input = redirect(borrowed_input)
+  } else if policy.input.len > 0 {
+    sp := try open_pipe(PipeOptions{ nonblocking_output: PipeNonblocking })
+    stdin_read = sp.input
+    stdin_write = sp.output
+    config.input = redirect(stdin_read)
   }
   defer {
     if borrowed_input >= 0 {
       close_native(borrowed_input)
+    }
+    if stdin_read >= 0 {
+      close_native(stdin_read)
+    }
+    if stdin_write >= 0 {
+      close_native(stdin_write)
     }
   }
   // The read ends do not block where capture polls them (Linux and macOS);
@@ -184,7 +208,12 @@ pub fn capture(path: str, arguments: []const str,
     }
     close_native(stdout.output)
     close_native(stderr.output)
+    if stdin_read >= 0 {
+      close_native(stdin_read)
+      stdin_read = -1
+    }
     defer close(child)
+    in_offset: usize = 0
     has_deadline := policy.no_wait || policy.timeout > 0
     wait_limit: u64 = 0
     if !policy.no_wait && has_deadline {
@@ -201,6 +230,25 @@ pub fn capture(path: str, arguments: []const str,
     buffer: [65536]u8
     outer: for {
       progress: bool = false
+      if stdin_write >= 0 {
+        if in_offset < policy.input.len {
+          wrote := write_pipe(stdin_write, policy.input[in_offset..]) catch err {
+            if err == .WouldBlock { yield 0 }
+            close_native(stdin_write)
+            stdin_write = -1
+            yield 0
+          }
+          if wrote > 0 {
+            in_offset += wrote
+            progress = true
+          }
+        }
+        if stdin_write >= 0 && in_offset >= policy.input.len {
+          close_native(stdin_write)
+          stdin_write = -1
+          progress = true
+        }
+      }
       for stream_index in 0..2 {
         ended := out_end
         handle := stdout.input
@@ -288,7 +336,8 @@ pub fn capture_text(path: str, arguments: []const str,
 }
 
 // Options for run_with. Zero fields inherit directory and environment with no
-// timeout or output limit.
+// timeout or output limit. Set clear_environment to run with an empty
+// environment when environment is empty.
 pub struct RunOptions {
   directory: str,
   environment: []const str,
@@ -296,6 +345,8 @@ pub struct RunOptions {
   output_limit: usize,
   error_limit: usize,
   group: bool,
+  clear_environment: bool,
+  input: []const u8,
 }
 
 // Runs arguments (resolving arguments[0] on PATH when it contains no separator)
@@ -312,11 +363,13 @@ pub fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoE
           directory: options.directory,
           environment: options.environment,
           group: options.group,
+          inherit_environment: !options.clear_environment && options.environment.len == 0,
         },
         CaptureOptions{
           timeout: options.timeout,
           output_limit: options.output_limit,
           error_limit: options.error_limit,
+          input: options.input,
         },
       )
     }
@@ -340,10 +393,54 @@ pub fn check_exit(captured: *const CapturedText) !io.IoErr {
   if captured.exit.code != 0 { fail .System(#cast(isize, captured.exit.code)) }
 }
 
+// Fails when a raw byte-captured process timed out, hit a limit, was signaled,
+// or exited with a nonzero status code (parallel to check_exit).
+pub fn check_exit_bytes(captured: *const Captured) !io.IoErr {
+  if captured.timed_out { fail .WouldBlock }
+  if captured.limit_reached { fail .Capacity }
+  if !captured.exit.finished { fail .InvalidInput }
+  if captured.exit.signal != 0 { fail .Interrupted }
+  if captured.exit.code != 0 { fail .System(#cast(isize, captured.exit.code)) }
+}
+
+// Runs arguments like run_with() and fails if the child times out, hits an
+// output limit, is signaled, or exits with a nonzero status code.
+pub fn run_with_checked(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region {
+  captured := try run_with(arguments, options)
+  try check_exit(&captured)
+  return captured
+}
+
 // Runs arguments like run() and fails if the child times out, hits an output
 // limit, is signaled, or exits with a nonzero status code.
 pub fn run_checked(arguments: []const str) CapturedText!io.IoErr in region {
   captured := try run(arguments)
   try check_exit(&captured)
   return captured
+}
+
+// Runs arguments with inherited stdio (live stdout/stderr/stdin) and returns
+// the child's Exit status without allocating output buffers.
+pub fn status_with(arguments: []const str, options: RunOptions) Exit!io.IoErr {
+  if arguments.len == 0 || arguments[0].len == 0 { fail .InvalidInput }
+  region scratch {
+    resolved := try find_executable(arguments[0])
+    child := try spawn(
+      resolved,
+      arguments,
+      Options{
+        directory: options.directory,
+        environment: options.environment,
+        group: options.group,
+        inherit_environment: !options.clear_environment && options.environment.len == 0,
+      },
+    )
+    defer close(child)
+    return try wait(child, false)
+  }
+}
+
+// Runs arguments with inherited stdio and default RunOptions.
+pub fn status(arguments: []const str) Exit!io.IoErr {
+  return try status_with(arguments, RunOptions{})
 }

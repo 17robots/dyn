@@ -255,7 +255,7 @@ static void expression(Dump *d, const DynIrExpr *e) {
         type(d,"operand_type",(DynType)e->integer);
       } else EX("operand",e->left);
       break;
-    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_TAKE:
+    case DYN_EXPR_TRY: case DYN_EXPR_CATCH: case DYN_EXPR_IF: case DYN_EXPR_CASE: case DYN_EXPR_TAKE:
     case DYN_EXPR_REGION_CONFIG: case DYN_EXPR_ALLOC: case DYN_EXPR_ALLOC_MANY: case DYN_EXPR_CLEAR:
     case DYN_EXPR_PUSH: case DYN_EXPR_POP: case DYN_EXPR_DELETE: case DYN_EXPR_REMOVE: case DYN_EXPR_RESERVE: case DYN_EXPR_GET: case DYN_EXPR_SET:
     case DYN_EXPR_TIE: case DYN_EXPR_RACE_SYNC: case DYN_EXPR_METAOF: break;
@@ -303,7 +303,7 @@ static void statement(Dump *d,const DynIrStmt *s) {
       flag(d,"block",s->defer_block);
       BODY("body",s->body_start,s->body_count);
       break;
-    case DYN_STMT_FAIL: case DYN_STMT_ERRDEFER: case DYN_STMT_REGION: case DYN_STMT_IN:
+    case DYN_STMT_FAIL: case DYN_STMT_ERRDEFER: case DYN_STMT_REGION: case DYN_STMT_IN: case DYN_STMT_YIELD:
       break;
   }
 }

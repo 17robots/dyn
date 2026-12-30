@@ -22,7 +22,7 @@ struct Unit { codepoint: u32, width: usize }
 
 fn unit_at(text: str, offset: usize) Unit {
   if text[offset] < 128 { return Unit{ codepoint: text[offset], width: 1 } }
-  decoded := utf8.decode(#cast([]const u8, text), offset)
+  decoded := utf8.decode(text, offset)
   if decoded.valid { return Unit{ codepoint: decoded.codepoint, width: decoded.width } }
   // Invalid bytes live above the code point range so they never meet a
   // real one.
@@ -182,7 +182,7 @@ pub fn word_prefix_match(text: str, query: str) bool {
 fn word_with_prefix(text: str, word: str) bool {
   for at in 0..text.len {
     if text.len - at < word.len { return false }
-    if word_start(text, at) && bytes.equal_ascii_fold(#cast([]const u8, text[at..at + word.len]), #cast([]const u8, word)) { return true }
+    if word_start(text, at) && bytes.equal_ascii_fold(text[at..at + word.len], word) { return true }
   }
   return false
 }
@@ -191,7 +191,7 @@ fn word_with_prefix(text: str, word: str) bool {
 pub fn substring_match(text: str, query: str) bool {
   if query.len > text.len { return false }
   for at in 0..text.len - query.len + 1 {
-    if bytes.equal_ascii_fold(#cast([]const u8, text[at..at + query.len]), #cast([]const u8, query)) { return true }
+    if bytes.equal_ascii_fold(text[at..at + query.len], query) { return true }
   }
   return false
 }

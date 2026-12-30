@@ -93,14 +93,14 @@ fn text_equal_fail(message: str, actual: []const u8) {
 
 // Panics unless haystack contains needle.
 pub fn expect_contains(haystack: str, needle: str, message: str) {
-  if bytes.contains(#cast([]const u8, haystack), #cast([]const u8, needle)) { return }
+  if bytes.contains(haystack, needle) { return }
   storage: [2048]u8
   buf := fmt.buffer(storage[..])
   fmt.write_str(&buf, message)
   fmt.write_str(&buf, "\n  missing:  ")
-  fmt.write_quoted(&buf, #cast([]const u8, needle))
+  fmt.write_quoted(&buf, needle)
   fmt.write_str(&buf, "\n  haystack: ")
-  fmt.write_quoted(&buf, #cast([]const u8, haystack))
+  fmt.write_quoted(&buf, haystack)
   #panic(fmt.text(&buf))
 }
 
@@ -120,7 +120,7 @@ pub fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: 
 // Panics unless text is empty.
 pub fn expect_empty(text: str, message: str) {
   if text.len == 0 { return }
-  text_not_equal(message, #cast([]const u8, text), "")
+  text_not_equal(message, text, "")
 }
 
 // Snapshot of the active region's used bytes and allocation count taken by
@@ -230,9 +230,9 @@ pub fn expect_snapshot(path: str, actual: str) {
       storage: [2048]u8
       buf := fmt.buffer(storage[..])
       fmt.print(&buf, "snapshot mismatch: {} (run 'dyn test --update' to accept)\n  expected: ", path)
-      fmt.write_quoted(&buf, #cast([]const u8, expected))
+      fmt.write_quoted(&buf, expected)
       fmt.write_str(&buf, "\n  actual:   ")
-      fmt.write_quoted(&buf, #cast([]const u8, actual))
+      fmt.write_quoted(&buf, actual)
       #panic(fmt.text(&buf))
     }
   }

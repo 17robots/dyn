@@ -352,7 +352,7 @@ static void vet_take_expr(VetTakeCtx *ctx, DynExprId id, unsigned depth) {
     }
     return;
   }
-  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
+  if (dyn_expr_has_block(e)) {
     vet_take_expr(ctx, e->left, depth + 1);
     bool *saved = malloc(ctx->local_count * sizeof(*saved));
     DynSpan *saved_sp = malloc(ctx->local_count * sizeof(*saved_sp));
@@ -360,8 +360,10 @@ static void vet_take_expr(VetTakeCtx *ctx, DynExprId id, unsigned depth) {
       memcpy(saved, ctx->taken, ctx->local_count * sizeof(*saved));
       memcpy(saved_sp, ctx->take_span, ctx->local_count * sizeof(*saved_sp));
       (void)vet_take_block(ctx, e->item_start, e->item_count, depth + 1);
-      memcpy(ctx->taken, saved, ctx->local_count * sizeof(*saved));
-      memcpy(ctx->take_span, saved_sp, ctx->local_count * sizeof(*saved_sp));
+      if (e->kind == DYN_EXPR_CATCH) {
+        memcpy(ctx->taken, saved, ctx->local_count * sizeof(*saved));
+        memcpy(ctx->take_span, saved_sp, ctx->local_count * sizeof(*saved_sp));
+      }
     }
     free(saved);
     free(saved_sp);
@@ -503,7 +505,7 @@ static bool vet_expr_has_take(const DynAstProgram *a, DynExprId id, unsigned dep
   if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return false;
   const DynAstExpr *e = &a->expressions[id];
   if (e->kind == DYN_EXPR_TAKE) return true;
-  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
+  if (dyn_expr_has_block(e)) {
     if (vet_expr_has_take(a, e->left, depth + 1)) return true;
     return vet_block_has_take(a, e->item_start, e->item_count, depth + 1);
   }

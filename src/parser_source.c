@@ -150,6 +150,11 @@ static uint32_t src_statement(Parser *p);
 static uint32_t src_if(Parser *p);
 static uint32_t src_for(Parser *p);
 static uint32_t src_case(Parser *p);
+static uint32_t parser_src_value_block(Parser *p);
+static bool src_is_fail_stmt(Parser *p);
+static bool src_is_region_stmt(Parser *p);
+uint32_t parser_src_stmt(Parser *p) { return src_statement(p); }
+bool parser_src_is_fail_stmt(Parser *p) { return src_is_fail_stmt(p); }
 /* Unparenthesized struct literals are disallowed directly in if/for/case
    headers, so the header's opening '{' is never mistaken for a struct literal. */
 static uint32_t src_condition(Parser *p) {
@@ -181,6 +186,21 @@ static uint32_t src_if(Parser *p) {
     parser_append(p, &first, &last, src_node(p, SRC_ELSE, begin, src_end(p, child, begin), child));
   }
   return mark(p, src_node(p, SRC_IF, start, src_end(p, last, start), first), comptime ? EXP_COMPTIME : 0);
+}
+uint32_t parser_src_if_expr(Parser *p) {
+  uint32_t start = p->token.start, first = NONE, last = NONE;
+  expect(p, "if");
+  parser_append(p, &first, &last, src_condition(p));
+  parser_append(p, &first, &last, parser_src_value_block(p));
+  if (p->tree->error) return NONE;
+  if (!is(p, "else")) {
+    parser_fail(p, p->token.start, "expression `if` requires an `else` branch");
+    return NONE;
+  }
+  uint32_t begin = p->token.start; parser_lex(p);
+  uint32_t child = is(p, "if") ? parser_src_if_expr(p) : parser_src_value_block(p);
+  parser_append(p, &first, &last, src_node(p, SRC_ELSE, begin, src_end(p, child, begin), child));
+  return parser_node(p, EXP_IF, start, src_end(p, last, start), first, (Token){0});
 }
 /* `if` is a statement only. */
 /* #step was removed: a condition loop says the same. */
@@ -342,11 +362,15 @@ static bool src_extract_case_binding(Parser *p, bool comptime, uint32_t *pattern
   *pattern = callee;
   return true;
 }
-static uint32_t src_case(Parser *p) {
+static uint32_t src_case_body(Parser *p, bool is_expr) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  bool comptime = take(p, "#case");
+  bool comptime = !is_expr && take(p, "#case");
   if (!comptime) expect(p, "case");
   parser_append(p, &first, &last, src_condition(p)); expect(p, "{");
+  uint32_t prev_bracket = p->bracket_depth;
+  bool prev_no_struct = p->no_struct_literal;
+  p->bracket_depth = 0;
+  p->no_struct_literal = false;
   while (!is(p, "}") && !p->tree->error) {
     uint32_t begin = p->token.start, af = NONE, al = NONE;
     bool wildcard = false, pointer = false;
@@ -429,7 +453,14 @@ static uint32_t src_case(Parser *p) {
     }
     expect(p, "=>");
     if (is(p, "{")) {
-      parser_append(p, &af, &al, parser_src_block(p));
+      parser_append(p, &af, &al, is_expr ? parser_src_value_block(p) : parser_src_block(p));
+    } else if (is_expr && !is(p, "return") && !is(p, "break") && !is(p, "continue") &&
+               !is(p, "yield") && !is(p, "#panic") && !src_is_fail_stmt(p)) {
+      uint32_t sbegin = p->token.start;
+      uint32_t expr = parser_expression(p, 0);
+      uint32_t send = src_end(p, expr, sbegin);
+      uint32_t yld = expr != NONE ? src_node(p, SRC_YIELD, sbegin, send, expr) : NONE;
+      parser_append(p, &af, &al, src_node(p, SRC_BLOCK, sbegin, send, yld));
     } else {
       uint32_t sbegin = p->token.start;
       uint32_t single = src_statement(p);
@@ -439,9 +470,14 @@ static uint32_t src_case(Parser *p) {
         (wildcard ? EXP_WILDCARD : 0) | (pointer ? EXP_POINTER_BINDING : 0)));
     if (is(p, ",")) parser_fail(p, p->token.start, "case arms are not separated by commas");
   }
+  p->bracket_depth = prev_bracket;
+  p->no_struct_literal = prev_no_struct;
   uint32_t end = p->token.end; expect(p, "}");
-  return mark(p, src_node(p, SRC_CASE, start, end, first), comptime ? EXP_COMPTIME : 0);
+  return mark(p, parser_node(p, is_expr ? EXP_CASE : (ExpKind)SRC_CASE, start, end, first, (Token){0}),
+              comptime ? EXP_COMPTIME : 0);
 }
+static uint32_t src_case(Parser *p) { return src_case_body(p, false); }
+uint32_t parser_src_case_expr(Parser *p) { return src_case_body(p, true); }
 static bool src_is_fail_stmt(Parser *p) {
   if (!is(p, "fail")) return false;
   if (p->token.end < p->length && (p->text[p->token.end] == '.' || p->text[p->token.end] == '('))
@@ -458,7 +494,7 @@ static bool src_expression_builtin(Parser *p) {
   return false;
 }
 static bool src_expression_start(Parser *p) {
-  if (is(p, "return") || is(p, "break") || is(p, "continue") ||
+  if (is(p, "return") || is(p, "break") || is(p, "continue") || is(p, "yield") ||
       is(p, "const") || is(p, "for") ||
       is(p, "defer") || is(p, "errdefer") || is(p, "type") || src_distinct_removed(p) ||
       src_is_fail_stmt(p)) return false;
@@ -645,6 +681,15 @@ static uint32_t src_statement_body(Parser *p) {
     }
     return src_node(p, SRC_RETURN, start, src_end(p, child, end), child);
   }
+  if (is(p, "yield")) {
+    uint32_t end = p->token.end; parser_lex(p);
+    if (p->token.newline || is(p, "}") || p->token.kind == END || !src_expression_start(p)) {
+      parser_fail(p, p->token.start, "`yield` requires a value");
+      return NONE;
+    }
+    uint32_t child = parser_expression(p, 0);
+    return src_node(p, SRC_YIELD, start, src_end(p, child, end), child);
+  }
   if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil") &&
       (parser_src_next_is(p, ":") || parser_src_next_is(p, ":="))) {
     Parser probe = *p; ExpTree scratch = {0}; probe.tree = &scratch;
@@ -764,9 +809,45 @@ static bool src_typed_array_literal(Parser *p) {
   Token next = src_peek(p);
   return next.kind != END && next.start < p->length && p->text[next.start] == '{';
 }
-uint32_t parser_src_block(Parser *p) {
+static bool src_is_stmt_only_start(Parser *p) {
+  if (is(p, "return") || is(p, "break") || is(p, "continue") || is(p, "yield") ||
+      is(p, "for") || is(p, "#for") || is(p, "#if") || is(p, "#case") ||
+      is(p, "defer") || is(p, "errdefer") || is(p, "const") || is(p, "type") ||
+      is(p, "#panic") || is(p, "#assert") || is(p, "in") || is(p, "{") ||
+      src_distinct_removed(p) || src_is_fail_stmt(p) || src_is_region_stmt(p))
+    return true;
+  if (p->token.kind == NAME && !is(p, "true") && !is(p, "false") && !is(p, "nil") &&
+      (parser_src_next_is(p, ":") || parser_src_next_is(p, ":=")))
+    return true;
+  return false;
+}
+static uint32_t parser_src_block_impl(Parser *p, bool allow_value_shorthand) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
   expect(p, "{");
+  uint32_t prev_bracket = p->bracket_depth;
+  bool prev_no_struct = p->no_struct_literal;
+  p->bracket_depth = 0;
+  p->no_struct_literal = false;
+  if (allow_value_shorthand && !is(p, "}") && p->token.kind != END && !p->tree->error &&
+      !src_is_stmt_only_start(p)) {
+    Parser saved = *p;
+    uint32_t count = p->tree->count;
+    uint32_t err_count = p->tree->error_count;
+    uint32_t expr = parser_expression(p, 0);
+    if (!p->tree->error && expr != NONE && is(p, "}")) {
+      uint32_t yld = src_node(p, SRC_YIELD, p->tree->nodes[expr].start, p->tree->nodes[expr].end, expr);
+      p->bracket_depth = prev_bracket;
+      p->no_struct_literal = prev_no_struct;
+      uint32_t end = p->token.end; expect(p, "}");
+      return src_node(p, SRC_BLOCK, start, end, yld);
+    }
+    if (!src_restore(p, saved, count)) {
+      p->bracket_depth = prev_bracket;
+      p->no_struct_literal = prev_no_struct;
+      return NONE;
+    }
+    p->tree->error_count = err_count;
+  }
   while (!is(p, "}") && !p->tree->error && p->token.kind != END) {
     Parser saved = *p; uint32_t count = p->tree->count;
     uint32_t statement = src_statement(p);
@@ -779,9 +860,13 @@ uint32_t parser_src_block(Parser *p) {
     if (p->tree->error) statement = src_recover(p, saved, count, false);
     parser_append(p, &first, &last, statement);
   }
+  p->bracket_depth = prev_bracket;
+  p->no_struct_literal = prev_no_struct;
   uint32_t end = p->token.end; expect(p, "}");
   return src_node(p, SRC_BLOCK, start, end, first);
 }
+uint32_t parser_src_block(Parser *p) { return parser_src_block_impl(p, false); }
+static uint32_t parser_src_value_block(Parser *p) { return parser_src_block_impl(p, true); }
 static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last);
 static uint32_t src_param(Parser *p, bool variadic_allowed) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
