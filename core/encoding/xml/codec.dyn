@@ -426,22 +426,24 @@ pub fn marshal<T: struct>(root_name: str, value: T) str!io.IoErr in region out {
   }
 }
 
-fn xml_unescape_into(b: *strings.Builder, raw: []const u8) !parse.ParseErr in region {
+// Unescapes raw XML text into dst[start_pos..] (caller guarantees dst.len - start_pos >= raw.len,
+// because unescaping never expands byte length). Returns the new write offset.
+fn xml_unescape_into_slice(dst: []u8, start_pos: usize, raw: []const u8) usize!parse.ParseErr {
+  pos := start_pos
   at: usize = 0
   for at < raw.len {
-    if raw[at] != '&' {
-      start := at
-      for at < raw.len && raw[at] != '&' {
-        at += 1
-      }
-      strings.push_bytes(b, raw[start..at])
-      continue
+    rel := bytes.find_byte(raw[at..], '&') catch {
+      rem := raw.len - at
+      _ = slice.copy(dst[pos..pos + rem], raw[at..])
+      return pos + rem
     }
-    end := at + 1
-    for end < raw.len && raw[end] != ';' {
-      end += 1
+    if rel > 0 {
+      _ = slice.copy(dst[pos..pos + rel], raw[at..at + rel])
+      pos += rel
+      at += rel
     }
-    if end == raw.len { fail .Invalid(at) }
+    semi := bytes.find_byte(raw[at + 1..], ';') catch { fail .Invalid(at) }
+    end := at + 1 + semi
     entity := raw[at + 1..end]
     if entity.len > 0 && entity[0] == '#' {
       idx: usize = 1
@@ -459,107 +461,131 @@ fn xml_unescape_into(b: *strings.Builder, raw: []const u8) !parse.ParseErr in re
         idx += 1
       }
       if !xml_character(code) { fail .Invalid(at) }
-      encoded: [4]u8
-      w := utf8.encode(encoded[..], code)
+      w := utf8.encode(dst[pos..], code)
       if w == 0 { fail .Invalid(at) }
-      strings.push_bytes(b, encoded[..w])
+      pos += w
     } else if bytes.equal(entity, "amp") {
-      strings.push_byte(b, '&')
+      dst[pos] = '&'
+      pos += 1
     } else if bytes.equal(entity, "lt") {
-      strings.push_byte(b, '<')
+      dst[pos] = '<'
+      pos += 1
     } else if bytes.equal(entity, "gt") {
-      strings.push_byte(b, '>')
+      dst[pos] = '>'
+      pos += 1
     } else if bytes.equal(entity, "quot") {
-      strings.push_byte(b, '"')
+      dst[pos] = '"'
+      pos += 1
     } else if bytes.equal(entity, "apos") {
-      strings.push_byte(b, 39)
+      dst[pos] = 39
+      pos += 1
     } else {
       fail .Invalid(at)
     }
     at = end + 1
   }
+  return pos
 }
 
-fn xml_unescape(raw: []const u8) str!parse.ParseErr in region out {
-  if raw.len == 0 { return "" }
-  has_amp := false
-  for c in raw {
-    if c == '&' {
-      has_amp = true
-      break
-    }
+fn xml_unescape_owned(raw: []const u8) []u8!parse.ParseErr in region {
+  if raw.len == 0 {
+    empty: []u8
+    return empty
   }
-  if !has_amp {
+  _ = bytes.find_byte(raw, '&') catch {
     copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
     _ = slice.copy(copied, raw)
-    return #cast(str, copied)
+    return copied
   }
-  region scratch(from: &out) {
-    b := strings.make_builder(raw.len)
-    try xml_unescape_into(&b, raw)
-    decoded := strings.bytes(&b)
-    in out {
-      if decoded.len == 0 { return "" }
-      copied := #try_alloc_many(u8, decoded.len) catch { fail .TooLarge(0) }
-      _ = slice.copy(copied, decoded)
-      return #cast(str, copied)
+  if raw.len <= 256 {
+    buf: [256]u8
+    n := try xml_unescape_into_slice(buf[..], 0, raw)
+    if n == 0 {
+      empty: []u8
+      return empty
     }
+    copied := #try_alloc_many(u8, n) catch { fail .TooLarge(0) }
+    _ = slice.copy(copied, buf[..n])
+    return copied
   }
+  copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
+  n := try xml_unescape_into_slice(copied, 0, raw)
+  return copied[..n]
 }
 
-struct XmlAttrLookup {
-  found: bool,
-  value: str,
-}
-
-fn xml_find_attr(elem: *const Node, name: []const u8) XmlAttrLookup!parse.ParseErr in region {
-  scan := attributes(Event{ attributes: elem.attributes })
-  for try next_attribute(&scan) {
-    if bytes.equal(scan.item.name, name) {
-      val := try xml_unescape(scan.item.value)
-      return XmlAttrLookup{ found: true, value: val }
-    }
-  }
-  return XmlAttrLookup{ found: false, value: "" }
-}
-
-fn xml_collect_text(elem: *const Node) str!parse.ParseErr in region out {
-  region scratch(from: &out) {
-    b := strings.make_builder(32)
-    item: *const Node = elem.first
-    for !is_missing(item) {
-      if item.kind == .Text {
-        try xml_unescape_into(&b, item.text)
-      } else if item.kind == .Cdata {
-        strings.push_bytes(&b, item.text)
+fn xml_collect_text_into_slice(elem: *const Node, dst: []u8) usize!parse.ParseErr {
+  pos: usize = 0
+  item: *const Node = elem.first
+  for !is_missing(item) {
+    if item.kind == .Text {
+      pos = try xml_unescape_into_slice(dst, pos, item.text)
+    } else if item.kind == .Cdata {
+      if item.text.len > 0 {
+        _ = slice.copy(dst[pos..pos + item.text.len], item.text)
+        pos += item.text.len
       }
-      item = next_sibling(item)
     }
-    raw := strings.bytes(&b)
-    in out {
-      if raw.len == 0 { return "" }
-      copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
-      _ = slice.copy(copied, raw)
-      return #cast(str, copied)
-    }
+    item = next_sibling(item)
   }
+  return pos
 }
 
-fn xml_decode_scalar<T>(text: str, dst: *T) !parse.ParseErr in region {
-  raw := #cast([]const u8, text)
-  #case T {
-    str => { dst.* = text }
-    []const u8 => { dst.* = raw }
-    []u8 => {
-      if raw.len == 0 {
+fn xml_collect_text_raw_len(elem: *const Node) usize!parse.ParseErr {
+  total: usize = 0
+  item: *const Node = elem.first
+  for !is_missing(item) {
+    if item.kind == .Text || item.kind == .Cdata {
+      if item.text.len > math.max_value<usize>() - total { fail .TooLarge(0) }
+      total += item.text.len
+    }
+    item = next_sibling(item)
+  }
+  return total
+}
+
+fn xml_collect_text_owned(elem: *const Node) []u8!parse.ParseErr in region {
+  if elem.first == nil {
+    empty: []u8
+    return empty
+  }
+  if elem.first.next == nil {
+    first := elem.first
+    if first.kind == .Text { return try xml_unescape_owned(first.text) }
+    if first.kind == .Cdata {
+      if first.text.len == 0 {
         empty: []u8
-        dst.* = empty
-      } else {
-        copied := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
-        _ = slice.copy(copied, raw)
-        dst.* = copied
+        return empty
       }
+      copied := #try_alloc_many(u8, first.text.len) catch { fail .TooLarge(0) }
+      _ = slice.copy(copied, first.text)
+      return copied
     }
+    empty: []u8
+    return empty
+  }
+  total := try xml_collect_text_raw_len(elem)
+  if total == 0 {
+    empty: []u8
+    return empty
+  }
+  if total <= 256 {
+    buf: [256]u8
+    n := try xml_collect_text_into_slice(elem, buf[..])
+    if n == 0 {
+      empty: []u8
+      return empty
+    }
+    copied := #try_alloc_many(u8, n) catch { fail .TooLarge(0) }
+    _ = slice.copy(copied, buf[..n])
+    return copied
+  }
+  copied := #try_alloc_many(u8, total) catch { fail .TooLarge(0) }
+  n := try xml_collect_text_into_slice(elem, copied)
+  return copied[..n]
+}
+
+fn xml_parse_scalar_bytes<T>(raw: []const u8, dst: *T) !parse.ParseErr {
+  #case T {
     bool => { dst.* = try parse.value_bytes<bool>(raw) }
     i64 => { dst.* = try parse.value_bytes<i64>(raw) }
     i32 => { dst.* = try parse.value_bytes<i32>(raw) }
@@ -592,30 +618,135 @@ fn xml_decode_scalar<T>(text: str, dst: *T) !parse.ParseErr in region {
   }
 }
 
+fn xml_decode_attr_value<T>(raw: []const u8, dst: *T) !parse.ParseErr in region out {
+  #case T {
+    str => {
+      owned := try xml_unescape_owned(raw)
+      dst.* = #cast(str, owned)
+    }
+    []const u8 => {
+      dst.* = try xml_unescape_owned(raw)
+    }
+    []u8 => {
+      dst.* = try xml_unescape_owned(raw)
+    }
+    _ => {
+      _ = bytes.find_byte(raw, '&') catch {
+        try xml_parse_scalar_bytes(raw, dst)
+        return
+      }
+      if raw.len <= 256 {
+        buf: [256]u8
+        n := try xml_unescape_into_slice(buf[..], 0, raw)
+        try xml_parse_scalar_bytes(buf[..n], dst)
+        return
+      }
+      region scratch(from: &out) {
+        tmp := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
+        n := try xml_unescape_into_slice(tmp, 0, raw)
+        try xml_parse_scalar_bytes(tmp[..n], dst)
+      }
+    }
+  }
+}
+
+fn xml_decode_elem_scalar<T>(elem: *const Node, dst: *T, skip_if_empty: bool) !parse.ParseErr in region out {
+  #case T {
+    str => {
+      owned := try xml_collect_text_owned(elem)
+      dst.* = #cast(str, owned)
+    }
+    []const u8 => {
+      dst.* = try xml_collect_text_owned(elem)
+    }
+    []u8 => {
+      dst.* = try xml_collect_text_owned(elem)
+    }
+    _ => {
+      if elem.first == nil {
+        if skip_if_empty { return }
+        try xml_parse_scalar_bytes("", dst)
+        return
+      }
+      if elem.first.next == nil {
+        first := elem.first
+        if first.kind == .Cdata {
+          if first.text.len == 0 && skip_if_empty { return }
+          try xml_parse_scalar_bytes(first.text, dst)
+          return
+        }
+        if first.kind == .Text {
+          _ = bytes.find_byte(first.text, '&') catch {
+            if first.text.len == 0 && skip_if_empty { return }
+            try xml_parse_scalar_bytes(first.text, dst)
+            return
+          }
+          if first.text.len <= 256 {
+            buf: [256]u8
+            n := try xml_unescape_into_slice(buf[..], 0, first.text)
+            if n == 0 && skip_if_empty { return }
+            try xml_parse_scalar_bytes(buf[..n], dst)
+            return
+          }
+          region scratch(from: &out) {
+            tmp := #try_alloc_many(u8, first.text.len) catch { fail .TooLarge(0) }
+            n := try xml_unescape_into_slice(tmp, 0, first.text)
+            if n == 0 && skip_if_empty { return }
+            try xml_parse_scalar_bytes(tmp[..n], dst)
+          }
+          return
+        }
+        if skip_if_empty { return }
+        try xml_parse_scalar_bytes("", dst)
+        return
+      }
+      total := try xml_collect_text_raw_len(elem)
+      if total == 0 {
+        if skip_if_empty { return }
+        try xml_parse_scalar_bytes("", dst)
+        return
+      }
+      if total <= 256 {
+        buf: [256]u8
+        n := try xml_collect_text_into_slice(elem, buf[..])
+        if n == 0 && skip_if_empty { return }
+        try xml_parse_scalar_bytes(buf[..n], dst)
+        return
+      }
+      region scratch(from: &out) {
+        tmp := #try_alloc_many(u8, total) catch { fail .TooLarge(0) }
+        n := try xml_collect_text_into_slice(elem, tmp)
+        if n == 0 && skip_if_empty { return }
+        try xml_parse_scalar_bytes(tmp[..n], dst)
+      }
+    }
+  }
+}
+
 fn xml_decode_elem_value<T>(elem: *const Node, dst: *T, depth: usize) !parse.ParseErr in region {
   if depth > XmlCodecMaxDepth { fail .TooLarge(0) }
   #case T {
-    str => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    []const u8 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    []u8 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    bool => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    i64 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    i32 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    i16 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    i8 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    isize => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    u64 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    u32 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    u16 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    u8 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    usize => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    f64 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
-    f32 => { try xml_decode_scalar(try xml_collect_text(elem), dst) }
+    str => { try xml_decode_elem_scalar(elem, dst, false) }
+    []const u8 => { try xml_decode_elem_scalar(elem, dst, false) }
+    []u8 => { try xml_decode_elem_scalar(elem, dst, false) }
+    bool => { try xml_decode_elem_scalar(elem, dst, false) }
+    i64 => { try xml_decode_elem_scalar(elem, dst, false) }
+    i32 => { try xml_decode_elem_scalar(elem, dst, false) }
+    i16 => { try xml_decode_elem_scalar(elem, dst, false) }
+    i8 => { try xml_decode_elem_scalar(elem, dst, false) }
+    isize => { try xml_decode_elem_scalar(elem, dst, false) }
+    u64 => { try xml_decode_elem_scalar(elem, dst, false) }
+    u32 => { try xml_decode_elem_scalar(elem, dst, false) }
+    u16 => { try xml_decode_elem_scalar(elem, dst, false) }
+    u8 => { try xml_decode_elem_scalar(elem, dst, false) }
+    usize => { try xml_decode_elem_scalar(elem, dst, false) }
+    f64 => { try xml_decode_elem_scalar(elem, dst, false) }
+    f32 => { try xml_decode_elem_scalar(elem, dst, false) }
     _ => {
       #if #typeof(T).kind == TypeKind.Struct {
         try xml_decode_struct(elem, dst, depth + 1)
       } else #if #typeof(T).kind == TypeKind.Enum {
-        try xml_decode_scalar(try xml_collect_text(elem), dst)
+        try xml_decode_elem_scalar(elem, dst, false)
       } else {
         fail .Unsupported(0)
       }
@@ -623,113 +754,150 @@ fn xml_decode_elem_value<T>(elem: *const Node, dst: *T, depth: usize) !parse.Par
   }
 }
 
-fn xml_decode_slice_children<E>(parent: *const Node, tag: []const u8, depth: usize) []E!parse.ParseErr in region {
-  count: usize = 0
-  item: *const Node = parent.first
-  for !is_missing(item) {
-    if item.kind == .Element && bytes.equal(item.name, tag) {
-      count += 1
-    }
-    item = next_sibling(item)
-  }
-  if count == 0 {
-    empty: []E
-    return empty
-  }
+fn xml_decode_slice_children_counted<E>(parent: *const Node, tag: []const u8, count: usize, depth: usize) []E!parse.ParseErr in region {
   elems := #try_alloc_many(E, count) catch { fail .TooLarge(0) }
   idx: usize = 0
-  item = parent.first
+  item: *const Node = parent.first
   for !is_missing(item) {
-    if item.kind == .Element && bytes.equal(item.name, tag) {
+    if item.kind == .Element && item.name.len == tag.len && (tag.len == 0 || item.name[0] == tag[0]) && bytes.equal(item.name, tag) {
       try xml_decode_elem_value(item, &elems[idx], depth)
       idx += 1
+      if idx == count { break }
     }
     item = next_sibling(item)
   }
   return elems
 }
 
-fn xml_decode_child_field<F>(parent: *const Node, tag: []const u8, dst: *F, depth: usize) !parse.ParseErr in region {
-  #case F {
-    []const u8 => {
-      ch := child(parent, tag)
-      if !is_missing(ch) { try xml_decode_elem_value(ch, dst, depth) }
-    }
-    []u8 => {
-      ch := child(parent, tag)
-      if !is_missing(ch) { try xml_decode_elem_value(ch, dst, depth) }
-    }
-    _ => {
-      const info := #typeof(F)
-      #case info.kind {
-        .Slice => {
-          dst.* = try xml_decode_slice_children<#type(info.element_id)>(parent, tag, depth)
-        }
-        .Array => {
-          idx: usize = 0
-          item: *const Node = parent.first
-          for !is_missing(item) {
-            if item.kind == .Element && bytes.equal(item.name, tag) {
-              if idx >= info.length { fail .TooLarge(0) }
-              try xml_decode_elem_value(item, &(dst.*)[idx], depth)
-              idx += 1
-            }
-            item = next_sibling(item)
-          }
-        }
-        .Pointer => {
-          ch := child(parent, tag)
-          if !is_missing(ch) {
-            ptr := #try_alloc(#type(info.element_id)) catch { fail .TooLarge(0) }
-            try xml_decode_elem_value(ch, ptr, depth)
-            dst.* = ptr
-          }
-        }
-        _ => {
-          ch := child(parent, tag)
-          if !is_missing(ch) {
-            try xml_decode_elem_value(ch, dst, depth)
-          }
-        }
-      }
-    }
-  }
-}
-
-fn xml_decode_chardata_field<F>(elem: *const Node, dst: *F) !parse.ParseErr in region {
-  txt := try xml_collect_text(elem)
-  #case F {
-    str => { dst.* = txt }
-    []const u8 => { dst.* = #cast([]const u8, txt) }
-    []u8 => { try xml_decode_scalar(txt, dst) }
-    _ => {
-      if txt.len > 0 {
-        try xml_decode_scalar(txt, dst)
-      }
-    }
-  }
-}
-
 fn xml_decode_struct<T: struct>(elem: *const Node, dst: *T, depth: usize) !parse.ParseErr in region {
   if depth > XmlCodecMaxDepth { fail .TooLarge(0) }
   if is_missing(elem) || elem.kind != .Element { fail .Invalid(0) }
-  #for f in #typeof(T).fields {
-    #if !#has_meta(f, Skip) {
-      field_key: str
-      #if #has_meta(f, Name) {
-        field_key = #metaof(f, Name).text
-      } else {
-        field_key = f.name
-      }
-      #if #has_meta(f, Attr) {
-        found := try xml_find_attr(elem, #cast([]const u8, field_key))
-        if found.found {
-          try xml_decode_scalar(found.value, &#field(dst, f))
+  #if #typeof(T).fields.len == 0 {
+    return
+  } else {
+    has_attrs := false
+    has_chardata := false
+    has_children := false
+    has_slice_children := false
+    #for f in #typeof(T).fields {
+      #if !#has_meta(f, Skip) {
+        #if #has_meta(f, Attr) {
+          has_attrs = true
+        } else #if #has_meta(f, CharData) {
+          has_chardata = true
+        } else {
+          has_children = true
+          #if #typeof(#type(f.type_id)).kind == TypeKind.Slice && f.type_id != #typeof([]const u8).id && f.type_id != #typeof([]u8).id {
+            has_slice_children = true
+          }
         }
-      } else #if #has_meta(f, CharData) {
-        try xml_decode_chardata_field(elem, &#field(dst, f))
-      } else {
-        try xml_decode_child_field(elem, #cast([]const u8, field_key), &#field(dst, f), depth + 1)
+      }
+    }
+    // Single-pass attribute dispatch with first-wins precedence on duplicates.
+    if has_attrs && elem.attributes.len > 0 {
+      seen_attr: [#typeof(T).fields.len / 64 + 1]u64
+      scan := attributes(Event{ attributes: elem.attributes })
+      for try next_attribute(&scan) {
+        aname := scan.item.name
+        alen := aname.len
+        #for f, fi in #typeof(T).fields {
+          #if !#has_meta(f, Skip) && #has_meta(f, Attr) {
+            field_key: str
+            #if #has_meta(f, Name) {
+              field_key = #metaof(f, Name).text
+            } else {
+              field_key = f.name
+            }
+            fk := #cast([]const u8, field_key)
+            if alen == fk.len && (alen == 0 || aname[0] == fk[0]) && bytes.equal(aname, fk) {
+              word := fi >> 6
+              mask := #cast(u64, 1) << (fi & 63)
+              if (seen_attr[word] & mask) == 0 {
+                seen_attr[word] |= mask
+                try xml_decode_attr_value(scan.item.value, &#field(dst, f))
+              }
+              continue
+            }
+          }
+        }
+      }
+    }
+    if has_chardata {
+      #for f in #typeof(T).fields {
+        #if !#has_meta(f, Skip) && !#has_meta(f, Attr) && #has_meta(f, CharData) {
+          try xml_decode_elem_scalar(elem, &#field(dst, f), true)
+        }
+      }
+    }
+    // Single-pass child dispatch with first-wins precedence on singular/pointer children;
+    // Pass 2 runs only when repeated slice children were found.
+    if has_children && elem.first != nil {
+      seen_child: [#typeof(T).fields.len / 64 + 1]u64
+      counts: [#typeof(T).fields.len]usize
+      any_slice := false
+      item: *const Node = elem.first
+      for !is_missing(item) {
+        cur := item
+        item = next_sibling(item)
+        if cur.kind != .Element { continue }
+        cname := cur.name
+        clen := cname.len
+        #for f, fi in #typeof(T).fields {
+          #if !#has_meta(f, Skip) && !#has_meta(f, Attr) && !#has_meta(f, CharData) {
+            field_key: str
+            #if #has_meta(f, Name) {
+              field_key = #metaof(f, Name).text
+            } else {
+              field_key = f.name
+            }
+            fk := #cast([]const u8, field_key)
+            if clen == fk.len && (clen == 0 || cname[0] == fk[0]) && bytes.equal(cname, fk) {
+              #if #typeof(#type(f.type_id)).kind == TypeKind.Slice && f.type_id != #typeof([]const u8).id && f.type_id != #typeof([]u8).id {
+                counts[fi] += 1
+                any_slice = true
+              } else #if #typeof(#type(f.type_id)).kind == TypeKind.Array {
+                idx := counts[fi]
+                if idx >= #typeof(#type(f.type_id)).length { fail .TooLarge(0) }
+                try xml_decode_elem_value(cur, &(#field(dst, f))[idx], depth + 1)
+                counts[fi] = idx + 1
+              } else #if #typeof(#type(f.type_id)).kind == TypeKind.Pointer {
+                word := fi >> 6
+                mask := #cast(u64, 1) << (fi & 63)
+                if (seen_child[word] & mask) == 0 {
+                  seen_child[word] |= mask
+                  ptr := #try_alloc(#type(#typeof(#type(f.type_id)).element_id)) catch { fail .TooLarge(0) }
+                  try xml_decode_elem_value(cur, ptr, depth + 1)
+                  #field(dst, f) = ptr
+                }
+              } else {
+                word := fi >> 6
+                mask := #cast(u64, 1) << (fi & 63)
+                if (seen_child[word] & mask) == 0 {
+                  seen_child[word] |= mask
+                  try xml_decode_elem_value(cur, &#field(dst, f), depth + 1)
+                }
+              }
+              continue
+            }
+          }
+        }
+      }
+      if has_slice_children && any_slice {
+        #for f, fi in #typeof(T).fields {
+          #if !#has_meta(f, Skip) && !#has_meta(f, Attr) && !#has_meta(f, CharData) {
+            #if #typeof(#type(f.type_id)).kind == TypeKind.Slice && f.type_id != #typeof([]const u8).id && f.type_id != #typeof([]u8).id {
+              if counts[fi] > 0 {
+                field_key: str
+                #if #has_meta(f, Name) {
+                  field_key = #metaof(f, Name).text
+                } else {
+                  field_key = f.name
+                }
+                #field(dst, f) = try xml_decode_slice_children_counted<#type(#typeof(#type(f.type_id)).element_id)>(elem, #cast([]const u8, field_key), counts[fi], depth + 1)
+              }
+            }
+          }
+        }
       }
     }
   }

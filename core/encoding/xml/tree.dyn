@@ -54,12 +54,8 @@ fn tree_append(parent: *Node, kind: NodeKind, event: Event) *Node! in region {
 // invalid UTF-8/XML characters point to the first invalid source byte; missing
 // root/unclosed elements point to EOF.
 pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
-  position: usize = 0
-  for position < source.len {
-    decoded := utf8.decode(source, position)
-    if !decoded.valid || !xml_character(decoded.codepoint) { fail .Invalid(position) }
-    position += decoded.width
-  }
+  bad := first_invalid_xml_char(source)
+  if bad < source.len { fail .Invalid(bad) }
   document := #try_alloc(Node) catch { fail .TooLarge(0) }
   document.* = Node{ kind: .Document }
   parent := document
@@ -77,7 +73,7 @@ pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
       if parent == document || !bytes.equal(parent.name, event.name) { fail .Invalid(start) }
       parent = parent.parent
     } else if event.kind == .Start {
-      if !valid_attributes(event) { fail .Invalid(start) }
+      if !valid_attributes_prevalidated(event) { fail .Invalid(start) }
       if parent == document {
         if roots != 0 { fail .Invalid(start) }
         roots += 1
@@ -89,7 +85,7 @@ pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
     } else {
       kind := NodeKind.Missing
       if event.kind == .Text {
-        if !valid_text(event.text, false) { fail .Invalid(start) }
+        if !valid_text_prevalidated(event.text, false) { fail .Invalid(start) }
         if parent == document {
           for byte in event.text {
             if !whitespace(byte) { fail .Invalid(start) }
@@ -97,11 +93,7 @@ pub fn parse(source: []const u8) *const Node!parse.ParseErr in region {
         }
         kind = .Text
       } else if event.kind == .Comment {
-        for i in 0..event.text.len {
-          if event.text[i] == '-' && (i + 1 == event.text.len || event.text[i + 1] == '-') {
-            fail .Invalid(start)
-          }
-        }
+        if !valid_comment_body(event.text) { fail .Invalid(start) }
         kind = .Comment
       } else if event.kind == .Cdata {
         if parent == document { fail .Invalid(start) }

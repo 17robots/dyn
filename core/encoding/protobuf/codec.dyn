@@ -5,7 +5,6 @@
 // nested structs, repeated slices, fixed arrays, unit enums, and unknown-field skipping.
 
 use io "core/io"
-use strings "core/strings"
 use "core/math"
 
 pub struct Tag { number: u32 }
@@ -15,192 +14,212 @@ pub struct Fixed {}
 
 const ProtoMaxDepth: usize = 64
 
-fn proto_put_varint(b: *strings.Builder, v: u64) in region {
-  buf: [10]u8
-  encoded := binary.uleb128_encode(buf[..], v)
-  strings.push_bytes(b, encoded)
+struct ProtoSizeTape {
+  inline_buf: [64]usize,
+  heap_buf: []usize,
+  len: usize,
 }
 
-fn proto_put_key(b: *strings.Builder, number: u32, wire: Wire) !io.IoErr in region {
-  if number == 0 || number > 536870911 { fail .InvalidInput }
-  tag := (#cast(u64, number) << 3) | #cast(u64, wire)
-  proto_put_varint(b, tag)
+fn proto_tape_reserve(tape: *ProtoSizeTape) usize!io.IoErr in region {
+  idx := tape.len
+  if tape.heap_buf.len == 0 {
+    if idx < 64 {
+      tape.len = idx + 1
+      return idx
+    }
+    new_buf := #try_alloc_many(usize, 128) catch { fail .Capacity }
+    _ = slice.copy(new_buf[..64], tape.inline_buf[..])
+    tape.heap_buf = new_buf
+    tape.len = idx + 1
+    return idx
+  }
+  if idx == tape.heap_buf.len {
+    if tape.heap_buf.len > math.max_value<usize>() / 2 { fail .Capacity }
+    new_cap := tape.heap_buf.len * 2
+    new_buf := #try_alloc_many(usize, new_cap) catch { fail .Capacity }
+    _ = slice.copy(new_buf[..idx], tape.heap_buf[..idx])
+    tape.heap_buf = new_buf
+  }
+  tape.len = idx + 1
+  return idx
 }
 
-fn proto_put_fixed32(b: *strings.Builder, v: u32) in region {
-  buf: [4]u8
-  binary.store_u32_le(buf[..], v)
-  strings.push_bytes(b, buf[..])
-}
-
-fn proto_put_fixed64(b: *strings.Builder, v: u64) in region {
-  buf: [8]u8
-  binary.store_u64_le(buf[..], v)
-  strings.push_bytes(b, buf[..])
-}
-
-fn proto_put_bytes_field(b: *strings.Builder, number: u32, raw: []const u8) !io.IoErr in region {
-  try proto_put_key(b, number, .Bytes)
-  proto_put_varint(b, raw.len)
-  strings.push_bytes(b, raw)
-}
-
-fn proto_encode_slice<E>(b: *strings.Builder, number: u32, elems: []const E, is_zigzag: bool, is_fixed: bool, depth: usize) !io.IoErr in region {
-  for i in 0..elems.len {
-    try proto_encode_value(b, number, &elems[i], is_zigzag, is_fixed, depth)
+fn proto_tape_set(tape: *ProtoSizeTape, idx: usize, val: usize) {
+  if tape.heap_buf.len == 0 {
+    tape.inline_buf[idx] = val
+  } else {
+    tape.heap_buf[idx] = val
   }
 }
 
-fn proto_encode_value<T>(b: *strings.Builder, number: u32, value: *const T, is_zigzag: bool, is_fixed: bool, depth: usize) !io.IoErr in region {
+fn proto_tape_get(tape: *const ProtoSizeTape, idx: usize) usize {
+  if tape.heap_buf.len == 0 { return tape.inline_buf[idx] }
+  return tape.heap_buf[idx]
+}
+
+fn proto_add_size(a: usize, b: usize) usize!io.IoErr {
+  if b > math.max_value<usize>() - a { fail .Capacity }
+  return a + b
+}
+
+fn proto_key_len(number: u32, wire: Wire) usize!io.IoErr {
+  if number == 0 || number > 536870911 { fail .InvalidInput }
+  tag := (#cast(u64, number) << 3) | #cast(u64, wire)
+  return binary.uleb128_len(tag)
+}
+
+fn proto_bytes_field_len(number: u32, payload_len: usize) usize!io.IoErr {
+  k := try proto_key_len(number, .Bytes)
+  l := binary.uleb128_len(payload_len)
+  s := try proto_add_size(k, l)
+  return try proto_add_size(s, payload_len)
+}
+
+fn proto_measure_slice<E>(tape: *ProtoSizeTape, number: u32, elems: []const E, is_zigzag: bool, is_fixed: bool, depth: usize) usize!io.IoErr in region {
+  total: usize = 0
+  for i in 0..elems.len {
+    part := try proto_measure_value(tape, number, &elems[i], is_zigzag, is_fixed, depth)
+    total = try proto_add_size(total, part)
+  }
+  return total
+}
+
+fn proto_measure_value<T>(tape: *ProtoSizeTape, number: u32, value: *const T, is_zigzag: bool, is_fixed: bool, depth: usize) usize!io.IoErr in region {
   if depth > ProtoMaxDepth { fail .InvalidInput }
   #case T {
     bool => {
-      try proto_put_key(b, number, .Varint)
-      if value.* { proto_put_varint(b, 1) } else { proto_put_varint(b, 0) }
+      k := try proto_key_len(number, .Varint)
+      return try proto_add_size(k, 1)
     }
     u8 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed32)
-        proto_put_fixed32(b, #cast(u32, value.*))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, value.*))
+        k := try proto_key_len(number, .Fixed32)
+        return try proto_add_size(k, 4)
       }
+      k := try proto_key_len(number, .Varint)
+      return try proto_add_size(k, binary.uleb128_len(value.*))
     }
     u16 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed32)
-        proto_put_fixed32(b, #cast(u32, value.*))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, value.*))
+        k := try proto_key_len(number, .Fixed32)
+        return try proto_add_size(k, 4)
       }
+      k := try proto_key_len(number, .Varint)
+      return try proto_add_size(k, binary.uleb128_len(value.*))
     }
     u32 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed32)
-        proto_put_fixed32(b, value.*)
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, value.*))
+        k := try proto_key_len(number, .Fixed32)
+        return try proto_add_size(k, 4)
       }
+      k := try proto_key_len(number, .Varint)
+      return try proto_add_size(k, binary.uleb128_len(value.*))
     }
     u64 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed64)
-        proto_put_fixed64(b, value.*)
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, value.*)
+        k := try proto_key_len(number, .Fixed64)
+        return try proto_add_size(k, 8)
       }
+      k := try proto_key_len(number, .Varint)
+      return try proto_add_size(k, binary.uleb128_len(value.*))
     }
     usize => {
-      v := #cast(u64, value.*)
       if is_fixed {
-        try proto_put_key(b, number, .Fixed64)
-        proto_put_fixed64(b, v)
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, v)
+        k := try proto_key_len(number, .Fixed64)
+        return try proto_add_size(k, 8)
       }
+      k := try proto_key_len(number, .Varint)
+      return try proto_add_size(k, binary.uleb128_len(value.*))
     }
     i8 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed32)
-        proto_put_fixed32(b, #cast(u32, #cast(i32, value.*)))
-      } else if is_zigzag {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, zigzag(#cast(i64, value.*)))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, #cast(i64, value.*)))
+        k := try proto_key_len(number, .Fixed32)
+        return try proto_add_size(k, 4)
       }
+      k := try proto_key_len(number, .Varint)
+      if is_zigzag { return try proto_add_size(k, binary.uleb128_len(zigzag(value.*))) }
+      v: i64 = value.*
+      return try proto_add_size(k, binary.uleb128_len(#cast(u64, v)))
     }
     i16 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed32)
-        proto_put_fixed32(b, #cast(u32, #cast(i32, value.*)))
-      } else if is_zigzag {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, zigzag(#cast(i64, value.*)))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, #cast(i64, value.*)))
+        k := try proto_key_len(number, .Fixed32)
+        return try proto_add_size(k, 4)
       }
+      k := try proto_key_len(number, .Varint)
+      if is_zigzag { return try proto_add_size(k, binary.uleb128_len(zigzag(value.*))) }
+      v: i64 = value.*
+      return try proto_add_size(k, binary.uleb128_len(#cast(u64, v)))
     }
     i32 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed32)
-        proto_put_fixed32(b, #cast(u32, value.*))
-      } else if is_zigzag {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, zigzag(#cast(i64, value.*)))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, #cast(i64, value.*)))
+        k := try proto_key_len(number, .Fixed32)
+        return try proto_add_size(k, 4)
       }
+      k := try proto_key_len(number, .Varint)
+      if is_zigzag { return try proto_add_size(k, binary.uleb128_len(zigzag(value.*))) }
+      v: i64 = value.*
+      return try proto_add_size(k, binary.uleb128_len(#cast(u64, v)))
     }
     i64 => {
       if is_fixed {
-        try proto_put_key(b, number, .Fixed64)
-        proto_put_fixed64(b, #cast(u64, value.*))
-      } else if is_zigzag {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, zigzag(value.*))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, value.*))
+        k := try proto_key_len(number, .Fixed64)
+        return try proto_add_size(k, 8)
       }
+      k := try proto_key_len(number, .Varint)
+      if is_zigzag { return try proto_add_size(k, binary.uleb128_len(zigzag(value.*))) }
+      return try proto_add_size(k, binary.uleb128_len(#cast(u64, value.*)))
     }
     isize => {
-      v := #cast(i64, value.*)
+      v: i64 = value.*
       if is_fixed {
-        try proto_put_key(b, number, .Fixed64)
-        proto_put_fixed64(b, #cast(u64, v))
-      } else if is_zigzag {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, zigzag(v))
-      } else {
-        try proto_put_key(b, number, .Varint)
-        proto_put_varint(b, #cast(u64, v))
+        k := try proto_key_len(number, .Fixed64)
+        return try proto_add_size(k, 8)
       }
+      k := try proto_key_len(number, .Varint)
+      if is_zigzag { return try proto_add_size(k, binary.uleb128_len(zigzag(v))) }
+      return try proto_add_size(k, binary.uleb128_len(#cast(u64, v)))
     }
     f32 => {
-      try proto_put_key(b, number, .Fixed32)
-      proto_put_fixed32(b, #bitcast(u32, value.*))
+      k := try proto_key_len(number, .Fixed32)
+      return try proto_add_size(k, 4)
     }
     f64 => {
-      try proto_put_key(b, number, .Fixed64)
-      proto_put_fixed64(b, #bitcast(u64, value.*))
+      k := try proto_key_len(number, .Fixed64)
+      return try proto_add_size(k, 8)
     }
     str => {
-      try proto_put_bytes_field(b, number, #cast([]const u8, value.*))
+      return try proto_bytes_field_len(number, value.len)
     }
     []const u8 => {
-      try proto_put_bytes_field(b, number, value.*)
+      return try proto_bytes_field_len(number, value.len)
     }
     []u8 => {
-      try proto_put_bytes_field(b, number, value.*)
+      return try proto_bytes_field_len(number, value.len)
     }
     _ => {
       #if #typeof(T).kind == TypeKind.Struct {
-        sub := strings.make_builder(32)
-        try proto_encode_struct(&sub, value, depth + 1)
-        try proto_put_bytes_field(b, number, strings.bytes(&sub))
+        slot := try proto_tape_reserve(tape)
+        sub_size := try proto_measure_struct(tape, value, depth + 1)
+        proto_tape_set(tape, slot, sub_size)
+        return try proto_bytes_field_len(number, sub_size)
       } else #if #typeof(T).kind == TypeKind.Slice {
-        try proto_encode_slice(b, number, value.*, is_zigzag, is_fixed, depth)
+        return try proto_measure_slice(tape, number, value.*, is_zigzag, is_fixed, depth)
       } else #if #typeof(T).kind == TypeKind.Array {
+        total: usize = 0
         for i in 0..#typeof(T).length {
-          try proto_encode_value(b, number, &(value.*)[i], is_zigzag, is_fixed, depth)
+          part := try proto_measure_value(tape, number, &(value.*)[i], is_zigzag, is_fixed, depth)
+          total = try proto_add_size(total, part)
         }
+        return total
       } else #if #typeof(T).kind == TypeKind.Enum {
         #case value.* {
           _(_, v) => {
             #if v.type_id != 0 {
               fail .InvalidInput
             } else {
-              try proto_put_key(b, number, .Varint)
-              proto_put_varint(b, #cast(u64, #cast(i64, v.value)))
+              k := try proto_key_len(number, .Varint)
+              return try proto_add_size(k, binary.uleb128_len(#cast(u64, #cast(i64, v.value))))
             }
           }
         }
@@ -211,8 +230,9 @@ fn proto_encode_value<T>(b: *strings.Builder, number: u32, value: *const T, is_z
   }
 }
 
-fn proto_encode_struct<T: struct>(b: *strings.Builder, value: *const T, depth: usize) !io.IoErr in region {
+fn proto_measure_struct<T: struct>(tape: *ProtoSizeTape, value: *const T, depth: usize) usize!io.IoErr in region {
   if depth > ProtoMaxDepth { fail .InvalidInput }
+  total: usize = 0
   #for f, idx in #typeof(T).fields {
     #if !#has_meta(f, Skip) {
       field_num: u32
@@ -225,7 +245,235 @@ fn proto_encode_struct<T: struct>(b: *strings.Builder, value: *const T, depth: u
       #if #has_meta(f, ZigZag) { is_zz = true }
       is_fx := false
       #if #has_meta(f, Fixed) { is_fx = true }
-      try proto_encode_value(b, field_num, &#field(value, f), is_zz, is_fx, depth)
+      part := try proto_measure_value(tape, field_num, &#field(value, f), is_zz, is_fx, depth)
+      total = try proto_add_size(total, part)
+    }
+  }
+  return total
+}
+
+fn proto_write_varint(out: []u8, at: *usize, value: u64) {
+  v := value
+  pos := at.*
+  for v >= 128 {
+    out[pos] = #cast(u8, (v & 127)) | 128
+    v >>= 7
+    pos += 1
+  }
+  out[pos] = #cast(u8, v)
+  at.* = pos + 1
+}
+
+fn proto_write_key(out: []u8, at: *usize, number: u32, wire: Wire) {
+  tag := (#cast(u64, number) << 3) | #cast(u64, wire)
+  proto_write_varint(out, at, tag)
+}
+
+fn proto_write_fixed32(out: []u8, at: *usize, v: u32) {
+  pos := at.*
+  binary.store_u32_le(out[pos..pos + 4], v)
+  at.* = pos + 4
+}
+
+fn proto_write_fixed64(out: []u8, at: *usize, v: u64) {
+  pos := at.*
+  binary.store_u64_le(out[pos..pos + 8], v)
+  at.* = pos + 8
+}
+
+fn proto_write_bytes_field(out: []u8, at: *usize, number: u32, raw: []const u8) {
+  proto_write_key(out, at, number, .Bytes)
+  proto_write_varint(out, at, raw.len)
+  if raw.len > 0 {
+    pos := at.*
+    _ = slice.copy(out[pos..pos + raw.len], raw)
+    at.* = pos + raw.len
+  }
+}
+
+fn proto_write_slice<E>(out: []u8, at: *usize, tape: *const ProtoSizeTape, cursor: *usize, number: u32, elems: []const E, is_zigzag: bool, is_fixed: bool, depth: usize) {
+  for i in 0..elems.len {
+    proto_write_value(out, at, tape, cursor, number, &elems[i], is_zigzag, is_fixed, depth)
+  }
+}
+
+fn proto_write_value<T>(out: []u8, at: *usize, tape: *const ProtoSizeTape, cursor: *usize, number: u32, value: *const T, is_zigzag: bool, is_fixed: bool, depth: usize) {
+  #case T {
+    bool => {
+      proto_write_key(out, at, number, .Varint)
+      pos := at.*
+      if value.* { out[pos] = 1 } else { out[pos] = 0 }
+      at.* = pos + 1
+    }
+    u8 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed32)
+        proto_write_fixed32(out, at, value.*)
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, value.*)
+      }
+    }
+    u16 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed32)
+        proto_write_fixed32(out, at, value.*)
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, value.*)
+      }
+    }
+    u32 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed32)
+        proto_write_fixed32(out, at, value.*)
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, value.*)
+      }
+    }
+    u64 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed64)
+        proto_write_fixed64(out, at, value.*)
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, value.*)
+      }
+    }
+    usize => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed64)
+        proto_write_fixed64(out, at, value.*)
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, value.*)
+      }
+    }
+    i8 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed32)
+        v32: i32 = value.*
+        proto_write_fixed32(out, at, #cast(u32, v32))
+      } else if is_zigzag {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, zigzag(value.*))
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        v64: i64 = value.*
+        proto_write_varint(out, at, #cast(u64, v64))
+      }
+    }
+    i16 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed32)
+        v32: i32 = value.*
+        proto_write_fixed32(out, at, #cast(u32, v32))
+      } else if is_zigzag {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, zigzag(value.*))
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        v64: i64 = value.*
+        proto_write_varint(out, at, #cast(u64, v64))
+      }
+    }
+    i32 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed32)
+        proto_write_fixed32(out, at, #cast(u32, value.*))
+      } else if is_zigzag {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, zigzag(value.*))
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        v64: i64 = value.*
+        proto_write_varint(out, at, #cast(u64, v64))
+      }
+    }
+    i64 => {
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed64)
+        proto_write_fixed64(out, at, #cast(u64, value.*))
+      } else if is_zigzag {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, zigzag(value.*))
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, #cast(u64, value.*))
+      }
+    }
+    isize => {
+      v: i64 = value.*
+      if is_fixed {
+        proto_write_key(out, at, number, .Fixed64)
+        proto_write_fixed64(out, at, #cast(u64, v))
+      } else if is_zigzag {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, zigzag(v))
+      } else {
+        proto_write_key(out, at, number, .Varint)
+        proto_write_varint(out, at, #cast(u64, v))
+      }
+    }
+    f32 => {
+      proto_write_key(out, at, number, .Fixed32)
+      proto_write_fixed32(out, at, #bitcast(u32, value.*))
+    }
+    f64 => {
+      proto_write_key(out, at, number, .Fixed64)
+      proto_write_fixed64(out, at, #bitcast(u64, value.*))
+    }
+    str => {
+      proto_write_bytes_field(out, at, number, #cast([]const u8, value.*))
+    }
+    []const u8 => {
+      proto_write_bytes_field(out, at, number, value.*)
+    }
+    []u8 => {
+      proto_write_bytes_field(out, at, number, value.*)
+    }
+    _ => {
+      #if #typeof(T).kind == TypeKind.Struct {
+        sub_size := proto_tape_get(tape, cursor.*)
+        cursor.* += 1
+        proto_write_key(out, at, number, .Bytes)
+        proto_write_varint(out, at, sub_size)
+        proto_write_struct(out, at, tape, cursor, value, depth + 1)
+      } else #if #typeof(T).kind == TypeKind.Slice {
+        proto_write_slice(out, at, tape, cursor, number, value.*, is_zigzag, is_fixed, depth)
+      } else #if #typeof(T).kind == TypeKind.Array {
+        for i in 0..#typeof(T).length {
+          proto_write_value(out, at, tape, cursor, number, &(value.*)[i], is_zigzag, is_fixed, depth)
+        }
+      } else #if #typeof(T).kind == TypeKind.Enum {
+        #case value.* {
+          _(_, v) => {
+            #if v.type_id == 0 {
+              proto_write_key(out, at, number, .Varint)
+              proto_write_varint(out, at, #cast(u64, #cast(i64, v.value)))
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+fn proto_write_struct<T: struct>(out: []u8, at: *usize, tape: *const ProtoSizeTape, cursor: *usize, value: *const T, depth: usize) {
+  #for f, idx in #typeof(T).fields {
+    #if !#has_meta(f, Skip) {
+      field_num: u32
+      #if #has_meta(f, Tag) {
+        field_num = #metaof(f, Tag).number
+      } else {
+        field_num = #cast(u32, idx + 1)
+      }
+      is_zz := false
+      #if #has_meta(f, ZigZag) { is_zz = true }
+      is_fx := false
+      #if #has_meta(f, Fixed) { is_fx = true }
+      proto_write_value(out, at, tape, cursor, field_num, &#field(value, f), is_zz, is_fx, depth)
     }
   }
 }
@@ -233,16 +481,17 @@ fn proto_encode_struct<T: struct>(b: *strings.Builder, value: *const T, depth: u
 // Encodes struct T in protobuf wire format into a region-allocated byte slice.
 pub fn marshal<T: struct>(value: T) []u8!io.IoErr in region out {
   region scratch(from: &out) {
-    b := strings.make_builder(64)
-    try proto_encode_struct(&b, &value, 0)
-    raw := strings.bytes(&b)
+    tape: ProtoSizeTape
+    total := try proto_measure_struct(&tape, &value, 0)
     in out {
-      if raw.len == 0 {
+      if total == 0 {
         empty: []u8
         return empty
       }
-      result := #try_alloc_many(u8, raw.len) catch { fail .Capacity }
-      _ = slice.copy(result, raw)
+      result := #try_alloc_many(u8, total) catch { fail .Capacity }
+      at: usize = 0
+      cursor: usize = 0
+      proto_write_struct(result, &at, &tape, &cursor, &value, 0)
       return result
     }
   }
@@ -501,125 +750,111 @@ fn proto_decode_packed_into<E>(raw: []const u8, at: usize, dst: []E, start_idx: 
   return idx
 }
 
-fn proto_decode_slice<E>(data: []const u8, number: u32, is_zigzag: bool, is_fixed: bool, depth: usize) []E!parse.ParseErr in region {
-  packable := proto_is_packable<E>()
-  count: usize = 0
-  r1 := reader(data)
-  for try next(&r1) {
-    if r1.depth != 0 || r1.item.wire == .EndGroup { continue }
-    if r1.item.number != number { continue }
-    if packable && r1.item.wire == .Bytes {
-      extra := try proto_count_packed<E>(r1.item.bytes, r1.start, is_fixed)
-      if extra > math.max_value<usize>() - count { fail .TooLarge(r1.start) }
-      count += extra
-    } else {
-      if count == math.max_value<usize>() { fail .TooLarge(r1.start) }
-      count += 1
-    }
+fn proto_count_slice_field<E>(field: Field, at: usize, count: *usize, is_fixed: bool) bool!parse.ParseErr {
+  if proto_is_packable<E>() && field.wire == .Bytes {
+    extra := try proto_count_packed<E>(field.bytes, at, is_fixed)
+    if extra > math.max_value<usize>() - count.* { fail .TooLarge(at) }
+    count.* += extra
+    return extra > 0
   }
-  if count == 0 {
-    empty: []E
-    return empty
-  }
+  if count.* == math.max_value<usize>() { fail .TooLarge(at) }
+  count.* += 1
+  return true
+}
+
+fn proto_fill_slice<E>(r: *Reader, number: u32, count: usize, is_zigzag: bool, is_fixed: bool, depth: usize) []E!parse.ParseErr in region {
   elems := #try_alloc_many(E, count) catch { fail .TooLarge(0) }
+  packable := proto_is_packable<E>()
   idx: usize = 0
-  r2 := reader(data)
-  for try next(&r2) {
-    if r2.depth != 0 || r2.item.wire == .EndGroup { continue }
-    if r2.item.number != number { continue }
-    if packable && r2.item.wire == .Bytes {
-      idx = try proto_decode_packed_into(r2.item.bytes, r2.start, elems, idx, is_zigzag, is_fixed, depth)
+  for try next(r) {
+    if r.depth != 0 || r.item.wire == .EndGroup { continue }
+    if r.item.number != number { continue }
+    if packable && r.item.wire == .Bytes {
+      idx = try proto_decode_packed_into(r.item.bytes, r.start, elems, idx, is_zigzag, is_fixed, depth)
     } else {
-      try proto_decode_single(r2.item, r2.start, &elems[idx], is_zigzag, is_fixed, depth)
+      try proto_decode_single(r.item, r.start, &elems[idx], is_zigzag, is_fixed, depth)
       idx += 1
     }
+    if idx == count { break }
   }
   return elems
 }
 
-fn proto_decode_array<A>(data: []const u8, number: u32, dst: *A, is_zigzag: bool, is_fixed: bool, depth: usize) !parse.ParseErr in region {
-  idx: usize = 0
-  r := reader(data)
-  for try next(&r) {
-    if r.depth != 0 || r.item.wire == .EndGroup { continue }
-    if r.item.number != number { continue }
-    if idx >= #typeof(A).length { fail .TooLarge(r.start) }
-    try proto_decode_single(r.item, r.start, &(dst.*)[idx], is_zigzag, is_fixed, depth)
-    idx += 1
-  }
-}
-
-fn proto_decode_field_pass1<F>(field: Field, at: usize, dst: *F, is_zigzag: bool, is_fixed: bool, depth: usize) !parse.ParseErr in region {
-  #case F {
-    []const u8 => { try proto_decode_single(field, at, dst, is_zigzag, is_fixed, depth) }
-    []u8 => { try proto_decode_single(field, at, dst, is_zigzag, is_fixed, depth) }
-    _ => {
-      #if #typeof(F).kind != TypeKind.Slice && #typeof(F).kind != TypeKind.Array {
-        try proto_decode_single(field, at, dst, is_zigzag, is_fixed, depth)
-      }
-    }
-  }
-}
-
-fn proto_decode_field_pass2<F>(data: []const u8, number: u32, dst: *F, is_zigzag: bool, is_fixed: bool, depth: usize) !parse.ParseErr in region {
-  #case F {
-    []const u8 => {}
-    []u8 => {}
-    _ => {
-      const info := #typeof(F)
-      #case info.kind {
-        .Slice => {
-          dst.* = try proto_decode_slice<#type(info.element_id)>(data, number, is_zigzag, is_fixed, depth)
-        }
-        .Array => {
-          try proto_decode_array(data, number, dst, is_zigzag, is_fixed, depth)
-        }
-        _ => {}
-      }
-    }
-  }
-}
-
 fn proto_decode_struct<T: struct>(data: []const u8, dst: *T, depth: usize) !parse.ParseErr in region {
   if depth > ProtoMaxDepth { fail .TooLarge(0) }
-  // Pass 1: decode non-repeated fields; unknown fields and unknown groups are cleanly skipped.
-  r := reader(data)
-  for try next(&r) {
-    if r.depth != 0 || r.item.wire == .EndGroup { continue }
-    field := r.item
-    at := r.start
-    #for f, idx in #typeof(T).fields {
+  #if #typeof(T).fields.len == 0 {
+    r := reader(data)
+    for try next(&r) {}
+    return
+  } else {
+    has_slices := false
+    #for f in #typeof(T).fields {
       #if !#has_meta(f, Skip) {
-        field_num: u32
-        #if #has_meta(f, Tag) {
-          field_num = #metaof(f, Tag).number
-        } else {
-          field_num = #cast(u32, idx + 1)
-        }
-        if field.number == field_num {
-          is_zz := false
-          #if #has_meta(f, ZigZag) { is_zz = true }
-          is_fx := false
-          #if #has_meta(f, Fixed) { is_fx = true }
-          try proto_decode_field_pass1(field, at, &#field(dst, f), is_zz, is_fx, depth)
+        #if #typeof(#type(f.type_id)).kind == TypeKind.Slice && f.type_id != #typeof([]const u8).id && f.type_id != #typeof([]u8).id {
+          has_slices = true
         }
       }
     }
-  }
-  // Pass 2: decode repeated slice and fixed array fields.
-  #for f, idx in #typeof(T).fields {
-    #if !#has_meta(f, Skip) {
-      field_num: u32
-      #if #has_meta(f, Tag) {
-        field_num = #metaof(f, Tag).number
-      } else {
-        field_num = #cast(u32, idx + 1)
+    counts: [#typeof(T).fields.len]usize
+    any_slice := false
+    // Pass 1: decode singular fields and fixed arrays, count repeated slice fields, skip unknown fields/groups.
+    r := reader(data)
+    for try next(&r) {
+      if r.depth != 0 || r.item.wire == .EndGroup { continue }
+      field := r.item
+      at := r.start
+      #for f, idx in #typeof(T).fields {
+        #if !#has_meta(f, Skip) {
+          field_num: u32
+          #if #has_meta(f, Tag) {
+            field_num = #metaof(f, Tag).number
+          } else {
+            field_num = #cast(u32, idx + 1)
+          }
+          if field.number == field_num {
+            is_zz := false
+            #if #has_meta(f, ZigZag) { is_zz = true }
+            is_fx := false
+            #if #has_meta(f, Fixed) { is_fx = true }
+            #if #typeof(#type(f.type_id)).kind == TypeKind.Slice && f.type_id != #typeof([]const u8).id && f.type_id != #typeof([]u8).id {
+              if try proto_count_slice_field<#type(#typeof(#type(f.type_id)).element_id)>(field, at, &counts[idx], is_fx) {
+                any_slice = true
+              }
+            } else #if #typeof(#type(f.type_id)).kind == TypeKind.Array {
+              ai := counts[idx]
+              if ai >= #typeof(#type(f.type_id)).length { fail .TooLarge(at) }
+              try proto_decode_single(field, at, &(#field(dst, f))[ai], is_zz, is_fx, depth)
+              counts[idx] = ai + 1
+            } else {
+              try proto_decode_single(field, at, &#field(dst, f), is_zz, is_fx, depth)
+            }
+            continue
+          }
+        }
       }
-      is_zz := false
-      #if #has_meta(f, ZigZag) { is_zz = true }
-      is_fx := false
-      #if #has_meta(f, Fixed) { is_fx = true }
-      try proto_decode_field_pass2(data, field_num, &#field(dst, f), is_zz, is_fx, depth)
+    }
+    // Pass 2: reuse r for repeated slice fields only when at least one slice element was seen.
+    if has_slices && any_slice {
+      #for f, idx in #typeof(T).fields {
+        #if !#has_meta(f, Skip) {
+          #if #typeof(#type(f.type_id)).kind == TypeKind.Slice && f.type_id != #typeof([]const u8).id && f.type_id != #typeof([]u8).id {
+            if counts[idx] > 0 {
+              field_num: u32
+              #if #has_meta(f, Tag) {
+                field_num = #metaof(f, Tag).number
+              } else {
+                field_num = #cast(u32, idx + 1)
+              }
+              is_zz := false
+              #if #has_meta(f, ZigZag) { is_zz = true }
+              is_fx := false
+              #if #has_meta(f, Fixed) { is_fx = true }
+              r = reader(data)
+              #field(dst, f) = try proto_fill_slice<#type(#typeof(#type(f.type_id)).element_id)>(&r, field_num, counts[idx], is_zz, is_fx, depth)
+            }
+          }
+        }
+      }
     }
   }
 }

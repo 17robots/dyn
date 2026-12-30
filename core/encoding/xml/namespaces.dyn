@@ -57,9 +57,9 @@ pub fn namespace_resolve(state: *const Namespaces, name: []const u8, attribute: 
 }
 fn namespace_copy(state: *Namespaces, source: []const u8) []const u8 {
   start := state.used
-  for byte in source {
-    state.storage[state.used] = byte
-    state.used += 1
+  if source.len > 0 {
+    _ = slice.copy(state.storage[start..start + source.len], source)
+    state.used += source.len
   }
   return state.storage[start..state.used]
 }
@@ -83,10 +83,8 @@ fn namespace_uri(state: *Namespaces, source: []const u8) []const u8 {
       state.used += 1
       at += 1
     } else {
-      end := at + 1
-      for source[end] != ';' {
-        end += 1
-      }
+      rel := bytes.find_byte(source[at + 1..], ';') catch (source.len - (at + 1))
+      end := at + 1 + rel
       entity := source[at + 1..end]
       value: u32 = 0
       if bytes.equal(entity, "amp") {
@@ -125,6 +123,41 @@ fn namespace_uri(state: *Namespaces, source: []const u8) []const u8 {
   }
   return state.storage[start..state.used]
 }
+struct ExpandedSlot {
+  uri: []const u8,
+  local: []const u8,
+  hash: u32,
+}
+fn expanded_attr_hash(uri: []const u8, local: []const u8) u32 {
+  h: u32 = 2166136261
+  for b in uri {
+    h = #wrapping((h ^ b) * 16777619)
+  }
+  h = #wrapping((h ^ 0xff) * 16777619)
+  h = #wrapping((h ^ #cast(u32, uri.len)) * 16777619)
+  for b in local {
+    h = #wrapping((h ^ b) * 16777619)
+  }
+  h = #wrapping((h ^ #cast(u32, local.len)) * 16777619)
+  return h
+}
+// Empty-slot sentinel is local.len == 0 (never uri.len == 0, as unprefixed attrs have uri == "").
+fn expanded_table_insert(table: []ExpandedSlot, uri: []const u8, local: []const u8, h: u32) bool {
+  mask := table.len - 1
+  slot := h & mask
+  for {
+    existing := table[slot]
+    if existing.local.len == 0 {
+      table[slot] = ExpandedSlot{ uri: uri, local: local, hash: h }
+      return true
+    }
+    if existing.hash == h && bytes.equal(existing.uri, uri) && bytes.equal(existing.local, local) {
+      return false
+    }
+    slot = (slot + 1) & mask
+  }
+  return false
+}
 fn namespace_enter_impl(state: *Namespaces, event: Event) ExpandedName!io.IoErr {
   if event.kind != .Start || !valid_attributes(event) { fail .InvalidInput }
   if state.depth == state.frames.len || event.name.len > state.storage.len - state.used {
@@ -133,48 +166,84 @@ fn namespace_enter_impl(state: *Namespaces, event: Event) ExpandedName!io.IoErr 
   previous_count := state.count
   previous_used := state.used
   copied := namespace_copy(state, event.name)
-  attributes_state := attributes(event)
-  for {
-    more := next_attribute(&attributes_state) catch { fail .InvalidInput }
-    if !more { break }
-    item := attributes_state.item
-    split := try qualified(item.name)
-    declaration := bytes.equal(item.name, "xmlns") || bytes.equal(split.prefix, "xmlns")
-    if declaration {
-      prefix := split.local
-      if split.prefix.len == 0 {
-        prefix = ""
+  if event.attributes.len > 0 {
+    attributes_state := attributes(event)
+    for {
+      more := next_attribute_unchecked(&attributes_state) catch { fail .InvalidInput }
+      if !more { break }
+      item := attributes_state.item
+      split := try qualified(item.name)
+      declaration := bytes.equal(item.name, "xmlns") || bytes.equal(split.prefix, "xmlns")
+      if declaration {
+        prefix := split.local
+        if split.prefix.len == 0 {
+          prefix = ""
+        }
+        if state.count == state.bindings.len || prefix.len + item.value.len > state.storage.len - state.used {
+          fail .Capacity
+        }
+        owned_prefix := namespace_copy(state, prefix)
+        uri := namespace_uri(state, item.value)
+        if bytes.equal(prefix, "xmlns") || bytes.equal(uri, XmlnsNamespace) || (bytes.equal(prefix, "xml") != bytes.equal(uri, XmlNamespace)) || (prefix.len > 0 && uri.len == 0) {
+          fail .InvalidInput
+        }
+        state.bindings[state.count] = NamespaceBinding{ prefix: owned_prefix, uri: uri }
+        state.count += 1
       }
-      if state.count == state.bindings.len || prefix.len + item.value.len > state.storage.len - state.used {
-        fail .Capacity
-      }
-      owned_prefix := namespace_copy(state, prefix)
-      uri := namespace_uri(state, item.value)
-      if bytes.equal(prefix, "xmlns") || bytes.equal(uri, XmlnsNamespace) || (bytes.equal(prefix, "xml") != bytes.equal(uri, XmlNamespace)) || (prefix.len > 0 && uri.len == 0) {
-        fail .InvalidInput
-      }
-      state.bindings[state.count] = NamespaceBinding{ prefix: owned_prefix, uri: uri }
-      state.count += 1
     }
   }
   resolved := try namespace_resolve(state, copied, false)
   if bytes.equal(resolved.prefix, "xmlns") { fail .InvalidInput }
-  scan := attributes(event)
-  for {
-    before := scan.offset
-    more := next_attribute(&scan) catch { fail .InvalidInput }
-    if !more { break }
-    attribute_item := scan.item
-    current := try namespace_resolve(state, attribute_item.name, true)
-    prior := attributes(event)
-    for prior.offset < before {
-      more_prior := next_attribute(&prior) catch { fail .InvalidInput }
-      if !more_prior { break }
-      other := prior.item
-      expanded := try namespace_resolve(state, other.name, true)
-      if bytes.equal(current.uri, expanded.uri) && bytes.equal(current.local, expanded.local) {
-        fail .InvalidInput
+  if event.attributes.len > 0 {
+    stack_table: [64]ExpandedSlot
+    used: usize = 0
+    scan := attributes(event)
+    for {
+      more := next_attribute_unchecked(&scan) catch { fail .InvalidInput }
+      if !more { break }
+      current := try namespace_resolve(state, scan.item.name, true)
+      h := expanded_attr_hash(current.uri, current.local)
+      if used < 32 {
+        if !expanded_table_insert(stack_table[..], current.uri, current.local, h) {
+          fail .InvalidInput
+        }
+        used += 1
+        continue
       }
+      region scratch {
+        cap: usize = 256
+        table := #try_alloc_many(ExpandedSlot, cap) catch { fail .Capacity }
+        for i in 0..stack_table.len {
+          if stack_table[i].local.len > 0 {
+            _ = expanded_table_insert(table, stack_table[i].uri, stack_table[i].local, stack_table[i].hash)
+          }
+        }
+        if !expanded_table_insert(table, current.uri, current.local, h) { fail .InvalidInput }
+        used += 1
+        for {
+          more_next := next_attribute_unchecked(&scan) catch { fail .InvalidInput }
+          if !more_next { break }
+          next_current := try namespace_resolve(state, scan.item.name, true)
+          if used * 2 >= cap {
+            if cap > math.max_value<usize>() / 2 { fail .Capacity }
+            new_cap := cap * 2
+            new_table := #try_alloc_many(ExpandedSlot, new_cap) catch { fail .Capacity }
+            for j in 0..cap {
+              if table[j].local.len > 0 {
+                _ = expanded_table_insert(new_table, table[j].uri, table[j].local, table[j].hash)
+              }
+            }
+            table = new_table
+            cap = new_cap
+          }
+          nh := expanded_attr_hash(next_current.uri, next_current.local)
+          if !expanded_table_insert(table, next_current.uri, next_current.local, nh) {
+            fail .InvalidInput
+          }
+          used += 1
+        }
+      }
+      break
     }
   }
   state.frames[state.depth] = NamespaceFrame{ name: copied, bindings: previous_count, used: previous_used }

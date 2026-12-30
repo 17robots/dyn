@@ -3,6 +3,7 @@ use parse "core/parse"
 use "core/slice"
 use utf8 "core/unicode/utf8"
 use bytes "core/bytes"
+use binary "core/encoding/binary"
 use "core/math"
 
 pub enum Kind { Start, End, Text, Comment, Processing, Cdata }
@@ -124,26 +125,64 @@ pub fn writer(destination_writer: io.Writer) Writer {
   return Writer{ sink: destination_writer }
 }
 
-fn escaped(state: *Writer, value: []const u8, attribute: bool) !io.IoErr {
+struct XmlStage {
+  sink: io.Writer,
+  buf: [512]u8,
+  used: usize,
+}
+
+fn stage_flush(st: *XmlStage) !io.IoErr {
+  if st.used > 0 {
+    try io.write(st.sink, st.buf[..st.used])
+    st.used = 0
+  }
+}
+
+fn stage_push_byte(st: *XmlStage, b: u8) !io.IoErr {
+  if st.used == st.buf.len {
+    try stage_flush(st)
+  }
+  st.buf[st.used] = b
+  st.used += 1
+}
+
+fn stage_push_bytes(st: *XmlStage, data: []const u8) !io.IoErr {
+  if data.len == 0 { return }
+  if data.len <= st.buf.len - st.used {
+    _ = slice.copy(st.buf[st.used..st.used + data.len], data)
+    st.used += data.len
+    return
+  }
+  try stage_flush(st)
+  if data.len >= st.buf.len {
+    try io.write(st.sink, data)
+    return
+  }
+  _ = slice.copy(st.buf[..data.len], data)
+  st.used = data.len
+}
+
+fn stage_escaped(st: *XmlStage, value: []const u8, attribute: bool) !io.IoErr {
   start: usize = 0
   for i in 0..value.len {
+    b := value[i]
     replacement: []const u8 = ""
-    if value[i] == '&' {
+    if b == '&' {
       replacement = "&amp;"
-    } else if value[i] == '<' {
+    } else if b == '<' {
       replacement = "&lt;"
-    } else if value[i] == '>' {
+    } else if b == '>' {
       replacement = "&gt;"
-    } else if attribute && value[i] == '"' {
+    } else if attribute && b == '"' {
       replacement = "&quot;"
     }
     if replacement.len > 0 {
-      if i > start { try io.write(state.sink, value[start..i]) }
-      try io.write(state.sink, replacement)
+      if i > start { try stage_push_bytes(st, value[start..i]) }
+      try stage_push_bytes(st, replacement)
       start = i + 1
     }
   }
-  if start < value.len { try io.write(state.sink, value[start..]) }
+  if start < value.len { try stage_push_bytes(st, value[start..]) }
 }
 
 fn xml_name(name: []const u8) bool {
@@ -153,21 +192,46 @@ fn xml_name(name: []const u8) bool {
 // Names and text that XML cannot hold fail with InvalidInput before any
 // byte is written.
 pub fn write_text(state: *Writer, value: []const u8) !io.IoErr {
+  if value.len == 0 { return }
   if !valid_characters(value) { fail .InvalidInput }
-  try escaped(state, value, false)
+  first_esc := value.len
+  for i in 0..value.len {
+    b := value[i]
+    if b == '&' || b == '<' || b == '>' {
+      first_esc = i
+      break
+    }
+  }
+  if first_esc == value.len {
+    try io.write(state.sink, value)
+    return
+  }
+  st := XmlStage{ sink: state.sink }
+  if first_esc > 0 { try stage_push_bytes(&st, value[..first_esc]) }
+  try stage_escaped(&st, value[first_esc..], false)
+  try stage_flush(&st)
 }
 pub fn write_start(state: *Writer, name: []const u8) !io.IoErr {
   if !xml_name(name) { fail .InvalidInput }
+  if name.len <= 255 {
+    buf: [256]u8
+    buf[0] = '<'
+    _ = slice.copy(buf[1..1 + name.len], name)
+    try io.write(state.sink, buf[..1 + name.len])
+    return
+  }
   try io.write(state.sink, "<")
   try io.write(state.sink, name)
 }
 pub fn write_attribute(state: *Writer, name: []const u8, value: []const u8) !io.IoErr {
   if !xml_name(name) || !valid_characters(value) { fail .InvalidInput }
-  try io.write(state.sink, " ")
-  try io.write(state.sink, name)
-  try io.write(state.sink, "=\"")
-  try escaped(state, value, true)
-  try io.write(state.sink, "\"")
+  st := XmlStage{ sink: state.sink }
+  try stage_push_byte(&st, ' ')
+  try stage_push_bytes(&st, name)
+  try stage_push_bytes(&st, "=\"")
+  try stage_escaped(&st, value, true)
+  try stage_push_byte(&st, '"')
+  try stage_flush(&st)
 }
 pub fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr {
   if self_closing {
@@ -178,6 +242,15 @@ pub fn write_start_end(state: *Writer, self_closing: bool) !io.IoErr {
 }
 pub fn write_end(state: *Writer, name: []const u8) !io.IoErr {
   if !xml_name(name) { fail .InvalidInput }
+  if name.len <= 253 {
+    buf: [256]u8
+    buf[0] = '<'
+    buf[1] = '/'
+    _ = slice.copy(buf[2..2 + name.len], name)
+    buf[2 + name.len] = '>'
+    try io.write(state.sink, buf[..3 + name.len])
+    return
+  }
   try io.write(state.sink, "</")
   try io.write(state.sink, name)
   try io.write(state.sink, ">")
@@ -200,6 +273,26 @@ fn scan_ended(state: *Scanner) bool {
   return false
 }
 
+// 0 = non-name ASCII, 1 = non-ASCII (>= 128), 2 = ASCII NameChar only (-, ., 0-9), 3 = ASCII NameStartChar (:, _, A-Z, a-z).
+const XmlNameClass: [256]u8 = [
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 2, 0,
+  2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 0, 0, 0, 0, 0,
+  0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+  3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 3,
+  0, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+  3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+]
+
 // XML 1.0 Fifth Edition NameStartChar/NameChar, decoded as Unicode scalars.
 fn name_start(value: u32) bool {
   return value == 58 || value == 95 || (value >= 65 && value <= 90) || (value >= 97 && value <= 122) ||
@@ -209,15 +302,29 @@ fn name_start(value: u32) bool {
     (value >= 63744 && value <= 64975) || (value >= 65008 && value <= 65533) || (value >= 65536 && value <= 983039)
 }
 fn name_end(source: []const u8, start: usize) usize {
+  if start >= source.len { return start }
   at := start
-  first := utf8.decode(source, at)
-  if !first.valid || !name_start(first.codepoint) { return start }
-  at += first.width
+  c0 := XmlNameClass[source[at]]
+  if c0 == 3 {
+    at += 1
+  } else if c0 == 1 {
+    first := utf8.decode(source, at)
+    if !first.valid || !name_start(first.codepoint) { return start }
+    at += first.width
+  } else {
+    return start
+  }
   for at < source.len {
+    c := XmlNameClass[source[at]]
+    if c >= 2 {
+      at += 1
+      continue
+    }
+    if c == 0 { break }
     part := utf8.decode(source, at)
     if !part.valid { break }
     value := part.codepoint
-    if !name_start(value) && value != 45 && value != 46 && !(value >= 48 && value <= 57) && value != 183 && !(value >= 768 && value <= 879) && !(value >= 8255 && value <= 8256) {
+    if !name_start(value) && value != 183 && !(value >= 768 && value <= 879) && !(value >= 8255 && value <= 8256) {
       break
     }
     at += part.width
@@ -228,86 +335,129 @@ fn xml_character(value: u32) bool {
   return value == 9 || value == 10 || value == 13 || (value >= 32 && value <= 55295) ||
     (value >= 57344 && value <= 65533) || (value >= 65536 && value <= 1114111)
 }
-fn valid_characters(text: []const u8) bool {
+fn first_invalid_xml_char(source: []const u8) usize {
   at: usize = 0
-  for at < text.len {
-    decoded := utf8.decode(text, at)
-    if !decoded.valid || !xml_character(decoded.codepoint) { return false }
-    at += decoded.width
-  }
-  return true
-}
-// Unicode names, UTF-8 values, predefined/numeric entities; no DTD expansion.
-fn valid_text(text: []const u8, attribute: bool) bool {
-  at: usize = 0
-  for at < text.len {
-    decoded := utf8.decode(text, at)
-    if !decoded.valid || !xml_character(decoded.codepoint) { return false }
-    if attribute && text[at] == '<' { return false }
-    if !attribute && starts(text, at, "]]>") { return false }
-    if text[at] == '&' {
-      end := at + 1
-      for end < text.len && text[end] != ';' {
-        end += 1
-      }
-      if end == text.len { return false }
-      entity := text[at + 1..end]
-      if entity.len > 0 && entity[0] == '#' {
-        index: usize = 1
-        base: u32 = 10
-        value: u32 = 0
-        if index < entity.len && entity[index] == 'x' {
-          base = 16
-          index += 1
-        }
-        if index == entity.len { return false }
-        for index < entity.len {
-          digit := #cast(u32, parse.digit_value(entity[index]))
-          if digit >= base || value > (1114111 - digit) / base { return false }
-          value = value * base + digit
-          index += 1
-        }
-        if !xml_character(value) { return false }
-      } else if !bytes.equal(entity, "amp") && !bytes.equal(entity, "lt") && !bytes.equal(entity, "gt") &&
-        !bytes.equal(entity, "apos") && !bytes.equal(entity, "quot") {
-        return false
-      }
-      at = end + 1
+  for at < source.len {
+    for source.len - at >= 8 {
+      w := binary.load_u64_le(source[at..at + 8])
+      if ((w | #wrapping(w - 0x2020202020202020)) & 0x8080808080808080) != 0 { break }
+      at += 8
+    }
+    if at == source.len { break }
+    b := source[at]
+    if b < 128 {
+      if b < 32 && b != 9 && b != 10 && b != 13 { return at }
+      at += 1
     } else {
+      decoded := utf8.decode(source, at)
+      if !decoded.valid || !xml_character(decoded.codepoint) { return at }
       at += decoded.width
     }
   }
+  return source.len
+}
+fn valid_characters(text: []const u8) bool {
+  return first_invalid_xml_char(text) == text.len
+}
+fn valid_entities(text: []const u8) bool {
+  at: usize = 0
+  for at < text.len {
+    found := bytes.find_byte(text[at..], '&') catch { return true }
+    amp := at + found
+    semi := bytes.find_byte(text[amp + 1..], ';') catch { return false }
+    end := amp + 1 + semi
+    entity := text[amp + 1..end]
+    if entity.len > 0 && entity[0] == '#' {
+      index: usize = 1
+      base: u32 = 10
+      value: u32 = 0
+      if index < entity.len && entity[index] == 'x' {
+        base = 16
+        index += 1
+      }
+      if index == entity.len { return false }
+      for index < entity.len {
+        digit := #cast(u32, parse.digit_value(entity[index]))
+        if digit >= base || value > (1114111 - digit) / base { return false }
+        value = value * base + digit
+        index += 1
+      }
+      if !xml_character(value) { return false }
+    } else if !bytes.equal(entity, "amp") && !bytes.equal(entity, "lt") && !bytes.equal(entity, "gt") &&
+      !bytes.equal(entity, "apos") && !bytes.equal(entity, "quot") {
+      return false
+    }
+    at = end + 1
+  }
   return true
+}
+// Validates XML text/attribute constraints assuming UTF-8 and XML characters are already valid.
+fn valid_text_prevalidated(text: []const u8, attribute: bool) bool {
+  if attribute {
+    _ = bytes.find_byte(text, '<') catch {
+      return valid_entities(text)
+    }
+    return false
+  }
+  pos: usize = 0
+  for pos + 2 < text.len {
+    found := bytes.find_byte(text[pos..text.len - 2], ']') catch { break }
+    idx := pos + found
+    if text[idx + 1] == ']' && text[idx + 2] == '>' { return false }
+    pos = idx + 1
+  }
+  return valid_entities(text)
+}
+// Unicode names, UTF-8 values, predefined/numeric entities; no DTD expansion.
+fn valid_text(text: []const u8, attribute: bool) bool {
+  if !valid_characters(text) { return false }
+  return valid_text_prevalidated(text, attribute)
 }
 
 pub fn next(state: *Scanner) bool!parse.ParseErr {
   if state.failed || state.offset == state.source.len { return scan_ended(state) }
   start := state.offset
   if state.source[start] != '<' {
-    text_end := start
-    for text_end < state.source.len && state.source[text_end] != '<' {
-      text_end += 1
-    }
+    rel := bytes.find_byte(state.source[start..], '<') catch (state.source.len - start)
+    text_end := start + rel
     state.offset = text_end
     state.item = Event{ kind: .Text, text: state.source[start..text_end] }
     return true
   }
   if starts(state.source, start, "<![CDATA[") {
-    cdata_end := start + 9
-    for cdata_end + 3 <= state.source.len && !starts(state.source, cdata_end, "]]>") {
-      cdata_end += 1
+    search := start + 11
+    found_end := false
+    cdata_end: usize = 0
+    for search < state.source.len {
+      rel := bytes.find_byte(state.source[search..], '>') catch { break }
+      gt := search + rel
+      if state.source[gt - 1] == ']' && state.source[gt - 2] == ']' {
+        cdata_end = gt - 2
+        found_end = true
+        break
+      }
+      search = gt + 1
     }
-    if cdata_end + 3 > state.source.len { fail fail_at(state, start) }
+    if !found_end { fail fail_at(state, start) }
     state.offset = cdata_end + 3
     state.item = Event{ kind: .Cdata, text: state.source[start + 9..cdata_end] }
     return true
   }
   if starts(state.source, start, "<!--") {
-    comment_end := start + 4
-    for comment_end + 3 <= state.source.len && !starts(state.source, comment_end, "-->") {
-      comment_end += 1
+    search := start + 6
+    found_end := false
+    comment_end: usize = 0
+    for search < state.source.len {
+      rel := bytes.find_byte(state.source[search..], '>') catch { break }
+      gt := search + rel
+      if state.source[gt - 1] == '-' && state.source[gt - 2] == '-' {
+        comment_end = gt - 2
+        found_end = true
+        break
+      }
+      search = gt + 1
     }
-    if comment_end + 3 > state.source.len { fail fail_at(state, start) }
+    if !found_end { fail fail_at(state, start) }
     state.offset = comment_end + 3
     state.item = Event{ kind: .Comment, text: state.source[start + 4..comment_end] }
     return true
@@ -336,15 +486,19 @@ pub fn next(state: *Scanner) bool!parse.ParseErr {
   tag_end := at
   for tag_end < state.source.len {
     byte := state.source[tag_end]
-    if quote != 0 {
-      if byte == quote {
-        quote = 0
+    if byte == '"' || byte == 39 {
+      rel := bytes.find_byte(state.source[tag_end + 1..], byte) catch {
+        tag_end = state.source.len
+        quote = byte
+        break
       }
-    } else if byte == '"' || byte == 39 {
-      quote = byte
-    } else if processing && byte == '?' && tag_end + 1 < state.source.len && state.source[tag_end + 1] == '>' {
+      tag_end = tag_end + 1 + rel + 1
+      continue
+    }
+    if processing && byte == '?' && tag_end + 1 < state.source.len && state.source[tag_end + 1] == '>' {
       break
-    } else if !processing && byte == '>' { break }
+    }
+    if !processing && byte == '>' { break }
     tag_end += 1
   }
   if tag_end >= state.source.len || quote != 0 { fail fail_at(state, tag_end) }
@@ -383,7 +537,7 @@ fn attribute_ended(state: *AttributeScanner) bool {
   state.item = Attribute{}
   return false
 }
-pub fn next_attribute(state: *AttributeScanner) bool!parse.ParseErr {
+fn next_attribute_mode(state: *AttributeScanner, validation: u8) bool!parse.ParseErr {
   if state.failed { return attribute_ended(state) }
   at := state.offset
   for at < state.source.len && whitespace(state.source[at]) {
@@ -412,15 +566,23 @@ pub fn next_attribute(state: *AttributeScanner) bool!parse.ParseErr {
   quote := state.source[at]
   at += 1
   value_start := at
-  for at < state.source.len && state.source[at] != quote {
-    at += 1
-  }
-  if at == state.source.len { fail attribute_error(state) }
+  rel := bytes.find_byte(state.source[at..], quote) catch { fail attribute_error(state) }
+  at += rel
   value := state.source[value_start..at]
-  if !valid_text(value, true) { fail attribute_error(state) }
+  if validation == 2 {
+    if !valid_text(value, true) { fail attribute_error(state) }
+  } else if validation == 1 {
+    if !valid_text_prevalidated(value, true) { fail attribute_error(state) }
+  }
   state.offset = at + 1
   state.item = Attribute{ name: name, value: value }
   return true
+}
+pub fn next_attribute(state: *AttributeScanner) bool!parse.ParseErr {
+  return try next_attribute_mode(state, 2)
+}
+fn next_attribute_unchecked(state: *AttributeScanner) bool!parse.ParseErr {
+  return try next_attribute_mode(state, 0)
 }
 fn attr_name_hash(name: []const u8) u32 {
   h: u32 = 2166136261
@@ -446,13 +608,14 @@ fn attr_table_insert(names: [][]const u8, hashes: []u32, name: []const u8, h: u3
   return false
 }
 
-fn valid_attributes(event: Event) bool {
+fn valid_attributes_mode(event: Event, validation: u8) bool {
+  if event.attributes.len == 0 { return true }
   seen: [64][]const u8
   seen_hashes: [64]u32
   seen_count: usize = 0
   scan := attributes(event)
   for {
-    more := next_attribute(&scan) catch { return false }
+    more := next_attribute_mode(&scan, validation) catch { return false }
     if !more { return true }
     item := scan.item
     h := attr_name_hash(item.name)
@@ -479,7 +642,7 @@ fn valid_attributes(event: Event) bool {
       if !attr_table_insert(t_names, t_hashes, item.name, h) { return false }
       used += 1
       for {
-        more_next := next_attribute(&scan) catch { return false }
+        more_next := next_attribute_mode(&scan, validation) catch { return false }
         if !more_next { return true }
         next_item := scan.item
         if used * 2 >= cap {
@@ -505,6 +668,26 @@ fn valid_attributes(event: Event) bool {
   return false
 }
 
+fn valid_attributes(event: Event) bool {
+  return valid_attributes_mode(event, 2)
+}
+
+fn valid_attributes_prevalidated(event: Event) bool {
+  return valid_attributes_mode(event, 1)
+}
+
+fn valid_comment_body(text: []const u8) bool {
+  if text.len > 0 && text[text.len - 1] == '-' { return false }
+  pos: usize = 0
+  for pos + 1 < text.len {
+    rel := bytes.find_byte(text[pos..text.len - 1], '-') catch { return true }
+    idx := pos + rel
+    if text[idx + 1] == '-' { return false }
+    pos = idx + 1
+  }
+  return true
+}
+
 pub fn valid(source: []const u8, stack: [][]const u8) bool {
   state := scanner(source)
   depth: usize = 0
@@ -518,14 +701,7 @@ pub fn valid(source: []const u8, stack: [][]const u8) bool {
       if !valid_characters(item.text) { return false }
       if item.kind == .Cdata && depth == 0 { return false }
     }
-    if item.kind == .Comment {
-      i: usize = 0
-      for i < item.text.len {
-        if i + 1 < item.text.len && item.text[i] == '-' && item.text[i + 1] == '-' { return false }
-        i += 1
-      }
-      if item.text.len > 0 && item.text[item.text.len - 1] == '-' { return false }
-    }
+    if item.kind == .Comment && !valid_comment_body(item.text) { return false }
     if item.kind == .Start {
       if !valid_attributes(item) { return false }
       if depth == 0 {
