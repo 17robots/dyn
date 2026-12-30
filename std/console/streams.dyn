@@ -1,24 +1,54 @@
 #target(streams: yes)
+use "core/fmt"
 use "core/io"
 use builder "core/strings"
 
 // Terminal output for every target with standard streams. These ignore write
 // failures such as a closed pipe; io.print_to and io.println_to report them.
 
+fn print_buffered(writer: io.Writer, template: str, arguments: []const any, newline: bool) {
+  storage: [1024]u8
+  limit := storage.len
+  if newline { limit = storage.len - 1 }
+  buf := fmt.buffer(storage[..limit])
+  overflow := false
+  io.print_buffer(&buf, template, arguments) catch err {
+    case err {
+      .Capacity => { overflow = true }
+      .InvalidInput => {}
+      _ => { return }
+    }
+  }
+  if overflow {
+    if newline {
+      io.println_arguments(writer, template, arguments) catch {}
+    } else {
+      io.print_arguments(writer, template, arguments) catch {}
+    }
+    return
+  }
+  used := fmt.bytes(&buf).len
+  if newline {
+    storage[used] = '\n'
+    used += 1
+  }
+  io.write(writer, storage[..used]) catch {}
+}
+
 pub fn print(template: str, arguments: ...any) {
-  io.print_arguments(stdout(), template, arguments) catch {}
+  print_buffered(stdout(), template, arguments, false)
 }
 
 pub fn println(template: str, arguments: ...any) {
-  io.println_arguments(stdout(), template, arguments) catch {}
+  print_buffered(stdout(), template, arguments, true)
 }
 
 pub fn eprint(template: str, arguments: ...any) {
-  io.print_arguments(stderr(), template, arguments) catch {}
+  print_buffered(stderr(), template, arguments, false)
 }
 
 pub fn eprintln(template: str, arguments: ...any) {
-  io.println_arguments(stderr(), template, arguments) catch {}
+  print_buffered(stderr(), template, arguments, true)
 }
 
 pub fn write_str(text: str) {

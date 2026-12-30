@@ -56,6 +56,7 @@ struct UringState {
   slots: []UringSlot,
   dirty_list: []u32,
   dirty_count: usize,
+  scratch: []Event,
   ts: KernelTimespec,
   timeout_seq: u64,
   pending_cancels: bool,
@@ -234,6 +235,7 @@ fn uring_try_init(queue: *Queue) bool in region {
   state.cqes = cu + cq_off_cqes
   state.slots = #alloc_many(UringSlot, queue.entries.len)
   state.dirty_list = #alloc_many(u32, queue.entries.len)
+  state.scratch = #alloc_many(Event, queue.batch)
   queue.handle = ring_fd
   queue.native_state = state
   return true
@@ -342,7 +344,7 @@ fn uring_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
     slot.armed = true
   }
 
-  events := #alloc_many(Event, queue.batch)
+  events := state.scratch
   ready_count: usize = 0
   timed_out := false
 
@@ -351,7 +353,17 @@ fn uring_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
     state.pending_cancels = false
   }
   uring_drain_cq(queue, state, events, &ready_count, 0, &timed_out)
-  if ready_count > 0 || timeout == 0 { return events[..ready_count] }
+  if ready_count > 0 {
+    out := #alloc_many(Event, ready_count)
+    for i in 0..ready_count {
+      out[i] = events[i]
+    }
+    return out
+  }
+  if timeout == 0 {
+    empty: []Event
+    return empty
+  }
 
   timeout_tag: u64 = 0
   if timeout > 0 {
@@ -380,7 +392,13 @@ fn uring_wait(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
   if timeout_tag != 0 && !timed_out {
     uring_queue_timeout_remove(queue, state, timeout_tag)
   }
-  if ready_count > 0 { return events[..ready_count] }
+  if ready_count > 0 {
+    out := #alloc_many(Event, ready_count)
+    for i in 0..ready_count {
+      out[i] = events[i]
+    }
+    return out
+  }
   if timed_out {
     empty: []Event
     return empty

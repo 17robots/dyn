@@ -187,6 +187,7 @@ struct WinState {
   active_pos: []u32,
   active_count: usize,
   cancelled_in_flight: usize,
+  events: []Event,
 }
 
 fn win_state(queue: *Queue) *WinState {
@@ -216,6 +217,9 @@ fn native_init(queue: *Queue) !io.IoErr in region {
   state.dirty_list = #alloc_many(u32, cap)
   state.active_list = #alloc_many(u32, cap)
   state.active_pos = #alloc_many(u32, cap)
+  ev_cap := cap
+  if ev_cap < queue.batch { ev_cap = queue.batch }
+  state.events = #alloc_many(Event, ev_cap)
   if queue.handle != 0 {
     api := load_iocp_api()
     if api.ready {
@@ -328,7 +332,7 @@ fn drain_completions(queue: *Queue, state: *WinState, api: *const IocpApi, iocp:
   return true
 }
 
-fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
+fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region {
   api := load_iocp_api()
   state := win_state(queue)
   if !api.ready || state == nil || state.afd == 0 { return try wait_wsapoll(queue, timeout) }
@@ -339,87 +343,83 @@ fn wait_iocp_afd(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {
   }
   iocp := #cast(usize, queue.handle)
 
-  region scratch {
-    cap := state.active_count
-    if cap < queue.batch { cap = queue.batch }
-    events := #alloc_many(Event, cap)
-    ready_count: usize = 0
+  events := state.events
+  ready_count: usize = 0
 
-    // Drain completions from any previously cancelled IRPs before submitting.
-    if state.cancelled_in_flight > 0 {
-      _ = drain_completions(queue, state, api, iocp, 0, events, &ready_count)
+  // Drain completions from any previously cancelled IRPs before submitting.
+  if state.cancelled_in_flight > 0 {
+    _ = drain_completions(queue, state, api, iocp, 0, events, &ready_count)
+  }
+
+  // Submit IOCTL_AFD_POLL only for slots added, modified, or fired since last wait.
+  sync_queued := false
+  n := state.dirty_count
+  state.dirty_count = 0
+  for i in 0..n {
+    idx := #cast(usize, state.dirty_list[i])
+    slot := &state.slots[idx]
+    slot.dirty = false
+    entry := queue.entries[idx]
+    if !entry.active { continue }
+    if slot.in_flight {
+      // Still waiting for a cancelled IRP to complete; retry after dequeue.
+      mark_dirty(state, idx)
+      continue
     }
-
-    // Submit IOCTL_AFD_POLL only for slots added, modified, or fired since last wait.
-    sync_queued := false
-    n := state.dirty_count
-    state.dirty_count = 0
-    for i in 0..n {
-      idx := #cast(usize, state.dirty_list[i])
-      slot := &state.slots[idx]
-      slot.dirty = false
-      entry := queue.entries[idx]
-      if !entry.active { continue }
-      if slot.in_flight {
-        // Still waiting for a cancelled IRP to complete; retry after dequeue.
+    slot.generation += 1
+    if slot.generation == 0 { slot.generation = 1 }
+    slot.poll = AfdPollInfo{
+      timeout: math.max_value<i64>(),
+      handle_count: 1,
+      exclusive: 0,
+      info: AfdPollHandleInfo{
+        handle: slot.base_handle,
+        events: interest_to_afd(entry.events),
+        status: 0,
+      },
+    }
+    tag := (#cast(usize, slot.generation) << 32) | (idx + 1)
+    status := api.nt_device_io_control(
+      state.afd,
+      0,
+      nil,
+      #cast(rawptr, tag),
+      &slot.iosb,
+      IoctlAfdPoll,
+      &slot.poll,
+      #cast(u32, #typeof(AfdPollInfo).size),
+      &slot.poll,
+      #cast(u32, #typeof(AfdPollInfo).size),
+    )
+    if status == 0 {
+      if state.skip_on_success {
+        ev := afd_to_events(slot.poll.info.events, entry.events)
+        if ev != 0 && ready_count < events.len {
+          events[ready_count] = Event{ descriptor: entry.descriptor, token: entry.token, events: ev }
+          ready_count += 1
+        }
         mark_dirty(state, idx)
-        continue
-      }
-      slot.generation += 1
-      if slot.generation == 0 { slot.generation = 1 }
-      slot.poll = AfdPollInfo{
-        timeout: math.max_value<i64>(),
-        handle_count: 1,
-        exclusive: 0,
-        info: AfdPollHandleInfo{
-          handle: slot.base_handle,
-          events: interest_to_afd(entry.events),
-          status: 0,
-        },
-      }
-      tag := (#cast(usize, slot.generation) << 32) | (idx + 1)
-      status := api.nt_device_io_control(
-        state.afd,
-        0,
-        nil,
-        #cast(rawptr, tag),
-        &slot.iosb,
-        IoctlAfdPoll,
-        &slot.poll,
-        #cast(u32, #typeof(AfdPollInfo).size),
-        &slot.poll,
-        #cast(u32, #typeof(AfdPollInfo).size),
-      )
-      if status == 0 {
-        if state.skip_on_success {
-          ev := afd_to_events(slot.poll.info.events, entry.events)
-          if ev != 0 && ready_count < events.len {
-            events[ready_count] = Event{ descriptor: entry.descriptor, token: entry.token, events: ev }
-            ready_count += 1
-          }
-          mark_dirty(state, idx)
-        } else {
-          slot.in_flight = true
-          sync_queued = true
-        }
-      } else if status == StatusPending {
-        slot.in_flight = true
       } else {
-        in out {
-          return try wait_wsapoll(queue, timeout)
-        }
+        slot.in_flight = true
+        sync_queued = true
       }
-    }
-
-    wait_ms: u32 = 0
-    if ready_count == 0 && !sync_queued {
-      if timeout < 0 { wait_ms = math.max_value<u32>() } else { wait_ms = #cast(u32, timeout) }
-    }
-    _ = drain_completions(queue, state, api, iocp, wait_ms, events, &ready_count)
-    in out {
-      return mem.clone(events[..ready_count])
+    } else if status == StatusPending {
+      slot.in_flight = true
+    } else {
+      return try wait_wsapoll(queue, timeout)
     }
   }
+
+  wait_ms: u32 = 0
+  if ready_count == 0 && !sync_queued {
+    if timeout < 0 { wait_ms = math.max_value<u32>() } else { wait_ms = #cast(u32, timeout) }
+  }
+  _ = drain_completions(queue, state, api, iocp, wait_ms, events, &ready_count)
+  if ready_count == 0 {
+    empty: []Event
+    return empty
+  }
+  return mem.clone(events[..ready_count])
 }
 
 fn wait_wsapoll(queue: *Queue, timeout: i32) []Event!io.IoErr in region out {

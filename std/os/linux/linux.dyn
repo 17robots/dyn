@@ -3,6 +3,8 @@
 
 #no_race_check
 use "std/os/linux/sys"
+use atomic "core/sync/atomic"
+use core_bytes "core/bytes"
 use "core/io"
 use "core/slice"
 use "core/math"
@@ -143,6 +145,90 @@ pub fn exit_process(status: u8) {
   #panic("exit syscall returned")
 }
 
+const FutexWaitPrivate: usize = 128
+const FutexWakePrivate: usize = 129
+
+struct EnvironMem {
+  mem: region,
+}
+
+environ_state: atomic.AtomicU32 = atomic.AtomicU32{}
+environ_mem: EnvironMem
+environ_ptr: usize = 0
+environ_len: usize = 0
+
+fn cached_environ() []const u8 {
+  if environ_len == 0 {
+    empty: []const u8
+    return empty
+  }
+  return #slice(#cast(*const u8, environ_ptr), environ_len)
+}
+
+fn read_environ_into_cache() !io.IoErr {
+  path := "/proc/self/environ\0"
+  descriptor := try check(sys.syscall4(sys.Openat, -100, &path[0], 524288, 0))
+  defer _ = sys.syscall1(sys.Close, descriptor)
+  region scratch {
+    cap: usize = 8192
+    buf := #alloc_many(u8, cap)
+    total: usize = 0
+    for {
+      if total == cap {
+        next_cap := cap * 2
+        next := #alloc_many(u8, next_cap)
+        _ = slice.copy(next, buf[..total])
+        buf = next
+        cap = next_cap
+      }
+      count := sys.syscall3(sys.Read, descriptor, &buf[total], cap - total)
+      if count == -4 { continue }
+      _ = try check(count)
+      if count == 0 { break }
+      total += #cast(usize, count)
+    }
+    if total == 0 {
+      environ_ptr = 0
+      environ_len = 0
+    } else {
+      in environ_mem.mem {
+        saved := #alloc_many(u8, total)
+        _ = slice.copy(saved, buf[..total])
+        environ_ptr = #cast(usize, &saved[0])
+        environ_len = total
+      }
+    }
+  }
+}
+
+fn load_environ() []const u8!io.IoErr {
+  if atomic.load_u32(&environ_state, atomic.Acquire) == 2 {
+    #race_sync()
+    return cached_environ()
+  }
+  for {
+    if atomic.compare_exchange_u32(&environ_state, 0, 1, atomic.SeqCst) {
+      read_environ_into_cache() catch err {
+        atomic.store_u32(&environ_state, 0, atomic.Release)
+        _ = sys.syscall6(sys.Futex, &environ_state, FutexWakePrivate, 2147483647, 0, 0, 0)
+        fail err
+      }
+      #race_sync()
+      atomic.store_u32(&environ_state, 2, atomic.Release)
+      _ = sys.syscall6(sys.Futex, &environ_state, FutexWakePrivate, 2147483647, 0, 0, 0)
+      return cached_environ()
+    }
+    state := atomic.load_u32(&environ_state, atomic.Acquire)
+    if state == 2 {
+      #race_sync()
+      return cached_environ()
+    }
+    if state == 1 {
+      _ = sys.syscall6(sys.Futex, &environ_state, FutexWaitPrivate, 1, 0, 0, 0)
+    }
+  }
+}
+
 // Reads the process's initial environment. Values are copied into caller
 // storage. NotFound when the variable is unset; Capacity when the value does
 // not fit destination.
@@ -152,50 +238,25 @@ pub fn environment_get(name: []const u8, destination: []u8) []u8!io.IoErr {
   for name_byte in name {
     if name_byte == 0 || name_byte == '=' { fail .InvalidInput }
   }
-  path := "/proc/self/environ\0"
-  descriptor := try check(sys.syscall4(sys.Openat, -100, &path[0], 524288, 0))
-  defer _ = sys.syscall1(sys.Close, descriptor)
-  scratch: [4096]u8
-  position: usize = 0
-  used: usize = 0
-  matching := true
-  in_value := false
-  selected := false
-  for {
-    count := sys.syscall3(sys.Read, descriptor, &scratch[0], scratch.len)
-    if count == -4 { continue }
-    _ = try check(count)
-    if count == 0 {
-      // The last entry has no end: EIO.
-      if selected { fail io.linux_err(-5) }
-      fail .NotFound
-    }
-    for byte in scratch[..#cast(usize, count)] {
-      if byte == 0 {
-        if selected { return destination[..used] }
-        position = 0
-        used = 0
-        matching = true
-        in_value = false
-        selected = false
-      } else if !in_value {
-        if byte == '=' {
-          in_value = true
-          selected = matching && position == name.len
-        } else {
-          if position >= name.len || byte != name[position] {
-            matching = false
-          }
-          position += 1
-        }
-      } else if selected {
-        if used == destination.len { fail .Capacity }
-        destination[used] = byte
-        used += 1
+  data := try load_environ()
+  pos: usize = 0
+  for pos < data.len {
+    rel := core_bytes.find_byte(data[pos..], 0) catch data.len - pos
+    end := pos + rel
+    has_nul := end < data.len
+    entry := data[pos..end]
+    pos = end + 1
+    if entry.len > name.len && entry[name.len] == '=' && core_bytes.equal(entry[..name.len], name) {
+      val := entry[name.len + 1..]
+      if val.len > destination.len { fail .Capacity }
+      if !has_nul { fail io.linux_err(-5) }
+      if val.len > 0 {
+        _ = slice.copy(destination, val)
       }
+      return destination[..val.len]
     }
   }
-  return destination[..0]
+  fail .NotFound
 }
 
 // The working directory, in destination.

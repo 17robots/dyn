@@ -702,7 +702,12 @@ pub fn copy_file(source: str, destination: str, scratch: []u8) usize!io.IoErr {
   if same_file(source_info, destination_info) { fail .InvalidInput }
   if !is_file(source_info) || !is_file(destination_info) { fail .InvalidInput }
   try check(native_resize(output.descriptor, 0))
-  copied: usize = 0
+  done := try native_copy_range(&input, 0, &output, math.max_value<u64>(), scratch)
+  if done > 9223372036854775807 { fail .Capacity }
+  copied := #cast(usize, done)
+  if copied > 0 {
+    _ = try seek(&input, #cast(isize, copied), SeekStart)
+  }
   for {
     count := try read(&input, scratch)
     if count == 0 { break }

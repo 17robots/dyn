@@ -15,6 +15,7 @@ const POOL_MAX_WORKERS: usize = 16
 const DEQUE_CAP: usize = 256
 const DEQUE_MASK: usize = DEQUE_CAP - 1
 const GLOBAL_Q_CAP: usize = 512
+const WORKER_LOCAL_FREE_CAP: usize = 8
 
 // Cache-line padded Chase-Lev work-stealing deque (single-owner push/pop,
 // multi-thief steal).
@@ -71,6 +72,18 @@ align(64) struct WorkerSlot {
   os_thread: *thread.Thread,
   id: usize,
   rng: u64,
+  local_free: *Fiber,
+  local_free_count: usize,
+}
+
+align(64) struct CacheLineUsize {
+  cell: atomic.AtomicUsize,
+  _pad: [56]u8,
+}
+
+align(64) struct CacheLineU32 {
+  cell: atomic.AtomicU32,
+  _pad: [60]u8,
 }
 
 // Held inside a wrapper struct so reads of WorkPool's concurrent worker/queue
@@ -88,18 +101,19 @@ pub nocopy struct WorkPool {
   free_list: *Fiber,
   free_count: usize,
   empty_list: *Fiber,
+  _pad_alloc: [64]u8,
   global_mu: sync.Mutex,
   wake_cond: sync.Condition,
   idle_cond: sync.Condition,
   global_q: [GLOBAL_Q_CAP]*Fiber,
   global_head: usize,
-  global_count: usize,
-  pending: atomic.AtomicUsize,
-  queued: atomic.AtomicUsize,
-  sleeping: atomic.AtomicUsize,
-  steals: atomic.AtomicUsize,
-  completed: atomic.AtomicUsize,
-  stopping: atomic.AtomicU32,
+  global_count: atomic.AtomicUsize,
+  pending: CacheLineUsize,
+  queued: CacheLineUsize,
+  sleeping: CacheLineUsize,
+  steals: CacheLineUsize,
+  completed: CacheLineUsize,
+  stopping: CacheLineU32,
 }
 
 thread_local active_worker: *WorkerSlot
@@ -107,6 +121,13 @@ thread_local active_worker: *WorkerSlot
 const MAX_CACHED_STACKS: usize = 64
 
 fn pool_take_or_alloc_fiber(pool: *WorkPool) *Fiber {
+  w := active_worker
+  if w != nil && w.pool == pool && w.local_free != nil {
+    f := w.local_free
+    w.local_free = f.previous
+    if w.local_free_count > 0 { w.local_free_count -= 1 }
+    return f
+  }
   sync.lock(&pool.alloc_mu)
   if pool.free_list != nil {
     f := pool.free_list
@@ -160,7 +181,25 @@ fn pool_alloc_fiber(pool: *WorkPool, work: fn(rawptr), context: rawptr, isolated
   return f
 }
 
+fn worker_drain_local_free(w: *WorkerSlot) {
+  f := w.local_free
+  w.local_free = nil
+  w.local_free_count = 0
+  for f != nil {
+    next := f.previous
+    if f.mapping.len > 0 { release(f) }
+    f = next
+  }
+}
+
 fn pool_recycle_fiber(pool: *WorkPool, f: *Fiber) {
+  w := active_worker
+  if w != nil && w.pool == pool && f.mapping.len >= pool.stack_size && w.local_free_count < WORKER_LOCAL_FREE_CAP {
+    f.previous = w.local_free
+    w.local_free = f
+    w.local_free_count += 1
+    return
+  }
   sync.lock(&pool.alloc_mu)
   if f.mapping.len >= pool.stack_size && pool.free_count < MAX_CACHED_STACKS {
     f.previous = pool.free_list
@@ -178,7 +217,7 @@ fn pool_recycle_fiber(pool: *WorkPool, f: *Fiber) {
 }
 
 fn pool_wake_one(pool: *WorkPool) {
-  if pool.worker_count > 1 && atomic.load_usize(&pool.sleeping, atomic.SeqCst) > 0 {
+  if pool.worker_count > 1 && atomic.load_usize(&pool.sleeping.cell, atomic.SeqCst) > 0 {
     sync.lock(&pool.global_mu)
     sync.condition_signal(&pool.wake_cond)
     sync.unlock(&pool.global_mu)
@@ -187,25 +226,28 @@ fn pool_wake_one(pool: *WorkPool) {
 
 fn pool_push_global(pool: *WorkPool, f: *Fiber) bool {
   sync.lock(&pool.global_mu)
-  if pool.global_count >= GLOBAL_Q_CAP {
+  count := atomic.load_usize(&pool.global_count, atomic.Relaxed)
+  if count >= GLOBAL_Q_CAP {
     sync.unlock(&pool.global_mu)
     return false
   }
-  tail := (pool.global_head + pool.global_count) % GLOBAL_Q_CAP
+  tail := (pool.global_head + count) % GLOBAL_Q_CAP
   pool.global_q[tail] = f
-  pool.global_count += 1
+  atomic.store_usize(&pool.global_count, count + 1, atomic.Release)
   sync.condition_signal(&pool.wake_cond)
   sync.unlock(&pool.global_mu)
   return true
 }
 
 fn pool_pop_global(pool: *WorkPool) *Fiber {
+  if atomic.load_usize(&pool.global_count, atomic.Acquire) == 0 { return nil }
   sync.lock(&pool.global_mu)
   f: *Fiber = nil
-  if pool.global_count > 0 {
+  count := atomic.load_usize(&pool.global_count, atomic.Relaxed)
+  if count > 0 {
     f = pool.global_q[pool.global_head]
     pool.global_head = (pool.global_head + 1) % GLOBAL_Q_CAP
-    pool.global_count -= 1
+    atomic.store_usize(&pool.global_count, count - 1, atomic.Release)
   }
   sync.unlock(&pool.global_mu)
   return f
@@ -216,14 +258,14 @@ fn worker_next_task(w: *WorkerSlot) *Fiber {
   // 1. Local LIFO deque (hot cache, lock-free).
   local := deque_pop(&w.deque)
   if local != nil {
-    _ = atomic.fetch_sub_usize(&pool.queued, 1, atomic.AcqRel)
+    _ = atomic.fetch_sub_usize(&pool.queued.cell, 1, atomic.AcqRel)
     return local
   }
 
   // 2. Global injection queue.
   glob := pool_pop_global(pool)
   if glob != nil {
-    _ = atomic.fetch_sub_usize(&pool.queued, 1, atomic.AcqRel)
+    _ = atomic.fetch_sub_usize(&pool.queued.cell, 1, atomic.AcqRel)
     return glob
   }
 
@@ -236,8 +278,8 @@ fn worker_next_task(w: *WorkerSlot) *Fiber {
       if victim == w.id { continue }
       stolen := deque_steal(&pool.workers[victim].deque)
       if stolen != nil {
-        _ = atomic.fetch_sub_usize(&pool.queued, 1, atomic.AcqRel)
-        _ = atomic.fetch_add_usize(&pool.steals, 1, atomic.Relaxed)
+        _ = atomic.fetch_sub_usize(&pool.queued.cell, 1, atomic.AcqRel)
+        _ = atomic.fetch_add_usize(&pool.steals.cell, 1, atomic.Relaxed)
         return stolen
       }
     }
@@ -247,30 +289,33 @@ fn worker_next_task(w: *WorkerSlot) *Fiber {
 
 fn worker_entry(w: *WorkerSlot) {
   active_worker = w
-  defer active_worker = nil
+  defer {
+    worker_drain_local_free(w)
+    active_worker = nil
+  }
   pool := w.pool
   for {
     f := worker_next_task(w)
     if f == nil {
-      if atomic.load_u32(&pool.stopping, atomic.Acquire) != 0 &&
-        atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+      if atomic.load_u32(&pool.stopping.cell, atomic.Acquire) != 0 &&
+        atomic.load_usize(&pool.pending.cell, atomic.Acquire) == 0 {
         break
       }
       // Re-check once under lock before sleeping so no wakeup is missed.
       // Sleep whenever no stealable work is queued (even while other workers are running fibers).
       sync.lock(&pool.global_mu)
-      if pool.global_count == 0 {
-        if atomic.load_u32(&pool.stopping, atomic.Acquire) != 0 &&
-          atomic.load_usize(&pool.pending, atomic.Acquire) == 0 {
+      if atomic.load_usize(&pool.global_count, atomic.Relaxed) == 0 {
+        if atomic.load_u32(&pool.stopping.cell, atomic.Acquire) != 0 &&
+          atomic.load_usize(&pool.pending.cell, atomic.Acquire) == 0 {
           sync.unlock(&pool.global_mu)
           break
         }
-        _ = atomic.fetch_add_usize(&pool.sleeping, 1, atomic.SeqCst)
-        if atomic.load_usize(&pool.queued, atomic.SeqCst) == 0 {
+        _ = atomic.fetch_add_usize(&pool.sleeping.cell, 1, atomic.SeqCst)
+        if atomic.load_usize(&pool.queued.cell, atomic.SeqCst) == 0 {
           sync.condition_wait(&pool.wake_cond, &pool.global_mu)
-          _ = atomic.fetch_sub_usize(&pool.sleeping, 1, atomic.SeqCst)
+          _ = atomic.fetch_sub_usize(&pool.sleeping.cell, 1, atomic.SeqCst)
         } else {
-          _ = atomic.fetch_sub_usize(&pool.sleeping, 1, atomic.SeqCst)
+          _ = atomic.fetch_sub_usize(&pool.sleeping.cell, 1, atomic.SeqCst)
           sync.unlock(&pool.global_mu)
           thread.yield_now()
           continue
@@ -284,10 +329,10 @@ fn worker_entry(w: *WorkerSlot) {
     case st {
       .Suspended => {
         // Re-enqueue onto local deque (or global fallback) so it can run or be stolen.
-        _ = atomic.fetch_add_usize(&pool.queued, 1, atomic.SeqCst)
+        _ = atomic.fetch_add_usize(&pool.queued.cell, 1, atomic.SeqCst)
         if !deque_push(&w.deque, f) {
           if !pool_push_global(pool, f) {
-            _ = atomic.fetch_sub_usize(&pool.queued, 1, atomic.SeqCst)
+            _ = atomic.fetch_sub_usize(&pool.queued.cell, 1, atomic.SeqCst)
             #panic("fiber.WorkPool queue overflow on yield")
           }
         } else {
@@ -296,8 +341,8 @@ fn worker_entry(w: *WorkerSlot) {
       }
       .Done, .Panicked => {
         pool_recycle_fiber(pool, f)
-        _ = atomic.fetch_add_usize(&pool.completed, 1, atomic.Relaxed)
-        prev := atomic.fetch_sub_usize(&pool.pending, 1, atomic.AcqRel)
+        _ = atomic.fetch_add_usize(&pool.completed.cell, 1, atomic.Relaxed)
+        prev := atomic.fetch_sub_usize(&pool.pending.cell, 1, atomic.AcqRel)
         if prev == 1 {
           sync.lock(&pool.global_mu)
           sync.condition_broadcast(&pool.idle_cond)
@@ -353,7 +398,7 @@ fn pool_start(worker_count: usize, stack_size: usize) *WorkPool!FiberErr in regi
     w.id = i
     w.rng = #wrapping(#cast(u64, i + 1) * 0x9e3779b97f4a7c15)
     t := spawn_pool_worker(worker_entry, w) catch {
-      atomic.store_u32(&pool.stopping, 1, atomic.Release)
+      atomic.store_u32(&pool.stopping.cell, 1, atomic.Release)
       sync.lock(&pool.global_mu)
       sync.condition_broadcast(&pool.wake_cond)
       sync.unlock(&pool.global_mu)
@@ -372,8 +417,8 @@ fn pool_start(worker_count: usize, stack_size: usize) *WorkPool!FiberErr in regi
 // (where idle peers can steal it); otherwise injects via the global queue.
 pub fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr {
   f := try pool_alloc_fiber(pool, erase_fiber_work(work), context, false)
-  _ = atomic.fetch_add_usize(&pool.pending, 1, atomic.AcqRel)
-  _ = atomic.fetch_add_usize(&pool.queued, 1, atomic.SeqCst)
+  _ = atomic.fetch_add_usize(&pool.pending.cell, 1, atomic.AcqRel)
+  _ = atomic.fetch_add_usize(&pool.queued.cell, 1, atomic.SeqCst)
   w := active_worker
   if w != nil && w.pool == pool {
     if deque_push(&w.deque, f) {
@@ -382,8 +427,8 @@ pub fn pool_submit<C>(pool: *WorkPool, work: fn(*C), context: *C) !FiberErr {
     }
   }
   if !pool_push_global(pool, f) {
-    _ = atomic.fetch_sub_usize(&pool.queued, 1, atomic.SeqCst)
-    _ = atomic.fetch_sub_usize(&pool.pending, 1, atomic.AcqRel)
+    _ = atomic.fetch_sub_usize(&pool.queued.cell, 1, atomic.SeqCst)
+    _ = atomic.fetch_sub_usize(&pool.pending.cell, 1, atomic.AcqRel)
     pool_recycle_fiber(pool, f)
     fail .InvalidInput
   }
@@ -397,7 +442,7 @@ pub fn pool_yield() {
 // Blocks until all submitted fibers have completed.
 pub fn pool_wait_idle(pool: *WorkPool) {
   sync.lock(&pool.global_mu)
-  for atomic.load_usize(&pool.pending, atomic.Acquire) > 0 {
+  for atomic.load_usize(&pool.pending.cell, atomic.Acquire) > 0 {
     sync.condition_wait(&pool.idle_cond, &pool.global_mu)
   }
   sync.unlock(&pool.global_mu)
@@ -405,18 +450,18 @@ pub fn pool_wait_idle(pool: *WorkPool) {
 
 // Returns the number of cross-thread work steals performed by the pool.
 pub fn pool_steals(pool: *const WorkPool) usize {
-  return atomic.load_usize(&pool.steals, atomic.Relaxed)
+  return atomic.load_usize(&pool.steals.cell, atomic.Relaxed)
 }
 
 // Returns the total number of fibers completed by the pool.
 pub fn pool_completed(pool: *const WorkPool) usize {
-  return atomic.load_usize(&pool.completed, atomic.Relaxed)
+  return atomic.load_usize(&pool.completed.cell, atomic.Relaxed)
 }
 
 // Waits for all pending work to finish, stops all worker threads, and joins them.
 pub fn pool_shutdown(pool: *WorkPool) {
   pool_wait_idle(pool)
-  atomic.store_u32(&pool.stopping, 1, atomic.Release)
+  atomic.store_u32(&pool.stopping.cell, 1, atomic.Release)
   sync.lock(&pool.global_mu)
   sync.condition_broadcast(&pool.wake_cond)
   sync.unlock(&pool.global_mu)
@@ -425,6 +470,9 @@ pub fn pool_shutdown(pool: *WorkPool) {
       _ = thread.join(pool.workers[i].os_thread) catch {}
       pool.workers[i].os_thread = nil
     }
+  }
+  for i in 0..pool.worker_count {
+    worker_drain_local_free(&pool.workers[i])
   }
   f := pool.free_list
   pool.free_list = nil

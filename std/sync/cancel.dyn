@@ -156,20 +156,42 @@ pub fn reset_cancel(tok: *const CancelToken) {
   unlock(&t.wake_lock)
 }
 
-// Blocks the calling thread until `tok` (or any ancestor / deadline in its chain)
-// is cancelled. Cancelling `tok` wakes blocked waiters immediately.
-pub fn wait_cancel(tok: *const CancelToken) {
-  if tok == nil { return }
-  if is_cancelled(tok) { return }
-  t := #cast(*CancelToken, tok)
+fn wake_token_on_cancel(ctx: rawptr) {
+  child := #cast(*CancelToken, ctx)
+  lock(&child.wake_lock)
+  condition_broadcast_locked(&child.wake_cond)
+  unlock(&child.wake_lock)
+}
+
+fn wait_cancel_child(tok: *const CancelToken, t: *CancelToken) {
+  hooks: [32]CancelHook
+  registered: usize = 0
+  cur := t.parent
+  for cur != nil && registered < 32 {
+    if cur == t { break }
+    if !cancel_hook_register_untyped(cur, &hooks[registered], wake_token_on_cancel, t) {
+      for i in 0..registered {
+        cancel_hook_unregister(&hooks[i])
+      }
+      return
+    }
+    registered += 1
+    cur = cur.parent
+  }
+  deep_chain := cur != nil && cur != t
+  defer {
+    for i in 0..registered {
+      cancel_hook_unregister(&hooks[i])
+    }
+  }
   lock(&t.wake_lock)
   for !is_cancelled(tok) {
     rem := cancel_remaining_ns(tok)
     if rem == 0 { break }
     wait_ns: i64 = -1
     if rem > 0 { wait_ns = rem }
-    if t.parent != nil && (wait_ns < 0 || wait_ns > time.Millisecond) {
-      wait_ns = time.Millisecond
+    if deep_chain && (wait_ns < 0 || wait_ns > 50 * time.Millisecond) {
+      wait_ns = 50 * time.Millisecond
     }
     if wait_ns < 0 {
       condition_wait(&t.wake_cond, &t.wake_lock)
@@ -178,6 +200,74 @@ pub fn wait_cancel(tok: *const CancelToken) {
     }
   }
   unlock(&t.wake_lock)
+}
+
+// Blocks the calling thread until `tok` (or any ancestor / deadline in its chain)
+// is cancelled. Cancelling `tok` or any ancestor wakes blocked waiters immediately.
+pub fn wait_cancel(tok: *const CancelToken) {
+  if tok == nil { return }
+  if is_cancelled(tok) { return }
+  t := #cast(*CancelToken, tok)
+  if t.parent != nil {
+    wait_cancel_child(tok, t)
+    return
+  }
+  lock(&t.wake_lock)
+  for !is_cancelled(tok) {
+    rem := cancel_remaining_ns(tok)
+    if rem == 0 { break }
+    if rem < 0 {
+      condition_wait(&t.wake_cond, &t.wake_lock)
+    } else {
+      _ = condition_wait_timeout(&t.wake_cond, &t.wake_lock, rem) catch { break }
+    }
+  }
+  unlock(&t.wake_lock)
+}
+
+fn wait_cancel_timeout_child(tok: *const CancelToken, t: *CancelToken, deadline: *const time.Deadline) bool {
+  hooks: [32]CancelHook
+  registered: usize = 0
+  cur := t.parent
+  for cur != nil && registered < 32 {
+    if cur == t { break }
+    if !cancel_hook_register_untyped(cur, &hooks[registered], wake_token_on_cancel, t) {
+      for i in 0..registered {
+        cancel_hook_unregister(&hooks[i])
+      }
+      return true
+    }
+    registered += 1
+    cur = cur.parent
+  }
+  deep_chain := cur != nil && cur != t
+  defer {
+    for i in 0..registered {
+      cancel_hook_unregister(&hooks[i])
+    }
+  }
+  lock(&t.wake_lock)
+  for !is_cancelled(tok) {
+    rem := time.deadline_remaining(deadline)
+    if rem <= 0 {
+      unlock(&t.wake_lock)
+      return false
+    }
+    tok_rem := cancel_remaining_ns(tok)
+    if tok_rem == 0 {
+      unlock(&t.wake_lock)
+      return true
+    }
+    wait_ns := rem
+    if tok_rem > 0 && tok_rem < wait_ns { wait_ns = tok_rem }
+    if deep_chain && wait_ns > 50 * time.Millisecond {
+      wait_ns = 50 * time.Millisecond
+    }
+    _ = condition_wait_timeout(&t.wake_cond, &t.wake_lock, wait_ns) catch { break }
+  }
+  cancelled := is_cancelled(tok)
+  unlock(&t.wake_lock)
+  return cancelled
 }
 
 // Blocks until `tok` is cancelled or `timeout_ns` nanoseconds elapse.
@@ -190,6 +280,7 @@ pub fn wait_cancel_timeout(tok: *const CancelToken, timeout_ns: u64) bool {
   if timeout_ns < 9223372036854775807 { cap_ns = #cast(i64, timeout_ns) }
   deadline := time.deadline_after(cap_ns)
   t := #cast(*CancelToken, tok)
+  if t.parent != nil { return wait_cancel_timeout_child(tok, t, &deadline) }
   lock(&t.wake_lock)
   for !is_cancelled(tok) {
     rem := time.deadline_remaining(&deadline)
@@ -204,9 +295,6 @@ pub fn wait_cancel_timeout(tok: *const CancelToken, timeout_ns: u64) bool {
     }
     wait_ns := rem
     if tok_rem > 0 && tok_rem < wait_ns { wait_ns = tok_rem }
-    if t.parent != nil && wait_ns > time.Millisecond {
-      wait_ns = time.Millisecond
-    }
     _ = condition_wait_timeout(&t.wake_cond, &t.wake_lock, wait_ns) catch { break }
   }
   cancelled := is_cancelled(tok)

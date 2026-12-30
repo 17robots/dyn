@@ -15,10 +15,11 @@ fn clamp_timeout_ns(timeout_ns: u64) i64 {
 // ---------------------------------------------------------------------------
 
 // Waits for a collection of concurrent tasks to finish. Zero-initialized is valid.
+// High 32 bits of `state` hold the signed counter; low 32 bits hold active waiters.
+// `wake_seq` is a 32-bit futex generation incremented when counter reaches zero with waiters.
 pub nocopy struct WaitGroup {
-  lock: Mutex,
-  cond: Condition,
-  count: i64,
+  state: atomic.AtomicU64,
+  wake_seq: atomic.AtomicU32,
 }
 
 pub fn wait_group() WaitGroup {
@@ -29,17 +30,27 @@ pub fn wait_group() WaitGroup {
 // resulting counter is negative.
 pub fn wg_add(wg: *const WaitGroup, delta: i64) {
   if wg == nil { #panic("sync.WaitGroup operation on nil") }
+  if delta == 0 { return }
+  if delta < -2147483648 { #panic("sync.WaitGroup negative counter") }
+  if delta > 2147483647 { #panic("sync.WaitGroup counter overflow") }
   cell := #cast(*WaitGroup, wg)
-  lock(&cell.lock)
-  cell.count += delta
-  if cell.count < 0 {
-    unlock(&cell.lock)
+  if delta < 0 {
+    #race_sync()
+  }
+  add_bits := #wrapping(#bitcast(u64, delta) << 32)
+  old := atomic.fetch_add_u64(&cell.state, add_bits, atomic.SeqCst)
+  old_count: i64 = #bitcast(i32, #cast(u32, old >> 32))
+  new_count := old_count + delta
+  if new_count < 0 {
     #panic("sync.WaitGroup negative counter")
   }
-  if cell.count == 0 {
-    condition_broadcast_locked(&cell.cond)
+  if new_count > 2147483647 {
+    #panic("sync.WaitGroup counter overflow")
   }
-  unlock(&cell.lock)
+  if new_count == 0 && (old & 0xffffffff) > 0 {
+    _ = atomic.fetch_add_u32(&cell.wake_seq, 1, atomic.SeqCst)
+    native_wake(&cell.wake_seq, true)
+  }
 }
 
 // Decrements the WaitGroup counter by one.
@@ -51,11 +62,18 @@ pub fn wg_done(wg: *const WaitGroup) {
 pub fn wg_wait(wg: *const WaitGroup) {
   if wg == nil { #panic("sync.WaitGroup operation on nil") }
   cell := #cast(*WaitGroup, wg)
-  lock(&cell.lock)
-  for cell.count > 0 {
-    condition_wait(&cell.cond, &cell.lock)
+  for {
+    s := atomic.load_u64(&cell.state, atomic.Acquire)
+    if (s >> 32) == 0 {
+      #race_sync()
+      return
+    }
+    seq := atomic.load_u32(&cell.wake_seq, atomic.SeqCst)
+    if (s & 0xffffffff) == 0xffffffff { continue }
+    if !atomic.compare_exchange_u64(&cell.state, s, s + 1, atomic.SeqCst) { continue }
+    _ = native_wait(&cell.wake_seq, seq)
+    _ = atomic.fetch_sub_u64(&cell.state, 1, atomic.Relaxed)
   }
-  unlock(&cell.lock)
 }
 
 // Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
@@ -63,27 +81,34 @@ pub fn wg_wait(wg: *const WaitGroup) {
 pub fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool {
   if wg == nil { #panic("sync.WaitGroup operation on nil") }
   cell := #cast(*WaitGroup, wg)
-  lock(&cell.lock)
-  if cell.count == 0 {
-    unlock(&cell.lock)
+  s := atomic.load_u64(&cell.state, atomic.Acquire)
+  if (s >> 32) == 0 {
+    #race_sync()
     return true
   }
-  if timeout_ns == 0 {
-    unlock(&cell.lock)
-    return false
-  }
+  if timeout_ns == 0 { return false }
   deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
-  for cell.count > 0 {
+  for {
+    s = atomic.load_u64(&cell.state, atomic.Acquire)
+    if (s >> 32) == 0 {
+      #race_sync()
+      return true
+    }
     rem := time.deadline_remaining(&deadline)
-    if rem <= 0 {
-      unlock(&cell.lock)
+    if rem <= 0 { return false }
+    seq := atomic.load_u32(&cell.wake_seq, atomic.SeqCst)
+    if (s & 0xffffffff) == 0xffffffff { continue }
+    if !atomic.compare_exchange_u64(&cell.state, s, s + 1, atomic.SeqCst) { continue }
+    code := native_wait_timeout(&cell.wake_seq, seq, rem)
+    _ = atomic.fetch_sub_u64(&cell.state, 1, atomic.Relaxed)
+    if code != 0 && code != 1 && !native_wait_interrupted(code) {
+      if (atomic.load_u64(&cell.state, atomic.Acquire) >> 32) == 0 {
+        #race_sync()
+        return true
+      }
       return false
     }
-    _ = condition_wait_timeout(&cell.cond, &cell.lock, rem) catch { break }
   }
-  done := cell.count == 0
-  unlock(&cell.lock)
-  return done
 }
 
 // ---------------------------------------------------------------------------
@@ -348,18 +373,42 @@ pub fn receive_timeout<T: Send>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoE
   return #take(&value)
 }
 
-// Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or
-// expires while waiting, or InvalidInput if the channel is closed.
-pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
-  c := #cast(*Channel<T>, ch)
-  channel_check(c)
-  if tok != nil && is_cancelled(tok) { fail .Interrupted }
+struct ChannelWake {
+  lock: *const Mutex,
+  cond: *const Condition,
+}
+
+fn wake_channel_on_cancel(ctx: rawptr) {
+  w := #cast(*ChannelWake, ctx)
+  lock(w.lock)
+  condition_broadcast_locked(w.cond)
+  unlock(w.lock)
+}
+
+fn send_cancel_slow<T: Send>(c: *Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
+  wake := ChannelWake{ lock: &c.lock, cond: &c.writable }
+  hooks: [32]CancelHook
+  registered: usize = 0
+  cur := tok
+  for cur != nil && registered < 32 {
+    if !cancel_hook_register_untyped(cur, &hooks[registered], wake_channel_on_cancel, &wake) {
+      for i in 0..registered {
+        cancel_hook_unregister(&hooks[i])
+      }
+      fail .Interrupted
+    }
+    registered += 1
+    cur = cur.parent
+  }
+  deep_chain := cur != nil
+  defer {
+    for i in 0..registered {
+      cancel_hook_unregister(&hooks[i])
+    }
+  }
+
   lock(&c.lock)
   for c.count == c.items.len && !c.closed {
-    if tok == nil {
-      condition_wait(&c.writable, &c.lock)
-      continue
-    }
     if is_cancelled(tok) {
       unlock(&c.lock)
       fail .Interrupted
@@ -369,11 +418,18 @@ pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelT
       unlock(&c.lock)
       fail .Interrupted
     }
-    wait_ns := time.Millisecond
-    if rem > 0 && rem < wait_ns { wait_ns = rem }
-    _ = condition_wait_timeout(&c.writable, &c.lock, wait_ns) catch err {
-      unlock(&c.lock)
-      fail err
+    wait_ns: i64 = -1
+    if rem > 0 { wait_ns = rem }
+    if deep_chain && (wait_ns < 0 || wait_ns > 50 * time.Millisecond) {
+      wait_ns = 50 * time.Millisecond
+    }
+    if wait_ns < 0 {
+      condition_wait(&c.writable, &c.lock)
+    } else {
+      _ = condition_wait_timeout(&c.writable, &c.lock, wait_ns) catch err {
+        unlock(&c.lock)
+        fail err
+      }
     }
   }
   if c.closed {
@@ -384,18 +440,62 @@ pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelT
   unlock(&c.lock)
 }
 
-// Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or
-// expires while waiting, or InvalidInput if the channel is closed and drained.
-pub fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr {
+// Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or
+// expires while waiting, or InvalidInput if the channel is closed.
+pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
   c := #cast(*Channel<T>, ch)
   channel_check(c)
   if tok != nil && is_cancelled(tok) { fail .Interrupted }
   lock(&c.lock)
-  for c.count == 0 && !c.closed {
-    if tok == nil {
-      condition_wait(&c.readable, &c.lock)
-      continue
+  if c.closed {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  if c.count < c.items.len {
+    channel_put(c, #take(&value))
+    unlock(&c.lock)
+    return
+  }
+  if tok == nil {
+    for c.count == c.items.len && !c.closed {
+      condition_wait(&c.writable, &c.lock)
     }
+    if c.closed {
+      unlock(&c.lock)
+      fail .InvalidInput
+    }
+    channel_put(c, #take(&value))
+    unlock(&c.lock)
+    return
+  }
+  unlock(&c.lock)
+  try send_cancel_slow(c, #take(&value), tok)
+}
+
+fn receive_cancel_slow<T: Send>(c: *Channel<T>, tok: *const CancelToken) T!io.IoErr {
+  wake := ChannelWake{ lock: &c.lock, cond: &c.readable }
+  hooks: [32]CancelHook
+  registered: usize = 0
+  cur := tok
+  for cur != nil && registered < 32 {
+    if !cancel_hook_register_untyped(cur, &hooks[registered], wake_channel_on_cancel, &wake) {
+      for i in 0..registered {
+        cancel_hook_unregister(&hooks[i])
+      }
+      fail .Interrupted
+    }
+    registered += 1
+    cur = cur.parent
+  }
+  deep_chain := cur != nil
+  defer {
+    for i in 0..registered {
+      cancel_hook_unregister(&hooks[i])
+    }
+  }
+
+  lock(&c.lock)
+  for c.count == 0 && !c.closed {
     if is_cancelled(tok) {
       unlock(&c.lock)
       fail .Interrupted
@@ -405,11 +505,18 @@ pub fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T
       unlock(&c.lock)
       fail .Interrupted
     }
-    wait_ns := time.Millisecond
-    if rem > 0 && rem < wait_ns { wait_ns = rem }
-    _ = condition_wait_timeout(&c.readable, &c.lock, wait_ns) catch err {
-      unlock(&c.lock)
-      fail err
+    wait_ns: i64 = -1
+    if rem > 0 { wait_ns = rem }
+    if deep_chain && (wait_ns < 0 || wait_ns > 50 * time.Millisecond) {
+      wait_ns = 50 * time.Millisecond
+    }
+    if wait_ns < 0 {
+      condition_wait(&c.readable, &c.lock)
+    } else {
+      _ = condition_wait_timeout(&c.readable, &c.lock, wait_ns) catch err {
+        unlock(&c.lock)
+        fail err
+      }
     }
   }
   if c.count == 0 {
@@ -419,4 +526,36 @@ pub fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T
   value := channel_take(c)
   unlock(&c.lock)
   return #take(&value)
+}
+
+// Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or
+// expires while waiting, or InvalidInput if the channel is closed and drained.
+pub fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr {
+  c := #cast(*Channel<T>, ch)
+  channel_check(c)
+  if tok != nil && is_cancelled(tok) { fail .Interrupted }
+  lock(&c.lock)
+  if c.count > 0 {
+    value := channel_take(c)
+    unlock(&c.lock)
+    return #take(&value)
+  }
+  if c.closed {
+    unlock(&c.lock)
+    fail .InvalidInput
+  }
+  if tok == nil {
+    for c.count == 0 && !c.closed {
+      condition_wait(&c.readable, &c.lock)
+    }
+    if c.count == 0 {
+      unlock(&c.lock)
+      fail .InvalidInput
+    }
+    value := channel_take(c)
+    unlock(&c.lock)
+    return #take(&value)
+  }
+  unlock(&c.lock)
+  return try receive_cancel_slow(c, tok)
 }
