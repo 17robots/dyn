@@ -777,6 +777,10 @@ fn region_release_blocks(h: *RegionHeader) {
     }
     h.a_cur = h.a_base
     h.used = 0
+    h.recycled = nil
+    for i in 0..8 {
+      h.free_bins[i] = nil
+    }
     return
   }
   hdr_sz := region_block_hdr_size()
@@ -1399,6 +1403,10 @@ pub fn dyn_region_clear(hdr: rawptr) {
     h.a_cur = h.a_base
     h.used = 0
     h.allocs = 0
+    h.recycled = nil
+    for i in 0..8 {
+      h.free_bins[i] = nil
+    }
     return
   }
   region_stat_leave(h)
@@ -1459,6 +1467,7 @@ pub fn dyn_region_clear(hdr: rawptr) {
       h.a_end = #cast(usize, keep) + keep.size
     }
   }
+  h.recycled = nil
   h.b_base = 0
   h.b_cur = 0
   h.b_end = 0

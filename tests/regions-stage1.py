@@ -808,4 +808,84 @@ run_dyn(DISCARD_LVALUE_REGION_OK, extra_build=('--check-memory',),
         label='discard-lvalue-region-no-double-destroy')
 print('PASS pos:discard-lvalue-region-no-double-destroy')
 
+# Regression: `#clear(&parent)` must reset `parent.recycled` so subsequent
+# `region sub(from: &parent)` does not reuse freed/retired/overwritten Stream A blocks
+# (both heap-backed and fixed-buffer parents, under debug, release, and --check-memory).
+CLEAR_PARENT_RECYCLED_SUBREGION_OK = r'''
+use "core/mem"
+use "std/console"
+
+fn run_heap_parent() str in region {
+  parent: region
+  last: str = ""
+  for i in 0..6 {
+    #clear(&parent)
+    in parent {
+      // Allocate in parent before and after a sub-region carved from parent.
+      keep := #alloc_many(u8, 128)
+      for j in 0..128 {
+        if keep[j] != 0 { #panic("parent alloc not zeroed") }
+        keep[j] = #cast(u8, (i + j) & 0x7f)
+      }
+      region sub(from: &parent) {
+        tmp := #alloc_many(u8, 256)
+        for j in 0..256 {
+          if tmp[j] != 0 { #panic("sub alloc not zeroed") }
+          tmp[j] = 0x5a
+        }
+      }
+      // Verify parent's Stream A bytes were not clobbered by sub-region reuse.
+      for j in 0..128 {
+        if keep[j] != #cast(u8, (i + j) & 0x7f) { #panic("parent bytes clobbered") }
+      }
+      if i == 5 {
+        last = "heap-ok"
+      }
+    }
+  }
+  return mem.clone(last)
+}
+
+fn run_fixed_parent() str in region {
+  buf: [4096]u8
+  last: str = ""
+  for i in 0..6 {
+    region parent(buf[..]) {
+      keep := #alloc_many(u8, 128)
+      for j in 0..128 {
+        if keep[j] != 0 { #panic("fixed parent alloc not zeroed") }
+        keep[j] = #cast(u8, (i + 3 + j) & 0x7f)
+      }
+      region sub(from: &parent) {
+        tmp := #alloc_many(u8, 256)
+        for j in 0..256 {
+          if tmp[j] != 0 { #panic("fixed sub alloc not zeroed") }
+          tmp[j] = 0x3c
+        }
+      }
+      for j in 0..128 {
+        if keep[j] != #cast(u8, (i + 3 + j) & 0x7f) { #panic("fixed parent bytes clobbered") }
+      }
+      if i == 5 {
+        last = "fixed-ok"
+      }
+    }
+  }
+  return mem.clone(last)
+}
+
+fn main() {
+  region out {
+    h := run_heap_parent()
+    f := run_fixed_parent()
+    console.println("{}:{}", h, f)
+  }
+}
+'''
+for mode, extra in (('debug', ()), ('release', ('--release',)), ('check-memory', ('--check-memory',))):
+    run_dyn(CLEAR_PARENT_RECYCLED_SUBREGION_OK, extra_build=extra,
+            expect_stdout='heap-ok:fixed-ok\n',
+            label=f'clear-parent-recycled-subregion-{mode}')
+    print(f'PASS pos:clear-parent-recycled-subregion-{mode}')
+
 print('ALL STAGE 1 REGION TESTS PASSED!')
