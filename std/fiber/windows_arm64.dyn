@@ -6,11 +6,12 @@ extern fn fiber_boot "dyn_fiber_boot"()
 // The frame dyn_fiber_switch loads first, from sp up: x19 = fiber_main,
 // x20 = f, x21-x28 zero, x29 = 0, x30 = dyn_fiber_boot (which calls
 // fiber_main(f)), d8-d15 zero, then the thread's stack base, stack limit,
-// deallocation stack and guaranteed bytes for this stack. The mapping is
-// fresh, so the other words are zero.
+// deallocation stack and guaranteed bytes for this stack. Other words are
+// zeroed explicitly so recycled stacks inherit no stale registers.
 fn first_frame(f: *Fiber, top: usize) usize {
   sp := (top & ~#cast(usize, 15)) - 192
   words := #slice(#cast(*usize, sp), 24)
+  for i in 0..words.len { words[i] = 0 }
   words[0] = #cast(usize, fiber_main)
   words[1] = #cast(usize, f)
   words[11] = #cast(usize, fiber_boot)

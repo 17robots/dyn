@@ -72,16 +72,63 @@ pub fn alloc_isolated<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!Fi
 // mapping failed, with bytes empty. Each kernel's file maps and unmaps it.
 struct Stack { bytes: []u8, code: isize }
 
-fn create_untyped(stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr in region {
-  if stack_size < 4096 || work == nil || stack_size > math.max_value<usize>() - StackGuard - 65536 { fail .InvalidInput }
+// Maps a fiber stack of at least `stack_size` usable bytes (plus StackGuard
+// bytes below it). Release with stack_free or attach to a Fiber with
+// init_with_stack.
+pub fn stack_alloc(stack_size: usize) []u8!FiberErr {
+  if stack_size < 4096 || stack_size > math.max_value<usize>() - StackGuard - 65536 { fail .InvalidInput }
   stack := stack_map(stack_size)
   if stack.code < 0 { fail .System(stack.code) }
-  f := #alloc(Fiber)
-  f.mapping = stack.bytes
+  return stack.bytes
+}
+
+// Unmaps a stack mapping returned by stack_alloc or detach_stack.
+pub fn stack_free(mapping: []u8) {
+  if mapping.len == 0 { return }
+  stack_unmap(mapping)
+}
+
+fn init_with_stack_untyped(f: *Fiber, mapping: []u8, work: fn(rawptr), context: rawptr, isolated: bool) !FiberErr {
+  if f == nil || work == nil || mapping.len < StackGuard + 4096 { fail .InvalidInput }
+  if f.state == .Running { #panic("fiber.init_with_stack of a running fiber") }
+  f.caller = 0
+  f.mapping = mapping
   f.work = work
   f.context = context
+  f.state = .Suspended
   f.isolated = isolated
-  f.sp = first_frame(f, #cast(usize, &stack.bytes[0]) + stack.bytes.len)
+  f.previous = nil
+  f.message_length = 0
+  f.sp = first_frame(f, #cast(usize, &mapping[0]) + mapping.len)
+}
+
+// Initializes `f` in-place to run `work(context)` on the caller-supplied stack
+// `mapping` (from stack_alloc or detach_stack). Ownership of `mapping` passes
+// to `f` until release or detach_stack.
+pub fn init_with_stack<C>(f: *Fiber, mapping: []u8, work: fn(*C), context: *C, isolated: bool) !FiberErr {
+  try init_with_stack_untyped(f, mapping, #cast(fn(rawptr), work), context, isolated)
+}
+
+// Detaches and returns `f`'s stack mapping without unmapping it so the caller
+// can pool or free it with stack_free. Panics if `f` is currently running.
+pub fn detach_stack(f: *Fiber) []u8 {
+  empty: []u8
+  if f == nil { return empty }
+  if f.state == .Running { #panic("fiber.detach_stack of a running fiber") }
+  mapping := f.mapping
+  f.mapping = empty
+  if f.state == .Suspended { f.state = .Done }
+  return mapping
+}
+
+fn create_untyped(stack_size: usize, work: fn(rawptr), context: rawptr, isolated: bool) *Fiber!FiberErr in region {
+  if work == nil { fail .InvalidInput }
+  mapping := try stack_alloc(stack_size)
+  f := #alloc(Fiber)
+  init_with_stack_untyped(f, mapping, work, context, isolated) catch err {
+    stack_free(mapping)
+    fail err
+  }
   return f
 }
 

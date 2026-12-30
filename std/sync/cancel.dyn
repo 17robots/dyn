@@ -9,6 +9,18 @@
 use atomic "core/sync/atomic"
 use time "std/time"
 
+// Intrusive hook node registered on a CancelToken to receive an immediate
+// callback when the token is cancelled. Zero-initialized storage is valid;
+// the hook must stay at a stable address until cancel_hook_unregister returns.
+pub struct CancelHook {
+  callback: fn(rawptr),
+  context: rawptr,
+  prev: *CancelHook,
+  next: *CancelHook,
+  token: *CancelToken,
+  linked: bool,
+}
+
 pub nocopy struct CancelToken {
   cancelled: atomic.AtomicU32,
   has_deadline: bool,
@@ -16,6 +28,7 @@ pub nocopy struct CancelToken {
   parent: *const CancelToken,
   wake_lock: Mutex,
   wake_cond: Condition,
+  hooks: *CancelHook,
 }
 
 pub fn cancel_token() CancelToken {
@@ -50,7 +63,8 @@ pub fn cancel_token_child_with_timeout(parent: *const CancelToken, timeout_ns: i
   }
 }
 
-// Atomically marks `tok` as cancelled and wakes all threads waiting on `tok`.
+// Atomically marks `tok` as cancelled, wakes all threads waiting on `tok`,
+// and invokes any registered CancelHooks while holding `tok.wake_lock`.
 // Any child tokens observing `tok` see the cancellation on their next check.
 pub fn cancel(tok: *const CancelToken) {
   if tok == nil { return }
@@ -58,6 +72,78 @@ pub fn cancel(tok: *const CancelToken) {
   lock(&t.wake_lock)
   atomic.store_u32(&t.cancelled, 1, atomic.Release)
   condition_broadcast_locked(&t.wake_cond)
+  h := t.hooks
+  for h != nil {
+    next := h.next
+    if h.callback != nil {
+      h.callback(h.context)
+    }
+    h = next
+  }
+  unlock(&t.wake_lock)
+}
+
+// Returns the parent token of `tok`, or nil if `tok` is nil or has no parent.
+pub fn cancel_parent(tok: *const CancelToken) *const CancelToken {
+  if tok == nil { return nil }
+  return tok.parent
+}
+
+fn cancel_hook_register_untyped(tok: *const CancelToken, hook: *CancelHook, callback: fn(rawptr), context: rawptr) bool {
+  if tok == nil || hook == nil || callback == nil { return false }
+  if hook.linked { cancel_hook_unregister(hook) }
+  t := #cast(*CancelToken, tok)
+  lock(&t.wake_lock)
+  if atomic.load_u32(&t.cancelled, atomic.Acquire) != 0 ||
+    (t.has_deadline && time.deadline_expired(&t.deadline)) {
+    unlock(&t.wake_lock)
+    return false
+  }
+  hook.callback = callback
+  hook.context = context
+  hook.token = t
+  hook.prev = nil
+  hook.next = t.hooks
+  if t.hooks != nil {
+    t.hooks.prev = hook
+  }
+  t.hooks = hook
+  hook.linked = true
+  unlock(&t.wake_lock)
+  return true
+}
+
+// Registers `hook` on `tok` in O(1) so `callback(context)` runs when `tok` is
+// cancelled. Returns false without linking if `tok` is already cancelled or
+// expired. Always pair a true return with cancel_hook_unregister before
+// releasing `hook` or `context`.
+pub fn cancel_hook_register<C>(tok: *const CancelToken, hook: *CancelHook, callback: fn(*C), context: *C) bool {
+  return cancel_hook_register_untyped(tok, hook, #cast(fn(rawptr), callback), context)
+}
+
+// Unlinks `hook` from its CancelToken, synchronizing with any concurrent
+// cancel() callback before returning. Safe to call on an unregistered hook.
+pub fn cancel_hook_unregister(hook: *CancelHook) {
+  if hook == nil { return }
+  t := hook.token
+  if t == nil { return }
+  lock(&t.wake_lock)
+  if hook.linked {
+    if hook.prev != nil {
+      hook.prev.next = hook.next
+    } else if t.hooks == hook {
+      t.hooks = hook.next
+    }
+    if hook.next != nil {
+      hook.next.prev = hook.prev
+    }
+    hook.prev = nil
+    hook.next = nil
+    hook.linked = false
+  }
+  hook.token = nil
+  hook.callback = nil
+  hook.context = nil
   unlock(&t.wake_lock)
 }
 

@@ -4,7 +4,9 @@
 use sync "std/sync"
 use net "std/net"
 
-const CancelPollSliceNs: i64 = 2 * clock.Millisecond
+// Fallback polling cap used only when a CancelToken parent chain exceeds
+// MaxCancelHookDepth and deeper ancestors cannot be hook-registered.
+const CancelFallbackSliceNs: i64 = 50 * clock.Millisecond
 
 fn clamp_cancel_ns(ns: u64) i64 {
   if ns >= 9223372036854775807 { return 9223372036854775807 }
@@ -18,13 +20,20 @@ pub fn wait_io_cancel(fd: i32, interest: u32, tok: *const sync.CancelToken) u32!
   if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
   if !in_scheduler() { fail .InvalidInput }
   if tok == nil { return try wait_io(fd, interest, -1) }
+  sched := current_scheduler
+  idx := #cast(usize, sched.running_task)
+  armed := try task_cancel_arm(sched, idx, tok)
+  if armed.already_cancelled { fail .Interrupted }
+  defer task_cancel_disarm(sched, idx)
   for {
     if sync.is_cancelled(tok) { fail .Interrupted }
     rem := sync.cancel_remaining_ns(tok)
     if rem == 0 { fail .Interrupted }
-    slice_ns := CancelPollSliceNs
-    if rem > 0 && rem < slice_ns { slice_ns = rem }
-    ready := try wait_io(fd, interest, slice_ns)
+    wait_ns := rem
+    if armed.truncated && (wait_ns < 0 || wait_ns > CancelFallbackSliceNs) {
+      wait_ns = CancelFallbackSliceNs
+    }
+    ready := try wait_io(fd, interest, wait_ns)
     if ready != 0 { return ready }
   }
 }
@@ -40,28 +49,42 @@ pub fn sleep_cancel(ns: u64, tok: *const sync.CancelToken) !io.IoErr {
     return
   }
   deadline := clock.deadline_after(clamp_cancel_ns(ns))
-  for {
-    if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
-    rem := clock.deadline_remaining(&deadline)
-    if rem <= 0 { return }
-    if !in_scheduler() {
+  if !in_scheduler() {
+    for {
+      if tok != nil && sync.is_cancelled(tok) { fail .Interrupted }
+      rem := clock.deadline_remaining(&deadline)
+      if rem <= 0 { return }
       if tok == nil {
         clock.sleep(rem)
         return
       }
       if sync.wait_cancel_timeout(tok, #cast(u64, rem)) { fail .Interrupted }
-      continue
     }
-    if tok == nil {
+  }
+  if tok == nil {
+    for {
+      rem := clock.deadline_remaining(&deadline)
+      if rem <= 0 { return }
       sleep_ns(rem)
-      return
     }
+  }
+  sched := current_scheduler
+  idx := #cast(usize, sched.running_task)
+  armed := try task_cancel_arm(sched, idx, tok)
+  if armed.already_cancelled { fail .Interrupted }
+  defer task_cancel_disarm(sched, idx)
+  for {
+    if sync.is_cancelled(tok) { fail .Interrupted }
+    rem := clock.deadline_remaining(&deadline)
+    if rem <= 0 { return }
     tok_rem := sync.cancel_remaining_ns(tok)
     if tok_rem == 0 { fail .Interrupted }
-    slice_ns := rem
-    if tok_rem > 0 && tok_rem < slice_ns { slice_ns = tok_rem }
-    if slice_ns > CancelPollSliceNs { slice_ns = CancelPollSliceNs }
-    sleep_ns(slice_ns)
+    wait_ns := rem
+    if tok_rem > 0 && tok_rem < wait_ns { wait_ns = tok_rem }
+    if armed.truncated && wait_ns > CancelFallbackSliceNs {
+      wait_ns = CancelFallbackSliceNs
+    }
+    sleep_ns(wait_ns)
   }
 }
 

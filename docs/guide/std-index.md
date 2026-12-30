@@ -3280,11 +3280,11 @@ needs an operating system.
 - `fn wake(waker: *const Waker)`: Never blocks.
 - `fn waker_drain(waker: *const Waker)`: Discards pending wakes.
 - `fn waker_close(waker: *Waker)`
-- `nocopy struct Scheduler { queue: Queue, tasks: []Task, ready: []u32, ready_head: usize, ready_count: usize, timers: []u32, timer_count: usize, free_head: i32, high_water: usize, io_wait_count: usize, live_count: usize, running_task: i32, }`
+- `nocopy struct Scheduler { queue: Queue, tasks: []Task, fibers: []fiber.Fiber, stack_pool: [][]u8, stack_pool_count: usize, ready: []u32, ready_head: usize, ready_count: usize, timers: []u32, timer_count: usize, free_head: i32, high_water: usize, io_wait_count: usize, live_count: usize, running_task: i32, waker: Waker, cancel_head: i32, cancel_count: usize, cancel_dirty: atomic.AtomicU32, }`
 - `fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region`: Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
-- `fn scheduler_close(sched: *Scheduler)`: Releases any remaining fibers and closes the underlying event queue.
-- `fn scheduler_spawn<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region`: Spawns a fiber onto sched.
-- `fn scheduler_spawn_isolated<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region`: Spawns an isolated fiber onto sched;
+- `fn scheduler_close(sched: *Scheduler)`: Disarms cancel hooks, releases any remaining fibers and pooled stacks, and closes the underlying event queue and waker.
+- `fn scheduler_spawn<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr`: Spawns a fiber onto sched.
+- `fn scheduler_spawn_isolated<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr`: Spawns an isolated fiber onto sched;
 - `fn in_scheduler() bool`: True when called from a fiber currently driven by scheduler_run.
 - `fn wait_io(descriptor: isize, events: u32, timeout_ns: i64) u32!io.IoErr`: Suspends the running scheduled fiber until descriptor reports one of events (Readable and/or Writable), or until timeout_ns nanoseconds ...
 - `fn sleep_ns(duration_ns: i64)`: Suspends the running scheduled fiber for at least duration_ns nanoseconds.
@@ -3301,6 +3301,10 @@ needs an operating system.
 - `nocopy struct Fiber { // The saved stack pointer while the fiber is not running. sp: usize, // The resumer's saved stack pointer while the fiber runs. caller: usize, mapping: []u8, work: fn(rawptr), context: rawptr, state: State, isolated: bool, // The fiber that was running when this one was resumed. previous: *Fiber, message: [256]u8, message_length: usize, }`
 - `fn alloc<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr in region`: A suspended fiber that runs work(context) when first resumed, on an owned stack of stack_size bytes.
 - `fn alloc_isolated<C>(stack_size: usize, work: fn(*C), context: *C) *Fiber!FiberErr in region`: As alloc, for a fiber whose panics stop only the fiber: resume returns Panicked instead of the process exiting.
+- `fn stack_alloc(stack_size: usize) []u8!FiberErr`: Maps a fiber stack of at least `stack_size` usable bytes (plus StackGuard bytes below it).
+- `fn stack_free(mapping: []u8)`: Unmaps a stack mapping returned by stack_alloc or detach_stack.
+- `fn init_with_stack<C>(f: *Fiber, mapping: []u8, work: fn(*C), context: *C, isolated: bool) !FiberErr`: Initializes `f` in-place to run `work(context)` on the caller-supplied stack `mapping` (from stack_alloc or detach_stack).
+- `fn detach_stack(f: *Fiber) []u8`: Detaches and returns `f`'s stack mapping without unmapping it so the caller can pool or free it with stack_free.
 - `fn resume(f: *Fiber) State`: Runs f until it yields, finishes or (when isolated) panics, and returns its state.
 - `fn yield_now()`: Pauses the running fiber;
 - `fn current() *Fiber`: The running fiber, or nil outside fibers.
@@ -4593,13 +4597,17 @@ needs an operating system.
 
 ## std/sync
 
-- `nocopy struct CancelToken { cancelled: atomic.AtomicU32, has_deadline: bool, deadline: time.Deadline, parent: *const CancelToken, wake_lock: Mutex, wake_cond: Condition, }`
+- `struct CancelHook { callback: fn(rawptr), context: rawptr, prev: *CancelHook, next: *CancelHook, token: *CancelToken, linked: bool, }`: Intrusive hook node registered on a CancelToken to receive an immediate callback when the token is cancelled.
+- `nocopy struct CancelToken { cancelled: atomic.AtomicU32, has_deadline: bool, deadline: time.Deadline, parent: *const CancelToken, wake_lock: Mutex, wake_cond: Condition, hooks: *CancelHook, }`
 - `fn cancel_token() CancelToken`
 - `fn cancel_token_with_timeout(timeout_ns: i64) CancelToken`
 - `fn cancel_token_with_deadline(deadline: time.Deadline) CancelToken`
 - `fn cancel_token_child(parent: *const CancelToken) CancelToken`
 - `fn cancel_token_child_with_timeout(parent: *const CancelToken, timeout_ns: i64) CancelToken`
-- `fn cancel(tok: *const CancelToken)`: Atomically marks `tok` as cancelled and wakes all threads waiting on `tok`.
+- `fn cancel(tok: *const CancelToken)`: Atomically marks `tok` as cancelled, wakes all threads waiting on `tok`, and invokes any registered CancelHooks while holding ...
+- `fn cancel_parent(tok: *const CancelToken) *const CancelToken`: Returns the parent token of `tok`, or nil if `tok` is nil or has no parent.
+- `fn cancel_hook_register<C>(tok: *const CancelToken, hook: *CancelHook, callback: fn(*C), context: *C) bool`: Registers `hook` on `tok` in O(1) so `callback(context)` runs when `tok` is cancelled.
+- `fn cancel_hook_unregister(hook: *CancelHook)`: Unlinks `hook` from its CancelToken, synchronizing with any concurrent cancel() callback before returning.
 - `fn reset_cancel(tok: *const CancelToken)`: Clears the explicit cancellation flag on `tok` (does not alter deadline or parent).
 - `fn wait_cancel(tok: *const CancelToken)`: Blocks the calling thread until `tok` (or any ancestor / deadline in its chain) is cancelled.
 - `fn wait_cancel_timeout(tok: *const CancelToken, timeout_ns: u64) bool`: Blocks until `tok` is cancelled or `timeout_ns` nanoseconds elapse.

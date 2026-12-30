@@ -35,6 +35,8 @@ use event "std/event"
 use net "std/net"
 use socket "std/net/socket"
 use console "std/console"
+use fs "std/fs"
+use parse "core/parse"
 
 fn check(cond: bool, msg: str) {
   if !cond {
@@ -450,6 +452,314 @@ fn test_event_fiber() {
 }
 
 // ===========================================================================
+// 2b. std/event fiber stack pooling + zero-idle-CPU cancel hook tests
+// ===========================================================================
+
+struct PoolReuseCtx {
+  count: usize,
+  last_sp: usize,
+  reused: usize,
+  mixed_sp: [8]usize,
+  mixed_idx: usize,
+  panicked_ran: bool,
+  sibling_ran: bool,
+}
+
+fn pool_reuse_fiber(ctx: *PoolReuseCtx) {
+  local_slot: u64 = 0x12345678
+  addr := #cast(usize, &local_slot)
+  if ctx.count > 0 && addr == ctx.last_sp {
+    ctx.reused += 1
+  }
+  ctx.last_sp = addr
+  ctx.count += 1
+}
+
+fn pool_mixed_fiber(ctx: *PoolReuseCtx) {
+  local_slot: u64 = 0xabcdef01
+  if ctx.mixed_idx < 8 {
+    ctx.mixed_sp[ctx.mixed_idx] = #cast(usize, &local_slot)
+    ctx.mixed_idx += 1
+  }
+}
+
+fn pool_panic_fiber(ctx: *PoolReuseCtx) {
+  ctx.panicked_ran = true
+  #panic("isolated fiber panic test")
+}
+
+fn pool_sibling_fiber(ctx: *PoolReuseCtx) {
+  ctx.sibling_ran = true
+}
+
+fn test_event_fiber_pool() {
+  region outer {
+    sched := event.scheduler_open(32) catch { #panic("pool scheduler_open") }
+    defer event.scheduler_close(&sched)
+
+    // 1. 500 sequential fiber spawns with stack reuse.
+    ctx := PoolReuseCtx{}
+    for _ in 0..500 {
+      event.scheduler_spawn(&sched, 64 * 1024, pool_reuse_fiber, &ctx) catch { #panic("pool spawn 500") }
+      event.scheduler_run(&sched) catch { #panic("pool run 500") }
+    }
+    check(ctx.count == 500, "expected 500 sequential fiber runs")
+    check(ctx.reused >= 495, "expected pooled stack reuse across 500 sequential spawns")
+
+    // 2. Mixed stack sizes (16K, 64K, 128K, 512K > MaxPooledStackBytes).
+    mctx := PoolReuseCtx{}
+    sched2 := event.scheduler_open(16) catch { #panic("pool scheduler_open 2") }
+    defer event.scheduler_close(&sched2)
+    // Pool a 16K stack, a 64K stack, a 128K stack, and run a 512K stack (not pooled).
+    event.scheduler_spawn(&sched2, 16 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 16k") }
+    event.scheduler_run(&sched2) catch { #panic("run 16k") }
+    event.scheduler_spawn(&sched2, 64 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 64k") }
+    event.scheduler_run(&sched2) catch { #panic("run 64k") }
+    event.scheduler_spawn(&sched2, 128 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 128k") }
+    event.scheduler_run(&sched2) catch { #panic("run 128k") }
+    event.scheduler_spawn(&sched2, 512 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 512k") }
+    event.scheduler_run(&sched2) catch { #panic("run 512k") }
+    // Request 48K: should reuse the 64K stack (48K <= 64K <= 96K).
+    event.scheduler_spawn(&sched2, 48 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 48k") }
+    event.scheduler_run(&sched2) catch { #panic("run 48k") }
+    // Request 16K: should reuse the 16K stack.
+    event.scheduler_spawn(&sched2, 16 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 16k reuse") }
+    event.scheduler_run(&sched2) catch { #panic("run 16k reuse") }
+    // Request 32K: must NOT reuse the 128K stack (128K > 32K * 2).
+    event.scheduler_spawn(&sched2, 32 * 1024, pool_mixed_fiber, &mctx) catch { #panic("spawn 32k") }
+    event.scheduler_run(&sched2) catch { #panic("run 32k") }
+    check(mctx.mixed_idx == 7, "mixed size fiber count mismatch")
+    check(mctx.mixed_sp[4] == mctx.mixed_sp[1], "48K spawn should reuse pooled 64K stack")
+    check(mctx.mixed_sp[5] == mctx.mixed_sp[0], "16K spawn should reuse pooled 16K stack")
+    check(mctx.mixed_sp[6] != mctx.mixed_sp[2], "32K spawn must not reuse 128K stack")
+
+    // 3. Isolated .Panicked fiber must not abort process or corrupt scheduler.
+    pctx := PoolReuseCtx{}
+    event.scheduler_spawn_isolated(&sched2, 64 * 1024, pool_panic_fiber, &pctx) catch { #panic("spawn isolated") }
+    event.scheduler_spawn(&sched2, 64 * 1024, pool_sibling_fiber, &pctx) catch { #panic("spawn sibling") }
+    event.scheduler_run(&sched2) catch { #panic("run isolated") }
+    check(pctx.panicked_ran && pctx.sibling_ran, "isolated panic + sibling failed")
+    // Subsequent spawn after isolated panic works cleanly.
+    pctx.sibling_ran = false
+    event.scheduler_spawn(&sched2, 64 * 1024, pool_sibling_fiber, &pctx) catch { #panic("spawn post-panic") }
+    event.scheduler_run(&sched2) catch { #panic("run post-panic") }
+    check(pctx.sibling_ran, "post-panic spawn failed")
+
+    // 4. Inner-region spawn: Fiber lives in scheduler's region, not inner region.
+    ictx := PoolReuseCtx{}
+    region inner {
+      _ = #alloc_many(u8, 8192)
+      event.scheduler_spawn(&sched2, 64 * 1024, pool_sibling_fiber, &ictx) catch { #panic("inner spawn") }
+    }
+    event.scheduler_run(&sched2) catch { #panic("inner run") }
+    check(ictx.sibling_ran, "inner-region spawn failed after inner exit")
+
+    // 5. Idempotent double-close (plus defer makes 3x).
+    event.scheduler_close(&sched2)
+    event.scheduler_close(&sched2)
+  }
+}
+
+fn read_voluntary_ctxt_switches() u64 {
+  region {
+    text := fs.read_all("/proc/self/status", 8192) catch { return 0 }
+    needle := "voluntary_ctxt_switches:"
+    nb := #cast([]const u8, needle)
+    if text.len < nb.len { return 0 }
+    for i in 0..(text.len - nb.len) {
+      matched := true
+      for j in 0..nb.len {
+        if text[i + j] != nb[j] {
+          matched = false
+          break
+        }
+      }
+      if matched {
+        p := i + nb.len
+        for p < text.len && (text[p] == ' ' || text[p] == '\t') { p += 1 }
+        e := p
+        for e < text.len && text[e] >= '0' && text[e] <= '9' { e += 1 }
+        return parse.value_bytes<u64>(text[p..e]) catch 0
+      }
+    }
+    return 0
+  }
+}
+
+struct CancelHookWaitCtx {
+  fd: i32,
+  tok: *const sync.CancelToken,
+  cancel_ts: i64,
+  wake_ts: i64,
+  interrupted: bool,
+  delay_ns: i64,
+  cancel_target: *const sync.CancelToken,
+}
+
+fn wait_io_cancel_fiber(ctx: *CancelHookWaitCtx) {
+  _ = event.wait_io_cancel(ctx.fd, event.Readable, ctx.tok) catch err {
+    case err {
+      .Interrupted => {
+        ctx.wake_ts = time.monotonic_ns()
+        ctx.interrupted = true
+        return
+      }
+      _ => { return }
+    }
+  }
+}
+
+fn sleep_cancel_fiber(ctx: *CancelHookWaitCtx) {
+  event.sleep_cancel(5 * #cast(u64, time.Second), ctx.tok) catch err {
+    case err {
+      .Interrupted => {
+        ctx.wake_ts = time.monotonic_ns()
+        ctx.interrupted = true
+        return
+      }
+      _ => { return }
+    }
+  }
+}
+
+fn cross_thread_canceller(raw: rawptr) {
+  ctx := #cast(*CancelHookWaitCtx, raw)
+  time.sleep(ctx.delay_ns)
+  ctx.cancel_ts = time.monotonic_ns()
+  sync.cancel(ctx.cancel_target)
+}
+
+fn poison_queue_fiber(_ctx: *CancelHookWaitCtx) {
+  _ = event.wait_io(2147483647, event.Readable, 0) catch {}
+}
+
+fn test_event_cancel_hooks() {
+  region {
+    sched := event.scheduler_open(16) catch { #panic("cancel scheduler_open") }
+    defer event.scheduler_close(&sched)
+
+    fd := socket.open(socket.AddressFamilyIpv4, socket.SocketDatagram, 0) catch { #panic("cancel sock") }
+    defer socket.close(fd)
+    addr := socket.ipv4(127, 0, 0, 1, 0)
+    socket.bind_ipv4(fd, &addr) catch { #panic("cancel bind") }
+    socket.nonblocking(fd, true) catch { #panic("cancel nb") }
+
+    // 1. wait_io_cancel: zero idle polling + cross-thread instant cancel.
+    tok1 := sync.cancel_token()
+    ctx1 := CancelHookWaitCtx{
+      fd: #cast(i32, fd),
+      tok: &tok1,
+      delay_ns: 100 * time.Millisecond,
+      cancel_target: &tok1,
+    }
+    region {
+      event.scheduler_spawn(&sched, 64 * 1024, wait_io_cancel_fiber, &ctx1) catch { #panic("spawn io cancel") }
+      sw0 := read_voluntary_ctxt_switches()
+      th := thread.spawn_raw(cross_thread_canceller, &ctx1, thread.SpawnOptions{}) catch { #panic("thread io cancel") }
+      event.scheduler_run(&sched) catch { #panic("run io cancel") }
+      _ = thread.join(th) catch { #panic("join io cancel") }
+      sw1 := read_voluntary_ctxt_switches()
+      check(ctx1.interrupted, "wait_io_cancel cross-thread did not fail Interrupted")
+      check(ctx1.wake_ts - ctx1.cancel_ts < 50 * time.Millisecond, "wait_io_cancel cross-thread cancel too slow")
+      if sw0 > 0 {
+        check(sw1 - sw0 < 10, "wait_io_cancel idle polling detected (too many context switches)")
+      }
+    }
+
+    // 2. sleep_cancel: zero idle polling + cross-thread instant cancel.
+    tok2 := sync.cancel_token()
+    ctx2 := CancelHookWaitCtx{
+      fd: #cast(i32, fd),
+      tok: &tok2,
+      delay_ns: 100 * time.Millisecond,
+      cancel_target: &tok2,
+    }
+    region {
+      event.scheduler_spawn(&sched, 64 * 1024, sleep_cancel_fiber, &ctx2) catch { #panic("spawn sleep cancel") }
+      sw0 := read_voluntary_ctxt_switches()
+      th := thread.spawn_raw(cross_thread_canceller, &ctx2, thread.SpawnOptions{}) catch { #panic("thread sleep cancel") }
+      event.scheduler_run(&sched) catch { #panic("run sleep cancel") }
+      _ = thread.join(th) catch { #panic("join sleep cancel") }
+      sw1 := read_voluntary_ctxt_switches()
+      check(ctx2.interrupted, "sleep_cancel cross-thread did not fail Interrupted")
+      check(ctx2.wake_ts - ctx2.cancel_ts < 50 * time.Millisecond, "sleep_cancel cross-thread cancel too slow")
+      if sw0 > 0 {
+        check(sw1 - sw0 < 10, "sleep_cancel idle polling detected (too many context switches)")
+      }
+    }
+
+    // 3. Parent-token instant cancel (grandparent -> parent -> child) on both wait_io_cancel & sleep_cancel.
+    gp := sync.cancel_token()
+    parent := sync.cancel_token_child(&gp)
+    child := sync.cancel_token_child(&parent)
+    pctx_io := CancelHookWaitCtx{
+      fd: #cast(i32, fd),
+      tok: &child,
+      delay_ns: 30 * time.Millisecond,
+      cancel_target: &gp,
+    }
+    pctx_sleep := CancelHookWaitCtx{
+      fd: #cast(i32, fd),
+      tok: &child,
+    }
+    region {
+      event.scheduler_spawn(&sched, 64 * 1024, wait_io_cancel_fiber, &pctx_io) catch { #panic("spawn parent io") }
+      event.scheduler_spawn(&sched, 64 * 1024, sleep_cancel_fiber, &pctx_sleep) catch { #panic("spawn parent sleep") }
+      th := thread.spawn_raw(cross_thread_canceller, &pctx_io, thread.SpawnOptions{}) catch { #panic("thread parent") }
+      event.scheduler_run(&sched) catch { #panic("run parent") }
+      _ = thread.join(th) catch { #panic("join parent") }
+      check(pctx_io.interrupted && pctx_sleep.interrupted, "parent cancel did not wake both fibers")
+      check(pctx_io.wake_ts - pctx_io.cancel_ts < 50 * time.Millisecond, "parent io cancel too slow")
+      check(pctx_sleep.wake_ts - pctx_io.cancel_ts < 50 * time.Millisecond, "parent sleep cancel too slow")
+    }
+
+    // 4. Deep parent chain (> MaxCancelHookDepth=8) fallback wake.
+    d0 := sync.cancel_token()
+    d1 := sync.cancel_token_child(&d0)
+    d2 := sync.cancel_token_child(&d1)
+    d3 := sync.cancel_token_child(&d2)
+    d4 := sync.cancel_token_child(&d3)
+    d5 := sync.cancel_token_child(&d4)
+    d6 := sync.cancel_token_child(&d5)
+    d7 := sync.cancel_token_child(&d6)
+    d8 := sync.cancel_token_child(&d7)
+    d9 := sync.cancel_token_child(&d8)
+    dctx := CancelHookWaitCtx{
+      fd: #cast(i32, fd),
+      tok: &d9,
+      delay_ns: 20 * time.Millisecond,
+      cancel_target: &d0,
+    }
+    region {
+      event.scheduler_spawn(&sched, 64 * 1024, sleep_cancel_fiber, &dctx) catch { #panic("spawn deep") }
+      th := thread.spawn_raw(cross_thread_canceller, &dctx, thread.SpawnOptions{}) catch { #panic("thread deep") }
+      event.scheduler_run(&sched) catch { #panic("run deep") }
+      _ = thread.join(th) catch { #panic("join deep") }
+      check(dctx.interrupted, "deep parent chain cancel did not wake")
+      check(dctx.wake_ts - dctx.cancel_ts < 300 * time.Millisecond, "deep parent chain fallback too slow")
+    }
+
+    // 5. scheduler_close while fiber is armed with CancelHook, followed by sync.cancel(&tok).
+    close_tok := sync.cancel_token()
+    close_ctx := CancelHookWaitCtx{
+      fd: #cast(i32, fd),
+      tok: &close_tok,
+    }
+    region sched_r {
+      sched_c := event.scheduler_open(8) catch { #panic("close sched open") }
+      event.scheduler_spawn(&sched_c, 64 * 1024, wait_io_cancel_fiber, &close_ctx) catch { #panic("close spawn waiter") }
+      event.scheduler_spawn(&sched_c, 64 * 1024, poison_queue_fiber, &close_ctx) catch { #panic("close spawn poison") }
+      _ = event.scheduler_run(&sched_c) catch {}
+      event.scheduler_close(&sched_c)
+      event.scheduler_close(&sched_c)
+    }
+    // sched_r and sched_c are now closed and freed; sync.cancel must safely invoke no dangling hooks.
+    sync.cancel(&close_tok)
+    check(sync.is_cancelled(&close_tok), "close_tok should be cancelled")
+  }
+}
+
+// ===========================================================================
 // 3. core/net/grpc tests
 // ===========================================================================
 
@@ -633,6 +943,8 @@ fn test_observe_and_log() {
 fn main() {
   test_sync()
   test_event_fiber()
+  test_event_fiber_pool()
+  test_event_cancel_hooks()
   test_grpc()
   test_observe_and_log()
   console.println("ALL_OK")

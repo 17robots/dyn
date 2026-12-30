@@ -9,6 +9,7 @@ extern fn fiber_boot "dyn_fiber_boot"()
 fn first_frame(f: *Fiber, top: usize) usize {
   sp := (top & ~#cast(usize, 15)) - 56
   words := #slice(#cast(*usize, sp), 7)
+  for i in 0..words.len { words[i] = 0 }
   words[3] = #cast(usize, f)
   words[4] = #cast(usize, fiber_main)
   words[6] = #cast(usize, fiber_boot)

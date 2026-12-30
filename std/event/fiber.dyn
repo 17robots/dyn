@@ -1,5 +1,8 @@
 #target(pointer_bits: 64)
 use fiber "std/fiber"
+use atomic "core/sync/atomic"
+use "core/math"
+use sync "std/sync"
 
 // Cooperative fiber scheduler integrated with std/event.
 //
@@ -7,6 +10,11 @@ use fiber "std/fiber"
 // while scheduler_run is active). Inside a scheduled fiber, ordinary code calls
 // event.wait_io(...) or event.sleep_ns(...) to suspend cooperatively until the
 // kernel event queue or monotonic deadline wakes it.
+
+const MaxPooledStacks: usize = 64
+const MaxPooledStackBytes: usize = 256 * 1024
+const MaxCancelHookDepth: usize = 8
+const WakerToken: u64 = 0
 
 enum TaskState { Free, Runnable, WaitingIo, Sleeping }
 
@@ -20,11 +28,19 @@ struct Task {
   deadline_ns: i64,
   next_free: i32,
   timer_pos: i32,
+  cancel_tok: *const sync.CancelToken,
+  cancel_prev: i32,
+  cancel_next: i32,
+  cancel_hooks: [MaxCancelHookDepth]sync.CancelHook,
+  cancel_hook_count: usize,
 }
 
 pub nocopy struct Scheduler {
   queue: Queue,
   tasks: []Task,
+  fibers: []fiber.Fiber,
+  stack_pool: [][]u8,
+  stack_pool_count: usize,
   ready: []u32,
   ready_head: usize,
   ready_count: usize,
@@ -35,32 +51,78 @@ pub nocopy struct Scheduler {
   io_wait_count: usize,
   live_count: usize,
   running_task: i32,
+  waker: Waker,
+  cancel_head: i32,
+  cancel_count: usize,
+  cancel_dirty: atomic.AtomicU32,
 }
 
 thread_local current_scheduler: *Scheduler
 
 // Opens a fiber scheduler backed by an OS event queue of `capacity` descriptors.
 pub fn scheduler_open(capacity: usize) Scheduler!io.IoErr in region {
-  q := try open(capacity)
+  if capacity == 0 || capacity >= 2147483647 { fail .InvalidInput }
+  q := try open(capacity + 1)
+  pool_cap := capacity
+  if pool_cap > MaxPooledStacks { pool_cap = MaxPooledStacks }
   return Scheduler{
     queue: #take(&q),
     tasks: #alloc_many(Task, capacity),
+    fibers: #alloc_many(fiber.Fiber, capacity),
+    stack_pool: #alloc_many([]u8, pool_cap),
     ready: #alloc_many(u32, capacity),
     timers: #alloc_many(u32, capacity),
     free_head: -1,
     running_task: -1,
+    cancel_head: -1,
   }
 }
 
-// Releases any remaining fibers and closes the underlying event queue.
+// Disarms cancel hooks, releases any remaining fibers and pooled stacks, and
+// closes the underlying event queue and waker. Idempotent on double-close.
 pub fn scheduler_close(sched: *Scheduler) {
+  if sched == nil { return }
+  // Pass 1: Disarm all cancel hooks before tearing down fibers, queue, or waker
+  // so concurrent sync.cancel() callbacks finish while sched.waker is still valid.
   for i in 0..sched.high_water {
-    if sched.tasks[i].f != nil {
-      fiber.release(sched.tasks[i].f)
-      sched.tasks[i] = Task{ next_free: -1, timer_pos: -1 }
+    if sched.tasks[i].cancel_hook_count > 0 || sched.tasks[i].cancel_tok != nil {
+      task_cancel_disarm(sched, i)
     }
   }
+  // Pass 2: Release live fibers.
+  for i in 0..sched.high_water {
+    task := &sched.tasks[i]
+    if task.f != nil {
+      fiber.release(task.f)
+      task.f = nil
+    }
+    task.state = .Free
+    task.descriptor = -1
+    task.wait_events = 0
+    task.ready_events = 0
+    task.has_deadline = false
+    task.deadline_ns = 0
+    task.next_free = -1
+    task.timer_pos = -1
+    task.cancel_tok = nil
+    task.cancel_prev = -1
+    task.cancel_next = -1
+    task.cancel_hook_count = 0
+  }
+  // Pass 3: Free pooled stacks.
+  empty: []u8
+  for i in 0..sched.stack_pool_count {
+    fiber.stack_free(sched.stack_pool[i])
+    sched.stack_pool[i] = empty
+  }
+  sched.stack_pool_count = 0
+  // Pass 4: Detach and close queue and waker.
+  if sched.waker.active {
+    _ = remove(&sched.queue, sched.waker.descriptor) catch {}
+  }
   close(&sched.queue)
+  waker_close(&sched.waker)
+  // Pass 5: Reset counters for idempotent double-close.
   sched.ready_head = 0
   sched.ready_count = 0
   sched.timer_count = 0
@@ -69,6 +131,9 @@ pub fn scheduler_close(sched: *Scheduler) {
   sched.io_wait_count = 0
   sched.live_count = 0
   sched.running_task = -1
+  sched.cancel_head = -1
+  sched.cancel_count = 0
+  atomic.store_u32(&sched.cancel_dirty, 0, atomic.SeqCst)
 }
 
 fn push_ready(sched: *Scheduler, task_idx: usize) {
@@ -159,33 +224,235 @@ fn timer_pop(sched: *Scheduler) usize {
   return idx
 }
 
-fn spawn_task(sched: *Scheduler, f: *fiber.Fiber) !fiber.FiberErr {
-  idx: usize = 0
-  if sched.free_head >= 0 {
-    idx = #cast(usize, sched.free_head)
-    sched.free_head = sched.tasks[idx].next_free
-  } else if sched.high_water < sched.tasks.len {
-    idx = sched.high_water
-    sched.high_water += 1
-  } else {
-    fiber.release(f)
+fn ensure_cancel_waker(sched: *Scheduler) !io.IoErr {
+  if sched.waker.active { return }
+  w := try waker_open()
+  add(&sched.queue, w.descriptor, Readable, WakerToken) catch err {
+    waker_close(&w)
+    fail err
+  }
+  sched.waker = #take(&w)
+}
+
+fn sched_cancel_wake(sched: *Scheduler) {
+  if sched == nil { return }
+  atomic.store_u32(&sched.cancel_dirty, 1, atomic.SeqCst)
+  wake(&sched.waker)
+}
+
+struct CancelArmResult {
+  already_cancelled: bool,
+  truncated: bool,
+}
+
+fn task_cancel_arm(sched: *Scheduler, task_idx: usize, tok: *const sync.CancelToken) CancelArmResult!io.IoErr {
+  if tok == nil { return CancelArmResult{} }
+  if sync.is_cancelled(tok) { return CancelArmResult{ already_cancelled: true } }
+  try ensure_cancel_waker(sched)
+  task := &sched.tasks[task_idx]
+  if task.cancel_tok != nil || task.cancel_hook_count > 0 {
+    task_cancel_disarm(sched, task_idx)
+  }
+  task.cancel_tok = tok
+  task.cancel_prev = -1
+  task.cancel_next = sched.cancel_head
+  if sched.cancel_head >= 0 {
+    sched.tasks[sched.cancel_head].cancel_prev = #cast(i32, task_idx)
+  }
+  sched.cancel_head = #cast(i32, task_idx)
+  sched.cancel_count += 1
+
+  cur := tok
+  count: usize = 0
+  for cur != nil && count < MaxCancelHookDepth {
+    ok := sync.cancel_hook_register<Scheduler>(cur, &task.cancel_hooks[count], sched_cancel_wake, sched)
+    if !ok {
+      task.cancel_hook_count = count
+      task_cancel_disarm(sched, task_idx)
+      return CancelArmResult{ already_cancelled: true }
+    }
+    count += 1
+    cur = sync.cancel_parent(cur)
+  }
+  task.cancel_hook_count = count
+  truncated := cur != nil
+  if sync.is_cancelled(tok) {
+    task_cancel_disarm(sched, task_idx)
+    return CancelArmResult{ already_cancelled: true }
+  }
+  return CancelArmResult{ already_cancelled: false, truncated: truncated }
+}
+
+fn task_cancel_disarm(sched: *Scheduler, task_idx: usize) {
+  task := &sched.tasks[task_idx]
+  for i in 0..task.cancel_hook_count {
+    sync.cancel_hook_unregister(&task.cancel_hooks[i])
+  }
+  task.cancel_hook_count = 0
+  if task.cancel_tok != nil {
+    prev := task.cancel_prev
+    next := task.cancel_next
+    if prev >= 0 {
+      sched.tasks[prev].cancel_next = next
+    } else if sched.cancel_head == #cast(i32, task_idx) {
+      sched.cancel_head = next
+    }
+    if next >= 0 {
+      sched.tasks[next].cancel_prev = prev
+    }
+    task.cancel_prev = -1
+    task.cancel_next = -1
+    task.cancel_tok = nil
+    if sched.cancel_count > 0 {
+      sched.cancel_count -= 1
+    }
+  }
+}
+
+fn wake_cancelled_tasks(sched: *Scheduler) {
+  cur := sched.cancel_head
+  for cur >= 0 {
+    idx := #cast(usize, cur)
+    task := &sched.tasks[idx]
+    next := task.cancel_next
+    if task.cancel_tok != nil &&
+      (task.state == .WaitingIo || task.state == .Sleeping) &&
+      sync.is_cancelled(task.cancel_tok) {
+      if task.has_deadline {
+        timer_remove(sched, idx)
+        task.has_deadline = false
+      }
+      if task.state == .WaitingIo {
+        if task.descriptor >= 0 {
+          _ = remove(&sched.queue, task.descriptor) catch {}
+          task.descriptor = -1
+        }
+        if sched.io_wait_count > 0 {
+          sched.io_wait_count -= 1
+        }
+      }
+      task.ready_events = 0
+      task.state = .Runnable
+      push_ready(sched, idx)
+    }
+    cur = next
+  }
+}
+
+fn acquire_stack(sched: *Scheduler, stack_size: usize) []u8!fiber.FiberErr {
+  if stack_size < 4096 || stack_size > math.max_value<usize>() - fiber.StackGuard - 65536 {
     fail .InvalidInput
   }
-  sched.tasks[idx] = Task{ f: f, state: .Runnable, descriptor: -1, next_free: -1, timer_pos: -1 }
+  max_usable := math.max_value<usize>()
+  if stack_size <= max_usable / 2 {
+    max_usable = stack_size * 2
+  }
+  empty: []u8
+  i := sched.stack_pool_count
+  for i > 0 {
+    i -= 1
+    m := sched.stack_pool[i]
+    if m.len > fiber.StackGuard {
+      usable := m.len - fiber.StackGuard
+      if usable >= stack_size && usable <= max_usable {
+        sched.stack_pool_count -= 1
+        if i < sched.stack_pool_count {
+          sched.stack_pool[i] = sched.stack_pool[sched.stack_pool_count]
+        }
+        sched.stack_pool[sched.stack_pool_count] = empty
+        return m
+      }
+    }
+  }
+  return try fiber.stack_alloc(stack_size)
+}
+
+fn recycle_or_free_stack(sched: *Scheduler, mapping: []u8) {
+  if mapping.len == 0 { return }
+  if mapping.len > fiber.StackGuard &&
+    mapping.len - fiber.StackGuard <= MaxPooledStackBytes &&
+    sched.stack_pool_count < sched.stack_pool.len {
+    sched.stack_pool[sched.stack_pool_count] = mapping
+    sched.stack_pool_count += 1
+    return
+  }
+  fiber.stack_free(mapping)
+}
+
+fn reserve_task_slot(sched: *Scheduler) usize!fiber.FiberErr {
+  if sched.free_head >= 0 {
+    idx := #cast(usize, sched.free_head)
+    sched.free_head = sched.tasks[idx].next_free
+    return idx
+  }
+  if sched.high_water < sched.tasks.len {
+    idx := sched.high_water
+    sched.high_water += 1
+    return idx
+  }
+  fail .InvalidInput
+}
+
+fn unreserve_task_slot(sched: *Scheduler, idx: usize) {
+  task := &sched.tasks[idx]
+  task.f = nil
+  task.state = .Free
+  task.descriptor = -1
+  task.wait_events = 0
+  task.ready_events = 0
+  task.has_deadline = false
+  task.deadline_ns = 0
+  task.timer_pos = -1
+  task.cancel_tok = nil
+  task.cancel_prev = -1
+  task.cancel_next = -1
+  task.cancel_hook_count = 0
+  task.next_free = sched.free_head
+  sched.free_head = #cast(i32, idx)
+}
+
+fn spawn_with_options<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C, isolated: bool) !fiber.FiberErr {
+  if sched == nil || !sched.queue.active || work == nil { fail .InvalidInput }
+  if stack_size < 4096 || stack_size > math.max_value<usize>() - fiber.StackGuard - 65536 {
+    fail .InvalidInput
+  }
+  idx := try reserve_task_slot(sched)
+  mapping := acquire_stack(sched, stack_size) catch err {
+    unreserve_task_slot(sched, idx)
+    fail err
+  }
+  f := &sched.fibers[idx]
+  fiber.init_with_stack<C>(f, mapping, work, context, isolated) catch err {
+    recycle_or_free_stack(sched, mapping)
+    unreserve_task_slot(sched, idx)
+    fail err
+  }
+  task := &sched.tasks[idx]
+  task.f = f
+  task.state = .Runnable
+  task.descriptor = -1
+  task.wait_events = 0
+  task.ready_events = 0
+  task.has_deadline = false
+  task.deadline_ns = 0
+  task.next_free = -1
+  task.timer_pos = -1
+  task.cancel_tok = nil
+  task.cancel_prev = -1
+  task.cancel_next = -1
+  task.cancel_hook_count = 0
   sched.live_count += 1
   push_ready(sched, idx)
 }
 
 // Spawns a fiber onto sched. The fiber runs during scheduler_run.
-pub fn scheduler_spawn<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region {
-  f := try fiber.alloc<C>(stack_size, work, context)
-  try spawn_task(sched, f)
+pub fn scheduler_spawn<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr {
+  try spawn_with_options<C>(sched, stack_size, work, context, false)
 }
 
 // Spawns an isolated fiber onto sched; panics inside it terminate only that fiber.
-pub fn scheduler_spawn_isolated<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr in region {
-  f := try fiber.alloc_isolated<C>(stack_size, work, context)
-  try spawn_task(sched, f)
+pub fn scheduler_spawn_isolated<C>(sched: *Scheduler, stack_size: usize, work: fn(*C), context: *C) !fiber.FiberErr {
+  try spawn_with_options<C>(sched, stack_size, work, context, true)
 }
 
 // True when called from a fiber currently driven by scheduler_run.
@@ -257,15 +524,24 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
       sched.running_task = -1
       case st {
         .Done, .Panicked => {
+          task_cancel_disarm(sched, idx)
           if task.timer_pos >= 0 {
             timer_remove(sched, idx)
           }
           if task.descriptor >= 0 {
             _ = remove(&sched.queue, task.descriptor) catch {}
+            task.descriptor = -1
+            if task.state == .WaitingIo && sched.io_wait_count > 0 {
+              sched.io_wait_count -= 1
+            }
           }
-          fiber.release(task.f)
-          sched.tasks[idx] = Task{ next_free: sched.free_head, timer_pos: -1 }
-          sched.free_head = #cast(i32, idx)
+          if st == .Done {
+            mapping := fiber.detach_stack(task.f)
+            recycle_or_free_stack(sched, mapping)
+          } else {
+            fiber.release(task.f)
+          }
+          unreserve_task_slot(sched, idx)
           sched.live_count -= 1
         }
         .Suspended => {
@@ -281,6 +557,14 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
     }
 
     if sched.live_count == 0 { break }
+
+    // 1b. Drain any pending cancel notifications before checking timers or blocking.
+    if atomic.load_u32(&sched.cancel_dirty, atomic.SeqCst) != 0 {
+      waker_drain(&sched.waker)
+      _ = atomic.exchange_u32(&sched.cancel_dirty, 0, atomic.SeqCst)
+      wake_cancelled_tasks(sched)
+      if sched.ready_count > 0 { continue }
+    }
 
     // 2. Wake any expired timers/IO deadlines and find the earliest remaining deadline.
     now: i64 = 0
@@ -314,21 +598,26 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
     }
     if sched.ready_count > 0 { continue }
 
-    // 3. Block until I/O readiness or the earliest timer deadline.
+    // 3. Block until I/O readiness, cancel waker, or the earliest timer deadline.
     timeout_ns: i64 = -1
     if has_next {
       timeout_ns = next_deadline - now
       if timeout_ns < 0 { timeout_ns = 0 }
     }
-    if sched.io_wait_count == 0 {
+    if sched.io_wait_count == 0 && sched.cancel_count == 0 {
       if timeout_ns > 0 { clock.sleep(timeout_ns) }
       continue
     }
 
     region scratch {
       events := try wait(&sched.queue, timeout_ns)
+      waker_fired := false
       for ev in events {
-        if ev.token == 0 || ev.token > sched.tasks.len { continue }
+        if ev.token == WakerToken {
+          waker_fired = true
+          continue
+        }
+        if ev.token > sched.tasks.len { continue }
         idx := #cast(usize, ev.token - 1)
         task := &sched.tasks[idx]
         if task.state != .WaitingIo || task.descriptor != ev.descriptor { continue }
@@ -344,6 +633,11 @@ pub fn scheduler_run(sched: *Scheduler) !io.IoErr {
         task.ready_events = ev.events
         task.state = .Runnable
         push_ready(sched, idx)
+      }
+      if waker_fired {
+        waker_drain(&sched.waker)
+        _ = atomic.exchange_u32(&sched.cancel_dirty, 0, atomic.SeqCst)
+        wake_cancelled_tasks(sched)
       }
     }
   }

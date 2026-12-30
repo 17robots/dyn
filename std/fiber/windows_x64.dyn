@@ -7,11 +7,12 @@ extern fn fiber_boot "dyn_fiber_boot"()
 // the thread's stack base, stack limit, deallocation stack and guaranteed
 // bytes for this stack, a pad word, then r15, r14, r13, r12 = f, rsi, rdi,
 // rbx = fiber_main, rbp = 0 and the return address dyn_fiber_boot, which
-// calls fiber_main(f) with shadow space and the stack 16-byte aligned. The
-// mapping is fresh, so the other words are zero.
+// calls fiber_main(f) with shadow space and the stack 16-byte aligned. Other
+// words are zeroed explicitly so recycled stacks inherit no stale registers.
 fn first_frame(f: *Fiber, top: usize) usize {
   sp := (top & ~#cast(usize, 15)) - 272
   words := #slice(#cast(*usize, sp), 34)
+  for i in 0..words.len { words[i] = 0 }
   words[20] = top
   words[21] = #cast(usize, &f.mapping[StackGuard])
   words[22] = #cast(usize, &f.mapping[0])
