@@ -1895,6 +1895,7 @@ static void rl_lower_stmt(RegLower *rl, uint32_t stmt_id, ErrStmtBuf *out) {
        (st.kind == DYN_STMT_ASSIGN && st.assignment_op == DYN_OP_NONE &&
         st.target == DYN_NO_EXPR && st.local_id == UINT32_MAX)) &&
       st.expression != DYN_NO_EXPR &&
+      !sema_expr_is_lvalue(rl->a, st.expression) &&
       sema_type_has_region_drop(rl->a, rl->a->expressions[st.expression].type, 0)) {
     DynType dt = rl->a->expressions[st.expression].type;
     DynExprId val = rl_lower_expr(rl, dst, st.expression);

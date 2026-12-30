@@ -755,4 +755,57 @@ run_dyn(INFERRED_TIE_OWNER_PRECISION_OK, extra_build=('--check-memory',),
         label='inferred-tie-owner-precision-ok')
 print('PASS pos:inferred-tie-owner-precision-ok')
 
+# Regression: `_ = local_region` / `_ = local_struct_with_region` / `_ = s.mem` must NOT
+# copy-and-destroy an lvalue (which caused a double-destroy on scope exit), while
+# `_ = #take(&r)` and `_ = make_owned()` still destroy their discarded rvalues once.
+DISCARD_LVALUE_REGION_OK = r'''
+use "core/mem"
+use "std/console"
+
+nocopy struct Box {
+  mem: region,
+  text: str,
+}
+
+fn make_box(s: str) Box {
+  b: Box
+  in b.mem { b.text = mem.clone(s) }
+  return #take(&b)
+}
+
+fn discard_param(b: Box) {
+  _ = b
+}
+
+fn release_via_local(r: *region) {
+  dropped := #take(r)
+  _ = dropped
+}
+
+fn main() {
+  // 1. `dropped := #take(&r); _ = dropped` (local region handle)
+  b1 := make_box("one")
+  release_via_local(&b1.mem)
+
+  // 2. `_ = local_struct` and `_ = local_struct.mem`
+  b2 := make_box("two")
+  _ = b2
+  _ = b2.mem
+  console.println("alive:{}", b2.text)
+
+  // 3. `_ = param` for owned region-bearing parameter
+  discard_param(make_box("three"))
+
+  // 4. Rvalue discards (`_ = #take(...)`, `_ = make_box(...)`) still destroy cleanly
+  b4 := make_box("four")
+  _ = #take(&b4.mem)
+  _ = make_box("five")
+  console.println("done")
+}
+'''
+run_dyn(DISCARD_LVALUE_REGION_OK, extra_build=('--check-memory',),
+        expect_stdout='alive:two\ndone\n',
+        label='discard-lvalue-region-no-double-destroy')
+print('PASS pos:discard-lvalue-region-no-double-destroy')
+
 print('ALL STAGE 1 REGION TESTS PASSED!')
