@@ -265,8 +265,8 @@ pub fn storage_size(config: Config, worker_count: usize) usize {
 fn worker_storage(config: Config) usize {
   slots := slot_count(config)
   per_connection := #typeof(Connection).size + config.receive_size + config.send_size
-  // Per slot: its free-list and later-list entries.
-  per_worker := slots * (per_connection + 2 * #typeof(usize).size) + config.stack_size + scratch_size(config) + config.send_size + 4096
+  // Per slot: its free-list, later-list, and inbox dirty-list entries.
+  per_worker := slots * (per_connection + 3 * #typeof(usize).size) + config.stack_size + scratch_size(config) + config.send_size + 4096
   per_worker += config.overflow_send_count * (config.overflow_send_size + #typeof(usize).size)
   per_worker += config.upload_count * (config.upload_size + #typeof(usize).size)
   per_worker += slots * (config.job_size + 64 + 2 * #typeof(usize).size)
@@ -340,6 +340,8 @@ struct Connection {
   draining: bool,
   rejected: bool,
   failed: bool,
+  // Queued in Worker.dirty_list during the current read_inbox batch.
+  inbox_dirty: bool,
   last_active: i64,
   // Monotonic timestamp when the current incomplete request head or handshake started (Slowloris protection).
   head_started: i64,
@@ -417,6 +419,8 @@ pub nocopy struct Worker {
   later: []usize,
   later_count: usize,
   later_done: usize,
+  // Connections touched by the current read_inbox batch and waiting to settle.
+  dirty_list: []usize,
   // One past the highest slot ever taken. Free slots are reused last in,
   // first out, so scans over connections stop here, not at the capacity.
   slots_used: usize,
@@ -852,6 +856,7 @@ fn reject(connection: *Connection, status: u16, body: []const u8, input: []const
 fn close_connection(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
   if !connection.active { return }
+  connection.inbox_dirty = false
   reset_framing(connection)
   if connection.registered {
     event.remove(&worker.queue, connection.descriptor) catch {}
@@ -1593,6 +1598,7 @@ fn take_connection(worker: *Worker) usize {
     connection.index = index
     connection.generation = 1
   }
+  connection.inbox_dirty = false
   return index
 }
 
@@ -1604,6 +1610,7 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   worker.connections = #alloc_many(Connection, count)
   worker.free = #alloc_many(usize, count)
   worker.later = #alloc_many(usize, count)
+  worker.dirty_list = #alloc_many(usize, count)
   worker.send_pool.backing = #alloc_many(u8, config.overflow_send_count * config.overflow_send_size)
   worker.send_pool.free = #alloc_many(usize, config.overflow_send_count)
   worker.send_pool.free_count = config.overflow_send_count

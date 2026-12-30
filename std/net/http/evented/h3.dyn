@@ -330,8 +330,20 @@ fn h3_service(worker: *Worker, index: usize) bool {
     h3_open_request(worker, index, accepted)
   }
   if !h3_read_uni(worker, connection) { return false }
-  for i in 0..Http2Streams {
-    if !connection.active || connection.close_after { break }
+  if h2.stream_count == 0 { return connection.active && !connection.close_after }
+  lo := h2.active_lo
+  for lo != 0 && connection.active && !connection.close_after {
+    i := #cast(usize, #ctz(lo))
+    lo &= lo - 1
+    stream := &h2.streams[i]
+    if stream.handle != nil && !stream.ended && (stream.phase == .Receiving || stream.phase == .Large) {
+      h3_read_stream(worker, index, i)
+    }
+  }
+  hi := h2.active_hi
+  for hi != 0 && connection.active && !connection.close_after {
+    i := 64 + #cast(usize, #ctz(hi))
+    hi &= hi - 1
     stream := &h2.streams[i]
     if stream.handle != nil && !stream.ended && (stream.phase == .Receiving || stream.phase == .Large) {
       h3_read_stream(worker, index, i)
@@ -396,12 +408,7 @@ fn h3_open_request(worker: *Worker, index: usize, accepted: QuicStream) {
   quic := worker.config.quic
   free := Http2Streams
   if !h2.goaway {
-    for i in 0..Http2Streams {
-      if h2.streams[i].phase == .Free {
-        free = i
-        break
-      }
-    }
+    free = find_free_stream(h2)
   }
   // Internal ids are QUIC ids plus one (u64): zero means none.
   if accepted.id == 0xffffffffffffffff {
@@ -425,7 +432,7 @@ fn h3_open_request(worker: *Worker, index: usize, accepted: QuicStream) {
   stream := &h2.streams[free]
   stream.* = Stream{ id: id, phase: .Receiving, send_window: MaxWindow, slot: slot, storage: worker.h2.slots[slot - 1].bytes,
     declared: -1, handle: accepted.handle }
-  h2.stream_count += 1
+  mark_stream_active(h2, free)
 }
 
 // Reads what a request stream has and parses its frames.
@@ -706,13 +713,9 @@ fn h3_write(worker: *Worker, connection: *Connection, stream_index: usize, sourc
   at: usize = 0
   started := clock.monotonic_ns()
   for at < source.len || conclude {
-    last := conclude && at == source.len
-    written := quic.write(handle, source[at..], false) catch { return false }
-    if last {
-      written = quic.write(handle, source[at..at], true) catch { return false }
-    }
+    written := quic.write(handle, source[at..], conclude) catch { return false }
     at += written.count
-    if written.status == .Ok && last { return true }
+    if at == source.len && written.status == .Ok { return true }
     if written.status == .WouldBlock {
       if !blocking || clock.monotonic_ns() - started > connection.write_timeout { return false }
       // Let QUIC send and take acknowledgements, then wait for packets.

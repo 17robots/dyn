@@ -430,18 +430,57 @@ pub fn write_string(destination: []u8, flags: u8, prefix: u8, text: []const u8, 
   return head + text.len
 }
 
+// Zero-collision 128-slot index over the 52 distinct RFC 7541 static names.
+// Duplicate names in RFC 7541 Appendix A are contiguous, so each slot stores
+// the 1-based starting index (0 = empty) and span.
+const StaticNameSlotIndex: [128]u8 = [
+  28, 0, 0, 25, 0, 23, 0, 0, 0, 0, 31, 0, 0, 0, 0, 2,
+  0, 24, 21, 50, 0, 33, 19, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  18, 60, 20, 0, 0, 0, 0, 0, 37, 0, 47, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 49, 0, 0, 40, 0, 4, 22, 0, 15, 0, 56,
+  59, 0, 27, 0, 46, 0, 0, 30, 58, 41, 29, 44, 0, 55, 0, 0,
+  0, 0, 0, 0, 0, 17, 6, 0, 0, 36, 8, 32, 0, 35, 0, 0,
+  0, 38, 0, 26, 0, 0, 0, 54, 1, 0, 0, 51, 0, 48, 0, 42,
+  0, 45, 0, 39, 52, 16, 0, 61, 0, 0, 34, 0, 53, 43, 0, 57,
+]
+
+const StaticNameSlotSpan: [128]u8 = [
+  1, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 2,
+  0, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+  1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0,
+  0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 2, 1, 0, 1, 0, 1,
+  1, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 1, 0, 1, 0, 0,
+  0, 0, 0, 0, 0, 1, 2, 0, 0, 1, 7, 1, 0, 1, 0, 0,
+  0, 1, 0, 1, 0, 0, 0, 1, 1, 0, 0, 1, 0, 1, 0, 1,
+  0, 1, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1,
+]
+
+fn static_name_slot(name: []const u8) usize {
+  b0 := #cast(u32, bytes.ascii_lower(name[0]))
+  bm := #cast(u32, bytes.ascii_lower(name[name.len >> 1]))
+  bl2 := #cast(u32, bytes.ascii_lower(name[name.len - 2]))
+  bl1 := #cast(u32, bytes.ascii_lower(name[name.len - 1]))
+  v := (#cast(u32, name.len) << 24) ^ (b0 << 16) ^ (bm << 8) ^ (bl2 << 4) ^ bl1
+  return (#wrapping(v * 59629) >> 20) & 127
+}
+
 // Writes one field to destination and returns its length, or 0 when it does
 // not fit. Names are lowercased, as HTTP/2 requires.
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index: usize = 0
-  for index in 1..StaticCount + 1 {
-    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
-    if name_index == 0 {
-      name_index = index
-    }
-    known := static_value(index)
-    if known.len > 0 && bytes.equal(known, value) {
-      return write_integer(destination, 0x80, 7, index)
+  if name.len >= 3 && name.len <= 27 {
+    slot := static_name_slot(name)
+    first := #cast(usize, StaticNameSlotIndex[slot])
+    if first != 0 && bytes.equal_ascii_fold(name, static_name(first)) {
+      name_index = first
+      span := #cast(usize, StaticNameSlotSpan[slot])
+      for k in 0..span {
+        idx := first + k
+        known := static_value(idx)
+        if known.len > 0 && bytes.equal(known, value) {
+          return write_integer(destination, 0x80, 7, idx)
+        }
+      }
     }
   }
   // Literal without indexing (RFC 7541 6.2.2).

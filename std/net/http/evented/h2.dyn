@@ -145,6 +145,8 @@ struct H2 {
   table_entries: [hpack.DefaultTableSize / hpack.EntryOverhead]hpack.Entry,
   decoder: hpack.Decoder,
   streams: [Http2Streams]Stream,
+  active_lo: u64,
+  active_hi: u64,
   stream_count: usize,
   // Highest stream id the client opened.
   last_stream: u64,
@@ -457,9 +459,48 @@ fn preface_prefix(input: []const u8) bool {
 
 // ---------------------------------------------------------------- streams
 
+const ActiveHiMask: u64 = (#cast(u64, 1) << #cast(u64, Http2Streams - 64)) - 1
+
+fn mark_stream_active(h2: *H2, index: usize) {
+  if index < 64 {
+    h2.active_lo |= #cast(u64, 1) << #cast(u64, index)
+  } else {
+    h2.active_hi |= #cast(u64, 1) << #cast(u64, index - 64)
+  }
+  h2.stream_count += 1
+}
+
+fn mark_stream_free(h2: *H2, index: usize) {
+  if index < 64 {
+    h2.active_lo &= ~(#cast(u64, 1) << #cast(u64, index))
+  } else {
+    h2.active_hi &= ~(#cast(u64, 1) << #cast(u64, index - 64))
+  }
+  h2.stream_count -= 1
+}
+
+fn find_free_stream(h2: *const H2) usize {
+  if h2.stream_count >= Http2Streams { return Http2Streams }
+  free_lo := ~h2.active_lo
+  if free_lo != 0 { return #ctz(free_lo) }
+  free_hi := (~h2.active_hi) & ActiveHiMask
+  if free_hi != 0 { return 64 + #cast(usize, #ctz(free_hi)) }
+  return Http2Streams
+}
+
 fn find_stream(h2: *H2, id: u64) usize {
-  for i in 0..Http2Streams {
-    if h2.streams[i].phase != .Free && h2.streams[i].id == id { return i }
+  if h2.stream_count == 0 || id > h2.last_stream { return Http2Streams }
+  lo := h2.active_lo
+  for lo != 0 {
+    i := #cast(usize, #ctz(lo))
+    if h2.streams[i].id == id { return i }
+    lo &= lo - 1
+  }
+  hi := h2.active_hi
+  for hi != 0 {
+    i := 64 + #cast(usize, #ctz(hi))
+    if h2.streams[i].id == id { return i }
+    hi &= hi - 1
   }
   return Http2Streams
 }
@@ -517,7 +558,7 @@ fn close_stream(worker: *Worker, connection: *Connection, index: usize) {
     }
   }
   stream.* = Stream{}
-  h2.stream_count -= 1
+  mark_stream_free(h2, index)
 }
 
 // A stream error (RFC 9113 5.4.2).
@@ -538,8 +579,22 @@ fn reset_stream(worker: *Worker, connection: *Connection, index: usize, code: u3
 // Every stream ends with the connection. Large bodies hear that it closed.
 fn h2_close_all(worker: *Worker, connection: *Connection) {
   h2 := connection.h2
-  if h2 == nil { return }
-  for i in 0..Http2Streams {
+  if h2 == nil || h2.stream_count == 0 { return }
+  lo := h2.active_lo
+  for lo != 0 {
+    i := #cast(usize, #ctz(lo))
+    lo &= lo - 1
+    stream := &h2.streams[i]
+    if stream.phase == .Large {
+      large_end(worker, connection, i, .Closed)
+    } else if stream.phase != .Free {
+      close_stream(worker, connection, i)
+    }
+  }
+  hi := h2.active_hi
+  for hi != 0 {
+    i := 64 + #cast(usize, #ctz(hi))
+    hi &= hi - 1
     stream := &h2.streams[i]
     if stream.phase == .Large {
       large_end(worker, connection, i, .Closed)
@@ -664,15 +719,27 @@ fn on_control(worker: *Worker, index: usize, kind: u8, flags: u8, id: u32, paylo
         // The change applies to every open stream (RFC 9113 6.9.2); overflow is FLOW_CONTROL_ERROR.
         delta := value - h2.initial_window
         h2.initial_window = value
-        for i in 0..Http2Streams {
-          if h2.streams[i].phase != .Free {
-            next_window := h2.streams[i].send_window + delta
-            if next_window > MaxWindow {
-              h2_fail(connection, ErrorFlowControl)
-              return false
-            }
-            h2.streams[i].send_window = next_window
+        lo := h2.active_lo
+        for lo != 0 {
+          i := #cast(usize, #ctz(lo))
+          lo &= lo - 1
+          next_window := h2.streams[i].send_window + delta
+          if next_window > MaxWindow {
+            h2_fail(connection, ErrorFlowControl)
+            return false
           }
+          h2.streams[i].send_window = next_window
+        }
+        hi := h2.active_hi
+        for hi != 0 {
+          i := 64 + #cast(usize, #ctz(hi))
+          hi &= hi - 1
+          next_window := h2.streams[i].send_window + delta
+          if next_window > MaxWindow {
+            h2_fail(connection, ErrorFlowControl)
+            return false
+          }
+          h2.streams[i].send_window = next_window
         }
       }
       if setting == 5 {
@@ -1119,13 +1186,7 @@ fn on_headers(worker: *Worker, index: usize, at: usize, sequence: usize) bool {
     send_reset(connection, id, ErrorCalm)
     return true
   }
-  free := Http2Streams
-  for i in 0..Http2Streams {
-    if h2.streams[i].phase == .Free {
-      free = i
-      break
-    }
-  }
+  free := find_free_stream(h2)
   slot: usize = 0
   if free != Http2Streams {
     slot = take_slot(worker, connection, id)
@@ -1144,9 +1205,9 @@ fn on_headers(worker: *Worker, index: usize, at: usize, sequence: usize) bool {
   stream := &h2.streams[free]
   stream.* = Stream{ id: id, phase: .Receiving, send_window: h2.initial_window, slot: slot, storage: storage,
     head_length: head.length, declared: head.declared, ended: ended, websocket_request: head.websocket }
+  mark_stream_active(h2, free)
   if head.websocket {
     // The stream stays open for frames: dispatch now, not at END_STREAM.
-    h2.stream_count += 1
     if ended {
       reset_stream(worker, connection, free, ErrorProtocol)
     } else {
@@ -1154,7 +1215,6 @@ fn on_headers(worker: *Worker, index: usize, at: usize, sequence: usize) bool {
     }
     return true
   }
-  h2.stream_count += 1
   if ended {
     stream_ended(worker, index, free)
   } else if head.declared > #cast(i64, storage.len - head.length) {
@@ -1668,39 +1728,69 @@ fn wait_window(worker: *Worker, connection: *Connection, stream_index: usize) bo
 // overtake the HEADERS that opens its stream.
 fn control_scan(worker: *Worker, connection: *Connection) bool {
   h2 := connection.h2
-  at := h2.parsed
-  for connection.used - at >= FrameHead {
-    frame := connection.input[at..connection.used]
+  read_at := h2.parsed
+  write_at := h2.parsed
+  small: [64]u8
+  ok := true
+  for connection.used - read_at >= FrameHead {
+    frame := connection.input[read_at..connection.used]
     length := (#cast(usize, frame[0]) << 16) | (#cast(usize, frame[1]) << 8) | #cast(usize, frame[2])
     if length > MaxFrame {
       h2_fail(connection, ErrorFrameSize)
-      return false
+      ok = false
+      break
     }
-    if frame.len < FrameHead + length { return true }
+    frame_size := FrameHead + length
+    if frame.len < frame_size { break }
     kind := frame[3]
-    stream_id := get_u32(frame[5..9]) & 0x7fffffff
-    if kind == FrameHeaders || kind == FrameData || kind == FrameContinuation || stream_id > h2.last_stream {
-      at += FrameHead + length
-      continue
-    }
-    payload: [MaxFrame]u8
-    copied := slice.copy(payload[..length], frame[FrameHead..FrameHead + length])
     flags := frame[4]
     id := get_u32(frame[5..9]) & 0x7fffffff
-    // Remove the frame before handling it: handling may queue output only.
-    rest := connection.used - (at + FrameHead + length)
-    for i in 0..rest {
-      connection.input[at + i] = connection.input[at + FrameHead + length + i]
-    }
-    connection.used = at + rest
-    if kind == FramePushPromise || !on_control(worker, slot_of(connection), kind, flags, id, payload[..copied]) {
-      if kind == FramePushPromise {
-        h2_fail(connection, ErrorProtocol)
+    if kind == FrameHeaders || kind == FrameData || kind == FrameContinuation || id > h2.last_stream {
+      if write_at != read_at {
+        _ = slice.move(connection.input[write_at..write_at + frame_size], connection.input[read_at..read_at + frame_size])
       }
-      return false
+      write_at += frame_size
+      read_at += frame_size
+      continue
+    }
+    payload: []const u8
+    if length <= small.len {
+      copied := slice.copy(small[..length], frame[FrameHead..frame_size])
+      payload = small[..copied]
+    } else {
+      copied := slice.copy(worker.h2.block[..length], frame[FrameHead..frame_size])
+      payload = worker.h2.block[..copied]
+    }
+    read_at += frame_size
+    if kind == FramePushPromise {
+      h2_fail(connection, ErrorProtocol)
+      ok = false
+      break
+    }
+    // Compact before frames whose handler can invoke user callbacks (large_end / on_message).
+    if kind == FrameReset || (kind == FrameWindowUpdate && id != 0 && length == 4 && (get_u32(payload) & 0x7fffffff) == 0) {
+      if write_at != read_at {
+        tail := connection.used - read_at
+        if tail > 0 {
+          _ = slice.move(connection.input[write_at..write_at + tail], connection.input[read_at..connection.used])
+        }
+        connection.used = write_at + tail
+        read_at = write_at
+      }
+    }
+    if !on_control(worker, slot_of(connection), kind, flags, id, payload) {
+      ok = false
+      break
     }
   }
-  return true
+  if write_at != read_at {
+    tail := connection.used - read_at
+    if tail > 0 {
+      _ = slice.move(connection.input[write_at..write_at + tail], connection.input[read_at..connection.used])
+    }
+    connection.used = write_at + tail
+  }
+  return ok
 }
 
 fn slot_of(connection: *Connection) usize {
@@ -1824,25 +1914,39 @@ fn h2_open_stream(connection: *Connection, response: *http.Response, options: ht
 }
 
 // A push for a stream: DATA, or the end of the stream.
+fn h2_publish_stream(worker: *Worker, connection: *Connection, i: usize, item: Post, payload: []const u8) {
+  stream := &connection.h2.streams[i]
+  if stream.topic != item.topic { return }
+  if stream.phase == .Streaming {
+    if !send_data(worker, connection, i, payload, false, false) {
+      reset_stream(worker, connection, i, ErrorCancel)
+    }
+  } else if stream.phase == .WebSocket && !stream.close_sent {
+    opcode: u8 = 1
+    if item.binary {
+      opcode = 2
+    }
+    if !websocket_send(worker, connection, i, opcode, payload) {
+      reset_stream(worker, connection, i, ErrorCancel)
+    }
+  }
+}
+
 fn h2_deliver(worker: *Worker, connection: *Connection, item: Post, payload: []const u8) {
   h2 := connection.h2
   if item.kind == .Publish {
-    for i in 0..Http2Streams {
-      stream := &h2.streams[i]
-      if stream.topic != item.topic { continue }
-      if stream.phase == .Streaming {
-        if !send_data(worker, connection, i, payload, false, false) {
-          reset_stream(worker, connection, i, ErrorCancel)
-        }
-      } else if stream.phase == .WebSocket && !stream.close_sent {
-        opcode: u8 = 1
-        if item.binary {
-          opcode = 2
-        }
-        if !websocket_send(worker, connection, i, opcode, payload) {
-          reset_stream(worker, connection, i, ErrorCancel)
-        }
-      }
+    if h2.stream_count == 0 { return }
+    lo := h2.active_lo
+    for lo != 0 {
+      i := #cast(usize, #ctz(lo))
+      lo &= lo - 1
+      h2_publish_stream(worker, connection, i, item, payload)
+    }
+    hi := h2.active_hi
+    for hi != 0 {
+      i := 64 + #cast(usize, #ctz(hi))
+      hi &= hi - 1
+      h2_publish_stream(worker, connection, i, item, payload)
     }
     return
   }

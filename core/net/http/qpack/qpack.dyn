@@ -98,18 +98,69 @@ pub fn encode_prefix(destination: []u8) usize {
   return 2
 }
 
+// Zero-collision 128-slot index over the 52 distinct RFC 9204 static names.
+// StaticNameOrder groups each name's static table indices in ascending order.
+const StaticNameOrder: [99]u8 = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+  16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 63, 64, 65,
+  66, 67, 68, 69, 70, 71, 29, 30, 31, 32, 33, 34, 75, 35, 36, 37,
+  38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53,
+  54, 55, 56, 57, 58, 59, 60, 61, 62, 72, 73, 74, 76, 77, 78, 79,
+  80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,
+  96, 97, 98,
+]
+
+const StaticBucketStart: [128]u8 = [
+  0, 0, 86, 0, 12, 96, 0, 95, 4, 90, 0, 0, 0, 0, 0, 74,
+  0, 0, 2, 0, 0, 14, 0, 0, 0, 0, 40, 24, 0, 94, 0, 6,
+  0, 0, 0, 54, 0, 0, 91, 92, 0, 0, 0, 97, 0, 73, 0, 79,
+  45, 41, 65, 81, 0, 22, 0, 38, 3, 0, 0, 0, 0, 0, 0, 0,
+  9, 15, 0, 85, 72, 0, 71, 0, 10, 0, 0, 0, 0, 0, 0, 42,
+  0, 76, 87, 5, 0, 88, 0, 0, 0, 0, 46, 1, 66, 0, 0, 0,
+  0, 0, 0, 13, 8, 0, 11, 0, 0, 0, 0, 89, 0, 69, 83, 80,
+  0, 0, 0, 52, 0, 93, 0, 0, 0, 7, 0, 0, 0, 0, 84, 0,
+]
+
+const StaticBucketCount: [128]u8 = [
+  0, 0, 1, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0, 0, 2,
+  0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 1, 14, 0, 1, 0, 1,
+  0, 0, 0, 11, 0, 0, 1, 1, 0, 0, 0, 2, 0, 1, 0, 1,
+  1, 1, 1, 2, 0, 2, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0,
+  1, 7, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 3,
+  0, 3, 1, 1, 0, 1, 0, 0, 0, 0, 6, 1, 3, 0, 0, 0,
+  0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, 0, 2, 1, 1,
+  0, 0, 0, 2, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+]
+
+fn static_name_slot(name: []const u8) usize {
+  b0 := #cast(u32, bytes.ascii_lower(name[0]))
+  bm := #cast(u32, bytes.ascii_lower(name[name.len >> 1]))
+  bl2 := #cast(u32, bytes.ascii_lower(name[name.len - 2]))
+  bl1 := #cast(u32, bytes.ascii_lower(name[name.len - 1]))
+  v := (#cast(u32, name.len) << 24) ^ (b0 << 16) ^ (bm << 8) ^ (bl2 << 4) ^ bl1
+  return (#wrapping(v * 6119) >> 19) & 127
+}
+
 // Writes one field line and returns its length, or 0 when it does not fit.
 // Names are lowercased; names longer than 256 bytes must already be.
 pub fn encode_field(destination: []u8, name: []const u8, value: []const u8) usize {
   name_index := StaticCount
-  for index in 0..StaticCount {
-    if !bytes.equal_ascii_fold(name, static_name(index)) { continue }
-    if name_index == StaticCount {
-      name_index = index
-    }
-    if bytes.equal(static_value(index), value) {
-      // Indexed field line, static (1 1 index).
-      return hpack.write_integer(destination, 0xc0, 6, index)
+  if name.len >= 3 && name.len <= 32 {
+    slot := static_name_slot(name)
+    count := #cast(usize, StaticBucketCount[slot])
+    if count > 0 {
+      start := #cast(usize, StaticBucketStart[slot])
+      first := #cast(usize, StaticNameOrder[start])
+      if bytes.equal_ascii_fold(name, static_name(first)) {
+        name_index = first
+        for k in 0..count {
+          index := #cast(usize, StaticNameOrder[start + k])
+          if bytes.equal(static_value(index), value) {
+            // Indexed field line, static (1 1 index).
+            return hpack.write_integer(destination, 0xc0, 6, index)
+          }
+        }
+      }
     }
   }
   if name_index < StaticCount {

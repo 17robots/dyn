@@ -3,6 +3,8 @@
 // trust-store loading for std/net/tls.
 
 use bytes "core/bytes"
+use hash "core/hash"
+use atomic "core/sync/atomic"
 use sync "std/sync"
 use time "std/time"
 use der "core/crypto/der"
@@ -730,6 +732,36 @@ pub fn cert_error_text(err: x509.CertErr) str {
   }
 }
 
+fn check_anchor(
+  cur: *const ParsedCert,
+  anchor: *const ParsedCert,
+  intermediates_below: usize,
+  now: i64,
+  hop_reason: *x509.CertErr,
+) bool {
+  if !bytes.equal(cur.issuer, anchor.subject) { return false }
+  if !anchor.is_ca || (anchor.has_path_len && intermediates_below > anchor.path_len) ||
+    (anchor.has_key_usage && !anchor.key_cert_sign) || (anchor.has_eku && !anchor.eku_server_auth) {
+    hop_reason.* = .Constraints
+    return false
+  }
+  if now < anchor.not_before {
+    hop_reason.* = .NotYetValid
+    return false
+  }
+  if now > anchor.not_after {
+    hop_reason.* = .Expired
+    return false
+  }
+  if verify_cert_sig(anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return true }
+  if cur.sig_kind == .Unknown || anchor.key_kind == .Unknown {
+    hop_reason.* = .UnsupportedAlgorithm
+  } else {
+    hop_reason.* = .Signature
+  }
+  return false
+}
+
 // Verifies a leaf-first X.509 certificate chain against explicit trust anchors,
 // optional hostname, and unix timestamp (0 defaults to current system wall clock).
 pub fn verify_cert_chain_at(
@@ -792,42 +824,50 @@ pub fn verify_cert_chain_at(
       fail .PermissionDenied
     }
 
-    // Walk from leaf upward (max 8 hops), lazily parsing only trust anchors
-    // whose DER bytes contain the current certificate's issuer Name sequence.
+    // Walk from leaf upward (max 8 hops), using the subject-DER hash index for
+    // default OS roots and falling back to a lazy linear scan for custom bundles.
+    root_index := load_default_root_index(anchors)
     cur := leaf
     intermediates_below: usize = 0
     for hop in 0..8 {
-      // Direct match against a pinned anchor?
-      for ai in 0..anchors.len {
-        if bytes.equal(cur.raw, anchors[ai]) { return }
-      }
       hop_reason: x509.CertErr = .Untrusted
-      // Signed directly by a trust anchor?
-      for ai in 0..anchors.len {
-        // Every signing anchor contains the issuer's exact DER Name as its subject.
-        if cur.issuer.len > 0 {
-          _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
+      if root_index != nil {
+        mask := root_index.slots.len - 1
+        // Direct match against a pinned anchor in cur.subject's bucket.
+        sh := hash.fnv1a64(cur.subject)
+        spos := #cast(usize, sh) & mask
+        for root_index.slots[spos].entry != 0 {
+          slot := root_index.slots[spos]
+          if slot.hash == sh {
+            anchor := &root_index.parsed[slot.entry - 1]
+            if bytes.equal(cur.raw, anchor.raw) { return }
+          }
+          spos = (spos + 1) & mask
         }
-        anchor := parse_cert(anchors[ai]) catch { continue }
-        if !bytes.equal(cur.issuer, anchor.subject) { continue }
-        if !anchor.is_ca || (anchor.has_path_len && intermediates_below > anchor.path_len) ||
-          (anchor.has_key_usage && !anchor.key_cert_sign) || (anchor.has_eku && !anchor.eku_server_auth) {
-          hop_reason = .Constraints
-          continue
+        // Signed directly by a trust anchor? Probe every root sharing cur.issuer.
+        ih := hash.fnv1a64(cur.issuer)
+        ipos := #cast(usize, ih) & mask
+        for root_index.slots[ipos].entry != 0 {
+          slot := root_index.slots[ipos]
+          if slot.hash == ih {
+            anchor := &root_index.parsed[slot.entry - 1]
+            if check_anchor(&cur, anchor, intermediates_below, now, &hop_reason) { return }
+          }
+          ipos = (ipos + 1) & mask
         }
-        if now < anchor.not_before {
-          hop_reason = .NotYetValid
-          continue
+      } else {
+        // Direct match against a pinned anchor?
+        for ai in 0..anchors.len {
+          if bytes.equal(cur.raw, anchors[ai]) { return }
         }
-        if now > anchor.not_after {
-          hop_reason = .Expired
-          continue
-        }
-        if verify_cert_sig(&anchor, cur.sig_kind, cur.tbs, cur.sig_bits) { return }
-        if cur.sig_kind == .Unknown || anchor.key_kind == .Unknown {
-          hop_reason = .UnsupportedAlgorithm
-        } else {
-          hop_reason = .Signature
+        // Signed directly by a trust anchor?
+        for ai in 0..anchors.len {
+          // Every signing anchor contains the issuer's exact DER Name as its subject.
+          if cur.issuer.len > 0 {
+            _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
+          }
+          anchor := parse_cert(anchors[ai]) catch { continue }
+          if check_anchor(&cur, &anchor, intermediates_below, now, &hop_reason) { return }
         }
       }
       // Otherwise find the next intermediate CA in the presented chain.
@@ -919,6 +959,21 @@ struct RootsCache {
   roots: []const []const u8,
 }
 
+struct RootIndexSlot {
+  hash: u64,
+  // 1-based index into DefaultRootIndex.parsed; 0 means empty.
+  entry: u32,
+}
+
+struct DefaultRootIndex {
+  roots_ptr: usize,
+  roots_len: usize,
+  parsed: []ParsedCert,
+  slots: []RootIndexSlot,
+}
+
+default_root_index_ptr: atomic.AtomicPtr<DefaultRootIndex>
+
 struct DefaultRoots {
   mem: region,
   ready: bool,
@@ -932,11 +987,45 @@ struct RootsCaches {
 
 system_roots_state: sync.Locked<RootsCaches>
 
+fn build_default_root_index(roots: []const []const u8) *DefaultRootIndex in region {
+  parsed := #alloc_many(ParsedCert, roots.len)
+  parsed_count: usize = 0
+  for i in 0..roots.len {
+    cert := parse_cert(roots[i]) catch { continue }
+    parsed[parsed_count] = cert
+    parsed_count += 1
+  }
+  cap: usize = 16
+  for cap < parsed_count * 2 + 1 {
+    cap *= 2
+  }
+  slots := #alloc_many(RootIndexSlot, cap)
+  mask := cap - 1
+  for i in 0..parsed_count {
+    h := hash.fnv1a64(parsed[i].subject)
+    pos := #cast(usize, h) & mask
+    for slots[pos].entry != 0 {
+      pos = (pos + 1) & mask
+    }
+    slots[pos] = RootIndexSlot{ hash: h, entry: #cast(u32, i + 1) }
+  }
+  index := #alloc(DefaultRootIndex)
+  index.* = DefaultRootIndex{
+    roots_ptr: roots_slice_addr(roots),
+    roots_len: roots.len,
+    parsed: parsed[..parsed_count],
+    slots: slots,
+  }
+  return index
+}
+
 fn install_default_roots(cache: *DefaultRoots, roots: []const []const u8) {
   if cache.ready || roots.len == 0 { return }
   in cache.mem {
     cache.roots = clone_roots(roots)
+    index := build_default_root_index(cache.roots)
     cache.ready = true
+    publish_default_root_index(index)
   }
 }
 

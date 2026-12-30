@@ -148,6 +148,15 @@ fn pushable(connection: *const Connection) bool {
       (connection.mode == .Http2 && connection.h2 != nil))
 }
 
+fn mark_inbox_dirty(worker: *Worker, dirty_count: *usize, index: usize) {
+  connection := &worker.connections[index]
+  if connection.active && !connection.inbox_dirty {
+    connection.inbox_dirty = true
+    worker.dirty_list[dirty_count.*] = index
+    dirty_count.* += 1
+  }
+}
+
 fn read_inbox(worker: *Worker) {
   inbox := &worker.inbox
   sync.lock(&inbox.lock)
@@ -163,7 +172,7 @@ fn read_inbox(worker: *Worker) {
     }
   }
   inbox.done_count[half] = 0
-  touched := false
+  dirty_count: usize = 0
   for i in 0..inbox.post_count[half] {
     item := inbox.posts[half][i]
     payload := inbox.bytes[half][item.offset..item.offset + item.length]
@@ -172,11 +181,12 @@ fn read_inbox(worker: *Worker) {
         connection := &worker.connections[c]
         if pushable(connection) && connection.mode == .Http2 && !connection.close_after {
           worker.config.http2.deliver(worker, connection, item, payload)
+          mark_inbox_dirty(worker, &dirty_count, c)
         } else if pushable(connection) && connection.topic == item.topic && !connection.close_after {
           worker.on_deliver(worker, c, item, payload)
+          mark_inbox_dirty(worker, &dirty_count, c)
         }
       }
-      touched = true
       continue
     }
     index := #cast(usize, item.index)
@@ -187,14 +197,15 @@ fn read_inbox(worker: *Worker) {
       } else {
         worker.on_deliver(worker, index, item, payload)
       }
-      touched = true
+      mark_inbox_dirty(worker, &dirty_count, index)
     }
   }
   inbox.post_count[half] = 0
   inbox.byte_count[half] = 0
-  if !touched { return }
-  for c in 0..worker.slots_used {
+  for i in 0..dirty_count {
+    c := worker.dirty_list[i]
     connection := &worker.connections[c]
+    connection.inbox_dirty = false
     if pushable(connection) && !connection.writing && (connection.queued > 0 || connection.close_after) {
       settle(worker, c)
     }
