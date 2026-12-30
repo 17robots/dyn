@@ -494,6 +494,16 @@ fn connection_usable(state: *WebSocketConnection) !io.IoErr {
   }
 }
 
+fn compact_frames(state: *WebSocketConnection) {
+  if state.frame_consumed == 0 { return }
+  remaining := state.frame_used - state.frame_consumed
+  if remaining > 0 {
+    _ = slice.move(state.frames[..remaining], state.frames[state.frame_consumed..state.frame_used])
+  }
+  state.frame_used = remaining
+  state.frame_consumed = 0
+}
+
 pub fn connection_send(state: *WebSocketConnection, opcode: u8, payload: []const u8, final: bool, mask: u32) !io.IoErr {
   try connection_usable(state)
   // The connection is closing.
@@ -507,6 +517,10 @@ pub fn connection_send(state: *WebSocketConnection, opcode: u8, payload: []const
   }
   frame := frame_into(state.frames[..state.frame_consumed], opcode, payload, final, state.client, mask)
   if frame.len == 0 {
+    frame = frame_into(state.frames[state.frame_used..], opcode, payload, final, state.client, mask)
+  }
+  if frame.len == 0 && state.frame_consumed > 0 {
+    compact_frames(state)
     frame = frame_into(state.frames[state.frame_used..], opcode, payload, final, state.client, mask)
   }
   // The frame does not fit frame storage.
@@ -538,31 +552,28 @@ pub fn connection_receive(state: *WebSocketConnection) WebSocketEvent!io.IoErr {
   try connection_usable(state)
   if state.state.closed { return WebSocketEvent{ detail: .Close, opcode: 8 } }
   if state.input.read == nil { fail connection_failed(state, .InvalidInput) }
-  remaining := state.frame_used - state.frame_consumed
-  for i in 0..remaining {
-    state.frames[i] = state.frames[state.frame_consumed + i]
+  if state.frame_consumed == state.frame_used {
+    state.frame_consumed = 0
+    state.frame_used = 0
   }
-  state.frame_used = remaining
-  state.frame_consumed = 0
   for true {
-    scanned := scan_frame(state.frames[..state.frame_used])
+    scanned := scan_frame(state.frames[state.frame_consumed..state.frame_used])
     if scanned.invalid { fail connection_failed(state, .InvalidInput) }
     if scanned.frame.complete {
       event := receive(&state.state, state.message, state.control, scanned.frame) catch err { fail connection_failed(state, err) }
-      state.frame_consumed = scanned.frame.consumed
-      if event.detail == .None {
-        remaining = state.frame_used - state.frame_consumed
-        for i in 0..remaining {
-          state.frames[i] = state.frames[state.frame_consumed + i]
-        }
-        state.frame_used = remaining
+      state.frame_consumed += scanned.frame.consumed
+      if state.frame_consumed == state.frame_used {
         state.frame_consumed = 0
-        continue
+        state.frame_used = 0
       }
+      if event.detail == .None { continue }
       return event
     }
     // The stream ended inside a frame.
     if state.input_ended { fail connection_failed(state, .InvalidInput) }
+    if state.frame_consumed > 0 {
+      compact_frames(state)
+    }
     // The frame does not fit frame storage.
     if state.frame_used == state.frames.len { fail connection_failed(state, .Capacity) }
     count := io.read(state.input, state.frames[state.frame_used..]) catch err { fail connection_failed(state, err) }

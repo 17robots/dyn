@@ -2,6 +2,7 @@
 // chunked bodies, and http/https URLs.
 
 use "core/math"
+use "core/slice"
 fn trim_ows(value: []const u8) []const u8 {
   first: usize = 0
   last := value.len
@@ -247,7 +248,7 @@ fn hex(value: u8) i16 {
 // Decodes a complete chunked body into caller storage. Extensions are skipped.
 // Cursors advance only over validated framing; buffered payload stays encoded
 // until the whole message has been validated and can be decoded in place.
-struct ChunkProgress { cursor: usize, line_scan: usize, count: usize, size: usize, phase: u8, digits: bool, extension: bool }
+pub struct ChunkProgress { cursor: usize, line_scan: usize, count: usize, size: usize, phase: u8, digits: bool, extension: bool }
 fn chunk_progress(state: *ChunkProgress, input: []const u8) ScanResult {
   for {
     if state.phase == 1 {
@@ -398,9 +399,7 @@ fn scan_chunked(input: []const u8, destination: []u8, write: bool) ScanResult {
     if size > math.max_value<usize>() - output { return ScanResult{ offset: cursor, scan: .Capacity } }
     if write {
       if size > destination.len - output { return ScanResult{ offset: cursor, scan: .Capacity } }
-      for i in 0..size {
-        destination[output + i] = input[cursor + i]
-      }
+      _ = slice.move(destination[output..output + size], input[cursor..cursor + size])
     }
     cursor += size
     output += size

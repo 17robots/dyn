@@ -3614,6 +3614,8 @@ needs an operating system.
 - `struct FrameResult { status: FrameStatus, request: Request, consumed: usize, total: usize, expect_continue: bool, // frame_request_head: the declared Content-Length, or chunked. body_length: usize, chunked: bool, }`: On Incomplete with a complete head, total is the request's full length and expect_continue says the client waits for 100 Continue before ...
 - `fn frame_request(input: []const u8, capacity: usize) FrameResult!parse.ParseErr`: Frames one request from bytes already buffered, with no I/O, for callers that own their sockets (event loops).
 - `fn frame_request_decoding(input: []u8, capacity: usize) FrameResult!parse.ParseErr`: Like frame_request, and also takes Transfer-Encoding: chunked bodies.
+- `struct FrameProgress { head: HttpHead, head_scan: usize, head_parsed: bool, expect_checked: bool, expect_continue: bool, chunks: ChunkProgress, }`: Incremental request-framing cursors for frame_request_decoding_progress.
+- `fn frame_request_decoding_progress(progress: *FrameProgress, input: []u8, capacity: usize) FrameResult!parse.ParseErr`: Like frame_request_decoding, preserving head and chunk scan cursors across calls in progress so incremental reads stay O(N).
 - `fn frame_request_head(input: []const u8, capacity: usize) FrameResult!parse.ParseErr`: Frames only a request's head, for bodies read separately (see ChunkReader).
 - `fn receive(state: *Server) Received!io.IoErr`: The next request.
 - `fn status_reason(status: u16) str`: Reason phrase for status, or "Status" for codes without a registered one.
@@ -3679,6 +3681,7 @@ needs an operating system.
 - `fn parse_response(input: []const u8) HttpHead!parse.ParseErr`: Parses a complete response or request head.
 - `fn parse_request(input: []const u8) HttpHead!parse.ParseErr`
 - `fn header(input: []const u8, name: str) str!io.IoErr`: The value of the first header field called name, matched without case, in a complete head.
+- `struct ChunkProgress { cursor: usize, line_scan: usize, count: usize, size: usize, phase: u8, digits: bool, extension: bool }`: Decodes a complete chunked body into caller storage.
 - `struct ChunkReader { phase: ChunkPhase, size: usize, // Decoded bytes so far. total: usize, // A trailer field name being read: its length and whether it can still be // Content-Length or Transfer-Encoding, which trailers must not carry. name_length: usize, maybe_length: bool, maybe_encoding: bool, }`: Incremental chunked body decoding (RFC 9112 7.1) for bodies read in pieces, such as uploads larger than any buffer.
 - `struct ChunkStep { consumed: usize, data: []const u8, ended: bool }`: consumed bytes of input were used;
 - `fn chunk_reader() ChunkReader`
@@ -4645,8 +4648,8 @@ needs an operating system.
 - `fn try_lock(value: *const Mutex) bool`
 - `fn lock(value: *const Mutex)`
 - `fn unlock(value: *const Mutex)`
-- `nocopy struct Condition { sequence: atomic.AtomicU32 }`
-- `nocopy struct Semaphore { count: atomic.AtomicU32 }`
+- `nocopy struct Condition { sequence: atomic.AtomicU32, waiters: atomic.AtomicU32 }`
+- `nocopy struct Semaphore { count: atomic.AtomicU32, waiters: atomic.AtomicU32 }`
 - `nocopy struct Once { state: atomic.AtomicU32 }`
 - `fn condition() Condition`
 - `fn condition_wait(value: *const Condition, lock_value: *const Mutex)`: Mutex must be held on entry.
@@ -4781,7 +4784,7 @@ needs an operating system.
 - `type IoErr = io.IoErr`
 - `struct Options { workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner, }`: Options for open.
 - `fn open(options: Options) *Pool!io.IoErr in region`: Opens a thread pool using options with defaults for any zero fields.
-- `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the active region and must not move.
+- `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, waiting: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the active region and must not move.
 - `fn submit<S: Sync>(pool: *Pool, work: fn(*const S), shared: *const S) bool`: Queues work(shared) to run on a worker thread with zero allocation.
 - `fn submit_raw(pool: *Pool, work: fn(rawptr), context: rawptr) bool`: Manual low-level zero-allocation submit taking fn(rawptr) and rawptr.
 - `fn wait(pool: *Pool)`: Blocks until every queued task has finished, including tasks submitted by running tasks.

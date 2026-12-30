@@ -312,6 +312,78 @@ pub fn frame_request_decoding(input: []u8, capacity: usize) FrameResult!parse.Pa
   return FrameResult{ status: .Ready, request: request, consumed: head.header_length + probe.consumed }
 }
 
+// Incremental request-framing cursors for frame_request_decoding_progress.
+// All offsets are relative to the start of the current request slice, so
+// relocating the request into a larger buffer keeps progress valid.
+pub struct FrameProgress {
+  head: HttpHead,
+  head_scan: usize,
+  head_parsed: bool,
+  expect_checked: bool,
+  expect_continue: bool,
+  chunks: ChunkProgress,
+}
+
+fn progress_expect_continue(progress: *FrameProgress, input: []const u8, head: HttpHead) bool {
+  if !progress.expect_checked {
+    expect := field(input, head, "Expect")
+    progress.expect_continue = expect.found && bytes.equal_ascii_fold(trim_ows(expect.value), "100-continue")
+    progress.expect_checked = true
+  }
+  return progress.expect_continue
+}
+
+// Like frame_request_decoding, preserving head and chunk scan cursors across
+// calls in progress so incremental reads stay O(N). Resets progress on Ready;
+// callers must also reset progress on shift, error, close, or mode switch.
+pub fn frame_request_decoding_progress(progress: *FrameProgress, input: []u8, capacity: usize) FrameResult!parse.ParseErr {
+  if !progress.head_parsed {
+    if !head_complete(input, &progress.head_scan) {
+      if input.len >= capacity { fail .TooLarge(capacity) }
+      return FrameResult{ status: .Incomplete }
+    }
+    parsed := http_parse_head(input, false)
+    if parsed.failed { fail .Invalid(parsed.offset) }
+    progress.head = parsed.head
+    progress.head_parsed = true
+    progress.expect_checked = false
+    progress.expect_continue = false
+    progress.chunks = ChunkProgress{}
+  }
+  head := progress.head
+  if !head.chunked {
+    if head.header_length > capacity || head.content_length > capacity - head.header_length {
+      fail .TooLarge(capacity)
+    }
+    total := head.header_length + head.content_length
+    if input.len < total {
+      return FrameResult{ status: .Incomplete, total: total,
+        expect_continue: progress_expect_continue(progress, input, head) }
+    }
+    request := request_parts(input, head)
+    if request.method.len == 0 { fail .Invalid(0) }
+    progress.* = FrameProgress{}
+    return FrameResult{ status: .Ready, request: request, consumed: total }
+  }
+  if head.header_length > capacity { fail .TooLarge(capacity) }
+  body := input[head.header_length..]
+  probe := chunk_progress(&progress.chunks, body)
+  if probe.scan == .More {
+    if input.len >= capacity { fail .TooLarge(capacity) }
+    return FrameResult{ status: .Incomplete, total: input.len + 1,
+      expect_continue: progress_expect_continue(progress, input, head) }
+  }
+  if probe.scan != .Done { fail .Invalid(head.header_length + probe.offset) }
+  decoded := scan_chunked(body, body, true)
+  if decoded.scan != .Done { fail .Invalid(0) }
+  framed := head
+  framed.content_length = decoded.count
+  request := request_parts(input, framed)
+  if request.method.len == 0 { fail .Invalid(0) }
+  progress.* = FrameProgress{}
+  return FrameResult{ status: .Ready, request: request, consumed: head.header_length + probe.consumed }
+}
+
 // Frames only a request's head, for bodies read separately (see ChunkReader).
 // Ready requests borrow input and have an empty body; consumed is the head's
 // length, body_length the declared Content-Length unless chunked is set.

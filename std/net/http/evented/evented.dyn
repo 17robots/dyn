@@ -396,6 +396,8 @@ struct Connection {
   h2: *H2,
   // No request read yet: the HTTP/2 preface may still come.
   fresh: bool,
+  // Incremental HTTP/1.1 request framing cursors across reads.
+  frame_progress: http.FrameProgress,
 }
 
 pub nocopy struct Worker {
@@ -813,9 +815,14 @@ fn rejection_handler(worker: *const Worker, status: u16) http.Handler {
   return nil
 }
 
+fn reset_framing(connection: *Connection) {
+  connection.frame_progress = http.FrameProgress{}
+}
+
 // Answers status and closes the connection: through Config.on_too_large
 // (413) or on_busy (503) when set, else with body as text.
 fn reject(connection: *Connection, status: u16, body: []const u8, input: []const u8) {
+  reset_framing(connection)
   worker := connection.worker
   borrow_send_staging(connection)
   response := http.Response{ output: io.Writer{ data: connection, write: output_write }, date: #cast(str, worker.date[..]), closing: true }
@@ -845,6 +852,7 @@ fn reject(connection: *Connection, status: u16, body: []const u8, input: []const
 fn close_connection(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
   if !connection.active { return }
+  reset_framing(connection)
   if connection.registered {
     event.remove(&worker.queue, connection.descriptor) catch {}
     connection.registered = false
@@ -941,6 +949,7 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
   if connection.mode == .Stream {
     // A stream's client has nothing more to say; discard what it sends.
     connection.used = 0
+    reset_framing(connection)
   }
   consumed: usize = 0
   capacity := connection.base_input.len
@@ -949,7 +958,8 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
   }
   wanted: usize = 0
   for connection.mode == .Http && !connection.writing && !connection.close_after && !connection.failed {
-    framed := http.frame_request_decoding(connection.input[consumed..connection.used], capacity) catch err {
+    framed := http.frame_request_decoding_progress(&connection.frame_progress, connection.input[consumed..connection.used], capacity) catch err {
+      reset_framing(connection)
       case err {
         .TooLarge(_) => {
           if worker.config.large_body.begin != nil {
@@ -984,6 +994,7 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
       }
       break
     }
+    reset_framing(connection)
     connection.continue_sent = false
     request := framed.request
     request.context = worker.context
@@ -1051,10 +1062,11 @@ fn serve_buffered(worker: *Worker, index: usize) bool {
 fn shift_input(connection: *Connection, consumed: usize) {
   if consumed == 0 { return }
   remaining := connection.used - consumed
-  for i in 0..remaining {
-    connection.input[i] = connection.input[consumed + i]
+  if remaining > 0 {
+    _ = slice.move(connection.input[..remaining], connection.input[consumed..connection.used])
   }
   connection.used = remaining
+  reset_framing(connection)
   release_input(connection)
 }
 
@@ -1115,6 +1127,7 @@ fn finish(worker: *Worker, index: usize) {
   }
   connection.draining = true
   connection.used = 0
+  reset_framing(connection)
   socket.shutdown(connection.descriptor, socket.ShutdownWrite) catch { close_connection(worker, index) }
 }
 

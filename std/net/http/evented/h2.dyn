@@ -391,6 +391,7 @@ fn h2_begin(worker: *Worker, index: usize) bool {
   connection := &worker.connections[index]
   pool := &worker.h2
   connection.mode = .Http2
+  reset_framing(connection)
   if pool.free_count == 0 {
     payload: [8]u8
     put_u32(payload[0..4], 0)

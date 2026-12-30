@@ -252,6 +252,7 @@ fn h3_accept(worker: *Worker, handle: rawptr) {
   connection.descriptor = -1
   connection.active = true
   connection.mode = .Http2
+  reset_framing(connection)
   connection.last_active = clock.monotonic_ns()
   connection.write_timeout = worker.config.write_timeout
   connection.remote.length = quic.peer(handle, connection.remote.bytes[..])

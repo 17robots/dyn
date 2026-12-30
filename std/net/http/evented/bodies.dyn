@@ -37,6 +37,7 @@ pub fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const
 fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
   connection := &worker.connections[index]
   connection.mode = .Body
+  reset_framing(connection)
   connection.body_head = head.consumed
   connection.body_left = head.body_length
   connection.body_chunked = head.chunked
@@ -56,6 +57,7 @@ fn body_begin(worker: *Worker, index: usize, head: http.FrameResult) bool {
   // Answered from the head alone: close after the reply, draining the unread
   // body so the client sees it.
   connection.mode = .Http
+  reset_framing(connection)
   connection.body_head = 0
   connection.close_after = true
   connection.rejected = true
@@ -154,6 +156,7 @@ fn body_end(worker: *Worker, index: usize, outcome: BodyEnd) bool {
     return false
   }
   connection.mode = .Http
+  reset_framing(connection)
   done(&response, &request, data, outcome) catch err {
     worker.request_failed = true
     worker.request_error = err

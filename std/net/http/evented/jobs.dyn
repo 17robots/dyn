@@ -66,6 +66,7 @@ pub fn run<J>(response: *http.Response, data: *J, work: fn(*J), finish: fn(*http
     fail .Capacity
   }
   connection.mode = Mode.Deferred
+  reset_framing(connection)
   worker.jobs_running += 1
   // The handler returns before any response: mark it so the server waits.
   response.finished = true
@@ -96,6 +97,7 @@ pub fn later<J>(response: *http.Response, data: *J, finish: fn(*http.Response, *
   connection.job_finish = raw_erase_job_finish(finish)
   connection.job_running = true
   connection.mode = Mode.Deferred
+  reset_framing(connection)
   use_jobs(worker)
   worker.on_later = finish_later
   worker.jobs_running += 1
@@ -146,6 +148,7 @@ fn job_done(worker: *Worker, index: usize) {
     return
   }
   connection.mode = .Http
+  reset_framing(connection)
   request := connection.job_request
   response := new_response(connection)
   response.head_only = request.method == "HEAD"
