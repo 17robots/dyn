@@ -571,7 +571,7 @@ fn is_json_empty<T>(value: *const T) bool {
     f64 => { return value.* == 0.0 }
     f32 => { return value.* == 0.0 }
     _ => {
-      #if #typeof(T).kind == TypeKind.Slice {
+      #if #typeof(T).kind == TypeKind.Slice || #typeof(T).kind == TypeKind.DynArray || #typeof(T).kind == TypeKind.Map {
         return value.len == 0
       } else #if #typeof(T).kind == TypeKind.Pointer {
         return value.* == nil
@@ -594,7 +594,7 @@ fn write_struct_at<T: struct>(target: *Writer, value: *const T, depth: usize) {
   }
   object_begin(target)
   #for f in #typeof(T).fields {
-    #if !#has_meta(f, Skip) {
+    #if !#has_meta(f, Skip) && #typeof(#field(value, f)).kind != TypeKind.Region {
       should_write := true
       #if #has_meta(f, OmitEmpty) {
         should_write = !is_json_empty(&#field(value, f))
@@ -657,6 +657,23 @@ fn write_typed<T>(target: *Writer, value: *const T, depth: usize) {
         array_end(target)
       } else #if #typeof(T).kind == TypeKind.Slice {
         write_slice_typed(target, value.*, depth)
+      } else #if #typeof(T).kind == TypeKind.DynArray {
+        array_begin(target)
+        for i in 0..value.len {
+          write_typed(target, &(value.*)[i], depth + 1)
+        }
+        array_end(target)
+      } else #if #typeof(T).kind == TypeKind.Map {
+        #if #typeof(#type(#typeof(T).key_id)).kind == TypeKind.String {
+          object_begin(target)
+          for k, *v in value.* {
+            key(target, k)
+            write_typed(target, v, depth + 1)
+          }
+          object_end(target)
+        } else {
+          rejected(target, "JSON object keys must be strings")
+        }
       } else #if #typeof(T).kind == TypeKind.Pointer {
         if value.* == nil {
           null(target)

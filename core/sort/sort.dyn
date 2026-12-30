@@ -373,63 +373,83 @@ fn introsort<T>(input: []T, depth_value: usize) {
   pdqsort(input, depth_value, true, input[0])
 }
 
+fn str_less(a: str, b: str) bool {
+  n := a.len
+  if b.len < n { n = b.len }
+  for i in 0..n {
+    if a[i] != b[i] { return a[i] < b[i] }
+  }
+  return a.len < b.len
+}
+
 // Sorts in place without allocating. Uses pattern-defeating branchless
 // cyclic Lomuto quicksort with branchless small-sort networks and merge,
 // linear handling of monotone and duplicate-heavy inputs, and a heap
 // fallback for O(n log n) worst-case comparisons. Stack usage is O(log n).
-// Not stable. Elements must support < with a strict weak ordering; unordered
+// Not stable. Supports integers, floats, pointers, and str (lexicographical
+// UTF-8 byte order); use sort_by for custom types or orders. Unordered
 // floating NaNs have no sort order.
 pub fn sort<T>(values: []T) {
-  #assert(#typeof(T).kind == TypeKind.Integer || #typeof(T).kind == TypeKind.Float ||
-      #typeof(T).kind == TypeKind.Pointer, "sort.sort: elements must support <; use sort.sort_by for other types")
-  if values.len <= 16 {
-    sort_small(values)
+  #if #typeof(T).kind == TypeKind.String {
+    sort_by(values, str_less)
     return
-  }
-  // Stop scanning as soon as both monotone orders are disproved. Random
-  // inputs pay only a short prefix; already ordered slices take linear time.
-  ascending := true
-  descending := true
-  for i in 1..values.len {
-    if values[i] < values[i - 1] {
-      ascending = false
+  } else {
+    #assert(#typeof(T).kind == TypeKind.Integer || #typeof(T).kind == TypeKind.Float ||
+        #typeof(T).kind == TypeKind.Pointer, "sort.sort: elements must support < (or be str); use sort.sort_by for other types")
+    if values.len <= 16 {
+      sort_small(values)
+      return
     }
-    if values[i - 1] < values[i] {
-      descending = false
+    // Stop scanning as soon as both monotone orders are disproved. Random
+    // inputs pay only a short prefix; already ordered slices take linear time.
+    ascending := true
+    descending := true
+    for i in 1..values.len {
+      if values[i] < values[i - 1] {
+        ascending = false
+      }
+      if values[i - 1] < values[i] {
+        descending = false
+      }
+      if !ascending && !descending { break }
     }
-    if !ascending && !descending { break }
-  }
-  if ascending { return }
-  if descending {
-    left: usize = 0
-    right := values.len
-    for left < right {
-      right -= 1
-      if left >= right { break }
-      temporary := values[left]
-      values[left] = values[right]
-      values[right] = temporary
-      left += 1
+    if ascending { return }
+    if descending {
+      left: usize = 0
+      right := values.len
+      for left < right {
+        right -= 1
+        if left >= right { break }
+        temporary := values[left]
+        values[left] = values[right]
+        values[right] = temporary
+        left += 1
+      }
+      return
     }
-    return
+    remaining := values.len
+    bad_allowed: usize = 0
+    for remaining > 1 {
+      bad_allowed += 1
+      remaining /= 2
+    }
+    pdqsort(values, bad_allowed, true, values[0])
   }
-  remaining := values.len
-  bad_allowed: usize = 0
-  for remaining > 1 {
-    bad_allowed += 1
-    remaining /= 2
-  }
-  pdqsort(values, bad_allowed, true, values[0])
 }
 
 // Binary search in sorted values: the index of target, or fails when it
-// is missing (use lower_bound for an insertion point).
+// is missing (use lower_bound for an insertion point). Supports numbers,
+// pointers, and str.
 pub fn search<T>(values: []const T, target: T) usize! {
   low: usize = 0
   high := values.len
   for low < high {
     middle := low + (high - low) / 2
-    if values[middle] < target { low = middle + 1 } else { high = middle }
+    #if #typeof(T).kind == TypeKind.String {
+      if str_less(values[middle], target) { low = middle + 1 } else { high = middle }
+    } else {
+      if values[middle] < target { low = middle + 1 } else { high = middle }
+    }
   }
   if low < values.len && values[low] == target { return low }
   fail
@@ -596,12 +616,16 @@ pub fn stable_by<T>(values: []T, scratch: []T, less: fn(T, T) bool) {
   }
 }
 
-// Whether values is in ascending order.
+// Whether values is in ascending order. Supports numbers, pointers, and str.
 pub fn is_sorted<T>(values: []const T) bool {
-  for i in 1..values.len {
-    if values[i] < values[i - 1] { return false }
+  #if #typeof(T).kind == TypeKind.String {
+    return is_sorted_by(values, str_less)
+  } else {
+    for i in 1..values.len {
+      if values[i] < values[i - 1] { return false }
+    }
+    return true
   }
-  return true
 }
 
 // Whether values is ordered according to less.
@@ -613,15 +637,24 @@ pub fn is_sorted_by<T>(values: []const T, less: fn(T, T) bool) bool {
 }
 
 // First index in sorted values where !(values[i] < target), or values.len.
+// Supports numbers, pointers, and str.
 pub fn lower_bound<T>(values: []const T, target: T) usize {
   lo: usize = 0
   hi := values.len
   for lo < hi {
     mid := lo + (hi - lo) / 2
-    if values[mid] < target {
-      lo = mid + 1
+    #if #typeof(T).kind == TypeKind.String {
+      if str_less(values[mid], target) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
     } else {
-      hi = mid
+      if values[mid] < target {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
     }
   }
   return lo

@@ -1,7 +1,9 @@
 // Region-backed reflection-based JSON marshaling and unmarshaling for any
-// JSON-representable Dyn value (structs, nested structs, slices, fixed arrays,
-// strings, numbers, bools, plain enums, distinct numeric types, and nullable
-// pointers). Uses #typeof metadata; no fixed caller buffer sizing required.
+// JSON-representable Dyn value (structs, nested structs, slices, dynamic arrays
+// [..]T, string-keyed maps map[str]V, fixed arrays, strings, numbers, bools,
+// plain or payload enums, distinct numeric types, and nullable pointers; pass
+// &val to marshal nocopy structs). Uses #typeof metadata; no fixed caller
+// buffer sizing required.
 
 fn marshal_region<T>(value: T, indent: usize) []u8!io.IoErr in region out {
   try_fast := true
@@ -158,7 +160,7 @@ fn decode_typed<T, Mode>(value: *const Value, dst: *T, depth: usize) !parse.Pars
             ck := #cast([]const u8, cur.key)
             ck_len := ck.len
             #for f, fi in info.fields {
-              #if !#has_meta(f, Skip) {
+              #if !#has_meta(f, Skip) && #typeof(#field(dst, f)).kind != TypeKind.Region {
                 field_key: str
                 #if #has_meta(f, Name) {
                   field_key = #metaof(f, Name).text
@@ -208,6 +210,61 @@ fn decode_typed<T, Mode>(value: *const Value, dst: *T, depth: usize) !parse.Pars
               child = child.next
             }
             dst.* = elems
+          }
+        }
+        .DynArray => {
+          if value.kind != .Array { fail .Invalid(0) }
+          n := count(value)
+          if n > 0 {
+            #try_reserve(dst, n) catch { fail .TooLarge(0) }
+            child := value.first
+            for child != nil {
+              elem: #type(info.element_id)
+              try decode_typed<_, Mode>(child, &elem, depth + 1)
+              #if #typeof(#type(info.element_id)).nocopy {
+                #push(dst, #take(&elem))
+              } else {
+                #push(dst, elem)
+              }
+              child = child.next
+            }
+          }
+        }
+        .Map => {
+          #if #typeof(#type(info.key_id)).kind == TypeKind.String {
+            if value.kind != .Object { fail .Invalid(0) }
+            n := count(value)
+            if n > 0 {
+              #try_reserve(dst, n) catch { fail .TooLarge(0) }
+              child := value.first
+              for child != nil {
+                val: #type(info.element_id)
+                try decode_typed<_, Mode>(child, &val, depth + 1)
+                key: str
+                #case Mode {
+                  CloneStrings => {
+                    if child.key.len == 0 {
+                      key = ""
+                    } else {
+                      copied_key := #try_alloc_many(u8, child.key.len) catch { fail .TooLarge(0) }
+                      _ = slice.copy(copied_key, #cast([]const u8, child.key))
+                      key = #cast(str, copied_key)
+                    }
+                  }
+                  _ => {
+                    key = child.key
+                  }
+                }
+                #if #typeof(#type(info.element_id)).nocopy {
+                  _ = #set(dst, key, #take(&val))
+                } else {
+                  _ = #set(dst, key, val)
+                }
+                child = child.next
+              }
+            }
+          } else {
+            fail .Unsupported(0)
           }
         }
         .Pointer => {
@@ -265,7 +322,11 @@ fn decode_typed<T, Mode>(value: *const Value, dst: *T, depth: usize) !parse.Pars
 pub fn decode<T>(value: *const Value) T!parse.ParseErr in region {
   result: T
   try decode_typed<T, BorrowStrings>(value, &result, 0)
-  return result
+  #if #typeof(T).nocopy {
+    return #take(&result)
+  } else {
+    return result
+  }
 }
 
 // Parses JSON source and decodes it directly into a typed Dyn value T.
@@ -280,7 +341,11 @@ pub fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region out {
     in out {
       result: T
       try decode_typed<T, CloneStrings>(root, &result, 0)
-      return result
+      #if #typeof(T).nocopy {
+        return #take(&result)
+      } else {
+        return result
+      }
     }
   }
 }

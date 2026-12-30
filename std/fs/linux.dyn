@@ -28,3 +28,8 @@ fn native_open(path: []const u8, mode: u8) isize {
 fn native_err(code: isize) io.IoErr {
   return io.linux_err(code)
 }
+fn native_fs_tid() u64 {
+  tid := sys.syscall0(sys.Gettid)
+  if tid <= 0 { return 1 }
+  return #cast(u64, tid)
+}

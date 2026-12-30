@@ -328,8 +328,10 @@ void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSource *s,
 void sema_check_call_exclusivity(DynAstProgram *a, const DynSource *s, unsigned *errors);
 
 /* sema_vet.c exports */
+void sema_correctness_warn(const DynSource *s, DynSpan span, const char *message);
 bool sema_vet_span_no_race_check(const DynSource *s, DynSpan span);
 void sema_vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *errors);
+void sema_run_correctness_passes(DynAstProgram *a, const DynSource *s);
 void sema_run_vet_passes(Sema *sema, DynAstProgram *a, const DynSource *s);
 
 /* sema_borrow.c exports */

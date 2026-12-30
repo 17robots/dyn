@@ -54,6 +54,15 @@ struct MetaRecord {
   action: Action,
 }
 
+nocopy struct RichDoc {
+  title: str,
+  nums: [..]i64,
+  labels: map[str]str,
+  empty_list: [..]i64 #meta(json.OmitEmpty),
+  empty_map: map[str]i64 #meta(json.OmitEmpty),
+  mem: region,
+}
+
 fn noop_fn() {}
 
 fn main() {
@@ -142,6 +151,23 @@ fn main() {
 
     mr_back := json.unmarshal<MetaRecord>(`{"record_id":55,"alias":"neo","retries":2,"action":"Idle"}`) catch { #panic("meta unmarshal") }
     panic.assert(mr_back.id == 55 && mr_back.alias == "neo" && mr_back.retries == 2 && mr_back.action == .Idle && mr_back.secret == nil, "meta back")
+
+    // Dynamic arrays [..]T, maps map[str]V, and nocopy structs (with mem: region)
+    doc: RichDoc
+    doc.title = "spec"
+    #push(&doc.nums, 10)
+    #push(&doc.nums, 20)
+    #push(&doc.nums, 30)
+    _ = #set(&doc.labels, "env", "prod")
+    doc_json := json.marshal(&doc) catch { #panic("rich marshal") }
+    panic.assert(doc_json == `{"title":"spec","nums":[10,20,30],"labels":{"env":"prod"}}`, "rich json")
+
+    doc_back := json.unmarshal<RichDoc>(`{"title":"roundtrip","nums":[7,8,9],"labels":{"a":"one","b":"two"}}`) catch { #panic("rich unmarshal") }
+    panic.assert(doc_back.title == "roundtrip", "rich title")
+    panic.assert(doc_back.nums.len == 3 && doc_back.nums[0] == 7 && doc_back.nums[2] == 9, "rich nums")
+    v_a := #get(&doc_back.labels, "a") catch { #panic("rich label a") }
+    v_b := #get(&doc_back.labels, "b") catch { #panic("rich label b") }
+    panic.assert(v_a.* == "one" && v_b.* == "two", "rich labels")
 
     console.println("json codec ok")
   }

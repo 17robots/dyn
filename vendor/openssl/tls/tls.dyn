@@ -34,6 +34,7 @@ const ErrorWantRead: i32 = 2
 const ErrorWantWrite: i32 = 3
 
 extern fn parameters_set_ip_asc "X509_VERIFY_PARAM_set1_ip_asc"(parameters: rawptr, ip: *const u8) i32
+extern fn ssl_context_load_verify_file "SSL_CTX_load_verify_locations"(context: rawptr, ca_file: *const u8, ca_path: *const u8) i32
 
 // OpenSSL's pending error as a Library failure with its code; error_string
 // gives OpenSSL's text for the code.
@@ -59,6 +60,35 @@ pub fn context_create_owned() Context!io.IoErr {
   if context == nil { fail provider_failed() }
   if ssl_context_control(context, SetMinProtoVersion, Tls12Version, nil) != 1 ||
     ssl_context_default_roots(context) != 1 {
+    ssl_context_free(context)
+    fail provider_failed()
+  }
+  ssl_context_set_verify(context, VerifyPeer, nil)
+  return context
+}
+
+// Loads trusted PEM CA certificates from ca_file into an existing context.
+pub fn context_load_verify_file(context: Context, ca_file: []const u8) !io.IoErr {
+  if context == nil || ca_file.len == 0 { fail .InvalidInput }
+  path_buffer: [4096]u8
+  path := try c.string_into(path_buffer[..], ca_file)
+  provider_clear_error()
+  if ssl_context_load_verify_file(context, path, nil) != 1 { fail provider_failed() }
+}
+
+// Creates a client context verifying peers against PEM root certificates in
+// ca_file (without loading system default roots).
+pub fn context_create_with_ca_file_owned(ca_file: []const u8) Context!io.IoErr {
+  if ca_file.len == 0 { fail .InvalidInput }
+  path_buffer: [4096]u8
+  path := try c.string_into(path_buffer[..], ca_file)
+  provider_clear_error()
+  method := tls_client_method()
+  if method == nil { fail provider_failed() }
+  context := ssl_context_new(method)
+  if context == nil { fail provider_failed() }
+  if ssl_context_control(context, SetMinProtoVersion, Tls12Version, nil) != 1 ||
+    ssl_context_load_verify_file(context, path, nil) != 1 {
     ssl_context_free(context)
     fail provider_failed()
   }

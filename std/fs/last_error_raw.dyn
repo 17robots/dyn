@@ -1,8 +1,9 @@
 #raw
 #no_race_check
-// Portable, --shared-safe, atomic-guarded last-error context for std/fs.
-// Uses an atomic spinlock rather than thread_local so std/fs works across
-// WASI, 32-bit targets, and --shared hot-reload libraries without TLS.
+// Portable, --shared-safe, per-thread last-error context for std/fs.
+// Uses a 64-slot ring indexed by OS thread ID under an atomic spinlock rather
+// than thread_local so std/fs works in --shared hot-reload libraries without
+// TLS relocations while isolating threads and avoiding subject buffer races.
 
 use atomic "core/sync/atomic"
 use io "core/io"
@@ -14,11 +15,15 @@ struct LastErrorSlot {
   op: str,
   err: io.IoErr,
   code: isize,
+  tid: u64,
+  seq: u64,
   has_error: bool,
 }
 
 fs_last_error_lock: atomic.SpinLock
-fs_last_error: LastErrorSlot
+fs_last_errors: [64]LastErrorSlot
+fs_last_error_cursor: usize
+fs_last_error_seq: u64
 
 fn lock_last_error() {
   atomic.lock(&fs_last_error_lock)
@@ -28,58 +33,127 @@ fn unlock_last_error() {
   atomic.unlock(&fs_last_error_lock)
 }
 
+fn find_latest_slot(tid: u64) isize {
+  best: isize = -1
+  best_seq: u64 = 0
+  for i in 0..fs_last_errors.len {
+    if fs_last_errors[i].has_error && fs_last_errors[i].tid == tid && fs_last_errors[i].seq >= best_seq {
+      best = #cast(isize, i)
+      best_seq = fs_last_errors[i].seq
+    }
+  }
+  return best
+}
+
 fn record_error(op: str, subject: str, err: io.IoErr, code: isize) {
+  tid := native_fs_tid()
   lock_last_error()
+  idx := fs_last_error_cursor & 63
+  fs_last_error_cursor += 1
+  fs_last_error_seq += 1
+  slot := &fs_last_errors[idx]
   n := subject.len
-  if n > fs_last_error.subject_buf.len {
-    n = fs_last_error.subject_buf.len
+  if n > slot.subject_buf.len {
+    n = slot.subject_buf.len
   }
   if n > 0 {
-    _ = slice.copy(fs_last_error.subject_buf[..n], #cast([]const u8, subject)[..n])
+    _ = slice.copy(slot.subject_buf[..n], #cast([]const u8, subject)[..n])
   }
-  fs_last_error.subject_len = n
-  fs_last_error.op = op
-  fs_last_error.err = err
-  fs_last_error.code = code
-  fs_last_error.has_error = true
+  slot.subject_len = n
+  slot.op = op
+  slot.err = err
+  slot.code = code
+  slot.tid = tid
+  slot.seq = fs_last_error_seq
+  slot.has_error = true
   unlock_last_error()
 }
 
 fn last_error_code() isize {
+  tid := native_fs_tid()
   lock_last_error()
-  code := fs_last_error.code
+  idx := find_latest_slot(tid)
+  code: isize = 0
+  if idx >= 0 {
+    code = fs_last_errors[#cast(usize, idx)].code
+  }
   unlock_last_error()
   return code
 }
 
-// Returns rich context for the most recent failed fs operation.
+// Returns rich context for the most recent failed fs operation on this thread.
+// For a region-owned copy that cannot be evicted by subsequent errors, use
+// last_error_in().
 pub fn last_error() io.ErrorContext {
+  tid := native_fs_tid()
   lock_last_error()
-  if !fs_last_error.has_error {
+  idx := find_latest_slot(tid)
+  if idx < 0 {
     unlock_last_error()
     return io.ErrorContext{}
   }
+  slot := &fs_last_errors[#cast(usize, idx)]
   subject := ""
-  if fs_last_error.subject_len > 0 {
-    subject = #cast(str, fs_last_error.subject_buf[..fs_last_error.subject_len])
+  if slot.subject_len > 0 {
+    subject = #cast(str, slot.subject_buf[..slot.subject_len])
   }
   ctx := io.ErrorContext{
-    err: fs_last_error.err,
-    op: fs_last_error.op,
+    err: slot.err,
+    op: slot.op,
     subject: subject,
-    code: fs_last_error.code,
+    code: slot.code,
     detail: "",
   }
   unlock_last_error()
   return ctx
 }
 
-// Clears the last-error context.
-pub fn clear_last_error() {
+// Returns a region-owned copy of the most recent failed fs operation on this
+// thread. The copied subject string lives in the active region.
+pub fn last_error_in() io.ErrorContext in region {
+  tid := native_fs_tid()
   lock_last_error()
-  fs_last_error.subject_len = 0
-  fs_last_error.op = ""
-  fs_last_error.code = 0
-  fs_last_error.has_error = false
+  idx := find_latest_slot(tid)
+  if idx < 0 {
+    unlock_last_error()
+    return io.ErrorContext{}
+  }
+  slot := &fs_last_errors[#cast(usize, idx)]
+  subject_len := slot.subject_len
+  op := slot.op
+  err := slot.err
+  code := slot.code
+  subject_copy: [256]u8
+  if subject_len > 0 {
+    _ = slice.copy(subject_copy[..subject_len], slot.subject_buf[..subject_len])
+  }
+  unlock_last_error()
+  subject := ""
+  if subject_len > 0 {
+    owned := #alloc_many(u8, subject_len)
+    _ = slice.copy(owned, subject_copy[..subject_len])
+    subject = #cast(str, owned)
+  }
+  return io.ErrorContext{
+    err: err,
+    op: op,
+    subject: subject,
+    code: code,
+    detail: "",
+  }
+}
+
+// Clears the last-error context for this thread.
+pub fn clear_last_error() {
+  tid := native_fs_tid()
+  lock_last_error()
+  for i in 0..fs_last_errors.len {
+    if fs_last_errors[i].tid == tid {
+      fs_last_errors[i].subject_len = 0
+      fs_last_errors[i].op = ""
+      fs_last_errors[i].code = 0
+      fs_last_errors[i].has_error = false
+    }
+  }
   unlock_last_error()
 }

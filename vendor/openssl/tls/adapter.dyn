@@ -55,6 +55,11 @@ pub fn client_config_alloc() Context!io.IoErr {
   return try context_create_owned()
 }
 
+// Creates a client context trusting PEM root certificates from ca_file.
+pub fn client_config_with_ca_alloc(ca_file: str) Context!io.IoErr {
+  return try context_create_with_ca_file_owned(#cast([]const u8, ca_file))
+}
+
 pub fn server_config_alloc(certificate: str, key: str) Context!io.IoErr {
   return try server_context_create_owned(certificate, key)
 }
@@ -110,4 +115,42 @@ pub fn reader(connection: *Connection) io.Reader {
 
 pub fn writer(connection: *Connection) io.Writer {
   return io.Writer{ data: connection, write: writer_write }
+}
+
+// Region-allocated blocking OpenSSL client handle for plugging OpenSSL 3 into
+// std/net/http, std/db/postgres, and std/db/redis TlsTransport hooks.
+pub struct BlockingClient {
+  connection: Connection,
+}
+
+// Creates an OpenSSL client connection on a blocking descriptor, completes the
+// TLS handshake with peer/hostname verification, and returns a region-allocated
+// handle. Release with blocking_client_close before closing the underlying socket.
+pub fn blocking_client_open(context: Context, descriptor: isize, hostname: str) *BlockingClient!io.IoErr in region {
+  conn := try client_connection_alloc(context, descriptor, hostname)
+  errdefer connection_release(&conn)
+  wanted := try handshake(conn)
+  if wanted != .Nothing { fail .WouldBlock }
+  slot := #alloc(BlockingClient)
+  slot.connection = conn
+  return slot
+}
+
+pub fn blocking_client_reader(client: *BlockingClient) io.Reader {
+  return reader(&client.connection)
+}
+
+pub fn blocking_client_writer(client: *BlockingClient) io.Writer {
+  return writer(&client.connection)
+}
+
+// Sends a best-effort TLS close_notify and releases the OpenSSL connection.
+// Signature matches TlsTransport.close (fn(rawptr)) across http, postgres, and redis.
+pub fn blocking_client_close(handle: rawptr) {
+  if handle == nil { return }
+  client := #cast(*BlockingClient, handle)
+  if client.connection != nil {
+    _ = shutdown(client.connection) catch {}
+    connection_release(&client.connection)
+  }
 }

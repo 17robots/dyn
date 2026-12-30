@@ -152,9 +152,21 @@ class Program:
                 field_kind = {'a': 'u32', 'b': 'i64', 'c': 'u8'}[field]
                 self.lines.append(f'{pad}state.{field} = {self.expression(field_kind, names, 2)}')
                 self.lines.append(f'{pad}{target} {"+=" if kind == "f64" else "^="} #cast({kind}, state.{field})')
-            elif choice < 0.9:
+            elif choice < 0.88:
                 self.lines.append(f'{pad}adjust(&state, #cast(i64, {self.value(kind, names, 2)}))')
-            elif choice < 0.95 and kind != 'f64':
+            elif choice < 0.92 and kind != 'f64':
+                sel = self.expression('u32', names, 1)
+                a = self.expression('i64', names, 1)
+                b = self.expression('u32', names, 1)
+                self.lines.append(f'{pad}{target} ^= #cast({kind}, eval_tagged(make_tagged({sel}, {a}, {b})))')
+            elif choice < 0.96 and kind != 'f64':
+                a = self.expression('i64', names, 1)
+                b = self.expression('u32', names, 1)
+                if rng.random() < 0.5:
+                    self.lines.append(f'{pad}{target} ^= #cast({kind}, (try_chain(&state.b, {a}, {b}) catch 17))')
+                else:
+                    self.lines.append(f'{pad}{target} ^= #cast({kind}, catch_step(&state, {a}, {b}))')
+            elif choice < 0.98 and kind != 'f64':
                 low = rng.randrange(0, 8)
                 high = rng.randrange(low, 9)
                 self.lines.append(f'{pad}{target} ^= #cast({kind}, total(table[{low}..{high}]))')
@@ -169,9 +181,47 @@ class Program:
         names = {f'v{i}': rng.choice(list(TYPES)) for i in range(6)}
         names['f0'] = 'f64'
         names['f1'] = 'f64'
-        self.lines += ['use "std/console"', '', 'struct State { a: u32, b: i64, c: u8 }', '',
+        self.lines += ['use "std/console"', '',
+                       'struct State { a: u32, b: i64, c: u8 }',
+                       'struct Pair { lo: i64, hi: u32 }',
+                       'enum StepErr { Low, Odd }',
+                       'enum Tagged { Empty, One(u32), Two(Pair) }', '',
                        'fn if_greater(x: i64, y: i64) i64 {', '  if x > y { return x }', '  return y', '}', '',
-                       'fn mix(x: i64, y: u32) i64 {', f'  return (x * 31 + #cast(i64, y)) ^ (x >> 7)', '}', '',
+                       'fn mix(x: i64, y: u32) i64 {', '  return (x * 31 + #cast(i64, y)) ^ (x >> 7)', '}', '',
+                       'fn make_tagged(sel: u32, a: i64, b: u32) Tagged {',
+                       '  case sel & 3 {',
+                       '    0 => { return .Empty }',
+                       '    1 => { return .One(b ^ 0x55) }',
+                       '    _ => { return .Two(Pair{ lo: a, hi: b }) }',
+                       '  }',
+                       '}', '',
+                       'fn eval_tagged(t: Tagged) i64 {',
+                       '  case t {',
+                       '    .Empty => { return 13 }',
+                       '    .One(v) => { return #cast(i64, v) * 3 + 1 }',
+                       '    .Two(p) => { return #wrapping(p.lo ^ #cast(i64, p.hi) * 7) }',
+                       '  }',
+                       '}', '',
+                       'fn checked_step(acc: *i64, x: i64, tag: u32) i64!StepErr {',
+                       '  defer { acc.* = #wrapping(acc.* + 1) }',
+                       '  errdefer { acc.* = #wrapping(acc.* ^ 0x1f) }',
+                       '  if (tag & 3) == 0 { fail .Low }',
+                       '  if (tag & 3) == 1 { fail .Odd }',
+                       '  return #wrapping((x ^ #cast(i64, tag)) + acc.*)',
+                       '}', '',
+                       'fn try_chain(acc: *i64, a: i64, b: u32) i64!StepErr {',
+                       '  defer { acc.* = #wrapping(acc.* + 2) }',
+                       '  errdefer { acc.* = #wrapping(acc.* ^ 0x33) }',
+                       '  first := try checked_step(acc, a, b)',
+                       '  return #wrapping(first ^ #cast(i64, b))',
+                       '}', '',
+                       'fn catch_step(state: *State, a: i64, b: u32) i64 {',
+                       '  val := try_chain(&state.b, a, b) catch err {',
+                       '    if err == .Low { state.a ^= 3 } else { state.a ^= 5 }',
+                       '    return state.b',
+                       '  }',
+                       '  return val',
+                       '}', '',
                        'fn adjust(state: *State, by: i64) {', '  state.b += by', '  if state.b > 1000 { state.b -= 777 }',
                        '  state.a ^= #cast(u32, state.b)', '}', '',
                        'fn total(values: []const u64) u64 {', '  sum: u64 = 0', '  for value in values {',

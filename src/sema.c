@@ -1424,6 +1424,15 @@ static bool renamed_member_error(DynSpan declaration, DynSpan member, const DynS
 bool sema_vet_path_skipped(const char *path) {
   return !path || dyn_path_in_library(path);
 }
+void sema_correctness_warn(const DynSource *s, DynSpan span, const char *message) {
+  if (dyn_source_in_prelude(s, span.start_byte)) return;
+  const char *path, *text; size_t length, at;
+  dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
+  if (path && sema_vet_path_skipped(path)) return;
+  dyn_diagnostic_source("warning", s, span.start_byte, span.end_byte, message);
+  if (sema_work) sema_work_abort();
+  else if (s->context.vet && s->context.vet_findings) ++*s->context.vet_findings;
+}
 void sema_vet_note(const DynSource *s, DynSpan span, bool raw_note, const char *message) {
   if (!s->context.vet || (raw_note && !s->context.vet_raw)) return;
   /* The prelude the compiler adds is not the program's code. */
@@ -5171,7 +5180,9 @@ static DynType check_expr_node(Sema *sema, DynAstProgram *a, DynExprId id,
       sema_error_span(span, s, errors, "cannot #clear a region while it is active in this scope");
       return a->expressions[id].type = DYN_TYPE_ERROR;
     }
-    if (is_arr || is_mp) {
+    if (is_reg) {
+      sema_invalidate_borrows(sema, sema_expr_root_local(a, a->expressions[id].left));
+    } else if (is_arr || is_mp) {
       sema_check_iter_mutation(sema, a, s, a->expressions[id].left, span, errors);
       sema_invalidate_borrows(sema, sema_expr_root_local(a, a->expressions[id].left));
     }
@@ -8802,7 +8813,7 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
       sema_expr_region_info(sema, a, st->expression, &val_rdepth, &val_rowner, 0);
       if (val_rdepth >= 1000) {
         sema_error_span(st->span, s, errors,
-                   "cannot store borrowed reference from a region-owning struct in a local outside 'in'; use 'mem.clone(...)' or read inside 'in x.mem'");
+                   "cannot store borrowed reference from a temporary region-owning struct in a local; bind the struct to a local first or use 'mem.clone(...)'");
         val_rdepth = 0;
       }
     }
@@ -8875,9 +8886,8 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
         (sema_returns_local_address(sema, a, st->expression) ||
          (sema_underlying_type(a, target) == DYN_TYPE_ANY && value != DYN_TYPE_ANY && value != DYN_TYPE_ERROR)))
       sema_error_span(st->span, s, errors, "stores the address of function-local storage in a global");
-    else if (s->context.vet &&
-             (sema_returns_local_address(sema, a, st->expression) ||
-              (sema_underlying_type(a, target) == DYN_TYPE_ANY && value != DYN_TYPE_ANY && value != DYN_TYPE_ERROR)))
+    else if (sema_returns_local_address(sema, a, st->expression) ||
+             (sema_underlying_type(a, target) == DYN_TYPE_ANY && value != DYN_TYPE_ANY && value != DYN_TYPE_ERROR))
       sema_vet_local_escape(sema, a, s, st);
     {
       uint32_t vd = 0, vo = UINT32_MAX;
@@ -8934,10 +8944,20 @@ static bool sema_stmt_checked(Sema *sema, DynAstProgram *a, DynAstStmt *st,
                               : "a []const u8 is read-only: a string's bytes cannot be changed in place");
         DynSpan view = a->expressions[written->left].span;
         int length = (int)(view.end_byte - view.start_byte);
-        char note[256];
-        snprintf(note, sizeof(note), "copy it into a []u8 buffer and change the copy, as in "
-                 "copy := mem.clone(%.*s)", length > 64 ? 4 : length,
-                 length > 64 ? "text" : s->text + view.start_byte);
+        const char *name = length > 64 ? "text" : s->text + view.start_byte;
+        int nlen = length > 64 ? 4 : length;
+        char note[320];
+        if (is_str_idx) {
+          snprintf(note, sizeof(note),
+                   "copy its bytes into a mutable []u8 buffer and change the copy, e.g. "
+                   "buf := #alloc_many(u8, %.*s.len); _ = slice.copy(buf, #cast([]const u8, %.*s))",
+                   nlen, name, nlen, name);
+        } else {
+          snprintf(note, sizeof(note),
+                   "copy it into a mutable []u8 buffer and change the copy, e.g. "
+                   "buf := #alloc_many(u8, %.*s.len); _ = slice.copy(buf, %.*s)",
+                   nlen, name, nlen, name);
+        }
         note_span(st->span, s, note);
       } else
         sema_error_span(st->span, s, errors, "assignment through *const pointer");
@@ -10265,6 +10285,10 @@ bool dyn_sema_base(DynAstProgram *a, const DynSource *s, unsigned *errors) {
     if (*errors == before && !a->allocation_failed)
       sema_vet_concurrency(a, s, errors);
     ok = *errors == before && !a->allocation_failed;
+  }
+  if (ok) {
+    sema_run_correctness_passes(a, s);
+    if (a->allocation_failed) ok = false;
   }
   if (ok && s->context.vet)
     sema_run_vet_passes(&sema, a, s);

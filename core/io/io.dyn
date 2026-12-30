@@ -145,6 +145,18 @@ fn write_spaces(writer: Writer, count: usize) !IoErr {
   }
 }
 
+fn print_value_large(writer: Writer, piece: fmt.Piece, value: any) bool!IoErr {
+  huge: [16384]u8
+  rendered := fmt.buffer(huge[..])
+  shown_as_asked := fmt.write_piece(&rendered, piece, value)
+  if rendered.broken {
+    try write(writer, "{!too long}")
+    return false
+  }
+  try write(writer, fmt.bytes(&rendered))
+  return shown_as_asked
+}
+
 // Text and IoErr print here, padded as piece says; every other value
 // prints through fmt.write_piece. A value piece cannot show prints fmt's
 // marker, such as {!no text: *Node}, rather than ending the line; false then.
@@ -167,10 +179,7 @@ fn print_value(writer: Writer, piece: fmt.Piece, value: any) bool!IoErr {
     rendered = fmt.buffer(large[..])
     shown_as_asked = fmt.write_piece(&rendered, piece, value)
   }
-  if rendered.broken {
-    try write(writer, "{!too long}")
-    return false
-  }
+  if rendered.broken { return try print_value_large(writer, piece, value) }
   try write(writer, fmt.bytes(&rendered))
   return shown_as_asked
 }

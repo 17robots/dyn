@@ -55,23 +55,46 @@ pub fn write_str(text: str) {
   io.write_str(stdout(), text) catch {}
 }
 
-// Reads one line from stdin into the active region, stripping trailing '\n' (and '\r').
-// Returns an empty str at EOF without error; fails with Capacity above 16 MiB.
-pub fn read_line() str!io.IoErr in region {
+// Result of read_line_status: text is the line without trailing '\n' (and '\r'),
+// and eof is true when stdin ended with no bytes remaining (distinguishing EOF
+// from a blank line, where text is "" and eof is false).
+pub struct Line {
+  text: str,
+  eof: bool,
+}
+
+// Reads the next line from stdin into the active region, stripping trailing
+// '\n' (and '\r'). Returns Line{ text: "", eof: true } at EOF and
+// Line{ text: line, eof: false } for every line including blank lines.
+// Fails with Capacity above 16 MiB.
+pub fn read_line_status() Line!io.IoErr in region {
   reader := stdin()
   line := builder.make_builder(0)
   one: [1]u8
   limit: usize = 16 * 1024 * 1024
+  saw_any := false
   for {
     n := try io.read(reader, one[..])
     if n == 0 { break }
+    saw_any = true
     if one[0] == '\n' { break }
     if builder.bytes(&line).len >= limit { fail io.IoErr.Capacity }
     builder.push_bytes(&line, one[..])
   }
+  if !saw_any { return Line{ text: "", eof: true } }
   text := builder.bytes(&line)
-  if text.len > 0 && text[text.len - 1] == '\r' { return #cast(str, text[..text.len - 1]) }
-  return #cast(str, text)
+  if text.len > 0 && text[text.len - 1] == '\r' {
+    return Line{ text: #cast(str, text[..text.len - 1]), eof: false }
+  }
+  return Line{ text: #cast(str, text), eof: false }
+}
+
+// Reads one line from stdin into the active region, stripping trailing '\n' (and '\r').
+// Returns an empty str at EOF without error; use read_line_status() to distinguish
+// blank lines from EOF. Fails with Capacity above 16 MiB.
+pub fn read_line() str!io.IoErr in region {
+  got := try read_line_status()
+  return got.text
 }
 
 // Reads all bytes from stdin into the active region, up to maximum bytes. Fails with

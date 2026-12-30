@@ -76,7 +76,8 @@ highlighting) together. `grammar.lock.json` pins only the grammar that
 | `aarch64-android`, `x86_64-android` | Experimental; executables run here (aarch64 under `qemu-aarch64`); JNI and NativeActivity libraries run in a test loader with fake system libraries, not on a device. See [mobile](../guide/mobile.md) |
 | `aarch64-ios`, `aarch64-ios-simulator`, `x86_64-ios-simulator` | Experimental; the Mach-O files are checked, not run on a device or simulator. The simulator executables' load commands, platform, segments and imports are checked in full (`tests/ios-simulator-macho.py`); their imports against the MacOSX SDK's libSystem export list, since the simulator SDK's is not available offline |
 | Vendor packages | Optional; qualified on Linux x86-64 |
-| Crypto and TLS | Known-answer and malformed-input tests; no independent audit |
+| Crypto and TLS | Pure-Dyn `core/crypto` and `std/net/tls`: known-answer, constant-time, Wycheproof/adversarial, fuzz, and OpenSSL interop tests; **no independent audit**. Use `vendor/openssl/tls` (pluggable into `std/net/http`, `std/db/postgres`, `std/db/redis`, and `std/net/http/evented/tls`) for audited OpenSSL 3 TLS on Linux |
+| SDK scope | See [stdlib scope audit](stdlib-scope-audit.md) for Tier 1/2/3 package boundaries |
 
 Dyn is pre-1.0. See [stability](../guide/stability.md) for what may change
 between releases.

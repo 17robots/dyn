@@ -1379,6 +1379,11 @@ static void post_expr_region_info(const Sema *sema, DynAstProgram *a, const Post
         *out_owner = owner;
         return;
       }
+      if (owner != UINT32_MAX && owner < a->local_count) {
+        *out_depth = a->locals[owner].depth + 2;
+        *out_owner = owner;
+        return;
+      }
       *out_depth = sema->block_depth + 1000;
       *out_owner = owner;
       return;

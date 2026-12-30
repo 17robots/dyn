@@ -240,16 +240,16 @@ a block. On a value-returning call, a `catch` block must exit with `return`, `fa
 limit := parse.value<u32>(text) catch 100
 ```
 
-When you need to log a warning and still use a default, handle the error in a statement before
-moving on:
+When you need to log a warning and still use a default, wrap the fallback in a small helper
+function so `return` exits the helper cleanly with the default value:
 
 ```dyn
-limit: u32 = 100
-parsed := parse.value<u32>(text) catch err {
-  console.eprintln("limit {} is invalid ({}); using {}", text, err, limit)
-  return limit
+fn parse_limit(text: str) u32 {
+  return parse.value<u32>(text) catch err {
+    console.eprintln("limit {} is invalid ({}); using 100", text, err)
+    return 100
+  }
 }
-limit = parsed
 ```
 
 Parsers and decoders (`core/encoding/*`, `core/parse`, `core/semver`, URLs and

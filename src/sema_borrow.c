@@ -21,6 +21,8 @@ uint32_t sema_expr_root_local(const DynAstProgram *a, DynExprId id) {
 bool sema_type_has_region_drop(DynAstProgram *a, DynType t, unsigned depth);
 static uint32_t sema_expr_borrow_source(DynAstProgram *a, DynExprId id) {
   bool saw_address = false;
+  bool orig_has_ptrs = id != DYN_NO_EXPR && id < a->expression_count &&
+                       sema_type_has_pointers(a, a->expressions[id].type, 0);
   for (unsigned d = 0; d < 32 && id != DYN_NO_EXPR && id < a->expression_count; ++d) {
     const DynAstExpr *e = &a->expressions[id];
     if (e->kind == DYN_EXPR_CONVERT && e->type == DYN_TYPE_ANY && e->boolean && e->left != DYN_NO_EXPR)
@@ -31,20 +33,34 @@ static uint32_t sema_expr_borrow_source(DynAstProgram *a, DynExprId id) {
       DynType bt = a->expressions[e->left].type;
       if (dyn_type_is_pointer(bt)) bt = a->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
       if (sema_dyn_array_info(a, bt) || sema_map_info(a, bt)) return sema_expr_root_local(a, e->left);
+      id = e->left;
+      continue;
     }
     if (e->kind == DYN_EXPR_INDEX && e->left != DYN_NO_EXPR) {
       DynType bt = a->expressions[e->left].type;
       if (dyn_type_is_pointer(bt)) bt = a->pointers[bt - DYN_TYPE_POINTER_BASE].pointee;
-      if ((sema_dyn_array_info(a, bt) || sema_map_info(a, bt)) &&
-          (saw_address || sema_type_has_region_drop(a, e->type, 0)))
+      if (sema_dyn_array_info(a, bt) || sema_map_info(a, bt)) {
+        if (saw_address || sema_type_has_region_drop(a, e->type, 0))
+          return sema_expr_root_local(a, e->left);
+        break;
+      }
+      id = e->left;
+      continue;
+    }
+    if (e->kind == DYN_EXPR_FIELD && e->left != DYN_NO_EXPR) {
+      DynType bt = a->expressions[e->left].type;
+      uint32_t rf = sema_struct_region_field(a, bt);
+      if (orig_has_ptrs && rf != UINT32_MAX && e->integer != rf)
         return sema_expr_root_local(a, e->left);
+      id = e->left;
+      continue;
     }
     if (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_ADDRESS) {
       saw_address = true;
       id = e->left;
       continue;
     }
-    if (e->kind == DYN_EXPR_FIELD || e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
+    if (e->kind == DYN_EXPR_CONVERT || e->kind == DYN_EXPR_CAST ||
         e->kind == DYN_EXPR_TRY || e->kind == DYN_EXPR_CATCH ||
         (e->kind == DYN_EXPR_UNARY && e->op == DYN_OP_DEREF)) {
       id = e->left;
@@ -175,6 +191,7 @@ void sema_record_borrow(Sema *sema, uint32_t borrow_local, uint32_t source_local
 bool sema_type_invalidates_borrows(DynAstProgram *a, DynType t, unsigned depth) {
   if (depth > 16) return false;
   t = sema_underlying_type(a, t);
+  if (t == DYN_TYPE_REGION) return true;
   if (sema_dyn_array_info(a, t) || sema_map_info(a, t)) return true;
   if (dyn_type_is_enum(t) && a->enums[t - DYN_TYPE_ENUM_BASE].has_payload) return true;
   if (dyn_type_is_array(t))
@@ -259,15 +276,15 @@ void sema_check_call_borrows(Sema *sema, DynAstProgram *a, DynExprId id, uint32_
     DynAstPointer *pi = sema_pointer_info(a, pt);
     if (!pi || pi->is_const) continue;
     DynExprId iarg = a->items[item_start + i].expression;
-    if (sema_type_invalidates_borrows(a, pi->pointee, 0))
-      sema_check_iter_mutation(sema, a, s, iarg, a->expressions[id].span, errors);
+    if (!sema_type_invalidates_borrows(a, pi->pointee, 0)) continue;
+    sema_check_iter_mutation(sema, a, s, iarg, a->expressions[id].span, errors);
     uint32_t mroot = sema_expr_root_local(a, iarg);
     if (mroot == UINT32_MAX) continue;
     for (uint32_t j = 0; j < count; ++j) {
       if (j == i) continue;
       DynExprId jarg = a->items[item_start + j].expression;
-      if (sema_expr_borrow_source(a, jarg) == mroot ||
-          (!call_is_raw && sema_expr_borrows_local(sema, a, jarg, mroot, 0))) {
+      if (!call_is_raw && (sema_expr_borrow_source(a, jarg) == mroot ||
+          sema_expr_borrows_local(sema, a, jarg, mroot, 0))) {
         sema_error_span(a->expressions[id].span, s, errors,
                    "cannot pass a mutable container and a borrow from it in the same call");
         break;
@@ -383,7 +400,14 @@ void sema_expr_region_info(const Sema *sema, DynAstProgram *a, DynExprId id,
           return;
         }
       }
-      /* Outside `in x.mem`: pinned to this statement only (cannot escape into outer vars/locals). */
+      /* Outside `in x.mem`: if owned by a named local, tie to that local's lifetime
+         (tracked via sema->borrows so #take/#clear/reassignment invalidates it);
+         unnamed temporaries remain pinned to this statement only. */
+      if (owner != UINT32_MAX && owner < a->local_count) {
+        *out_depth = a->locals[owner].depth + 2;
+        *out_owner = owner;
+        return;
+      }
       *out_depth = sema->block_depth + 1000;
       *out_owner = owner;
       return;
@@ -878,12 +902,12 @@ void sema_vet_local_escape(Sema *sema, DynAstProgram *a, const DynSource *s, con
   if (root->kind != DYN_EXPR_NAME || root->integer >= a->local_count) return;
   uint64_t local = root->integer;
   if (local >= fn->local_start && local < (uint64_t)fn->local_start + fn->param_count)
-    sema_vet_note(s, st->span, false,
-                  "stores a local's address through a parameter; it goes stale when the function returns");
+    sema_correctness_warn(s, st->span,
+                          "stores a local's address through a parameter; it goes stale when the function returns");
   else if (a->locals[local].from_call && a->locals[local].owner_function == sema->current_function)
-    sema_vet_note(s, st->span, false,
-                  "stores a local's address in memory a call returned, such as a region's; it goes stale when "
-                  "the function returns");
+    sema_correctness_warn(s, st->span,
+                          "stores a local's address in memory a call returned, such as a region's; it goes stale when "
+                          "the function returns");
 }
 /* Storage a global owns: the global itself, or a field or array element of
    it reached without going through a pointer. */

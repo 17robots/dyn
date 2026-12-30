@@ -6,11 +6,11 @@ pub type IoErr = io.IoErr
 
 // Files and directories. Every call that can fail returns T!io.IoErr.
 //
-// A file handle is a plain value: copy it freely, and close it once. Closing
-// marks the value it was called on as closed; other copies still hold the
-// number, which the system may reuse for the next file opened. File{} is not
-// open. path borrows the text the file was opened with. ended is set when a
-// read finds the end of the file.
+// A file handle is a nocopy resource handle: move ownership with #take(&file)
+// and close it once with defer fs.close(&file). Closing marks the handle as
+// closed so repeated closes are safe no-ops. File{} is not open. path borrows
+// the text the file was opened with. ended is set when a read finds the end of
+// the file.
 pub nocopy struct File { descriptor: isize, active: bool, ended: bool, path: str }
 
 // Size, inode, device and the POSIX mode (type and permission bits), then

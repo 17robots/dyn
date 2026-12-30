@@ -1358,6 +1358,7 @@ static uint32_t parse(Parser *p, int minimum) {
     if (a0 != NONE && !p->tree->error) p->tree->nodes[a0].next = a1;
     if (a1 != NONE && !p->tree->error) p->tree->nodes[a1].next = a2;
     left = parser_node(p, EXP_SET, token.start, end, a0, (Token){0});
+    primary = true;
   } else if (is(p, "#upsert")) {
     parser_fail(p, token.start, "#upsert was removed: use #get(&m, key) and #set(&m, key, value) instead");
     return NONE;

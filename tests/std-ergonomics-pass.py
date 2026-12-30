@@ -66,14 +66,29 @@ class Handler(BaseHTTPRequestHandler):
 SOURCE_TEMPLATE = r'''use "core/bytes"
 use "core/fmt"
 use "core/io"
+use "core/sort"
 use "core/sync/atomic"
 use "std/console"
 use pg "std/db/postgres"
 use rd "std/db/redis"
+use "std/fs"
 use "std/net/http"
 use "std/process"
 use tpool "std/thread/pool"
 use "std/thread/posix"
+
+struct FsWorkerState {
+  ok: atomic.AtomicU64,
+}
+
+fn fs_worker_check(state: *const FsWorkerState) {
+  fs.clear_last_error()
+  _ = fs.open("/nonexistent-worker-thread-path") catch {}
+  wctx := fs.last_error()
+  if wctx.subject == "/nonexistent-worker-thread-path" {
+    atomic.store_u64(&state.ok, 1, atomic.Release)
+  }
+}
 
 struct Item {
   id: u64,
@@ -200,6 +215,55 @@ fn test_process_run_and_pool_spawner() in region {
 
   res2 := process.run_with(argv[..], process.RunOptions{ directory: "/tmp" }) catch { #panic("process.run_with") }
   check(res2.exit.code == 0 && bytes.contains(#cast([]const u8, res2.output), "hello-dyn"), "process.run_with")
+
+  res_ok := process.run_checked(argv[..]) catch { #panic("process.run_checked ok") }
+  check(bytes.contains(#cast([]const u8, res_ok.output), "hello-dyn"), "process.run_checked output")
+
+  fail_argv: [1]str = ["false"]
+  checked_failed := false
+  for {
+    _ = process.run_checked(fail_argv[..]) catch err {
+      case err {
+        .System(code) => { checked_failed = code != 0 }
+        _ => {}
+      }
+      break
+    }
+    break
+  }
+  check(checked_failed, "process.run_checked fails on nonzero exit")
+
+  // sort.sort / search / is_sorted / lower_bound on []str
+  words: [4]str = ["pear", "apple", "orange", "banana"]
+  check(!sort.is_sorted(words[..]), "str unsorted")
+  sort.sort(words[..])
+  check(sort.is_sorted(words[..]), "str sorted")
+  check(words[0] == "apple" && words[1] == "banana" && words[2] == "orange" && words[3] == "pear", "str order")
+  idx := sort.search(words[..], "orange") catch { #panic("str search") }
+  check(idx == 2, "str search idx")
+  check(sort.lower_bound(words[..], "cherry") == 2, "str lower_bound")
+
+  // io.print_to with > 1024-byte formatted array (uses 16 KiB cold path instead of {!too long})
+  big_nums: [300]i32
+  for i in 0..big_nums.len { big_nums[i] = 1000 + #cast(i32, i) }
+  out_buf := #alloc_many(u8, 4096)
+  fb := fmt.buffer(out_buf)
+  io.print_to(io.buffer_writer(&fb), "{}", big_nums) catch { #panic("io.print_to large") }
+  printed := fmt.text(&fb)
+  check(printed.len > 1500 && !bytes.contains(#cast([]const u8, printed), "too long"), "large value prints without truncation")
+
+  // fs.last_error per-thread isolation + fs.last_error_in()
+  fs.clear_last_error()
+  _ = fs.open("/nonexistent-main-thread-path") catch {}
+  fs_sp := posix.spawner()
+  fs_p := tpool.open(tpool.Options{ workers: 1, spawner: &fs_sp }) catch { #panic("fs pool open") }
+  fstate := FsWorkerState{}
+  check(tpool.submit(fs_p, fs_worker_check, &fstate), "fs worker submit")
+  tpool.wait(fs_p)
+  tpool.stop(fs_p) catch { #panic("fs pool stop") }
+  check(atomic.load_u64(&fstate.ok, atomic.Acquire) == 1, "worker thread saw its own fs.last_error")
+  mctx := fs.last_error_in()
+  check(mctx.subject == "/nonexistent-main-thread-path", "main thread fs.last_error preserved across worker error")
 
   sp := posix.spawner()
   p := tpool.open(tpool.Options{ workers: 2, spawner: &sp }) catch { #panic("pool.open spawner") }

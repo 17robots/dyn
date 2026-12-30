@@ -501,8 +501,8 @@ fn client_do_with_bounded(
 }
 
 // Optional custom TLS transport returned by ClientPool.tls_dial (for example,
-// to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS without forcing
-// OpenSSL link dependencies into std/net/http).
+// to plug in vendor/openssl/tls for audited OpenSSL 3 TLS 1.2/1.3 or custom
+// mTLS without forcing OpenSSL link dependencies into std/net/http).
 pub struct TlsTransport {
   handle: rawptr,
   reader: io.Reader,
@@ -526,13 +526,17 @@ struct PooledConn {
   last_used: u64,
 }
 
+pub const DefaultTimeoutNs: i64 = 30 * clock.Second
+pub const NoTimeout: i64 = -1
+
 pub nocopy struct ClientPool {
   entries: [8]PooledConn,
   use_seq: u64,
   tls_insecure_skip_verify: bool,
   tls_anchors: []const []const u8,
   tls_now_unix: i64,
-  // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts.
+  // Per-operation socket/DNS timeout in nanoseconds; 0 defaults to 30 seconds
+  // (DefaultTimeoutNs); set to NoTimeout (< 0) to disable timeouts.
   timeout_ns: i64,
   // Maximum buffered response size in bytes; 0 defaults to 64 MiB.
   max_response_bytes: usize,
@@ -637,12 +641,19 @@ fn pool_resolve_ipv6_or_empty(pool: *const ClientPool, host: str, last_err: *io.
   }
 }
 
+fn pool_timeout_ns(pool: *const ClientPool) i64 {
+  if pool.timeout_ns == 0 { return DefaultTimeoutNs }
+  if pool.timeout_ns < 0 { return 0 }
+  return pool.timeout_ns
+}
+
 fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connection!io.IoErr {
+  timeout := pool_timeout_ns(pool)
   // Direct IPv6 literal (e.g. "::1" from "http://[::1]:8080/").
   ip6_lit: dns.Ipv6
   if try_parse_ipv6_literal(host, &ip6_lit) {
     addr6 := socket.ipv6(ip6_lit.bytes, port, 0)
-    return pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns) catch err {
+    return pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], timeout) catch err {
       client_record_error(err, 0, "http.connect", host, 0, "tcp connect failed")
       fail err
     }
@@ -653,7 +664,7 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
     ips4 := pool_resolve_ipv4_or_empty(pool, host, &last_err)
     for ip in ips4 {
       addr := socket.ipv4(ip.a, ip.b, ip.c, ip.d, port)
-      c := pool_connect_addr(socket.AddressFamilyIpv4, addr.bytes[..], pool.timeout_ns) catch err {
+      c := pool_connect_addr(socket.AddressFamilyIpv4, addr.bytes[..], timeout) catch err {
         last_err = err
         continue
       }
@@ -664,7 +675,7 @@ fn pool_connect_tcp(pool: *const ClientPool, host: str, port: u16) net.Connectio
       ips6 := pool_resolve_ipv6_or_empty(pool, host, &last_err)
       for ip6 in ips6 {
         addr6 := socket.ipv6(ip6.bytes, port, 0)
-        c := pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], pool.timeout_ns) catch err {
+        c := pool_connect_addr(socket.AddressFamilyIpv6, addr6.bytes[..], timeout) catch err {
           last_err = err
           continue
         }
@@ -728,9 +739,10 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
   }
   conn := try pool_connect_tcp(pool, host, port)
   errdefer net.connection_close(&conn)
-  if pool.timeout_ns > 0 {
-    try socket.receive_timeout(conn.descriptor, pool.timeout_ns)
-    try socket.send_timeout(conn.descriptor, pool.timeout_ns)
+  io_timeout := pool_timeout_ns(pool)
+  if io_timeout > 0 {
+    try socket.receive_timeout(conn.descriptor, io_timeout)
+    try socket.send_timeout(conn.descriptor, io_timeout)
   }
   e := &pool.entries[slot_idx]
   #clear(&e.tls_mem)
@@ -741,6 +753,7 @@ fn pool_acquire(pool: *ClientPool, host: str, port: u16, secure: bool) AcquiredC
   e.active = false
   e.conn = #take(&conn)
   errdefer net.connection_close(&e.conn)
+  errdefer #clear(&e.tls_mem)
   e.tls = nil
   e.custom_tls = false
   e.transport = TlsTransport{}

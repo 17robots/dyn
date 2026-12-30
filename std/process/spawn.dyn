@@ -328,3 +328,22 @@ pub fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoE
 pub fn run(arguments: []const str) CapturedText!io.IoErr in region {
   return try run_with(arguments, RunOptions{})
 }
+
+// Fails when a captured process timed out (WouldBlock), hit an output limit
+// (Capacity), was terminated by a signal (Interrupted), or exited with a
+// nonzero status (System(code)).
+pub fn check_exit(captured: *const CapturedText) !io.IoErr {
+  if captured.timed_out { fail .WouldBlock }
+  if captured.limit_reached { fail .Capacity }
+  if !captured.exit.finished { fail .InvalidInput }
+  if captured.exit.signal != 0 { fail .Interrupted }
+  if captured.exit.code != 0 { fail .System(#cast(isize, captured.exit.code)) }
+}
+
+// Runs arguments like run() and fails if the child times out, hits an output
+// limit, is signaled, or exits with a nonzero status code.
+pub fn run_checked(arguments: []const str) CapturedText!io.IoErr in region {
+  captured := try run(arguments)
+  try check_exit(&captured)
+  return captured
+}

@@ -12,7 +12,11 @@ Trust boundaries:
 
 - Parsers accept hostile source, JSON, URLs, HTTP, WebSocket, archive, regex, CLI, and environment
   bytes. They must bound lengths, reject overflow/noncanonical encodings, and use caller storage.
-- TLS delegates cryptography and certificate validation to OpenSSL; callers must check every result,
+- TLS has two paths (see [TLS](tls.md)): `vendor/openssl/tls` delegates cryptography and certificate
+  validation to OpenSSL 3 (pluggable into `std/net/http`, `std/db/postgres`, `std/db/redis`, and
+  used by `std/net/http/evented/tls`), while `std/net/tls` + `core/crypto` provide zero-dependency,
+  **unaudited** pure-Dyn TLS 1.3 and crypto. For security-critical or compliance-sensitive
+  production workloads, prefer `vendor/openssl/tls`; callers must always check every result,
   configure hostnames, and destroy owned provider objects.
 - FFI and `rawptr` are unsafe boundaries. Generate bindings from the exact target headers, validate
   sizes/alignment, and never infer union, bitfield, callback, or ownership semantics.

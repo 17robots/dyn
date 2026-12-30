@@ -3112,6 +3112,8 @@ needs an operating system.
 - `fn eprint(template: str, arguments: ...any)`
 - `fn eprintln(template: str, arguments: ...any)`
 - `fn write_str(text: str)`
+- `struct Line { text: str, eof: bool, }`: Result of read_line_status: text is the line without trailing '\n' (and '\r'), and eof is true when stdin ended with no bytes remaining ...
+- `fn read_line_status() Line!io.IoErr in region`: Reads the next line from stdin into the active region, stripping trailing '\n' (and '\r').
 - `fn read_line() str!io.IoErr in region`: Reads one line from stdin into the active region, stripping trailing '\n' (and '\r').
 - `fn read_all(maximum: usize) []const u8!io.IoErr in region`: Reads all bytes from stdin into the active region, up to maximum bytes.
 - `extern fn standard_handle "dyn_stdio_handle"(kind: u32) rawptr`
@@ -3135,7 +3137,10 @@ needs an operating system.
 - `fn last_decode_error() PgError`: Returns the most recent thread-local decode_rows error (including failing column name).
 - `fn parse_error_response(body: []const u8) PgError`: Parses all PostgreSQL ErrorResponse ('E') fields ('C', 'M', 'D', 'H', 'n', 't', 'c', 'P') into PgError.
 - `fn encode_startup(user: str, database: str) []u8 in region`: Encodes a PostgreSQL v3.0 StartupMessage into the active region.
+- `fn send_ssl_request(raw_in: io.Reader, raw_out: io.Writer) !io.IoErr`: Sends PostgreSQL SSLRequest (80877103) and verifies the server replies 'S'.
 - `fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region`
+- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ConnectConfig.tls_dial or PoolConfig.tls_dial (for example, to plug in vendor/openssl/tls for ...
+- `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
 - `fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
@@ -3151,8 +3156,8 @@ needs an operating system.
 - `fn decode_bool(src: []const u8) bool!io.IoErr`
 - `fn decode_f64_be(src: []const u8) f64!io.IoErr`
 - `fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
-- `struct PoolConfig { addr: socket.Ipv4Address, user: str, database: str, password: str, use_tls: bool, tls: tls13.ClientConfig, }`
-- `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, tls_mem: region, pg: Client, pool: *Pool, active: bool, in_use: bool, }`
+- `struct PoolConfig { addr: socket.Ipv4Address, user: str, database: str, password: str, use_tls: bool, tls: tls13.ClientConfig, // Optional hostname override and custom TLS dialer (e.g. vendor/openssl/tls). // When tls_dial is non-nil, it overrides pure-Dyn tls13 after SSLRequest. tls_hostname: str, tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, tls_mem: region, custom_tls: bool, transport: TlsTransport, pg: Client, pool: *Pool, active: bool, in_use: bool, }`
 - `nocopy struct Pool { lock: sync.Mutex, config: PoolConfig, slots: [8]PooledConn, closed: bool, }`
 - `fn pool_open(config: PoolConfig) Pool`
 - `fn pool_acquire(pool: *Pool) *PooledConn!io.IoErr in region`
@@ -3172,9 +3177,9 @@ needs an operating system.
 - `fn copy_in_data(c: *Client, data: []const u8) !io.IoErr`: Sends one CopyData ('d') chunk during an active COPY IN operation.
 - `fn copy_in_end(c: *Client) QueryResult!io.IoErr in region`: Finishes a COPY IN operation with CopyDone ('c') and returns the completion result.
 - `fn copy_out(c: *Client, sql: str) []const []const u8!io.IoErr in region out`: Executes a COPY ...
-- `struct ConnectConfig { address: str, user: str, database: str, password: str, require_tls: bool, }`
-- `struct Conn { tcp: net.Connection, pg: Client, }`
-- `fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region`: Connects over TCP to cfg.address ("host:port") and completes PostgreSQL startup authentication.
+- `struct ConnectConfig { address: str, user: str, database: str, password: str, require_tls: bool, // Optional SNI/verification hostname override and custom TLS dialer // (for example, vendor/openssl/tls). When require_tls is true and tls_dial // is nil, connect fails closed with Unsupported. tls_hostname: str, tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `struct Conn { tcp: net.Connection, custom_tls: bool, transport: TlsTransport, pg: Client, }`
+- `fn connect(cfg: ConnectConfig) *Conn!io.IoErr in region`: Connects over TCP to cfg.address ("host:port"), upgrades via SSLRequest + cfg.tls_dial when configured, and completes PostgreSQL startup ...
 - `fn close(conn: *Conn)`
 - `fn conn_last_error(conn: *const Conn) PgError`: Returns the most recent PgError recorded on conn.
 - `struct Skip {}`: Field metadata tags for postgres.decode_rows / query_rows / query_one: struct User { id: i64 #meta(postgres.Col{ name: "user_id" }) ...
@@ -3182,6 +3187,9 @@ needs an operating system.
 - `fn decode_rows<T: struct>(res: *const QueryResult) []T!io.IoErr in region`: Decodes rows of res into a slice of structs T by matching column names to struct field names (or #meta(postgres.Col{ name: "..." }) ...
 - `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb" into a ...
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
+- `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL and connects using a custom TLS dialer (such as vendor/openssl/tls) whenever dial is non-nil (including ...
+- `fn exec(c: *Client, sql: str) !io.IoErr`: Executes a simple SQL statement and fails with InvalidInput if PostgreSQL reports a server error (inspect details with ...
+- `fn exec_params(c: *Client, sql: str, params: []const str) !io.IoErr`: Executes a parameterized SQL statement ($1, $2, ...) and fails with InvalidInput if PostgreSQL reports a server error (inspect via ...
 - `fn query_rows<T: struct>(c: *Client, sql: str) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
 - `fn query_rows_params<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region`: Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row into a slice of T.
 - `fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region`: Runs a simple SQL query expected to return exactly one row, decoded into T.
@@ -3198,6 +3206,7 @@ needs an operating system.
 - `fn encode_command(args: []const str) []u8 in region`: Encodes a Redis command array into the active region using RESP2 bulk-array framing: *<argc>\r\n$<len>\r\n<arg>\r\n...
 - `fn read_value(c: *Client) Value!io.IoErr in region`
 - `fn command(c: *Client, args: []const str) Value!io.IoErr in region out`
+- `fn exec(c: *Client, args: []const str) Value!io.IoErr in region`: Sends a Redis command and fails with InvalidInput when the server returns a RESP Error reply (recording the message for ...
 - `fn ping(c: *Client) bool!io.IoErr`
 - `fn get(c: *Client, key: str) Value!io.IoErr in region`
 - `fn get_str(c: *Client, key: str) str!io.IoErr in region`: Returns the string value for key, failing with NotFound when the key is absent (Redis Null) or InvalidInput on a server error / non-string ...
@@ -3226,12 +3235,16 @@ needs an operating system.
 - `fn xrange(c: *Client, stream: str, start: str, end: str) Value!io.IoErr in region`
 - `fn xread(c: *Client, stream: str, last_id: str) Value!io.IoErr in region`
 - `fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr`
-- `struct Conn { tcp: net.Connection, redis: Client, }`
+- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by TlsDialFn (for example, to plug in vendor/openssl/tls for audited OpenSSL 3 TLS without forcing ...
+- `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
+- `struct Conn { tcp: net.Connection, custom_tls: bool, transport: TlsTransport, redis: Client, }`
 - `fn connect(address: str) *Conn!io.IoErr in region`: Connects over TCP to address ("host:port", e.g.
+- `fn connect_with_tls(address: str, hostname: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region`: Connects over TCP to address and upgrades the stream with a custom TLS dialer (such as vendor/openssl/tls).
 - `fn close(conn: *Conn)`
 - `struct UrlConfig { address: str, username: str, password: str, db: u32, use_tls: bool, }`
 - `fn parse_url(url_text: str) UrlConfig!io.IoErr in region`: Parses a Redis connection URL ("redis://[user[:pass]@]host[:port][/db]" or "rediss://...") into UrlConfig in the active region.
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a redis:// URL, connects over TCP, authenticates when credentials are present, and selects the database index when > 0.
+- `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a redis:// or rediss:// URL, connects (using dial for rediss://), authenticates when credentials are present, and selects the ...
 
 ## std/dynlib
 
@@ -3420,8 +3433,9 @@ needs an operating system.
 - `fn app_directory(kind: AppDirectory) str!io.IoErr in region`: The per-user directory of kind, in the active region.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
 - `struct RemovalFrame { directory: Directory, name: str, parent: isize }`: One directory remove_tree is inside: name borrows the parent frame's directory storage, and parent is the parent's descriptor (on Windows ...
-- `fn last_error() io.ErrorContext`: Returns rich context for the most recent failed fs operation.
-- `fn clear_last_error()`: Clears the last-error context.
+- `fn last_error() io.ErrorContext`: Returns rich context for the most recent failed fs operation on this thread.
+- `fn last_error_in() io.ErrorContext in region`: Returns a region-owned copy of the most recent failed fs operation on this thread.
+- `fn clear_last_error()`: Clears the last-error context for this thread.
 - `fn map(file: *const File) []const u8!io.IoErr`: A read-only view of the whole file, owned by the caller until unmap.
 - `fn unmap(mapping: *[]const u8)`: Releases a mapping and empties it.
 - `fn remove_tree(path: str, frames: []RemovalFrame, scratch: []u8) !io.IoErr`: Removes path and everything under it, without following symbolic links.
@@ -3528,9 +3542,11 @@ needs an operating system.
 - `fn write_request_with( method: str, target: str, host: str, headers: []const Header, body: []const u8, keep_alive: bool, ) []u8 in region`
 - `fn client_header(response: *const ClientResponse, name: str) str!io.IoErr`: Case-insensitive header lookup on a ClientResponse.
 - `fn client_do_with( input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr in region out`
-- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in std/net/tls for TLS 1.2 / OpenSSL or custom mTLS ...
+- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in vendor/openssl/tls for audited OpenSSL 3 TLS 1.2/1.3 ...
 - `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
-- `nocopy struct ClientPool { entries: [8]PooledConn, use_seq: u64, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 disables timeouts. timeout_ns: i64, // Maximum buffered response size in bytes; 0 defaults to 64 MiB. max_response_bytes: usize, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
+- `const DefaultTimeoutNs: i64 = 30 * clock.Second`
+- `const NoTimeout: i64 = -1`
+- `nocopy struct ClientPool { entries: [8]PooledConn, use_seq: u64, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 defaults to 30 seconds // (DefaultTimeoutNs); set to NoTimeout (< 0) to disable timeouts. timeout_ns: i64, // Maximum buffered response size in bytes; 0 defaults to 64 MiB. max_response_bytes: usize, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
 - `fn pool_load_system_roots(pool: *ClientPool) !io.IoErr in region`: Preloads OS system root CAs into pool from the active region so repeated HTTPS handshakes do not re-read the OS certificate bundle.
 - `fn pool_close(pool: *ClientPool)`
 - `fn client_fetch( pool: *ClientPool, url_text: str, method: str, headers: []const Header, body: []const u8, max_redirects: u32, ) ClientResponse!io.IoErr in region out`: Performs an HTTP/HTTPS request with DNS resolution (IPv4 + IPv6), OS system CA roots, connection pooling, custom headers, keep-alive reuse ...
@@ -4549,6 +4565,8 @@ needs an operating system.
 - `struct RunOptions { directory: str, environment: []const str, timeout: i64, output_limit: usize, error_limit: usize, group: bool, }`: Options for run_with.
 - `fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region out`: Runs arguments (resolving arguments[0] on PATH when it contains no separator) and captures stdout and stderr as UTF-8 text views in the ...
 - `fn run(arguments: []const str) CapturedText!io.IoErr in region`: Runs arguments with default RunOptions (PATH lookup, inherited environment and working directory) and returns captured stdout/stderr text ...
+- `fn check_exit(captured: *const CapturedText) !io.IoErr`: Fails when a captured process timed out (WouldBlock), hit an output limit (Capacity), was terminated by a signal (Interrupted), or exited ...
+- `fn run_checked(arguments: []const str) CapturedText!io.IoErr in region`: Runs arguments like run() and fails if the child times out, hits an output limit, is signaled, or exits with a nonzero status code.
 - `fn windows_environment_block(environment: []const str) []u16!io.IoErr in region out`: environment as the sorted UTF-16 block CreateProcessW takes with CREATE_UNICODE_ENVIRONMENT, in the active region: each NAME=value entry ...
 
 ## std/process/pty

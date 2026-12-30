@@ -269,6 +269,17 @@ pub fn command(c: *Client, args: []const str) Value!io.IoErr in region out {
   return try read_value(c)
 }
 
+// Sends a Redis command and fails with InvalidInput when the server returns a
+// RESP Error reply (recording the message for redis.last_error(c)).
+pub fn exec(c: *Client, args: []const str) Value!io.IoErr in region {
+  v := try command(c, args)
+  if v.kind == .Error {
+    record_last_error(c, #cast([]const u8, v.text))
+    fail .InvalidInput
+  }
+  return v
+}
+
 pub fn ping(c: *Client) bool!io.IoErr {
   region scratch {
     args: [1]str = ["PING"]
@@ -626,10 +637,46 @@ pub fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr {
   }
 }
 
-// ---- High-level TCP Connection ----
+// ---- High-level TCP / Custom-TLS Connection ----
+
+// Optional custom TLS transport returned by TlsDialFn (for example, to plug in
+// vendor/openssl/tls for audited OpenSSL 3 TLS without forcing OpenSSL link
+// dependencies into std/db/redis).
+pub struct TlsTransport {
+  handle: rawptr,
+  reader: io.Reader,
+  writer: io.Writer,
+  close: fn(rawptr),
+}
+
+pub type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region
+
+fn redis_close_custom_tls(custom_tls: *bool, transport: *TlsTransport) {
+  if custom_tls.* {
+    if transport.close != nil {
+      transport.close(transport.handle)
+    }
+    transport.* = TlsTransport{}
+    custom_tls.* = false
+  }
+}
+
+fn redis_host_from_address(address: str) str {
+  if address.len == 0 { return "" }
+  if address[0] == '[' {
+    close_b := bytes.find_byte(#cast([]const u8, address), ']') catch address.len
+    if close_b > 1 && close_b < address.len { return address[1..close_b] }
+    return address
+  }
+  colon := bytes.find_last_byte(#cast([]const u8, address), ':') catch address.len
+  if colon < address.len { return address[..colon] }
+  return address
+}
 
 pub struct Conn {
   tcp: net.Connection,
+  custom_tls: bool,
+  transport: TlsTransport,
   redis: Client,
 }
 
@@ -644,8 +691,28 @@ pub fn connect(address: str) *Conn!io.IoErr in region {
   return out
 }
 
+// Connects over TCP to address and upgrades the stream with a custom TLS dialer
+// (such as vendor/openssl/tls). When hostname is empty, the host portion of
+// address is used for SNI and certificate verification.
+pub fn connect_with_tls(address: str, hostname: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region {
+  if dial == nil { fail .InvalidInput }
+  tcp := try net.connect_tcp(address)
+  errdefer net.connection_close(&tcp)
+  out := #alloc(Conn)
+  out.tcp = #take(&tcp)
+  errdefer net.connection_close(&out.tcp)
+  host := hostname
+  if host.len == 0 { host = redis_host_from_address(address) }
+  out.transport = try dial(user, &out.tcp, host)
+  out.custom_tls = true
+  errdefer redis_close_custom_tls(&out.custom_tls, &out.transport)
+  out.redis = client(out.transport.reader, out.transport.writer)
+  return out
+}
+
 pub fn close(conn: *Conn) {
   if conn == nil { return }
+  redis_close_custom_tls(&conn.custom_tls, &conn.transport)
   net.connection_close(&conn.tcp)
 }
 
@@ -740,14 +807,25 @@ pub fn parse_url(url_text: str) UrlConfig!io.IoErr in region {
 
 // Parses a redis:// URL, connects over TCP, authenticates when credentials are
 // present, and selects the database index when > 0. Fails with Unsupported for
-// rediss:// (use parse_url + connect_tls for TLS connections).
+// rediss:// (use connect_url_with_tls for OpenSSL/custom TLS or parse_url + connect_tls).
 pub fn connect_url(url_text: str) *Conn!io.IoErr in region out {
+  return try connect_url_with_tls(url_text, nil, nil)
+}
+
+// Parses a redis:// or rediss:// URL, connects (using dial for rediss://),
+// authenticates when credentials are present, and selects the database index
+// when > 0. Fails closed with Unsupported when rediss:// is given and dial is nil.
+pub fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out {
   region scratch {
     cfg := try parse_url(url_text)
-    if cfg.use_tls { fail .Unsupported }
+    if cfg.use_tls && dial == nil { fail .Unsupported }
     conn: *Conn
     in out {
-      conn = try connect(cfg.address)
+      if cfg.use_tls {
+        conn = try connect_with_tls(cfg.address, "", dial, user)
+      } else {
+        conn = try connect(cfg.address)
+      }
     }
     errdefer close(conn)
     if cfg.password.len > 0 {

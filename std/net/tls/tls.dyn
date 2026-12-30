@@ -2,6 +2,13 @@
 // Zero C/OpenSSL dependencies: built directly on core/crypto (X25519,
 // AES-256-GCM, ChaCha20-Poly1305, SHA-256, SHA-384/SHA-512, HMAC, HKDF,
 // Ed25519, P-256, X.509) and std/crypto/random.
+//
+// Security boundary: this implementation has known-answer, constant-time,
+// fuzz, and OpenSSL interop tests, but has NOT undergone an independent
+// cryptographic security audit. For security-critical or compliance-sensitive
+// production workloads, plug in vendor/openssl/tls (OpenSSL 3) via the
+// TlsTransport / TlsDialFn hooks on std/net/http, std/db/postgres, and
+// std/db/redis (or std/net/http/evented/tls for servers).
 
 use aes "core/crypto/aesgcm"
 use chacha "core/crypto/chacha20poly1305"
@@ -55,6 +62,9 @@ const MAX_RECORD_SEQ: u64 = 0x7fffffffffffffff
 const MAX_CONSECUTIVE_CCS: u32 = 4
 const MAX_CONSECUTIVE_EMPTY: u32 = 32
 const MAX_KEY_UPDATES: u32 = 64
+
+const DOWNGRADE_TLS12: [8]u8 = [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x01]
+const DOWNGRADE_TLS11: [8]u8 = [0x44, 0x4f, 0x57, 0x4e, 0x47, 0x52, 0x44, 0x00]
 
 const HRR_RANDOM: [32]u8 = [
   0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11,
@@ -794,6 +804,10 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     if sh_len < 42 { fail .InvalidInput }
     if get_u16(sh_msg, 4) != 0x0303 { fail .InvalidInput }
     if bytes.equal(sh_msg[6..38], HRR_RANDOM[..]) { fail .Unsupported }
+    // RFC 8446 §4.1.3: reject downgrade sentinel values in ServerHello.random[24..32].
+    if bytes.equal(sh_msg[30..38], DOWNGRADE_TLS12[..]) || bytes.equal(sh_msg[30..38], DOWNGRADE_TLS11[..]) {
+      fail .PermissionDenied
+    }
     sess_id_len := #cast(usize, sh_msg[38])
     // ClientHello sent an empty legacy_session_id; ServerHello must echo it (RFC 8446 §4.1.3).
     if sess_id_len != 0 { fail .InvalidInput }
@@ -810,7 +824,7 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     off += 3 // cipher(2) + compression(1)
     ext_total := #cast(usize, get_u16(sh_msg, off))
     off += 2
-    if off + ext_total > sh_len { fail .InvalidInput }
+    if off + ext_total != sh_len { fail .InvalidInput }
     ext_end := off + ext_total
     peer_pub: [32]u8
     got_key_share := false
@@ -820,14 +834,19 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
       elen := #cast(usize, get_u16(sh_msg, off + 2))
       off += 4
       if off + elen > ext_end { fail .InvalidInput }
-      if etype == 0x002b && elen == 2 && get_u16(sh_msg, off) == VERSION_TLS13 {
+      if etype == 0x002b {
+        if got_tls13 || elen != 2 || get_u16(sh_msg, off) != VERSION_TLS13 { fail .InvalidInput }
         got_tls13 = true
-      } else if etype == 0x0033 && elen == 36 && get_u16(sh_msg, off) == GROUP_X25519 && get_u16(sh_msg, off + 2) == 32 {
+      } else if etype == 0x0033 {
+        if got_key_share || elen != 36 || get_u16(sh_msg, off) != GROUP_X25519 || get_u16(sh_msg, off + 2) != 32 {
+          fail .InvalidInput
+        }
         _ = slice.copy(peer_pub[..], sh_msg[off + 4..off + 36])
         got_key_share = true
       }
       off += elen
     }
+    if off != ext_end { fail .InvalidInput }
     if !got_tls13 || !got_key_share { fail .InvalidInput }
 
     // Derive handshake traffic keys.

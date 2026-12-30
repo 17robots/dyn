@@ -68,7 +68,7 @@ Notice how clean the happy path stays:
 - Because `defer fs.close(&file)` sits right after `fs.open`, the descriptor is always closed even if a later `fs.read` fails. `fs.File` (like `net.Connection` and other OS resource handles) is a `nocopy struct`, so the compiler prevents accidentally copying and double-closing it; borrow it with `&file` or transfer ownership explicitly with `#take(&file)`.
 - In `main`, `catch err { ... }` logs a human-readable message (`lines: missing.txt: not found`), records exit code `1`, and continues to the remaining files. Returning an `i32` from `main` sets the process exit code.
 
-> Tip: For small files that fit comfortably in memory, `fs.read_all(path, max_bytes)` reads the whole file into the active region in one call, and `lines := bytes.lines(text)` iterates lines without extra allocations via `for bytes.next(&lines) { line := lines.item ... }`.
+> Tip: For small files that fit comfortably in memory, `fs.read_all(path, max_bytes)` reads the whole file into the active region in one call, and `lines := bytes.lines(text)` iterates lines without extra allocations via `for bytes.next_line(&lines) { line := lines.item ... }`.
 
 > Note: Multiple `defer` statements in a block run in **last-in, first-out (LIFO)** order when that enclosing block exits — including each iteration of a `for` loop. Put `defer fs.close(&file)` right after `fs.open` in the same block.
 

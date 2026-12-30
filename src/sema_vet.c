@@ -78,14 +78,14 @@ static DynSpan template_text_span(const DynAstString *text, DynSpan literal, siz
   span.end_byte = (uint32_t)(start + 1 + to);
   return span;
 }
-/* A vet warning with a note at the same place, in the program's own code. */
+/* A correctness warning with a note at the same place, in the program's own code. */
 static void vet_note_with(const DynSource *s, DynSpan span, const char *message, const char *note) {
-  if (!s->context.vet) return;
+  if (dyn_source_in_prelude(s, span.start_byte)) return;
   const char *path, *text;
   size_t length, at;
   dyn_source_position(s, span.start_byte, &path, &text, &length, &at);
   if (path && sema_vet_path_skipped(path)) return;
-  sema_vet_note(s, span, false, message);
+  sema_correctness_warn(s, span, message);
   if (note) dyn_diagnostic_source("note", s, span.start_byte, span.end_byte, note);
 }
 /* A call to a template function whose template, at parameter template_at,
@@ -197,13 +197,58 @@ static bool vet_expr_from_call(const DynAstProgram *a, DynExprId id) {
   }
   return false;
 }
+/* True when t is an explicit `nocopy` handle (or contains one) that requires
+   manual release rather than automatic region/container scope-exit cleanup. */
+static bool vet_type_needs_manual_release(DynAstProgram *a, DynType t, unsigned depth) {
+  if (depth > 64 || t == DYN_TYPE_ERROR || t == DYN_TYPE_VOID || t == DYN_TYPE_REGION) return false;
+  if (dyn_type_is_struct(t)) {
+    DynAstStruct *st = &a->structs[t - DYN_TYPE_STRUCT_BASE];
+    if (st->is_dyn_array || st->is_map) return false;
+    bool has_region = false;
+    for (uint32_t i = 0; i < st->field_count; ++i) {
+      DynType ft = a->fields[st->field_start + i].type;
+      if (sema_underlying_type(a, ft) == DYN_TYPE_REGION) has_region = true;
+      else if (vet_type_needs_manual_release(a, ft, depth + 1)) return true;
+    }
+    return st->nocopy && !has_region;
+  }
+  if (dyn_type_is_array(t))
+    return vet_type_needs_manual_release(a, a->arrays[t - DYN_TYPE_ARRAY_BASE].element, depth + 1);
+  if (dyn_type_is_enum(t)) {
+    DynAstEnum *en = &a->enums[t - DYN_TYPE_ENUM_BASE];
+    if (en->nocopy) return true;
+    for (uint32_t i = 0; i < en->variant_count; ++i) {
+      DynType pt = a->variants[en->variant_start + i].payload_type;
+      if (pt != DYN_TYPE_VOID && vet_type_needs_manual_release(a, pt, depth + 1))
+        return true;
+    }
+  }
+  return false;
+}
 static void vet_unreleased_nocopy(DynAstProgram *a, const DynSource *s) {
   if (!a->local_count) return;
+  bool any_candidate = false;
+  for (size_t i = 0; i < a->statement_count; ++i) {
+    const DynAstStmt *st = &a->statements[i];
+    if (st->kind != DYN_STMT_LOCAL || st->local_id >= a->local_count) continue;
+    if (!a->locals[st->local_id].used || sema_discard_name(st->name, s)) continue;
+    if (st->expression == DYN_NO_EXPR || !vet_expr_from_call(a, st->expression)) continue;
+    if (!vet_type_needs_manual_release(a, a->locals[st->local_id].type, 0)) continue;
+    if (dyn_source_in_prelude(s, st->name.start_byte)) continue;
+    const char *path = NULL, *text = NULL;
+    size_t length = 0, at = 0;
+    dyn_source_position(s, st->name.start_byte, &path, &text, &length, &at);
+    if (path && sema_vet_path_skipped(path)) continue;
+    any_candidate = true;
+    break;
+  }
+  if (!any_candidate) return;
   bool *const_only_addr = calloc(a->expression_count ? a->expression_count : 1, 1);
   bool *handled = calloc(a->local_count, 1);
   if (!const_only_addr || !handled) {
     free(const_only_addr);
     free(handled);
+    a->allocation_failed = true;
     return;
   }
   /* Mark &x expressions that are widened directly to *const T (read-only). */
@@ -231,13 +276,13 @@ static void vet_unreleased_nocopy(DynAstProgram *a, const DynSource *s) {
     const DynAstStmt *st = &a->statements[i];
     if (st->kind != DYN_STMT_LOCAL || st->local_id >= a->local_count) continue;
     if (handled[st->local_id] || !a->locals[st->local_id].used || sema_discard_name(st->name, s)) continue;
-    if (!sema_type_is_nocopy(a, a->locals[st->local_id].type, 0)) continue;
+    if (!vet_type_needs_manual_release(a, a->locals[st->local_id].type, 0)) continue;
     if (st->expression == DYN_NO_EXPR || !vet_expr_from_call(a, st->expression)) continue;
     char message[256];
     snprintf(message, sizeof(message),
              "'%.*s' is a nocopy value that is never moved or passed by mutable pointer; it may never be released",
              (int)(st->name.end_byte - st->name.start_byte), s->text + st->name.start_byte);
-    sema_vet_note(s, st->name, false, message);
+    sema_correctness_warn(s, st->name, message);
   }
   free(const_only_addr);
   free(handled);
@@ -278,7 +323,7 @@ static void vet_take_expr(VetTakeCtx *ctx, DynExprId id, unsigned depth) {
         char msg[256];
         snprintf(msg, sizeof(msg), "'%.*s' was already moved by '#take(&%.*s)' and is now zeroed",
                  llen, ctx->s->text + lname.start_byte, llen, ctx->s->text + lname.start_byte);
-        sema_vet_note(ctx->s, e->span, false, msg);
+        sema_correctness_warn(ctx->s, e->span, msg);
         dyn_diagnostic_source("note", ctx->s, ctx->take_span[rel].start_byte,
                               ctx->take_span[rel].end_byte, "previously moved here");
       }
@@ -299,7 +344,7 @@ static void vet_take_expr(VetTakeCtx *ctx, DynExprId id, unsigned depth) {
         char msg[256];
         snprintf(msg, sizeof(msg), "use of '%.*s' after '#take(&%.*s)' moved and zeroed it; reassign before reading",
                  llen, ctx->s->text + lname.start_byte, llen, ctx->s->text + lname.start_byte);
-        sema_vet_note(ctx->s, e->span, false, msg);
+        sema_correctness_warn(ctx->s, e->span, msg);
         dyn_diagnostic_source("note", ctx->s, ctx->take_span[rel].start_byte,
                               ctx->take_span[rel].end_byte, "moved and zeroed here");
         ctx->taken[rel] = false;
@@ -453,20 +498,93 @@ static bool vet_take_block(VetTakeCtx *ctx, uint32_t start, uint32_t count, unsi
   }
   return falls_through;
 }
-static void vet_use_after_take(const DynAstProgram *a, const DynSource *s) {
+static bool vet_block_has_take(const DynAstProgram *a, uint32_t start, uint32_t count, unsigned depth);
+static bool vet_expr_has_take(const DynAstProgram *a, DynExprId id, unsigned depth) {
+  if (id == DYN_NO_EXPR || id >= a->expression_count || depth > 64) return false;
+  const DynAstExpr *e = &a->expressions[id];
+  if (e->kind == DYN_EXPR_TAKE) return true;
+  if (e->kind == DYN_EXPR_CATCH && e->boolean) {
+    if (vet_expr_has_take(a, e->left, depth + 1)) return true;
+    return vet_block_has_take(a, e->item_start, e->item_count, depth + 1);
+  }
+  if (vet_expr_has_take(a, e->left, depth + 1)) return true;
+  if (vet_expr_has_take(a, e->right, depth + 1)) return true;
+  if (e->kind == DYN_EXPR_SLICE && vet_expr_has_take(a, (DynExprId)e->integer, depth + 1)) return true;
+  if (!dyn_expr_has_block(e)) {
+    for (uint32_t i = 0; i < e->item_count; ++i)
+      if (vet_expr_has_take(a, a->items[e->item_start + i].expression, depth + 1)) return true;
+  }
+  return false;
+}
+static bool vet_block_has_take(const DynAstProgram *a, uint32_t start, uint32_t count, unsigned depth) {
+  if (depth > 64) return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const DynAstStmt *st = &a->statements[a->children[start + i]];
+    if (st->kind == DYN_STMT_DEFER || st->kind == DYN_STMT_ERRDEFER) continue;
+    if (vet_expr_has_take(a, st->expression, depth + 1)) return true;
+    if (vet_expr_has_take(a, st->target, depth + 1)) return true;
+    if (st->kind == DYN_STMT_IF) {
+      if (vet_block_has_take(a, st->body_start, st->body_count, depth + 1)) return true;
+      if (st->else_count && vet_block_has_take(a, st->else_start, st->else_count, depth + 1)) return true;
+    } else if (st->kind == DYN_STMT_CASE) {
+      for (uint32_t ai = 0; ai < st->case_arm_count; ++ai) {
+        const DynAstCaseArm *arm = &a->case_arms[st->case_arm_start + ai];
+        if (vet_block_has_take(a, arm->body_start, arm->body_count, depth + 1)) return true;
+      }
+    } else if (st->kind == DYN_STMT_FOR || st->kind == DYN_STMT_REGION || st->kind == DYN_STMT_IN) {
+      if (vet_block_has_take(a, st->body_start, st->body_count, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+static void vet_use_after_take(DynAstProgram *a, const DynSource *s) {
+  bool any_take = false;
+  for (size_t i = 0; i < a->expression_count; ++i) {
+    if (a->expressions[i].kind != DYN_EXPR_TAKE) continue;
+    DynSpan sp = a->expressions[i].span;
+    if (dyn_source_in_prelude(s, sp.start_byte)) continue;
+    const char *path = NULL, *text = NULL;
+    size_t length = 0, at = 0;
+    dyn_source_position(s, sp.start_byte, &path, &text, &length, &at);
+    if (path && sema_vet_path_skipped(path)) continue;
+    any_take = true;
+    break;
+  }
+  if (!any_take) return;
   for (uint32_t fi = 0; fi < a->function_count; ++fi) {
     const DynAstFn *fn = &a->functions[fi];
     if (fn->foreign || fn->interface_only || fn->is_instance || !fn->local_count) continue;
+    if (dyn_source_in_prelude(s, fn->name.start_byte)) continue;
     const char *path = NULL; unsigned ln = 0, cl = 0;
     dyn_source_location(s, fn->name.start_byte, &path, &ln, &cl);
     if (path && sema_vet_path_skipped(path)) continue;
-    bool *taken = calloc(fn->local_count, sizeof(*taken));
-    DynSpan *take_span = calloc(fn->local_count, sizeof(*take_span));
-    if (!taken || !take_span) { free(taken); free(take_span); return; }
+    if (!vet_block_has_take(a, fn->body_start, fn->body_count, 0)) continue;
+    bool taken_stk[128];
+    DynSpan span_stk[128];
+    bool *taken = NULL;
+    DynSpan *take_span = NULL;
+    bool heap = fn->local_count > 128;
+    if (heap) {
+      taken = calloc(fn->local_count, sizeof(*taken));
+      take_span = calloc(fn->local_count, sizeof(*take_span));
+      if (!taken || !take_span) {
+        free(taken);
+        free(take_span);
+        a->allocation_failed = true;
+        return;
+      }
+    } else {
+      memset(taken_stk, 0, fn->local_count * sizeof(*taken_stk));
+      memset(span_stk, 0, fn->local_count * sizeof(*span_stk));
+      taken = taken_stk;
+      take_span = span_stk;
+    }
     VetTakeCtx ctx = {a, s, fn->local_start, fn->local_count, taken, take_span};
     (void)vet_take_block(&ctx, fn->body_start, fn->body_count, 0);
-    free(taken);
-    free(take_span);
+    if (heap) {
+      free(taken);
+      free(take_span);
+    }
   }
 }
 static void vet_copied_handles(const DynAstProgram *a, const DynSource *s) {
@@ -770,19 +888,30 @@ static bool vet_passed_local(const DynAstProgram *a, DynExprId id, uint32_t *loc
 }
 static void vet_format_templates(DynAstProgram *a, const DynSource *s) {
   if (!a->function_count || !a->local_count) return;
+  uint32_t walker = UINT32_MAX;
+  for (uint32_t f = 0; f < a->function_count; ++f) {
+    const DynAstFn *fn = &a->functions[f];
+    if (fn->is_generic || fn->foreign) continue;
+    if (vet_template_walker(s, fn)) {
+      walker = f;
+      break;
+    }
+  }
+  if (walker == UINT32_MAX) return;
   uint32_t *seen = NULL;
   size_t seen_capacity = 0;
   VetTemplateFn *found = malloc(a->function_count * sizeof(*found));
   uint32_t *owner = malloc(a->local_count * sizeof(*owner));
   int32_t *param = malloc(a->local_count * sizeof(*param));
-  if (!found || !owner || !param) goto done;
-  uint32_t walker = UINT32_MAX;
+  if (!found || !owner || !param) {
+    a->allocation_failed = true;
+    goto done;
+  }
   for (size_t i = 0; i < a->local_count; ++i) owner[i] = UINT32_MAX;
   for (uint32_t f = 0; f < a->function_count; ++f) {
     const DynAstFn *fn = &a->functions[f];
     found[f] = (VetTemplateFn){-1, -1};
     if (fn->is_generic || fn->foreign) continue;
-    if (walker == UINT32_MAX && vet_template_walker(s, fn)) walker = f;
     for (uint32_t p = 0; p < fn->param_count; ++p) {
       uint32_t local = a->params[fn->param_start + p].local_id;
       if (local < a->local_count) { owner[local] = f; param[local] = (int32_t)p; }
@@ -792,7 +921,6 @@ static void vet_format_templates(DynAstProgram *a, const DynSource *s) {
       param[fn->variadic_local_id] = (int32_t)fn->param_count;
     }
   }
-  if (walker == UINT32_MAX) goto done;
   /* To a fixed point: a wrapper of a wrapper is found on a later pass. */
   for (unsigned pass = 0; pass < 32; ++pass) {
     bool changed = false;
@@ -2515,6 +2643,12 @@ void sema_vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *errors
   free(entry_arg);
 }
 
+void sema_run_correctness_passes(DynAstProgram *a, const DynSource *s) {
+    vet_unreleased_nocopy(a, s);
+    vet_use_after_take(a, s);
+    vet_format_templates(a, s);
+}
+
 void sema_run_vet_passes(Sema *sema, DynAstProgram *a, const DynSource *s) {
     for (size_t i = 0; i < a->statement_count; ++i) {
       const DynAstStmt *st = &a->statements[i];
@@ -2523,10 +2657,7 @@ void sema_run_vet_passes(Sema *sema, DynAstProgram *a, const DynSource *s) {
         sema_vet_note(s, st->name, false, "local is never used");
     }
     vet_copied_handles(a, s);
-    vet_unreleased_nocopy(a, s);
-    vet_use_after_take(a, s);
     vet_unread_state(a, s);
-    vet_format_templates(a, s);
     vet_regions(sema, a, s);
     {
       bool any_nonconst_typeof = false;

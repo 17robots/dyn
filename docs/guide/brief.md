@@ -134,7 +134,7 @@ fn main() i32 {
 Iterators advance with `next(&it)` returning `bool` (or `bool!E` when advancing
 can fail) and store the current element in `it.item`:
 `for try fs.next_entry(&directory) { entry := directory.item ... }`, or
-`for bytes.next(&lines) { line := lines.item ... }`. OS resource handles
+`for bytes.next_line(&lines) { line := lines.item ... }`. OS resource handles
 (`fs.File`, `net.Connection`, `process.Child`, etc.) are `nocopy struct` values
 closed with explicit `defer` (`defer fs.close(&file)`); cleanup cannot fail.
 
@@ -171,9 +171,9 @@ browser.
 | `core/io` | `Reader`, `Writer`, `read`, `write`, `copy`, `print_to`, `Cursor`, `IoErr` |
 | `core/fmt` | `Buffer`, `print`, `{x}`, `{X}`, `{:<8}`, `{:08x}`, `{:04}`, `{:.2}`, `write_f64_shortest` |
 | `core/bufio` | `reader(console.stdin(), storage)`, `read_line`, buffered `writer` |
-| `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `copy_file_in`, `remove_tree_in`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all`, `atomic_begin`/`atomic_commit` |
-| `std/process` | `start().args`, `current_directory`, `set_current_directory`, `process_id`, `exit`, `environment`, `spawn`, `wait` |
-| `core/encoding/json` | `parse`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
+| `std/fs` | `open`, `create`, `read`, `write`, `close`, `read_all`, `write_all`, `write_atomic`, `write_atomic_text`, `copy_file_in`, `remove_tree_in`, `exists`, `list`, `remove`, `rename`, `metadata`, `make_directory`, `make_directory_all` |
+| `std/process` | `start().args`, `current_directory`, `set_current_directory`, `process_id`, `exit`, `environment`, `spawn`, `wait`, `run`, `run_with`, `run_checked` |
+| `core/encoding/json` | `parse`, `marshal`, `unmarshal`, `get<T>(value, key)`, `is_string`, `is_number`, `writer` |
 | `core/strings` | `format`, `format_u64`, `Builder`, `split`, `join`, `concat`, `ascii_lower`, `integers` |
 | `core/bytes` | `equal`, `find`, `cut`, `trim`, `lines`, `fields`, `contains`, `starts_with`, `ends_with`, `glob_match` |
 | `core/parse` | `value<T>(text)`, every integer in a line: `integers`/`next_integer`, `integers_to(storage, text)` |

@@ -251,6 +251,44 @@ fn main() {
 ''', expect_runtime_fail='borrowed by an active scope', label='panic-active-pin-clear')
 print('PASS panic-active-pin-clear')
 
+run_dyn(r'''use "core/mem"
+use "std/console"
+use "std/process"
+
+struct Doc {
+  title: str,
+  tags: []str,
+  mem: region,
+}
+
+fn read_doc(d: *const Doc) usize {
+  s := d.title
+  return s.len
+}
+
+fn main() {
+  d: Doc
+  in d.mem {
+    d.title = mem.clone("hello-borrow")
+    d.tags = #alloc_many(str, 2)
+    d.tags[0] = mem.clone("alpha")
+    d.tags[1] = mem.clone("beta")
+  }
+  s := d.title
+  t1 := d.tags[1]
+  t_sub := d.tags[1..]
+  n := read_doc(&d)
+  program := process.start()
+  has_arg0 := false
+  if program.args.len > 0 {
+    arg0 := program.args[0]
+    has_arg0 = arg0.len > 0
+  }
+  console.println("{}:{}:{}:{}:{}", s, t1, t_sub[0], n, has_arg0)
+}
+''', expect_stdout='hello-borrow:beta:beta:12:true\n', label='region-struct-local-borrow')
+print('PASS region-struct-local-borrow')
+
 # 3. Compile-time negative tests
 NEGATIVES = [
     ('alloc-no-region', 'fn main() {\n  _ = #alloc(i64)\n}\n', '#alloc requires an active region'),
@@ -271,8 +309,16 @@ NEGATIVES = [
      'cannot #take an active lexical'),
     ('clone-nocopy', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  region {\n    _ = mem.clone(d)\n  }\n}\n',
      'mem.clone cannot clone a nocopy struct'),
-    ('borrow-doc-to-local', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  in d.mem {\n    d.title = mem.clone("x")\n  }\n  s := d.title\n  _ = s\n}\n',
-     'cannot store borrowed reference from a region-owning struct'),
+    ('borrow-temp-doc-to-local', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn make_doc() Doc {\n  d: Doc\n  in d.mem { d.title = mem.clone("x") }\n  return #take(&d)\n}\nfn main() {\n  s := make_doc().title\n  _ = s\n}\n',
+     'cannot store borrowed reference from a temporary region-owning struct'),
+    ('borrow-doc-after-clear', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  in d.mem { d.title = mem.clone("x") }\n  s := d.title\n  #clear(&d.mem)\n  _ = s\n}\n',
+     'borrowed reference cannot be used after its container was modified'),
+    ('borrow-doc-after-take', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  d: Doc\n  in d.mem { d.title = mem.clone("x") }\n  s := d.title\n  d2 := #take(&d)\n  _ = d2.title\n  _ = s\n}\n',
+     'borrowed reference cannot be used after its container was modified'),
+    ('borrow-doc-return-escape', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn bad() str in region {\n  d: Doc\n  in d.mem { d.title = mem.clone("x") }\n  s := d.title\n  return s\n}\nfn main() {\n  region { _ = bad() }\n}\n',
+     'returned value escapes its enclosing region'),
+    ('borrow-doc-outer-escape', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  outer: str = ""\n  if true {\n    d: Doc\n    in d.mem { d.title = mem.clone("x") }\n    s := d.title\n    outer = s\n  }\n  _ = outer\n}\n',
+     'escapes its enclosing region'),
     ('thread-spawn-inner-region-ctx', '''#raw
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
