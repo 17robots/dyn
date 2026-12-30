@@ -472,10 +472,39 @@ fn parse_node_owned(cursor: *Cursor, depth: usize) *Value in region {
   return parse_number_owned(cursor, source, cursor.at, byte)
 }
 
+fn parse_number_borrowed(cursor: *Cursor, source: []const u8, start: usize, byte: u8) *Value in region {
+  end := start
+  if byte >= '1' && byte <= '9' {
+    end += 1
+    for end < source.len {
+      b := source[end]
+      if b < '0' || b > '9' { break }
+      end += 1
+    }
+    if end < source.len && (source[end] == '.' || source[end] == 'e' || source[end] == 'E') {
+      if !number(cursor) { return nil }
+      end = cursor.at
+    } else {
+      cursor.at = end
+    }
+  } else if byte == '0' && (start + 1 >= source.len || (source[start + 1] != '.' && source[start + 1] != 'e' && source[start + 1] != 'E' && (source[start + 1] < '0' || source[start + 1] > '9'))) {
+    end = start + 1
+    cursor.at = end
+  } else {
+    if !number(cursor) { return nil }
+    end = cursor.at
+  }
+  number_node := try_node(cursor, .Number)
+  if number_node == nil { return nil }
+  number_node.text = #cast(str, source[start..end])
+  return number_node
+}
+
 fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
+  source := cursor.source
   skip(cursor)
-  if cursor.at >= cursor.source.len { return nil }
-  byte := cursor.source[cursor.at]
+  if cursor.at >= source.len { return nil }
+  byte := source[cursor.at]
   if byte == '"' {
     content := decoded_string_borrowed(cursor)
     if cursor.failed { return nil }
@@ -498,7 +527,7 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
     if object {
       closing = '}'
     }
-    if cursor.at < cursor.source.len && cursor.source[cursor.at] == closing {
+    if cursor.at < source.len && source[cursor.at] == closing {
       cursor.at += 1
       return container
     }
@@ -508,20 +537,46 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
         key = decoded_string_borrowed(cursor)
         if cursor.failed { return nil }
         skip(cursor)
-        if cursor.at >= cursor.source.len || cursor.source[cursor.at] != ':' { return nil }
+        if cursor.at >= source.len || source[cursor.at] != ':' { return nil }
         cursor.at += 1
       }
-      child := parse_node_borrowed(cursor, depth + 1)
+      skip(cursor)
+      if cursor.at >= source.len { return nil }
+      vbyte := source[cursor.at]
+      child: *Value = nil
+      if vbyte == '"' {
+        content := decoded_string_borrowed(cursor)
+        if cursor.failed { return nil }
+        child = try_node(cursor, .String)
+        if child != nil { child.text = #cast(str, content) }
+      } else if (vbyte >= '0' && vbyte <= '9') || vbyte == '-' {
+        child = parse_number_borrowed(cursor, source, cursor.at, vbyte)
+      } else if vbyte == 't' {
+        if literal(cursor, "true") {
+          child = try_node(cursor, .Bool)
+          if child != nil { child.boolean = true }
+        }
+      } else if vbyte == 'f' {
+        if literal(cursor, "false") {
+          child = try_node(cursor, .Bool)
+        }
+      } else if vbyte == 'n' {
+        if literal(cursor, "null") {
+          child = try_node(cursor, .Null)
+        }
+      } else if vbyte == '{' || vbyte == '[' {
+        child = parse_node_borrowed(cursor, depth + 1)
+      }
       if child == nil { return nil }
       child.key = #cast(str, key)
       append(container, child)
       skip(cursor)
-      if cursor.at >= cursor.source.len { return nil }
-      if cursor.source[cursor.at] == closing {
+      if cursor.at >= source.len { return nil }
+      if source[cursor.at] == closing {
         cursor.at += 1
         return container
       }
-      if cursor.source[cursor.at] != ',' { return nil }
+      if source[cursor.at] != ',' { return nil }
       cursor.at += 1
       skip(cursor)
     }
@@ -541,12 +596,7 @@ fn parse_node_borrowed(cursor: *Cursor, depth: usize) *Value in region {
     if !literal(cursor, "null") { return nil }
     return try_node(cursor, .Null)
   }
-  start := cursor.at
-  if !number(cursor) { return nil }
-  number_node := try_node(cursor, .Number)
-  if number_node == nil { return nil }
-  number_node.text = #cast(str, cursor.source[start..cursor.at])
-  return number_node
+  return parse_number_borrowed(cursor, source, cursor.at, byte)
 }
 
 // Nodes, decoded strings, object keys, and number text all live in the active
@@ -799,7 +849,7 @@ fn region_sink_write_typed(s: *RegionSink, source: []const u8) usize!io.IoErr {
       }
     }
     if cap < need { cap = need }
-    grow_sink_in_stashed_region(s, cap)
+    if !try_grow_sink_in_stashed_region(s, cap) { fail .Capacity }
   }
   _ = slice.copy(s.buf[s.len..need], source)
   s.len = need

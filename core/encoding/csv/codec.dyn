@@ -17,62 +17,62 @@ fn csv_write_cell<T>(w: *Writer, value: *const T, end_record: bool) !io.IoErr {
     []u8 => { try write_field(w, value.*, end_record) }
     bool => {
       if value.* {
-        try write_field(w, "true", end_record)
+        try write_field_plain(w, "true", end_record)
       } else {
-        try write_field(w, "false", end_record)
+        try write_field_plain(w, "false", end_record)
       }
     }
     i64 => {
       buf: [32]u8
-      try write_field(w, fmt.i64_decimal_to(buf[..], value.*), end_record)
+      try write_field_plain(w, fmt.i64_decimal_to(buf[..], value.*), end_record)
     }
     i32 => {
       buf: [32]u8
-      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+      try write_field_plain(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
     }
     i16 => {
       buf: [32]u8
-      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+      try write_field_plain(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
     }
     i8 => {
       buf: [32]u8
-      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+      try write_field_plain(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
     }
     isize => {
       buf: [32]u8
-      try write_field(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
+      try write_field_plain(w, fmt.i64_decimal_to(buf[..], #cast(i64, value.*)), end_record)
     }
     u64 => {
       buf: [32]u8
-      try write_field(w, fmt.u64_decimal_to(buf[..], value.*), end_record)
+      try write_field_plain(w, fmt.u64_decimal_to(buf[..], value.*), end_record)
     }
     u32 => {
       buf: [32]u8
-      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+      try write_field_plain(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
     }
     u16 => {
       buf: [32]u8
-      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+      try write_field_plain(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
     }
     u8 => {
       buf: [32]u8
-      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+      try write_field_plain(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
     }
     usize => {
       buf: [32]u8
-      try write_field(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
+      try write_field_plain(w, fmt.u64_decimal_to(buf[..], #cast(u64, value.*)), end_record)
     }
     f64 => {
       buf: [48]u8
       fb := fmt.buffer(buf[..])
       fmt.write_f64_shortest(&fb, value.*)
-      try write_field(w, fmt.bytes(&fb), end_record)
+      try write_field_plain(w, fmt.bytes(&fb), end_record)
     }
     f32 => {
       buf: [48]u8
       fb := fmt.buffer(buf[..])
       fmt.write_f64_shortest(&fb, #cast(f64, value.*))
-      try write_field(w, fmt.bytes(&fb), end_record)
+      try write_field_plain(w, fmt.bytes(&fb), end_record)
     }
     _ => {
       #if #typeof(T).kind == TypeKind.Enum {
@@ -244,42 +244,137 @@ fn csv_decode_cell<T>(text: []const u8, dst: *T, at: usize) !parse.ParseErr in r
   }
 }
 
-fn csv_clone_cell<T>(dst: *T) !parse.ParseErr in region {
-  #case T {
-    str => {
-      if dst.len > 0 {
-        copied := #try_alloc_many(u8, dst.len) catch { fail .TooLarge(0) }
-        _ = slice.copy(copied, #cast([]const u8, dst.*))
-        dst.* = #cast(str, copied)
-      }
-    }
-    []const u8 => {
-      if dst.len > 0 {
-        copied := #try_alloc_many(u8, dst.len) catch { fail .TooLarge(0) }
-        _ = slice.copy(copied, dst.*)
-        dst.* = copied
-      }
-    }
-    []u8 => {
-      if dst.len > 0 {
-        copied := #try_alloc_many(u8, dst.len) catch { fail .TooLarge(0) }
-        _ = slice.copy(copied, dst.*)
-        dst.* = copied
-      }
-    }
-    _ => {}
-  }
-}
-
-fn csv_clone_row<T: struct>(row: *T) !parse.ParseErr in region {
-  #for f in #typeof(T).fields {
-    #if !#has_meta(f, Skip) {
-      try csv_clone_cell(&#field(row, f))
-    }
-  }
-}
-
 const CsvUnmapped: usize = math.max_value<usize>()
+
+struct BorrowedField {
+  text: []const u8,
+  end_record: bool,
+  end_input: bool,
+}
+
+// Private zero-copy field scanner for unmarshal_rows. Borrows state.source
+// directly for unquoted fields and quoted fields without escaped quotes;
+// unescapes "" into stack_buf (or heap_buf when > stack_buf.len).
+// Returns 0 at EOF, 1 when out_field is populated, or required buffer size (> 1)
+// when heap_buf must be grown before retrying (leaving state untouched).
+fn csv_next_borrowed(state: *Scanner, stack_buf: []u8, heap_buf: []u8, out_field: *BorrowedField) usize!parse.ParseErr {
+  if state.final_returned {
+    out_field.* = BorrowedField{}
+    return 0
+  }
+  source := state.source
+  at := state.offset
+  text: []const u8
+  if at < source.len && source[at] == '"' {
+    at += 1
+    content_start := at
+    content_end := at
+    has_escaped := false
+    closed := false
+    for at < source.len {
+      if source[at] == '"' {
+        if at + 1 < source.len && source[at + 1] == '"' {
+          has_escaped = true
+          at += 2
+        } else {
+          closed = true
+          content_end = at
+          at += 1
+          break
+        }
+      } else {
+        at += 1
+      }
+    }
+    if !closed { fail fail_at(state, false) }
+    if at < source.len && source[at] != ',' && source[at] != '\n' && source[at] != '\r' {
+      fail fail_at(state, false)
+    }
+    if !has_escaped {
+      text = source[content_start..content_end]
+    } else {
+      raw_len := content_end - content_start
+      dst := stack_buf
+      if raw_len > stack_buf.len {
+        if raw_len > heap_buf.len { return raw_len }
+        dst = heap_buf
+      }
+      out_at: usize = 0
+      p := content_start
+      for p < content_end {
+        b := source[p]
+        dst[out_at] = b
+        out_at += 1
+        if b == '"' {
+          p += 2
+        } else {
+          p += 1
+        }
+      }
+      text = dst[..out_at]
+    }
+  } else {
+    start := at
+    for at < source.len {
+      byte := source[at]
+      if byte == ',' || byte == '\n' || byte == '\r' { break }
+      if byte == '"' { fail fail_at(state, false) }
+      at += 1
+    }
+    text = source[start..at]
+  }
+  end_record := false
+  if at == source.len {
+    state.final_returned = true
+    end_record = true
+  } else if source[at] == ',' {
+    at += 1
+  } else {
+    end_record = true
+    if source[at] == '\r' {
+      at += 1
+      if at < source.len && source[at] == '\n' {
+        at += 1
+      }
+    } else {
+      at += 1
+    }
+    if at == source.len {
+      state.final_returned = true
+    }
+  }
+  state.offset = at
+  out_field.* = BorrowedField{ text: text, end_record: end_record, end_input: state.final_returned }
+  return 1
+}
+
+fn csv_match_header<T: struct>(name: []const u8) usize {
+  nlen := name.len
+  #for f, fi in #typeof(T).fields {
+    #if !#has_meta(f, Skip) {
+      col_name: str
+      #if #has_meta(f, Col) {
+        col_name = #metaof(f, Col).name
+      } else {
+        col_name = f.name
+      }
+      cn := #cast([]const u8, col_name)
+      if nlen == cn.len && (nlen == 0 || name[0] == cn[0]) && bytes.equal(name, cn) { return fi }
+    }
+  }
+  return CsvUnmapped
+}
+
+fn csv_decode_field<T: struct>(row: *T, target: usize, text: []const u8, at: usize) !parse.ParseErr in region {
+  #for f, fi in #typeof(T).fields {
+    #if !#has_meta(f, Skip) {
+      if target == fi {
+        try csv_decode_cell(text, &#field(row, f), at)
+        return
+      }
+    }
+  }
+}
 
 // Parses CSV text with a header row and decodes each subsequent row into a T,
 // matching columns to struct fields by #meta(csv.Col).name or field name in any
@@ -291,40 +386,29 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
     return empty
   }
   region scratch(from: &out) {
-    field_buf := #try_alloc_many(u8, raw.len) catch { fail .TooLarge(0) }
+    unesc_stack: [512]u8
+    unesc_heap: []u8
     scan := scanner(raw)
 
-    // Parse header row and build column -> field slot mapping.
-    col_cap: usize = 16
+    // Parse header row and build column -> struct field index mapping.
+    col_map_stack: [64]usize
+    col_map: []usize = col_map_stack[..]
+    col_cap: usize = 64
     col_len: usize = 0
-    col_map := #try_alloc_many(usize, col_cap) catch { fail .TooLarge(0) }
     for {
-      more := try next(&scan, field_buf)
-      if !more { break }
-      field := scan.item
-      matched_slot := CsvUnmapped
-      slot: usize = 0
-      #for f in #typeof(T).fields {
-        #if !#has_meta(f, Skip) {
-          if matched_slot == CsvUnmapped {
-            col_name: str
-            #if #has_meta(f, Col) {
-              col_name = #metaof(f, Col).name
-            } else {
-              col_name = f.name
-            }
-            if bytes.equal(field.text, #cast([]const u8, col_name)) {
-              matched_slot = slot
-            }
-          }
-          slot += 1
-        }
+      field: BorrowedField
+      status := try csv_next_borrowed(&scan, unesc_stack[..], unesc_heap, &field)
+      if status > 1 {
+        unesc_heap = #try_alloc_many(u8, status) catch { fail .TooLarge(scan.offset) }
+        status = try csv_next_borrowed(&scan, unesc_stack[..], unesc_heap, &field)
       }
+      if status == 0 { break }
+      matched_slot := csv_match_header<T>(field.text)
       if col_len == col_cap {
         if col_cap > math.max_value<usize>() / 2 { fail .TooLarge(scan.offset) }
         next_cap := col_cap * 2
         next_map := #try_alloc_many(usize, next_cap) catch { fail .TooLarge(scan.offset) }
-        for j in 0..col_len { next_map[j] = col_map[j] }
+        _ = slice.copy(next_map[..col_len], col_map[..col_len])
         col_map = next_map
         col_cap = next_cap
       }
@@ -333,65 +417,68 @@ pub fn unmarshal_rows<T: struct>(source: str) []T!parse.ParseErr in region out {
       if field.end_record { break }
     }
 
-    // Parse data rows in scratch, then clone strings and final slice into out.
+    // Parse data rows: decode strings once directly into out; grow row buffer in scratch.
     row_cap: usize = 16
     row_len: usize = 0
     rows := #try_alloc_many(T, row_cap) catch { fail .TooLarge(scan.offset) }
-    for {
-      row_start := scan.offset
-      more := try next(&scan, field_buf)
-      if !more { break }
-      first_field := scan.item
-      // Skip a single trailing empty line if present.
-      if first_field.end_record && first_field.end_input && first_field.text.len == 0 && col_len > 1 {
-        break
-      }
-      row: T
-      col: usize = 0
-      field := first_field
-      field_at := row_start
+    in out {
       for {
-        if col < col_len && col_map[col] != CsvUnmapped {
-          target := col_map[col]
-          slot: usize = 0
-          #for f in #typeof(T).fields {
-            #if !#has_meta(f, Skip) {
-              if slot == target {
-                try csv_decode_cell(field.text, &#field(row, f), field_at)
-              }
-              slot += 1
+        row_start := scan.offset
+        first_field: BorrowedField
+        status := try csv_next_borrowed(&scan, unesc_stack[..], unesc_heap, &first_field)
+        if status > 1 {
+          in scratch {
+            unesc_heap = #try_alloc_many(u8, status) catch { fail .TooLarge(scan.offset) }
+          }
+          status = try csv_next_borrowed(&scan, unesc_stack[..], unesc_heap, &first_field)
+        }
+        if status == 0 { break }
+        // Skip a single trailing empty line if present.
+        if first_field.end_record && first_field.end_input && first_field.text.len == 0 && col_len > 1 {
+          break
+        }
+        row: T
+        col: usize = 0
+        field := first_field
+        field_at := row_start
+        for {
+          if col < col_len {
+            target := col_map[col]
+            if target != CsvUnmapped {
+              try csv_decode_field(&row, target, field.text, field_at)
             }
           }
+          col += 1
+          if field.end_record { break }
+          field_at = scan.offset
+          next_status := try csv_next_borrowed(&scan, unesc_stack[..], unesc_heap, &field)
+          if next_status > 1 {
+            in scratch {
+              unesc_heap = #try_alloc_many(u8, next_status) catch { fail .TooLarge(scan.offset) }
+            }
+            next_status = try csv_next_borrowed(&scan, unesc_stack[..], unesc_heap, &field)
+          }
+          if next_status == 0 { break }
         }
-        col += 1
-        if field.end_record { break }
-        field_at = scan.offset
-        next_more := try next(&scan, field_buf)
-        if !next_more { break }
-        field = scan.item
+        if row_len == row_cap {
+          if row_cap > math.max_value<usize>() / 2 { fail .TooLarge(scan.offset) }
+          next_cap := row_cap * 2
+          in scratch {
+            next_rows := #try_alloc_many(T, next_cap) catch { fail .TooLarge(scan.offset) }
+            _ = slice.copy(next_rows[..row_len], rows[..row_len])
+            rows = next_rows
+          }
+          row_cap = next_cap
+        }
+        rows[row_len] = row
+        row_len += 1
       }
-      if row_len == row_cap {
-        if row_cap > math.max_value<usize>() / 2 { fail .TooLarge(scan.offset) }
-        next_cap := row_cap * 2
-        next_rows := #try_alloc_many(T, next_cap) catch { fail .TooLarge(scan.offset) }
-        for j in 0..row_len { next_rows[j] = rows[j] }
-        rows = next_rows
-        row_cap = next_cap
-      }
-      rows[row_len] = row
-      row_len += 1
-    }
-
-    in out {
       if row_len == 0 {
         empty: []T
         return empty
       }
       result := #try_alloc_many(T, row_len) catch { fail .TooLarge(scan.offset) }
-      for i in 0..row_len {
-        result[i] = rows[i]
-        try csv_clone_row(&result[i])
-      }
+      _ = slice.copy(result, rows[..row_len])
       return result
     }
   }

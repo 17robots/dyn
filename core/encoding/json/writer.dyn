@@ -98,7 +98,11 @@ fn grow_region(target: *Writer, need: usize) {
     }
   }
   if cap < want { cap = want }
-  grow_writer_in_stashed_region(target, cap)
+  if !try_grow_writer_in_stashed_region(target, cap) {
+    target.sink_failed = true
+    target.sink_error = .Capacity
+    target.buffer.broken = true
+  }
 }
 
 fn failed(target: *const Writer) bool {
@@ -370,10 +374,7 @@ fn quoted(target: *Writer, value: []const u8) {
     if value.len + 2 <= fmt.remaining(&target.buffer) {
       destination := target.buffer.data[target.buffer.length..target.buffer.length + value.len + 2]
       destination[0] = '"'
-      text := destination[1..value.len + 1]
-      for k in 0..value.len {
-        text[k] = value[k]
-      }
+      _ = slice.copy(destination[1..value.len + 1], value)
       destination[value.len + 1] = '"'
       target.buffer.length += value.len + 2
       return
@@ -616,6 +617,7 @@ fn write_struct_at<T: struct>(target: *Writer, value: *const T, depth: usize) {
 fn write_slice_typed<E>(target: *Writer, elems: []const E, depth: usize) {
   array_begin(target)
   for i in 0..elems.len {
+    if failed(target) { break }
     write_typed(target, &elems[i], depth + 1)
   }
   array_end(target)

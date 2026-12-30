@@ -3,24 +3,50 @@
 // strings, numbers, bools, plain enums, distinct numeric types, and nullable
 // pointers). Uses #typeof metadata; no fixed caller buffer sizing required.
 
-fn marshal_region<T>(value: T, indent: usize) []u8!io.IoErr in region {
-  scratch: [512]u8
-  sink: io.Writer
-  counter := draining(scratch[..], sink, indent)
-  value_of(&counter, value)
-  try drain_finish(&counter)
-  size := counter.flushed
-  if size == 0 {
-    empty: []u8
-    return empty
+fn marshal_region<T>(value: T, indent: usize) []u8!io.IoErr in region out {
+  try_fast := true
+  #if #typeof(T).kind == TypeKind.Slice {
+    if value.len > 512 {
+      try_fast = false
+    }
   }
-  output := #try_alloc_many(u8, size) catch { fail .Capacity }
-  target := writer(output)
-  target.indent = indent
-  value_of(&target, value)
-  written := finish(&target) catch { #panic("json: the counted size does not match the output") }
-  if written.len != size { #panic("json: the counted size does not match the output") }
-  return output
+  if try_fast {
+    fast_buf: [1024]u8
+    fast := writer(fast_buf[..])
+    fast.indent = indent
+    value_of(&fast, value)
+    if fast.invalid { fail .InvalidInput }
+    if !failed(&fast) {
+      written := finish(&fast) catch { fail .InvalidInput }
+      if written.len == 0 {
+        empty: []u8
+        return empty
+      }
+      output := #try_alloc_many(u8, written.len) catch { fail .Capacity }
+      _ = slice.copy(output, #cast([]const u8, written))
+      return output
+    }
+  }
+  region scratch {
+    initial := #try_alloc_many(u8, 4096) catch { fail .Capacity }
+    target := Writer{
+      buffer: fmt.buffer(initial),
+      indent: indent,
+      out: stash_active_region(),
+    }
+    value_of(&target, value)
+    if target.sink_failed { fail target.sink_error }
+    written := finish(&target) catch { fail .InvalidInput }
+    if written.len == 0 {
+      empty: []u8
+      return empty
+    }
+    in out {
+      output := #try_alloc_many(u8, written.len) catch { fail .Capacity }
+      _ = slice.copy(output, #cast([]const u8, written))
+      return output
+    }
+  }
 }
 
 // Encodes value as compact JSON in the active region, sizing the allocation exactly.
@@ -50,24 +76,59 @@ fn decode_number_value<N>(value: *const Value) N!parse.ParseErr {
   return try parse.value<N>(value.text)
 }
 
-fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr in region {
+struct CloneStrings {}
+struct BorrowStrings {}
+
+fn decode_typed<T, Mode>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr in region {
   if value == nil || value.kind == .Missing { fail .Invalid(0) }
   if depth > MaxDepth { fail .TooLarge(0) }
   #case T {
     i64 => { dst.* = try decode_number_value<i64>(value) }
     str => {
       if value.kind != .String { fail .Invalid(0) }
-      dst.* = value.text
+      if value.text.len == 0 {
+        dst.* = ""
+      } else {
+        #case Mode {
+          CloneStrings => {
+            copied := #try_alloc_many(u8, value.text.len) catch { fail .TooLarge(0) }
+            _ = slice.copy(copied, #cast([]const u8, value.text))
+            dst.* = #cast(str, copied)
+          }
+          _ => {
+            dst.* = value.text
+          }
+        }
+      }
     }
     []const u8 => {
       if value.kind != .String { fail .Invalid(0) }
-      dst.* = #cast([]const u8, value.text)
+      if value.text.len == 0 {
+        empty: []const u8
+        dst.* = empty
+      } else {
+        #case Mode {
+          CloneStrings => {
+            copied := #try_alloc_many(u8, value.text.len) catch { fail .TooLarge(0) }
+            _ = slice.copy(copied, #cast([]const u8, value.text))
+            dst.* = copied
+          }
+          _ => {
+            dst.* = #cast([]const u8, value.text)
+          }
+        }
+      }
     }
     []u8 => {
       if value.kind != .String { fail .Invalid(0) }
-      copied := #try_alloc_many(u8, value.text.len) catch { fail .TooLarge(0) }
-      for i in 0..value.text.len { copied[i] = value.text[i] }
-      dst.* = copied
+      if value.text.len == 0 {
+        empty: []u8
+        dst.* = empty
+      } else {
+        copied := #try_alloc_many(u8, value.text.len) catch { fail .TooLarge(0) }
+        _ = slice.copy(copied, #cast([]const u8, value.text))
+        dst.* = copied
+      }
     }
     bool => {
       if value.kind != .Bool { fail .Invalid(0) }
@@ -89,17 +150,33 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
       #case info.kind {
         .Struct => {
           if value.kind != .Object { fail .Invalid(0) }
-          #for f in info.fields {
-            #if !#has_meta(f, Skip) {
-              field_key: str
-              #if #has_meta(f, Name) {
-                field_key = #metaof(f, Name).text
-              } else {
-                field_key = f.name
-              }
-              child := object_get(value, field_key)
-              if child.kind != .Missing && child.kind != .Null {
-                try decode_typed(child, &#field(dst, f), depth + 1)
+          seen: [#typeof(T).fields.len / 64 + 1]u64
+          child := value.first
+          for child != nil {
+            cur := child
+            child = child.next
+            ck := #cast([]const u8, cur.key)
+            ck_len := ck.len
+            #for f, fi in info.fields {
+              #if !#has_meta(f, Skip) {
+                field_key: str
+                #if #has_meta(f, Name) {
+                  field_key = #metaof(f, Name).text
+                } else {
+                  field_key = f.name
+                }
+                fk := #cast([]const u8, field_key)
+                if ck_len == fk.len && (ck_len == 0 || ck[0] == fk[0]) && bytes.equal(ck, fk) {
+                  word := fi >> 6
+                  mask := #cast(u64, 1) << (fi & 63)
+                  if (seen[word] & mask) == 0 {
+                    seen[word] |= mask
+                    if cur.kind != .Null {
+                      try decode_typed<_, Mode>(cur, &#field(dst, f), depth + 1)
+                    }
+                  }
+                  continue
+                }
               }
             }
           }
@@ -110,7 +187,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
           child := value.first
           for child != nil {
             if idx >= info.length { fail .TooLarge(0) }
-            try decode_typed(child, &(dst.*)[idx], depth + 1)
+            try decode_typed<_, Mode>(child, &(dst.*)[idx], depth + 1)
             idx += 1
             child = child.next
           }
@@ -126,7 +203,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
             idx: usize = 0
             child := value.first
             for child != nil {
-              try decode_typed(child, &elems[idx], depth + 1)
+              try decode_typed<_, Mode>(child, &elems[idx], depth + 1)
               idx += 1
               child = child.next
             }
@@ -138,7 +215,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
             dst.* = nil
           } else {
             ptr := #try_alloc(#type(info.element_id)) catch { fail .TooLarge(0) }
-            try decode_typed(value, ptr, depth + 1)
+            try decode_typed<_, Mode>(value, ptr, depth + 1)
             dst.* = ptr
           }
         }
@@ -167,7 +244,7 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
             #case dst.* {
               _(*p, cv) => {
                 #if cv.type_id != 0 {
-                  try decode_typed(payload_node, p, depth + 1)
+                  try decode_typed<_, Mode>(payload_node, p, depth + 1)
                 }
               }
             }
@@ -187,18 +264,23 @@ fn decode_typed<T>(value: *const Value, dst: *T, depth: usize) !parse.ParseErr i
 // T's zero/default values; unknown JSON object keys are ignored.
 pub fn decode<T>(value: *const Value) T!parse.ParseErr in region {
   result: T
-  try decode_typed(value, &result, 0)
+  try decode_typed<T, BorrowStrings>(value, &result, 0)
   return result
 }
 
 // Parses JSON source and decodes it directly into a typed Dyn value T.
-pub fn unmarshal<T>(source: str) T!parse.ParseErr in region {
-  root := try parse(source)
-  return try decode<T>(root)
+pub fn unmarshal<T>(source: str) T!parse.ParseErr in region out {
+  return try unmarshal_bytes<T>(#cast([]const u8, source))
 }
 
 // Parses raw UTF-8 JSON bytes and decodes them directly into a typed Dyn value T.
-pub fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region {
-  root := try parse_bytes(source)
-  return try decode<T>(root)
+pub fn unmarshal_bytes<T>(source: []const u8) T!parse.ParseErr in region out {
+  region scratch(from: &out) {
+    root := try parse_borrowed_bytes(source)
+    in out {
+      result: T
+      try decode_typed<T, CloneStrings>(root, &result, 0)
+      return result
+    }
+  }
 }
