@@ -148,6 +148,51 @@ fn pushable(connection: *const Connection) bool {
       (connection.mode == .Http2 && connection.h2 != nil))
 }
 
+const TopicBuckets: usize = 256
+
+fn topic_bucket(topic: u64) usize {
+  // Fibonacci hashing spreads sequential topic ids (0, 1, 2, ...) and arbitrary 64-bit hashes.
+  hashed := #wrapping(topic * 11400714819323198485)
+  return #cast(usize, hashed >> 56) & (TopicBuckets - 1)
+}
+
+fn topic_link(worker: *Worker, index: usize, topic: u64) {
+  connection := &worker.connections[index]
+  if connection.topic_linked {
+    topic_unlink(worker, index)
+  }
+  connection.topic = topic
+  bucket := topic_bucket(topic)
+  head := worker.topic_buckets[bucket]
+  connection.topic_prev = 0
+  connection.topic_next = head
+  if head != 0 {
+    worker.connections[head - 1].topic_prev = index + 1
+  }
+  worker.topic_buckets[bucket] = index + 1
+  connection.topic_linked = true
+  worker.topic_count += 1
+}
+
+fn topic_unlink(worker: *Worker, index: usize) {
+  connection := &worker.connections[index]
+  if !connection.topic_linked { return }
+  prev := connection.topic_prev
+  next := connection.topic_next
+  if prev != 0 {
+    worker.connections[prev - 1].topic_next = next
+  } else {
+    worker.topic_buckets[topic_bucket(connection.topic)] = next
+  }
+  if next != 0 {
+    worker.connections[next - 1].topic_prev = prev
+  }
+  connection.topic_prev = 0
+  connection.topic_next = 0
+  connection.topic_linked = false
+  worker.topic_count -= 1
+}
+
 fn mark_inbox_dirty(worker: *Worker, dirty_count: *usize, index: usize) {
   connection := &worker.connections[index]
   if connection.active && !connection.inbox_dirty {
@@ -177,15 +222,20 @@ fn read_inbox(worker: *Worker) {
     item := inbox.posts[half][i]
     payload := inbox.bytes[half][item.offset..item.offset + item.length]
     if item.kind == .Publish {
-      for c in 0..worker.slots_used {
-        connection := &worker.connections[c]
-        if pushable(connection) && connection.mode == .Http2 && !connection.close_after {
-          worker.config.http2.deliver(worker, connection, item, payload)
-          mark_inbox_dirty(worker, &dirty_count, c)
-        } else if pushable(connection) && connection.topic == item.topic && !connection.close_after {
-          worker.on_deliver(worker, c, item, payload)
-          mark_inbox_dirty(worker, &dirty_count, c)
+      if worker.topic_count > 0 {
+        node := worker.topic_buckets[topic_bucket(item.topic)]
+        for node != 0 {
+          c := node - 1
+          connection := &worker.connections[c]
+          node = connection.topic_next
+          if pushable(connection) && connection.mode != .Http2 && connection.topic == item.topic && !connection.close_after {
+            worker.on_deliver(worker, c, item, payload)
+            mark_inbox_dirty(worker, &dirty_count, c)
+          }
         }
+      }
+      if worker.config.http2.publish != nil && worker.h2.topic_count > 0 {
+        worker.config.http2.publish(worker, &dirty_count, item, payload)
       }
       continue
     }

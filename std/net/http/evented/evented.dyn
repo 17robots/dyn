@@ -265,8 +265,8 @@ pub fn storage_size(config: Config, worker_count: usize) usize {
 fn worker_storage(config: Config) usize {
   slots := slot_count(config)
   per_connection := #typeof(Connection).size + config.receive_size + config.send_size
-  // Per slot: its free-list, later-list, and inbox dirty-list entries.
-  per_worker := slots * (per_connection + 3 * #typeof(usize).size) + config.stack_size + scratch_size(config) + config.send_size + 4096
+  // Per slot: its free-list, later-list, and inbox dirty-list entries, plus per-topic buckets.
+  per_worker := slots * (per_connection + 3 * #typeof(usize).size) + TopicBuckets * #typeof(usize).size + config.stack_size + scratch_size(config) + config.send_size + 4096
   per_worker += config.overflow_send_count * (config.overflow_send_size + #typeof(usize).size)
   per_worker += config.upload_count * (config.upload_size + #typeof(usize).size)
   per_worker += slots * (config.job_size + 64 + 2 * #typeof(usize).size)
@@ -342,6 +342,8 @@ struct Connection {
   failed: bool,
   // Queued in Worker.dirty_list during the current read_inbox batch.
   inbox_dirty: bool,
+  // Linked in Worker.topic_buckets for O(subscribers) Publish fan-out.
+  topic_linked: bool,
   last_active: i64,
   // Monotonic timestamp when the current incomplete request head or handshake started (Slowloris protection).
   head_started: i64,
@@ -360,6 +362,9 @@ struct Connection {
   generation: u32,
   mode: Mode,
   topic: u64,
+  // One-based intrusive doubly-linked list links in Worker.topic_buckets (0 = none).
+  topic_prev: usize,
+  topic_next: usize,
   // run: the job, its functions and the request it answers. The request
   // borrows input, which stays put until finish runs.
   job_slot: []u8,
@@ -421,6 +426,9 @@ pub nocopy struct Worker {
   later_done: usize,
   // Connections touched by the current read_inbox batch and waiting to settle.
   dirty_list: []usize,
+  // Per-topic subscriber hash buckets (1-based connection indices; 0 = empty).
+  topic_buckets: []usize,
+  topic_count: usize,
   // One past the highest slot ever taken. Free slots are reused last in,
   // first out, so scans over connections stop here, not at the capacity.
   slots_used: usize,
@@ -485,6 +493,8 @@ pub nocopy struct Worker {
   udp: isize,
   quic_listener: rawptr,
   quic_timer: i64,
+  quic_deadline: i64,
+  h3_dirty: bool,
   h3_connections: []usize,
   h3_count: usize,
   alt_svc: [48]u8,
@@ -856,6 +866,7 @@ fn reject(connection: *Connection, status: u16, body: []const u8, input: []const
 fn close_connection(worker: *Worker, index: usize) {
   connection := &worker.connections[index]
   if !connection.active { return }
+  topic_unlink(worker, index)
   connection.inbox_dirty = false
   reset_framing(connection)
   if connection.registered {
@@ -895,6 +906,7 @@ fn close_connection(worker: *Worker, index: usize) {
 }
 
 fn recycle(worker: *Worker, index: usize) {
+  topic_unlink(worker, index)
   connection := &worker.connections[index]
   if has_http2(worker.config) {
     worker.config.http2.release(worker, connection)
@@ -1460,11 +1472,19 @@ fn worker_loop(worker: *Worker) {
           timeout_ns = clock.Second - elapsed
         }
       }
-      if worker.quic_listener != nil && worker.quic_timer >= 0 {
-        // QUIC timers (acknowledgements, loss recovery) run in this loop.
-        quic_ns := worker.quic_timer * clock.Millisecond
-        if timeout_ns < 0 || quic_ns < timeout_ns {
-          timeout_ns = quic_ns
+      if worker.quic_listener != nil {
+        if worker.h3_dirty {
+          timeout_ns = 0
+        } else if worker.quic_timer >= 0 {
+          // QUIC timers (acknowledgements, loss recovery) run in this loop.
+          now := clock.monotonic_ns()
+          quic_ns: i64 = 0
+          if worker.quic_deadline > now {
+            quic_ns = worker.quic_deadline - now
+          }
+          if timeout_ns < 0 || quic_ns < timeout_ns {
+            timeout_ns = quic_ns
+          }
         }
       }
       waited := event.wait(&worker.queue, timeout_ns) catch err {
@@ -1484,7 +1504,10 @@ fn worker_loop(worker: *Worker) {
           read_inbox(worker)
           continue
         }
-        if item.token == QuicToken { continue }
+        if item.token == QuicToken {
+          worker.h3_dirty = true
+          continue
+        }
         raw_index := item.token & 0xffffffff
         if raw_index == 0 { continue }
         index := #cast(usize, raw_index - 1)
@@ -1509,7 +1532,8 @@ fn worker_loop(worker: *Worker) {
       worker.on_later(worker)
     }
     // Datagrams, timers, and whatever handlers and pushes wrote to QUIC.
-    if has_http3(worker.config) {
+    if has_http3(worker.config) &&
+      (worker.h3_dirty || (worker.quic_timer >= 0 && clock.monotonic_ns() >= worker.quic_deadline)) {
       worker.config.http3.poll(worker)
     }
     // Parked clients take slots from connections that have since gone idle.
@@ -1599,6 +1623,9 @@ fn take_connection(worker: *Worker) usize {
     connection.generation = 1
   }
   connection.inbox_dirty = false
+  connection.topic_linked = false
+  connection.topic_prev = 0
+  connection.topic_next = 0
   return index
 }
 
@@ -1611,6 +1638,7 @@ fn start_worker(worker: *Worker) !io.IoErr in region {
   worker.free = #alloc_many(usize, count)
   worker.later = #alloc_many(usize, count)
   worker.dirty_list = #alloc_many(usize, count)
+  worker.topic_buckets = #alloc_many(usize, TopicBuckets)
   worker.send_pool.backing = #alloc_many(u8, config.overflow_send_count * config.overflow_send_size)
   worker.send_pool.free = #alloc_many(usize, config.overflow_send_count)
   worker.send_pool.free_count = config.overflow_send_count

@@ -124,11 +124,15 @@ struct Stream {
   output_left: usize,
   output_chunks: http.ChunkReader,
   topic: u64,
+  // One-based intrusive doubly-linked list links in H2Pool.topic_buckets (0 = none).
+  topic_prev: usize,
+  topic_next: usize,
   // An extended CONNECT for :protocol websocket (RFC 8441 4).
   websocket_request: bool,
   frames: websocket.WebSocketMessageState,
   websocket_used: usize,
   close_sent: bool,
+  topic_linked: bool,
   // HTTP/3: the QUIC stream, and frame parsing across reads.
   handle: rawptr,
   frame_head: [16]u8,
@@ -171,6 +175,7 @@ struct H2 {
   // Jobs running for this connection's streams.
   jobs: usize,
   pool_index: usize,
+  connection_index: usize,
   // HTTP/3 (h3.dyn): the QUIC connection, our control stream, the client's
   // unidirectional streams and the code to close with.
   quic: bool,
@@ -222,6 +227,9 @@ struct H2Pool {
   body: []u8,
   // HTTP/3 stream reads.
   read: []u8,
+  // Per-topic subscriber hash buckets for HTTP/2 and HTTP/3 streams (1-based node ids; 0 = empty).
+  topic_buckets: []usize,
+  topic_count: usize,
 }
 
 // HTTP/2 for Config.http2: the calls the server makes into this file. A
@@ -237,6 +245,7 @@ pub struct Http2 {
   release: fn(*Worker, *Connection),
   job_done: fn(*Worker, usize),
   deliver: fn(*Worker, *Connection, Post, []const u8),
+  publish: fn(*Worker, *usize, Post, []const u8),
   job: fn(*Connection) []u8,
   run: fn(*Connection, rawptr, fn(rawptr), fn(*http.Response, *const http.Request, rawptr) !io.IoErr) !io.IoErr,
   receive_body: fn(*Connection, *http.Response, rawptr, fn(rawptr, []const u8) bool,
@@ -249,7 +258,7 @@ pub struct Http2 {
 // whose ALPN chose "h2".
 pub fn http2() Http2 {
   return Http2{ storage_size: h2_storage_size, valid: h2_valid, start: h2_start, serve: h2_serve, begin: h2_begin,
-    close_all: h2_close_all, release: h2_release, job_done: h2_job_done, deliver: h2_deliver, job: h2_job, run: h2_run,
+    close_all: h2_close_all, release: h2_release, job_done: h2_job_done, deliver: h2_deliver, publish: h2_publish, job: h2_job, run: h2_run,
     receive_body: h2_receive_body, open_stream: h2_open_stream, upgrade: h2_upgrade }
 }
 
@@ -261,7 +270,7 @@ fn h2_storage_size(config: Config) usize {
   if !has_http2(config) { return 0 }
   size := config.http2_connections * (#typeof(H2).size + #typeof(H2).alignment + #typeof(usize).size)
   size += config.http2_slots * (#typeof(Slot).size + config.receive_size + config.job_size + 64 + 2 * #typeof(usize).size)
-  size += 2 * config.receive_size + 2 * (MaxFrame + 1024) + h2_body_size(config) + 256
+  size += 2 * config.receive_size + 2 * (MaxFrame + 1024) + h2_body_size(config) + TopicBuckets * #typeof(usize).size + 256
   return size
 }
 
@@ -302,6 +311,8 @@ fn h2_start(worker: *Worker) in region {
   pool.head = #alloc_many(u8, MaxFrame + 1024)
   pool.encoded = #alloc_many(u8, MaxFrame + 1024)
   pool.body = #alloc_many(u8, h2_body_size(config))
+  pool.topic_buckets = #alloc_many(usize, TopicBuckets)
+  pool.topic_count = 0
 }
 
 // ---------------------------------------------------------------- frames
@@ -347,6 +358,7 @@ fn send_reset(connection: *Connection, stream: u64, code: u32) {
     index := find_stream(connection.h2, stream)
     if index != Http2Streams && connection.h2.streams[index].handle != nil {
       connection.worker.config.quic.reset(connection.h2.streams[index].handle, h3_code(code))
+      connection.worker.h3_dirty = true
     }
     return
   }
@@ -391,6 +403,7 @@ fn h2_fail(connection: *Connection, code: u32) {
 // SETTINGS. False when none is free; the client is told to go away.
 fn h2_begin(worker: *Worker, index: usize) bool {
   connection := &worker.connections[index]
+  topic_unlink(worker, index)
   pool := &worker.h2
   connection.mode = .Http2
   reset_framing(connection)
@@ -425,6 +438,7 @@ fn lease_h2(worker: *Worker, connection: *Connection) *H2 {
   h2.* = H2{}
   h2.decoder = hpack.decoder(h2.table_storage[..], h2.table_entries[..])
   h2.pool_index = slot
+  h2.connection_index = connection.index
   h2.send_window = 65535
   h2.initial_window = 65535
   h2.peer_frame = MaxFrame
@@ -442,6 +456,9 @@ fn settings_item(destination: []u8, id: u16, value: u32) {
 fn h2_release(worker: *Worker, connection: *Connection) {
   h2 := connection.h2
   if h2 == nil { return }
+  if h2.stream_count > 0 {
+    h2_close_all(worker, connection)
+  }
   pool := &worker.h2
   pool.free[pool.free_count] = h2.pool_index
   pool.free_count += 1
@@ -532,11 +549,57 @@ fn give_upload(connection: *Connection, stream: *Stream) {
   stream.upload = 0
 }
 
+fn h2_topic_node(h2: *const H2, stream_index: usize) usize {
+  return h2.pool_index * Http2Streams + stream_index + 1
+}
+
+fn h2_topic_link(worker: *Worker, h2: *H2, stream_index: usize, topic: u64) {
+  stream := &h2.streams[stream_index]
+  if stream.topic_linked {
+    h2_topic_unlink(worker, h2, stream_index)
+  }
+  stream.topic = topic
+  bucket := topic_bucket(topic)
+  head := worker.h2.topic_buckets[bucket]
+  node := h2_topic_node(h2, stream_index)
+  stream.topic_prev = 0
+  stream.topic_next = head
+  if head != 0 {
+    head_raw := head - 1
+    worker.h2.states[head_raw / Http2Streams].streams[head_raw % Http2Streams].topic_prev = node
+  }
+  worker.h2.topic_buckets[bucket] = node
+  stream.topic_linked = true
+  worker.h2.topic_count += 1
+}
+
+fn h2_topic_unlink(worker: *Worker, h2: *H2, stream_index: usize) {
+  stream := &h2.streams[stream_index]
+  if !stream.topic_linked { return }
+  prev := stream.topic_prev
+  next := stream.topic_next
+  if prev != 0 {
+    prev_raw := prev - 1
+    worker.h2.states[prev_raw / Http2Streams].streams[prev_raw % Http2Streams].topic_next = next
+  } else {
+    worker.h2.topic_buckets[topic_bucket(stream.topic)] = next
+  }
+  if next != 0 {
+    next_raw := next - 1
+    worker.h2.states[next_raw / Http2Streams].streams[next_raw % Http2Streams].topic_prev = prev
+  }
+  stream.topic_prev = 0
+  stream.topic_next = 0
+  stream.topic_linked = false
+  worker.h2.topic_count -= 1
+}
+
 // Ends a stream. A slot whose job still runs is freed when the job reports.
 fn close_stream(worker: *Worker, connection: *Connection, index: usize) {
   h2 := connection.h2
   stream := &h2.streams[index]
   if stream.phase == .Free { return }
+  h2_topic_unlink(worker, h2, index)
   if stream.phase == .WebSocket && worker.config.on_message != nil {
     peer := peer_of(worker, connection.index)
     peer.stream = stream.id
@@ -548,6 +611,7 @@ fn close_stream(worker: *Worker, connection: *Connection, index: usize) {
   if stream.handle != nil {
     worker.config.quic.free(stream.handle)
     stream.handle = nil
+    worker.h3_dirty = true
   }
   if stream.slot != 0 {
     slot := &worker.h2.slots[stream.slot - 1]
@@ -1868,6 +1932,9 @@ fn h2_job_done(worker: *Worker, slot_index: usize) {
     }
     return
   }
+  if connection.h2.quic {
+    worker.h3_dirty = true
+  }
   stream_index := find_stream(connection.h2, slot.stream_id)
   if slot.stream_id == 0 || stream_index == Http2Streams {
     // The stream was reset while its job ran.
@@ -1901,7 +1968,10 @@ fn h2_open_stream(connection: *Connection, response: *http.Response, options: ht
   _ = try http.respond_stream(response, options)
   stream = current_stream(connection)
   stream.phase = .Streaming
-  stream.topic = topic
+  h2_topic_link(connection.worker, connection.h2, connection.h2.current, topic)
+  if connection.h2.quic {
+    connection.worker.h3_dirty = true
+  }
   // The request bytes are no longer needed.
   if stream.slot != 0 {
     give_slot(connection.worker, stream.slot)
@@ -1932,6 +2002,29 @@ fn h2_publish_stream(worker: *Worker, connection: *Connection, i: usize, item: P
   }
 }
 
+fn h2_publish(worker: *Worker, dirty_count: *usize, item: Post, payload: []const u8) {
+  node := worker.h2.topic_buckets[topic_bucket(item.topic)]
+  for node != 0 {
+    raw := node - 1
+    pool_index := raw / Http2Streams
+    stream_index := raw % Http2Streams
+    h2 := &worker.h2.states[pool_index]
+    stream := &h2.streams[stream_index]
+    node = stream.topic_next
+    if stream.topic != item.topic { continue }
+    conn_index := h2.connection_index
+    connection := &worker.connections[conn_index]
+    if !pushable(connection) || connection.mode != .Http2 || connection.h2 != h2 || connection.close_after {
+      continue
+    }
+    h2_publish_stream(worker, connection, stream_index, item, payload)
+    if h2.quic {
+      worker.h3_dirty = true
+    }
+    mark_inbox_dirty(worker, dirty_count, conn_index)
+  }
+}
+
 fn h2_deliver(worker: *Worker, connection: *Connection, item: Post, payload: []const u8) {
   h2 := connection.h2
   if item.kind == .Publish {
@@ -1947,6 +2040,9 @@ fn h2_deliver(worker: *Worker, connection: *Connection, item: Post, payload: []c
       i := 64 + #cast(usize, #ctz(hi))
       hi &= hi - 1
       h2_publish_stream(worker, connection, i, item, payload)
+    }
+    if h2.quic {
+      worker.h3_dirty = true
     }
     return
   }
@@ -1967,6 +2063,9 @@ fn h2_deliver(worker: *Worker, connection: *Connection, item: Post, payload: []c
     return
   }
   if index == Http2Streams || h2.streams[index].phase != .Streaming { return }
+  if h2.quic {
+    worker.h3_dirty = true
+  }
   end := item.kind == .Close
   data := payload
   if end {
@@ -2083,7 +2182,7 @@ fn h2_upgrade(connection: *Connection, response: *http.Response, topic: u64) Pee
   stream = current_stream(connection)
   stream.output = .Done
   stream.phase = .WebSocket
-  stream.topic = topic
+  h2_topic_link(worker, h2, h2.current, topic)
   stream.frames = websocket.message_state(true)
   stream.websocket_used = 0
   // Messages assemble in the slot; the request bytes are done with.

@@ -15,7 +15,7 @@ pub fn open_stream(response: *http.Response, options: http.ResponseOptions, topi
   _ = try http.respond_stream(response, options)
   connection.mode = .Stream
   reset_framing(connection)
-  connection.topic = topic
+  topic_link(connection.worker, connection.index, topic)
   connection.worker.on_deliver = deliver
   return peer_of(connection.worker, connection.index)
 }
@@ -46,7 +46,7 @@ pub fn upgrade(response: *http.Response, request: *const http.Request, topic: u6
   response.finished = true
   connection.mode = .WebSocket
   reset_framing(connection)
-  connection.topic = topic
+  topic_link(connection.worker, connection.index, topic)
   connection.frames = websocket.message_state(true)
   connection.on_frames = websocket_frames
   connection.worker.on_deliver = deliver
