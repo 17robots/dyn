@@ -2733,7 +2733,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   }
   /* Split runtime_support ELF objects into per-function .text sections so
      linkers can garbage-collect unused helpers (race_access, fmod, trace_*). */
-  struct { size_t begin, size; unsigned sym; } split_funcs[256];
+  struct { size_t begin, size; unsigned sym; } split_funcs[1024];
   size_t split_count = 0;
   bool split_text = source->context.runtime_support && !ctx->dwarf && !ctx->t32 && !ctx->rv32 && !ctx->rv64 &&
                     !ctx->initializer_symbol && !ctx->dll_entry_symbol;
@@ -2742,7 +2742,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       if (!ctx->function_live[i] || ir->functions[i].foreign) continue;
       unsigned sym = ctx->function_symbols[i];
       if (!sym || symbols[sym].st_shndx != 1 || !symbols[sym].st_size) continue;
-      if (split_count >= 256) { split_text = false; break; }
+      if (split_count >= 1024) { split_text = false; break; }
       split_funcs[split_count].begin = (size_t)symbols[sym].st_value;
       split_funcs[split_count].size = (size_t)symbols[sym].st_size;
       split_funcs[split_count].sym = sym;

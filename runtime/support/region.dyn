@@ -13,6 +13,14 @@ const region_overflow_block_cap: usize = 32
 const region_sub_bins: usize = 4
 const region_sub_shard_cap: usize = 4
 const region_sub_overflow_cap: usize = 16
+const region_large_bins: usize = 2
+const region_large_shard_cap: usize = 2
+const region_large_overflow_cap: usize = 8
+const region_large_global_max_bytes: u64 = 16 * 1024 * 1024
+const region_va_recycle_max_commit: usize = 256 * 1024
+const region_va_shard_cap: usize = 2
+const region_va_overflow_cap: usize = 8
+const region_va_global_max: u64 = 16
 
 const region_page: usize = runtime_page_size
 const region_small_chunk: usize = 512
@@ -48,6 +56,7 @@ struct RegionLaneHdr {
   committed: usize,
   capacity: usize,
   next_va: usize,
+  touched: usize,
 }
 
 #assert(#typeof(RegionLaneHdr).size <= region_va_hdr_size, "RegionLaneHdr exceeds 64-byte lane prefix")
@@ -122,6 +131,17 @@ struct RegionSubShard {
   heads: [region_sub_bins]*RegionBlock,
 }
 
+// Per-shard bounded recycle lists for 128/256 KiB blocks and single-lane VA reservations
+// (64-byte cache-line sized on 64-bit to avoid cross-shard false sharing).
+struct RegionLargeShard {
+  counts: [region_large_bins]usize,
+  heads: [region_large_bins]*RegionBlock,
+  va_count: usize,
+  va_head: usize,
+  _pad0: usize,
+  _pad1: usize,
+}
+
 struct RegionStat {
   label_ptr: *const u8,
   label_len: usize,
@@ -136,6 +156,7 @@ struct RegionStat {
 // Per-thread shards; cold global lock only for --region-stats and cross-thread overflow batches.
 region_shards: [region_shard_count]RegionShard
 region_sub_shards: [region_shard_count]RegionSubShard
+region_large_shards: [region_shard_count]RegionLargeShard
 region_overflow_lock: u64
 region_overflow_small: *RegionFreeNode
 region_overflow_hdr: *RegionFreeNode
@@ -143,6 +164,12 @@ region_overflow_blocks: *RegionBlock
 region_overflow_block_count: usize
 region_overflow_sub_heads: [region_sub_bins]*RegionBlock
 region_overflow_sub_counts: [region_sub_bins]usize
+region_overflow_large_heads: [region_large_bins]*RegionBlock
+region_overflow_large_counts: [region_large_bins]usize
+region_overflow_va_head: usize
+region_overflow_va_count: usize
+region_large_cached_bytes: u64
+region_va_cached_count: u64
 region_stats_lock: u64
 region_stats_enabled: u64
 region_total_allocs: u64
@@ -168,6 +195,55 @@ fn region_sub_block_bin(sz: usize) isize {
   if sz == 16384 { return 2 }
   if sz == 32768 { return 3 }
   return -1
+}
+
+fn region_large_block_bin(sz: usize) isize {
+  if region_shard_count <= 1 || region_default_block() != region_default_block_64 { return -1 }
+  if sz == 131072 { return 0 }
+  if sz == 262144 { return 1 }
+  return -1
+}
+
+fn region_round_large_block(sz: usize) usize {
+  if region_shard_count <= 1 || region_default_block() != region_default_block_64 { return sz }
+  if sz > region_default_block_64 && sz <= 131072 { return 131072 }
+  if sz > 131072 && sz <= 262144 { return 262144 }
+  return sz
+}
+
+fn region_large_try_reserve_bytes(sz: u64) bool {
+  for true {
+    cur := atomic_load(&region_large_cached_bytes)
+    if cur + sz > region_large_global_max_bytes { return false }
+    if atomic_claim(&region_large_cached_bytes, cur, cur + sz) { return true }
+  }
+  return false
+}
+
+fn region_large_release_bytes(sz: u64) {
+  for true {
+    cur := atomic_load(&region_large_cached_bytes)
+    next: u64 = 0
+    if cur > sz { next = cur - sz }
+    if atomic_claim(&region_large_cached_bytes, cur, next) { return }
+  }
+}
+
+fn region_va_try_reserve_slot() bool {
+  for true {
+    cur := atomic_load(&region_va_cached_count)
+    if cur >= region_va_global_max { return false }
+    if atomic_claim(&region_va_cached_count, cur, cur + 1) { return true }
+  }
+  return false
+}
+
+fn region_va_release_slot() {
+  for true {
+    cur := atomic_load(&region_va_cached_count)
+    if cur == 0 { return }
+    if atomic_claim(&region_va_cached_count, cur, cur - 1) { return }
+  }
 }
 
 fn region_shard_lock(s: *RegionShard) {
@@ -699,6 +775,9 @@ fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
   // transfer list on cross-thread miss) unless --check-memory is enabled.
   alloc_sz := region_round_page(want)
   if alloc_sz < want { return nil }
+  if !dyn_memory_checks_enabled() {
+    alloc_sz = region_round_large_block(alloc_sz)
+  }
   if !dyn_memory_checks_enabled() && alloc_sz == region_default_block() {
     shard := region_pick_shard()
     region_shard_lock(shard)
@@ -754,6 +833,38 @@ fn region_try_take_block(h: *RegionHeader, min_payload: usize) *RegionBlock {
         return cached
       }
       region_shard_unlock(shard)
+    } else {
+      lbin := region_large_block_bin(alloc_sz)
+      if lbin >= 0 {
+        b := #cast(usize, lbin)
+        sidx := region_pick_shard_index()
+        shard := &region_shards[sidx]
+        lsub := &region_large_shards[sidx]
+        region_shard_lock(shard)
+        if lsub.heads[b] == nil {
+          region_overflow_acquire()
+          if region_overflow_large_heads[b] != nil {
+            ob := region_overflow_large_heads[b]
+            region_overflow_large_heads[b] = ob.next
+            if region_overflow_large_counts[b] > 0 { region_overflow_large_counts[b] -= 1 }
+            ob.next = lsub.heads[b]
+            lsub.heads[b] = ob
+            lsub.counts[b] += 1
+          }
+          region_overflow_release()
+        }
+        if lsub.heads[b] != nil {
+          cached := lsub.heads[b]
+          lsub.heads[b] = cached.next
+          if lsub.counts[b] > 0 { lsub.counts[b] -= 1 }
+          region_shard_unlock(shard)
+          region_large_release_bytes(#cast(u64, cached.size))
+          cached.next = nil
+          region_zero_touched(cached, hdr_sz)
+          return cached
+        }
+        region_shard_unlock(shard)
+      }
     }
   }
 
@@ -834,6 +945,36 @@ fn region_return_block(h: *RegionHeader, blk: *RegionBlock) {
         return
       }
       region_overflow_release()
+    } else {
+      lbin := region_large_block_bin(blk.size)
+      if lbin >= 0 {
+        b := #cast(usize, lbin)
+        sz64 := #cast(u64, blk.size)
+        if region_large_try_reserve_bytes(sz64) {
+          sidx := region_pick_shard_index()
+          shard := &region_shards[sidx]
+          lsub := &region_large_shards[sidx]
+          region_shard_lock(shard)
+          if lsub.counts[b] < region_large_shard_cap {
+            blk.next = lsub.heads[b]
+            lsub.heads[b] = blk
+            lsub.counts[b] += 1
+            region_shard_unlock(shard)
+            return
+          }
+          region_shard_unlock(shard)
+          region_overflow_acquire()
+          if region_overflow_large_counts[b] < region_large_overflow_cap {
+            blk.next = region_overflow_large_heads[b]
+            region_overflow_large_heads[b] = blk
+            region_overflow_large_counts[b] += 1
+            region_overflow_release()
+            return
+          }
+          region_overflow_release()
+          region_large_release_bytes(sz64)
+        }
+      }
     }
   }
   runtime_free_pages(#cast(u64, #cast(usize, blk)), #cast(u64, blk.size))
@@ -846,6 +987,102 @@ fn region_release_va_ranges(h: *RegionHeader) {
     h.va_next_lane = 0
     runtime_release_va(#cast(u64, va), region_va_reserve_size)
   }
+}
+
+fn region_va_take_cached() usize {
+  if region_shard_count <= 1 || dyn_memory_checks_enabled() { return 0 }
+  sidx := region_pick_shard_index()
+  shard := &region_shards[sidx]
+  lsub := &region_large_shards[sidx]
+  region_shard_lock(shard)
+  if lsub.va_head == 0 {
+    region_overflow_acquire()
+    if region_overflow_va_head != 0 {
+      va := region_overflow_va_head
+      lh := #cast(*RegionLaneHdr, va)
+      region_overflow_va_head = lh.next_va
+      if region_overflow_va_count > 0 { region_overflow_va_count -= 1 }
+      lh.next_va = lsub.va_head
+      lsub.va_head = va
+      lsub.va_count += 1
+    }
+    region_overflow_release()
+  }
+  if lsub.va_head != 0 {
+    va := lsub.va_head
+    lh := #cast(*RegionLaneHdr, va)
+    lsub.va_head = lh.next_va
+    lh.next_va = 0
+    if lsub.va_count > 0 { lsub.va_count -= 1 }
+    region_shard_unlock(shard)
+    region_va_release_slot()
+    return va
+  }
+  region_shard_unlock(shard)
+  return 0
+}
+
+fn region_clear_va_ranges(h: *RegionHeader) {
+  if h.va_base == 0 { return }
+  if h.va_next_lane == 0 { return }
+  if !dyn_memory_checks_enabled() && (h.flags & region_flag_zero_on_exit) == 0 && h.va_next_lane == 1 {
+    lh := #cast(*RegionLaneHdr, h.va_base)
+    if lh.committed > 0 && lh.committed <= region_va_recycle_max_commit {
+      max_payload := lh.committed - region_va_hdr_size
+      t := lh.touched
+      if t > max_payload { t = max_payload }
+      if t > 0 {
+        race_clear_range(#cast(u64, h.va_base + region_va_hdr_size), #cast(u64, t))
+      }
+      h.va_next_lane = 0
+      return
+    }
+  }
+  region_release_va_ranges(h)
+}
+
+fn region_return_va_range(h: *RegionHeader) {
+  if h.va_base == 0 { return }
+  va := h.va_base
+  lanes := h.va_next_lane
+  h.va_base = 0
+  h.va_next_lane = 0
+  if !dyn_memory_checks_enabled() && (h.flags & region_flag_zero_on_exit) == 0 && lanes <= 1 && region_shard_count > 1 {
+    lh := #cast(*RegionLaneHdr, va)
+    if lh.committed > 0 && lh.committed <= region_va_recycle_max_commit {
+      max_payload := lh.committed - region_va_hdr_size
+      t := lh.touched
+      if t > max_payload { t = max_payload }
+      if t > 0 {
+        race_clear_range(#cast(u64, va + region_va_hdr_size), #cast(u64, t))
+      }
+      if region_va_try_reserve_slot() {
+        sidx := region_pick_shard_index()
+        shard := &region_shards[sidx]
+        lsub := &region_large_shards[sidx]
+        region_shard_lock(shard)
+        if lsub.va_count < region_va_shard_cap {
+          lh.next_va = lsub.va_head
+          lsub.va_head = va
+          lsub.va_count += 1
+          region_shard_unlock(shard)
+          return
+        }
+        region_shard_unlock(shard)
+        region_overflow_acquire()
+        if region_overflow_va_count < region_va_overflow_cap {
+          lh.next_va = region_overflow_va_head
+          region_overflow_va_head = va
+          region_overflow_va_count += 1
+          region_overflow_release()
+          return
+        }
+        region_overflow_release()
+        region_va_release_slot()
+      }
+    }
+  }
+  runtime_release_va(#cast(u64, va), region_va_reserve_size)
 }
 
 fn region_release_blocks(h: *RegionHeader) {
@@ -895,7 +1132,7 @@ fn region_release_blocks(h: *RegionHeader) {
   for i in 0..8 {
     h.free_bins[i] = nil
   }
-  region_release_va_ranges(h)
+  region_return_va_range(h)
   for blk != nil {
     next := blk.next
     region_return_block(h, blk)
@@ -1108,6 +1345,7 @@ fn region_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
     region_panic("region: allocation size overflow")
   }
   min_need := size + align
+  had_stream_a := h.a_base != 0
   blk := region_take_block(h, min_need)
   blk.next = h.blocks
   h.blocks = blk
@@ -1116,8 +1354,9 @@ fn region_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
   h.a_cur = h.a_base
   h.a_end = #cast(usize, blk) + blk.size
   // Grow next block size geometrically up to region_max_block when not fixed by user.
-  // Only advance on normal block growth; a one-off jumbo allocation must not inflate future blocks.
-  if (h.flags & region_flag_user_block) == 0 {
+  // Only advance after the first Stream-A block so a region's initial Stream-B block
+  // still takes a cached default block, and never inflate on one-off jumbo allocations.
+  if had_stream_a && (h.flags & region_flag_user_block) == 0 {
     cur_bs := h.block_size
     if cur_bs == 0 { cur_bs = region_default_block() }
     if blk.size <= cur_bs {
@@ -1135,6 +1374,7 @@ fn region_try_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
   if (h.flags & region_flag_fixed) != 0 { return 0 }
   if size > ~#cast(usize, 0) - align { return 0 }
   min_need := size + align
+  had_stream_a := h.a_base != 0
   blk := region_try_take_block(h, min_need)
   if blk == nil { return 0 }
   blk.next = h.blocks
@@ -1143,7 +1383,7 @@ fn region_try_grow_stream_a(h: *RegionHeader, size: usize, align: usize) usize {
   h.a_base = #cast(usize, blk) + hdr_sz
   h.a_cur = h.a_base
   h.a_end = #cast(usize, blk) + blk.size
-  if (h.flags & region_flag_user_block) == 0 {
+  if had_stream_a && (h.flags & region_flag_user_block) == 0 {
     cur_bs := h.block_size
     if cur_bs == 0 { cur_bs = region_default_block() }
     if blk.size <= cur_bs {
@@ -1234,12 +1474,22 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
   if size <= region_va_lane_threshold || align > region_va_hdr_size { return nil }
   if size > region_va_lane_size - region_va_hdr_size { return nil }
   fresh_va := false
+  reused_lane0 := false
   if h.va_base == 0 {
-    base := runtime_reserve_va(region_va_reserve_size)
-    if base == 0 { return nil }
-    h.va_base = #cast(usize, base)
-    h.va_next_lane = 0
-    fresh_va = true
+    cached_va := region_va_take_cached()
+    if cached_va != 0 {
+      h.va_base = cached_va
+      h.va_next_lane = 0
+      reused_lane0 = true
+    } else {
+      base := runtime_reserve_va(region_va_reserve_size)
+      if base == 0 { return nil }
+      h.va_base = #cast(usize, base)
+      h.va_next_lane = 0
+      fresh_va = true
+    }
+  } else if h.va_next_lane == 0 {
+    reused_lane0 = true
   }
   if h.va_next_lane >= region_va_lane_count { return nil }
   lane_start := h.va_base + h.va_next_lane * region_va_lane_size
@@ -1249,6 +1499,26 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
   }
   if init_commit > region_va_lane_size {
     init_commit = region_va_lane_size
+  }
+  if reused_lane0 {
+    lh := #cast(*RegionLaneHdr, lane_start)
+    prev_committed := lh.committed
+    prev_touched := lh.touched
+    if init_commit > prev_committed {
+      if !runtime_commit_va(#cast(u64, lane_start + prev_committed), #cast(u64, init_commit - prev_committed)) {
+        return nil
+      }
+      prev_committed = init_commit
+    }
+    max_payload := prev_committed - region_va_hdr_size
+    if prev_touched > max_payload { prev_touched = max_payload }
+    if prev_touched > 0 {
+      region_zero(lane_start + region_va_hdr_size, prev_touched)
+    }
+    h.va_next_lane = 1
+    lh.* = RegionLaneHdr{ committed: prev_committed, capacity: region_va_lane_size, next_va: 0, touched: size }
+    region_record_alloc(h, size)
+    return #cast(rawptr, lane_start + region_va_hdr_size)
   }
   if !runtime_commit_va(#cast(u64, lane_start), #cast(u64, init_commit)) {
     if fresh_va {
@@ -1262,7 +1532,7 @@ fn region_va_try_alloc_lane(h: *RegionHeader, size: usize, align: usize) rawptr 
   }
   h.va_next_lane += 1
   lh := #cast(*RegionLaneHdr, lane_start)
-  lh.* = RegionLaneHdr{ committed: init_commit, capacity: region_va_lane_size, next_va: 0 }
+  lh.* = RegionLaneHdr{ committed: init_commit, capacity: region_va_lane_size, next_va: 0, touched: size }
   region_record_alloc(h, size)
   return #cast(rawptr, lane_start + region_va_hdr_size)
 }
@@ -1382,6 +1652,9 @@ pub fn dyn_region_realloc_buf(hdr: rawptr, old_ptr: rawptr, old_size: usize, new
         }
         lh.committed = next_commit
       }
+      if new_size > lh.touched {
+        lh.touched = new_size
+      }
       if new_size > old_size {
         region_record_growth(h, new_size - old_size)
       }
@@ -1492,8 +1765,8 @@ pub fn dyn_region_clear(hdr: rawptr) {
     return
   }
   region_stat_leave(h)
-  // Release any virtual address lanes (re-reserved lazily if needed again).
-  region_release_va_ranges(h)
+  // Retain single-lane small VA reservation across #clear; release multi-lane or oversized VA.
+  region_clear_va_ranges(h)
   // Keep primary block warm; return extra blocks.
   keep := h.blocks
   if keep != nil {

@@ -12,6 +12,10 @@ fn panic_raw(data: *const u8, size: u64) {
   dyn_panic(data, #cast(usize, size))
 }
 
+fn atomic_load(slot: *const u64) u64 {
+  return slot.*
+}
+
 fn atomic_claim(slot: *u64, expected: u64, desired: u64) bool {
   if slot.* != expected { return false }
   slot.* = desired
