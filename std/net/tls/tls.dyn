@@ -91,9 +91,10 @@ pub struct ServerConfig {
   alpn: []const u8,
 }
 
-struct TrafficKeys {
+nocopy struct TrafficKeys {
   key: [32]u8,
   iv: [12]u8,
+  aes_key: aes.Key,
   seq: u64,
   key_len: usize,
   active: bool,
@@ -141,6 +142,7 @@ fn zeroize(buf: []u8) {
 fn zeroize_traffic_keys(keys: *TrafficKeys) {
   zeroize(keys.key[..])
   zeroize(keys.iv[..])
+  aes.zeroize_key(&keys.aes_key)
   keys.seq = 0
   keys.key_len = 0
   keys.active = false
@@ -378,11 +380,15 @@ fn hkdf_extract_for(cipher_suite: u16, out: []u8, salt: []const u8, ikm: []const
 }
 
 fn set_traffic_keys(keys: *TrafficKeys, secret: []const u8, cipher_suite: u16) !io.IoErr {
-  keys.* = TrafficKeys{}
+  zeroize_traffic_keys(keys)
+  errdefer zeroize_traffic_keys(keys)
   keys.key_len = 32
   empty: [0]u8
   try hkdf_expand_label_for(cipher_suite, keys.key[..32], secret, "key", empty[..])
   try hkdf_expand_label_for(cipher_suite, keys.iv[..], secret, "iv", empty[..])
+  if cipher_suite != CIPHER_CHACHA20_POLY1305_SHA256 {
+    keys.aes_key = aes.make_key(keys.key[..32]) catch { fail .InvalidInput }
+  }
   keys.seq = 0
   keys.active = true
 }
@@ -427,22 +433,18 @@ fn build_cert_verify_input(out: []u8, transcript: []const u8) usize {
 
 // ---- Record layer ----
 
-fn send_record(session: *Session, content_type: u8, payload: []const u8) !io.IoErr {
+fn frame_record(session: *Session, dst: []u8, content_type: u8, payload: []const u8) usize!io.IoErr {
   if session.closed { fail .InvalidInput }
   if payload.len > MAX_PLAINTEXT { fail .InvalidInput }
   if !session.write_keys.active {
-    frame := session.scratch_buf[..5 + payload.len]
-    frame[0] = content_type
-    frame[1] = 0x03
-    frame[2] = 0x03
-    put_u16(frame, 3, #cast(u16, payload.len))
-    _ = slice.copy(frame[5..], payload)
-    write_all(session.output, frame) catch err {
-      session.closed = true
-      zeroize_session_secrets(session)
-      fail err
-    }
-    return
+    total := 5 + payload.len
+    if total > dst.len { fail .InvalidInput }
+    dst[0] = content_type
+    dst[1] = 0x03
+    dst[2] = 0x03
+    put_u16(dst, 3, #cast(u16, payload.len))
+    _ = slice.copy(dst[5..total], payload)
+    return total
   }
   if session.write_keys.seq >= MAX_RECORD_SEQ {
     session.closed = true
@@ -455,29 +457,35 @@ fn send_record(session: *Session, content_type: u8, payload: []const u8) !io.IoE
   plain[payload.len] = content_type
 
   ct_len := inner_len + 16
-  frame := session.scratch_buf[..5 + ct_len]
-  frame[0] = RECORD_APP_DATA
-  frame[1] = 0x03
-  frame[2] = 0x03
-  put_u16(frame, 3, #cast(u16, ct_len))
+  total := 5 + ct_len
+  if total > dst.len { fail .InvalidInput }
+  dst[0] = RECORD_APP_DATA
+  dst[1] = 0x03
+  dst[2] = 0x03
+  put_u16(dst, 3, #cast(u16, ct_len))
 
   nonce := compute_nonce(&session.write_keys)
-  out := frame[5..5 + ct_len]
+  out := dst[5..total]
   if session.cipher_suite == CIPHER_CHACHA20_POLY1305_SHA256 {
-    chacha.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], frame[..5], session.write_keys.key[..32], nonce[..]) catch {
+    chacha.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], dst[..5], session.write_keys.key[..32], nonce[..]) catch {
       session.closed = true
       zeroize_session_secrets(session)
       fail .InvalidInput
     }
   } else {
-    aes.seal(out[..inner_len], out[inner_len..ct_len], plain[..inner_len], frame[..5], session.write_keys.key[..32], nonce[..]) catch {
+    aes.seal_with(&session.write_keys.aes_key, out[..inner_len], out[inner_len..ct_len], plain[..inner_len], dst[..5], nonce[..]) catch {
       session.closed = true
       zeroize_session_secrets(session)
       fail .InvalidInput
     }
   }
   session.write_keys.seq += 1
-  write_all(session.output, frame) catch err {
+  return total
+}
+
+fn send_record(session: *Session, content_type: u8, payload: []const u8) !io.IoErr {
+  total := try frame_record(session, session.scratch_buf[..], content_type, payload)
+  write_all(session.output, session.scratch_buf[..total]) catch err {
     session.closed = true
     zeroize_session_secrets(session)
     fail err
@@ -549,7 +557,7 @@ fn recv_record(session: *Session, dst: []u8) ReceivedRecord!io.IoErr {
         fail .PermissionDenied
       }
     } else {
-      aes.open(dst[..ct_len], raw[..ct_len], raw[ct_len..rec_len], hdr[..], session.read_keys.key[..32], nonce[..]) catch {
+      aes.open_with(&session.read_keys.aes_key, dst[..ct_len], raw[..ct_len], raw[ct_len..rec_len], hdr[..], nonce[..]) catch {
         session.closed = true
         zeroize_session_secrets(session)
         fail .PermissionDenied
@@ -901,13 +909,16 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     leaf_der := chain_ders[0]
 
     // Multi-certificate X.509 chain & hostname validation (fail-closed).
+    leaf_cert: ParsedCert
+    leaf_ok := false
     if !config.insecure_skip_verify {
       anchors := config.anchors
       if anchors.len == 0 {
         anchors = try load_system_roots()
       }
       if anchors.len == 0 { fail .PermissionDenied }
-      try verify_cert_chain_at(chain_ders[..chain_count], anchors, config.hostname, config.now_unix)
+      try verify_cert_chain_at_with_leaf(chain_ders[..chain_count], anchors, config.hostname, config.now_unix, &leaf_cert)
+      leaf_ok = true
     }
 
     // Receive CertificateVerify and verify transcript signature.
@@ -921,8 +932,9 @@ pub fn client_handshake(input: io.Reader, output: io.Writer, config: ClientConfi
     if 8 + sig_len != cv_len { fail .InvalidInput }
     // Always verify CertificateVerify proof-of-possession when the server presents a parseable X.509 cert
     // (insecure_skip_verify skips CA chain/hostname checks, not key ownership).
-    leaf_cert: ParsedCert
-    leaf_ok := try_parse_cert(leaf_der, &leaf_cert)
+    if !leaf_ok {
+      leaf_ok = try_parse_cert(leaf_der, &leaf_cert)
+    }
     if !leaf_ok && !config.insecure_skip_verify { fail .PermissionDenied }
     if leaf_ok {
       if !config.insecure_skip_verify && leaf_cert.has_key_usage && !leaf_cert.digital_signature {
@@ -1130,8 +1142,14 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   pos += 40
   put_u24(sh[..], 1, pos - 4)
 
+  // Stage the entire server flight (ServerHello + EncryptedExtensions +
+  // Certificate + CertificateVerify + Server Finished) into a single buffer
+  // so it goes out in one write_all without Nagle/Delayed-ACK stalls.
+  flight: [5120]u8
+  flight_len: usize = 0
+
   transcript_update(&transcript, sh[..pos])
-  try send_record(session, RECORD_HANDSHAKE, sh[..pos])
+  flight_len += try frame_record(session, flight[flight_len..], RECORD_HANDSHAKE, sh[..pos])
 
   // Derive handshake traffic keys.
   shared: [32]u8
@@ -1149,12 +1167,12 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   try set_traffic_keys(&session.read_keys, client_hs[..hlen], chosen_cipher)
   try set_traffic_keys(&session.write_keys, server_hs[..hlen], chosen_cipher)
 
-  // Send EncryptedExtensions (empty).
+  // Stage EncryptedExtensions (empty).
   ee: [6]u8 = [HS_ENCRYPTED_EXTENSIONS, 0, 0, 2, 0, 0]
   transcript_update(&transcript, ee[..])
-  try send_record(session, RECORD_HANDSHAKE, ee[..])
+  flight_len += try frame_record(session, flight[flight_len..], RECORD_HANDSHAKE, ee[..])
 
-  // Send Certificate.
+  // Stage Certificate.
   if config.certificate_der.len > 4096 { fail .InvalidInput }
   cert_msg := session.read_buf[..4200]
   cert_msg[0] = HS_CERTIFICATE
@@ -1172,9 +1190,9 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   cpos += 2
   put_u24(cert_msg, 1, cpos - 4)
   transcript_update(&transcript, cert_msg[..cpos])
-  try send_record(session, RECORD_HANDSHAKE, cert_msg[..cpos])
+  flight_len += try frame_record(session, flight[flight_len..], RECORD_HANDSHAKE, cert_msg[..cpos])
 
-  // Send CertificateVerify.
+  // Stage CertificateVerify.
   cv_transcript: [48]u8
   _ = transcript_digest(&transcript, chosen_cipher, cv_transcript[..])
   cv_input: [146]u8
@@ -1201,9 +1219,9 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   put_u24(cv_msg[..], 1, 4 + sig_len)
   cv_total := 8 + sig_len
   transcript_update(&transcript, cv_msg[..cv_total])
-  try send_record(session, RECORD_HANDSHAKE, cv_msg[..cv_total])
+  flight_len += try frame_record(session, flight[flight_len..], RECORD_HANDSHAKE, cv_msg[..cv_total])
 
-  // Send Server Finished.
+  // Stage Server Finished.
   sf_transcript: [48]u8
   _ = transcript_digest(&transcript, chosen_cipher, sf_transcript[..])
   sf_msg: [52]u8
@@ -1211,7 +1229,9 @@ pub fn server_handshake(input: io.Reader, output: io.Writer, config: ServerConfi
   put_u24(sf_msg[..], 1, hlen)
   try compute_finished_verify(chosen_cipher, sf_msg[4..4 + hlen], server_hs[..hlen], sf_transcript[..hlen])
   transcript_update(&transcript, sf_msg[..4 + hlen])
-  try send_record(session, RECORD_HANDSHAKE, sf_msg[..4 + hlen])
+  flight_len += try frame_record(session, flight[flight_len..], RECORD_HANDSHAKE, sf_msg[..4 + hlen])
+
+  try write_all(session.output, flight[..flight_len])
 
   // Derive application traffic secrets.
   app_transcript: [48]u8
@@ -1266,6 +1286,10 @@ fn ratchet_secret(cipher: u16, secret: []u8) !io.IoErr {
 // Initiates a TLS 1.3 KeyUpdate (RFC 8446 §4.6.3), ratcheting write traffic keys.
 pub fn update_keys(session: *Session, request_peer_update: bool) !io.IoErr {
   if session.closed { fail .InvalidInput }
+  errdefer {
+    session.closed = true
+    zeroize_session_secrets(session)
+  }
   msg: [5]u8 = [HS_KEY_UPDATE, 0, 0, 1, 0]
   if request_peer_update {
     msg[4] = 1
@@ -1309,22 +1333,14 @@ fn handle_post_handshake(session: *Session, payload: []const u8) !io.IoErr {
     body := payload[pos + 4..pos + 4 + mlen]
     pos += 4 + mlen
     if htype == HS_KEY_UPDATE {
-      if mlen != 1 {
+      errdefer {
         session.closed = true
         zeroize_session_secrets(session)
-        fail .InvalidInput
       }
-      if session.key_updates >= MAX_KEY_UPDATES {
-        session.closed = true
-        zeroize_session_secrets(session)
-        fail .PermissionDenied
-      }
+      if mlen != 1 { fail .InvalidInput }
+      if session.key_updates >= MAX_KEY_UPDATES { fail .PermissionDenied }
       req := body[0]
-      if req > 1 {
-        session.closed = true
-        zeroize_session_secrets(session)
-        fail .InvalidInput
-      }
+      if req > 1 { fail .InvalidInput }
       hlen := cipher_hash_len(session.cipher_suite)
       if session.is_server {
         try ratchet_secret(session.cipher_suite, session.client_app_secret[..])

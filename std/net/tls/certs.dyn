@@ -762,13 +762,12 @@ fn check_anchor(
   return false
 }
 
-// Verifies a leaf-first X.509 certificate chain against explicit trust anchors,
-// optional hostname, and unix timestamp (0 defaults to current system wall clock).
-pub fn verify_cert_chain_at(
+fn verify_cert_chain_at_with_leaf(
   chain_ders: []const []const u8,
   anchors: []const []const u8,
   hostname: str,
   now_unix: i64,
+  out_leaf: *ParsedCert,
 ) !io.IoErr {
   clear_cert_error()
   if chain_ders.len == 0 {
@@ -795,9 +794,16 @@ pub fn verify_cert_chain_at(
     record_cert_error(.Malformed)
     fail .PermissionDenied
   }
+  leaf := parse_cert(chain_ders[0]) catch err {
+    case err {
+      .PermissionDenied => { record_cert_error(.UnsupportedExtension) }
+      _ => { record_cert_error(.Malformed) }
+    }
+    fail .PermissionDenied
+  }
   region scratch {
     parsed_chain := #alloc_many(ParsedCert, chain_ders.len)
-    for i in 0..chain_ders.len {
+    for i in 1..chain_ders.len {
       parsed_chain[i] = parse_cert(chain_ders[i]) catch err {
         case err {
           .PermissionDenied => { record_cert_error(.UnsupportedExtension) }
@@ -806,7 +812,6 @@ pub fn verify_cert_chain_at(
         fail .PermissionDenied
       }
     }
-    leaf := parsed_chain[0]
     if now < leaf.not_before {
       record_cert_error(.NotYetValid)
       fail .PermissionDenied
@@ -840,7 +845,10 @@ pub fn verify_cert_chain_at(
           slot := root_index.slots[spos]
           if slot.hash == sh {
             anchor := &root_index.parsed[slot.entry - 1]
-            if bytes.equal(cur.raw, anchor.raw) { return }
+            if bytes.equal(cur.raw, anchor.raw) {
+              out_leaf.* = leaf
+              return
+            }
           }
           spos = (spos + 1) & mask
         }
@@ -851,14 +859,20 @@ pub fn verify_cert_chain_at(
           slot := root_index.slots[ipos]
           if slot.hash == ih {
             anchor := &root_index.parsed[slot.entry - 1]
-            if check_anchor(&cur, anchor, intermediates_below, now, &hop_reason) { return }
+            if check_anchor(&cur, anchor, intermediates_below, now, &hop_reason) {
+              out_leaf.* = leaf
+              return
+            }
           }
           ipos = (ipos + 1) & mask
         }
       } else {
         // Direct match against a pinned anchor?
         for ai in 0..anchors.len {
-          if bytes.equal(cur.raw, anchors[ai]) { return }
+          if bytes.equal(cur.raw, anchors[ai]) {
+            out_leaf.* = leaf
+            return
+          }
         }
         // Signed directly by a trust anchor?
         for ai in 0..anchors.len {
@@ -867,7 +881,10 @@ pub fn verify_cert_chain_at(
             _ = bytes.find(anchors[ai], cur.issuer) catch { continue }
           }
           anchor := parse_cert(anchors[ai]) catch { continue }
-          if check_anchor(&cur, &anchor, intermediates_below, now, &hop_reason) { return }
+          if check_anchor(&cur, &anchor, intermediates_below, now, &hop_reason) {
+            out_leaf.* = leaf
+            return
+          }
         }
       }
       // Otherwise find the next intermediate CA in the presented chain.
@@ -911,6 +928,18 @@ pub fn verify_cert_chain_at(
     record_cert_error(.TooDeep)
     fail .PermissionDenied
   }
+}
+
+// Verifies a leaf-first X.509 certificate chain against explicit trust anchors,
+// optional hostname, and unix timestamp (0 defaults to current system wall clock).
+pub fn verify_cert_chain_at(
+  chain_ders: []const []const u8,
+  anchors: []const []const u8,
+  hostname: str,
+  now_unix: i64,
+) !io.IoErr {
+  leaf: ParsedCert
+  try verify_cert_chain_at_with_leaf(chain_ders, anchors, hostname, now_unix, &leaf)
 }
 
 // Verifies a leaf-first X.509 certificate chain against explicit trust anchors

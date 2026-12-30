@@ -768,8 +768,13 @@ needs an operating system.
 
 ## core/crypto/aesgcm
 
+- `nocopy struct Key { accel_keys: [240]u8, accel_powers: [64]u8, sliced: SlicedKey, hash: Hash, is_accel: bool, initialized: bool, }`: Expanded AES-256-GCM key and precomputed GHASH material, reusable across records with distinct nonces.
+- `fn make_key(source_key: []const u8) Key!`: Expands a 32-byte AES-256 key and precomputes its GHASH key/powers once for repeated seal_with / open_with calls.
+- `fn zeroize_key(key: *Key)`: Overwrites an expanded Key with zeros using volatile stores.
 - `fn seal(output: []u8, authentication: []u8, input: []const u8, aad: []const u8, source_key: []const u8, nonce: []const u8) !`: Exact in-place payload operation is allowed.
 - `fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []const u8, source_key: []const u8, nonce: []const u8) !`
+- `fn seal_with(key: *const Key, output: []u8, authentication: []u8, input: []const u8, aad: []const u8, nonce: []const u8) !`
+- `fn open_with(key: *const Key, output: []u8, input: []const u8, authentication: []const u8, aad: []const u8, nonce: []const u8) !`
 
 ## core/crypto/blake2b
 

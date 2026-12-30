@@ -1,4 +1,5 @@
 use binary "core/encoding/binary"
+use bytes "core/bytes"
 use core "core/crypto/core"
 // AES-256-GCM: FIPS 197 and SP 800-38D. Key 32 bytes, nonce 1 to 128 bytes,
 // tag 16 bytes. Callers must never reuse a nonce with the same key.
@@ -19,7 +20,7 @@ struct Sliced { q0: u64, q1: u64, q2: u64, q3: u64, q4: u64, q5: u64, q6: u64, q
 // The 15 round keys as the AES-256 key schedule's 60 words, little-endian.
 struct Schedule { words: [60]u32 }
 // The round keys in bitsliced form, each repeated for the four blocks.
-struct Key { rounds: [15]Sliced }
+struct SlicedKey { rounds: [15]Sliced }
 struct Block { high: u64, low: u64 }
 // GHASH's H in the forms the portable multiplication uses.
 struct Hash { h0: u64, h1: u64, h2: u64, h0r: u64, h1r: u64, h2r: u64 }
@@ -311,7 +312,7 @@ fn rotate32(x: u64) u64 {
   return (x >> 32) | #wrapping(x << 32)
 }
 // Encrypts the four blocks in s, which are in the input layout (see load).
-fn encrypt(key: *const Key, s: *Sliced) {
+fn encrypt(key: *const SlicedKey, s: *Sliced) {
   ortho(s)
   add_key(s, &key.rounds[0])
   for round in 1..14 {
@@ -387,8 +388,8 @@ fn schedule(source: []const u8) Schedule {
 fn nibbles(x: u64) u64 {
   return #wrapping(x * 15)
 }
-fn slice_key(source: *const Schedule) Key {
-  key: Key
+fn slice_key(source: *const Schedule) SlicedKey {
+  key: SlicedKey
   for r in 0..15 {
     low := pair_low(source.words[r * 4], source.words[r * 4 + 2])
     high := pair_low(source.words[r * 4 + 1], source.words[r * 4 + 3])
@@ -437,7 +438,7 @@ fn store_block(output: []u8, low: u64, high: u64) {
   binary.store_u64_le(output[8..16], second_half(low, high))
 }
 // Counter mode from counter j0 + 1, as GCM encrypts the payload.
-fn transform(key: *const Key, j0: Block, output: []u8, input: []const u8) {
+fn transform(key: *const SlicedKey, j0: Block, output: []u8, input: []const u8) {
   counter := #wrapping(#cast(u32, j0.low) + 1)
   at: usize = 0
   for at < input.len {
@@ -546,7 +547,7 @@ fn hash(state: Block, h: *const Hash, source: []const u8) Block {
   return result
 }
 // The counter block J0 for nonce, the tag mask E(J0) and the hash key.
-struct Setup { key: Key, h: Hash, j0: Block, mask: Block }
+struct Setup { key: SlicedKey, h: Hash, j0: Block, mask: Block }
 fn setup(source_key: []const u8, nonce: []const u8) Setup {
   words := schedule(source_key)
   defer core.zeroize_value(&words)
@@ -572,14 +573,91 @@ fn setup(source_key: []const u8, nonce: []const u8) Setup {
   result.mask = block_of(s.q0, s.q4)
   return result
 }
+fn tag_with(h: *const Hash, mask: Block, cipher: []const u8, aad: []const u8) Block {
+  result := hash(hash(Block{}, h, aad), h, cipher)
+  result = product(result, #cast(u64, aad.len) * 8, #cast(u64, cipher.len) * 8, h)
+  return Block{ high: result.high ^ mask.high, low: result.low ^ mask.low }
+}
 fn tag(setup: *const Setup, cipher: []const u8, aad: []const u8) Block {
-  result := hash(hash(Block{}, &setup.h, aad), &setup.h, cipher)
-  result = product(result, #cast(u64, aad.len) * 8, #cast(u64, cipher.len) * 8, &setup.h)
-  return Block{ high: result.high ^ setup.mask.high, low: result.low ^ setup.mask.low }
+  return tag_with(&setup.h, setup.mask, cipher, aad)
+}
+// Expanded AES-256-GCM key and precomputed GHASH material, reusable across
+// records with distinct nonces. Call zeroize_key when the key is no longer
+// needed.
+pub nocopy struct Key {
+  accel_keys: [240]u8,
+  accel_powers: [64]u8,
+  sliced: SlicedKey,
+  hash: Hash,
+  is_accel: bool,
+  initialized: bool,
+}
+// Expands a 32-byte AES-256 key and precomputes its GHASH key/powers once for
+// repeated seal_with / open_with calls. Fails if source_key is not 32 bytes.
+pub fn make_key(source_key: []const u8) Key! {
+  if source_key.len != 32 { fail }
+  result: Key
+  defer core.zeroize_value(&result)
+  if accelerated() {
+    accelerated_expand(source_key, &result.accel_keys)
+    zero: [16]u8
+    h: [16]u8
+    defer core.zeroize(h[..])
+    counter: [16]u8
+    accelerated_ctr(&result.accel_keys, &counter, h[..], zero[..])
+    accelerated_powers(&h, &result.accel_powers)
+    result.is_accel = true
+    result.initialized = true
+    return #take(&result)
+  }
+  words := schedule(source_key)
+  defer core.zeroize_value(&words)
+  result.sliced = slice_key(&words)
+  s: Sliced
+  defer core.zeroize_value(&s)
+  encrypt(&result.sliced, &s)
+  result.hash = hash_key(block_of(s.q0, s.q4))
+  result.is_accel = false
+  result.initialized = true
+  return #take(&result)
+}
+// Overwrites an expanded Key with zeros using volatile stores.
+pub fn zeroize_key(key: *Key) {
+  core.zeroize_value(key)
+}
+struct PortableNonce { j0: Block, mask: Block }
+fn prepare_portable_nonce(sliced: *const SlicedKey, h: *const Hash, nonce: []const u8) PortableNonce {
+  pn: PortableNonce
+  s: Sliced
+  defer core.zeroize_value(&s)
+  if nonce.len == 12 {
+    pn.j0 = Block{ high: binary.load_u64_be(nonce[..8]), low: (#cast(u64, binary.load_u32_be(nonce[8..])) << 32) | 1 }
+    counters(&s, pn.j0, 1)
+  } else {
+    j0 := hash(Block{}, h, nonce)
+    pn.j0 = product(j0, 0, #cast(u64, nonce.len) * 8, h)
+    counters(&s, pn.j0, #cast(u32, pn.j0.low))
+  }
+  encrypt(sliced, &s)
+  pn.mask = block_of(s.q0, s.q4)
+  return pn
 }
 // GCM's limits: at most 2^39 - 256 payload bits and 2^64 - 1 additional bits.
 fn valid(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: []const u8, nonce: []const u8) bool {
   return core.aead_valid(sealing, output, tag, input, aad, key, nonce, 1, 128, 68719476704, 0x1fffffffffffffff)
+}
+fn valid_key(sealing: bool, output: []const u8, tag: []const u8, input: []const u8, aad: []const u8, key: *const Key, nonce: []const u8) bool {
+  if !key.initialized { return false }
+  if !core.aead_valid(sealing, output, tag, input, aad, key.accel_keys[..32], nonce, 1, 128, 68719476704, 0x1fffffffffffffff) {
+    return false
+  }
+  if bytes.overlaps(output, key.accel_keys[..]) || bytes.overlaps(output, key.accel_powers[..]) {
+    return false
+  }
+  if sealing && (bytes.overlaps(tag, key.accel_keys[..]) || bytes.overlaps(tag, key.accel_powers[..])) {
+    return false
+  }
+  return true
 }
 fn store_tag(output: []u8, value: Block) {
   binary.store_u64_be(output[..8], value.high)
@@ -625,6 +703,43 @@ pub fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []
   if !core.equal_constant_time(expected[..], authentication) { fail }
   transform(&state.key, state.j0, output, input)
 }
+pub fn seal_with(key: *const Key, output: []u8, authentication: []u8, input: []const u8, aad: []const u8, nonce: []const u8) ! {
+  if !valid_key(true, output, authentication, input, aad, key, nonce) { fail }
+  if key.is_accel {
+    an := prepare_accel_nonce(&key.accel_keys, &key.accel_powers, nonce)
+    defer core.zeroize_value(&an)
+    accelerated_transform_with(&key.accel_keys, &an.j0, output, input)
+    value := accelerated_tag_with(&key.accel_powers, &an.mask, output, aad)
+    defer core.zeroize(value[..])
+    for i in 0..16 {
+      authentication[i] = value[i]
+    }
+    return
+  }
+  pn := prepare_portable_nonce(&key.sliced, &key.hash, nonce)
+  defer core.zeroize_value(&pn)
+  transform(&key.sliced, pn.j0, output, input)
+  store_tag(authentication, tag_with(&key.hash, pn.mask, output, aad))
+}
+pub fn open_with(key: *const Key, output: []u8, input: []const u8, authentication: []const u8, aad: []const u8, nonce: []const u8) ! {
+  if !valid_key(false, output, authentication, input, aad, key, nonce) { fail }
+  if key.is_accel {
+    an := prepare_accel_nonce(&key.accel_keys, &key.accel_powers, nonce)
+    defer core.zeroize_value(&an)
+    value := accelerated_tag_with(&key.accel_powers, &an.mask, input, aad)
+    defer core.zeroize(value[..])
+    if !core.equal_constant_time(value[..], authentication) { fail }
+    accelerated_transform_with(&key.accel_keys, &an.j0, output, input)
+    return
+  }
+  pn := prepare_portable_nonce(&key.sliced, &key.hash, nonce)
+  defer core.zeroize_value(&pn)
+  expected: [16]u8
+  defer core.zeroize(expected[..])
+  store_tag(expected[..], tag_with(&key.hash, pn.mask, input, aad))
+  if !core.equal_constant_time(expected[..], authentication) { fail }
+  transform(&key.sliced, pn.j0, output, input)
+}
 
 // The AES and carry-less multiplication instructions, through the build
 // target's primitives: accelerated() says whether the CPU has them,
@@ -632,6 +747,26 @@ pub fn open(output: []u8, input: []const u8, authentication: []const u8, aad: []
 // blocks in counter mode, accelerated_powers prepares H to H^4 and
 // accelerated_ghash hashes whole blocks.
 struct Accelerated { keys: [240]u8, powers: [64]u8, j0: [16]u8, mask: [16]u8 }
+struct AccelNonce { j0: [16]u8, mask: [16]u8 }
+fn prepare_accel_nonce(keys: *const [240]u8, powers: *const [64]u8, nonce: []const u8) AccelNonce {
+  an: AccelNonce
+  if nonce.len == 12 {
+    for i in 0..12 {
+      an.j0[i] = nonce[i]
+    }
+    an.j0[15] = 1
+  } else {
+    ghash(&an.j0, powers, nonce)
+    lengths: [16]u8
+    binary.store_u64_be(lengths[8..], #cast(u64, nonce.len) * 8)
+    accelerated_ghash(&an.j0, powers, lengths[..])
+  }
+  zero: [16]u8
+  counter := an.j0
+  defer core.zeroize(counter[..])
+  accelerated_ctr(keys, &counter, an.mask[..], zero[..])
+  return an
+}
 fn prepare(source_key: []const u8, nonce: []const u8) Accelerated {
   state: Accelerated
   accelerated_expand(source_key, &state.keys)
@@ -641,19 +776,10 @@ fn prepare(source_key: []const u8, nonce: []const u8) Accelerated {
   counter: [16]u8
   accelerated_ctr(&state.keys, &counter, h[..], zero[..])
   accelerated_powers(&h, &state.powers)
-  if nonce.len == 12 {
-    for i in 0..12 {
-      state.j0[i] = nonce[i]
-    }
-    state.j0[15] = 1
-  } else {
-    ghash(&state.j0, &state.powers, nonce)
-    lengths: [16]u8
-    binary.store_u64_be(lengths[8..], #cast(u64, nonce.len) * 8)
-    accelerated_ghash(&state.j0, &state.powers, lengths[..])
-  }
-  counter = state.j0
-  accelerated_ctr(&state.keys, &counter, state.mask[..], zero[..])
+  an := prepare_accel_nonce(&state.keys, &state.powers, nonce)
+  defer core.zeroize_value(&an)
+  state.j0 = an.j0
+  state.mask = an.mask
   return state
 }
 // GHASH of source, zero-padded to whole blocks.
@@ -670,13 +796,14 @@ fn ghash(digest: *[16]u8, powers: *const [64]u8, source: []const u8) {
     accelerated_ghash(digest, powers, buffer[..])
   }
 }
-fn accelerated_transform(state: *const Accelerated, output: []u8, input: []const u8) {
-  counter := state.j0
+fn accelerated_transform_with(keys: *const [240]u8, j0: *const [16]u8, output: []u8, input: []const u8) {
+  counter := j0.*
+  defer core.zeroize(counter[..])
   next := #wrapping(binary.load_u32_be(counter[12..]) + 1)
   binary.store_u32_be(counter[12..], next)
   whole := input.len - input.len % 16
   if whole > 0 {
-    accelerated_ctr(&state.keys, &counter, output[..whole], input[..whole])
+    accelerated_ctr(keys, &counter, output[..whole], input[..whole])
   }
   if whole < input.len {
     buffer: [16]u8
@@ -684,22 +811,28 @@ fn accelerated_transform(state: *const Accelerated, output: []u8, input: []const
     for i in 0..input.len - whole {
       buffer[i] = input[whole + i]
     }
-    accelerated_ctr(&state.keys, &counter, buffer[..], buffer[..])
+    accelerated_ctr(keys, &counter, buffer[..], buffer[..])
     for i in 0..input.len - whole {
       output[whole + i] = buffer[i]
     }
   }
 }
-fn accelerated_tag(state: *const Accelerated, cipher: []const u8, aad: []const u8) [16]u8 {
+fn accelerated_transform(state: *const Accelerated, output: []u8, input: []const u8) {
+  accelerated_transform_with(&state.keys, &state.j0, output, input)
+}
+fn accelerated_tag_with(powers: *const [64]u8, mask: *const [16]u8, cipher: []const u8, aad: []const u8) [16]u8 {
   digest: [16]u8
-  ghash(&digest, &state.powers, aad)
-  ghash(&digest, &state.powers, cipher)
+  ghash(&digest, powers, aad)
+  ghash(&digest, powers, cipher)
   lengths: [16]u8
   binary.store_u64_be(lengths[..8], #cast(u64, aad.len) * 8)
   binary.store_u64_be(lengths[8..], #cast(u64, cipher.len) * 8)
-  accelerated_ghash(&digest, &state.powers, lengths[..])
+  accelerated_ghash(&digest, powers, lengths[..])
   for i in 0..16 {
-    digest[i] ^= state.mask[i]
+    digest[i] ^= mask.*[i]
   }
   return digest
+}
+fn accelerated_tag(state: *const Accelerated, cipher: []const u8, aad: []const u8) [16]u8 {
+  return accelerated_tag_with(&state.powers, &state.mask, cipher, aad)
 }
