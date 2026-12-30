@@ -41,7 +41,10 @@ typedef enum {
   EXP_HAS_META,
   EXP_METAOF,
   EXP_FN_LITERAL,
-  EXP_TYPE_FROM_ID
+  EXP_TYPE_FROM_ID,
+  /* Keep sentinel entries last so module_cache.c accepts all node kinds. */
+  EXP_KIND_END,
+  EXP_KIND_LAST = EXP_KIND_END - 1
 } ExpKind;
 typedef enum {
   SRC_FILE = 1000, SRC_DECLARATION, SRC_TARGET, SRC_TARGET_CONDITION, SRC_LINK, SRC_NO_RACE_CHECK,
@@ -60,7 +63,10 @@ typedef enum {
   SRC_REGION,
   SRC_IN,
   SRC_REGION_CLAUSE,
-  SRC_RAW
+  SRC_RAW,
+  /* Keep sentinel entries last so module_cache.c accepts all node kinds. */
+  SRC_KIND_END,
+  SRC_KIND_LAST = SRC_KIND_END - 1
 } ExpSourceKind;
 
 typedef enum {

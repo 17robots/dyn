@@ -357,8 +357,13 @@ static bool mc_pread_all(int fd, void *buf, size_t len, uint64_t off) {
   return true;
 }
 
+_Static_assert((unsigned)EXP_KIND_LAST < (unsigned)SRC_FILE, "ExpKind overlaps ExpSourceKind");
+_Static_assert((unsigned)SRC_KIND_LAST <= UINT16_MAX, "ExpSourceKind exceeds uint16_t");
+_Static_assert((unsigned)EXP_TYPE_FROM_ID <= (unsigned)EXP_KIND_LAST, "EXP_TYPE_FROM_ID out of range");
+_Static_assert((unsigned)SRC_RAW <= (unsigned)SRC_KIND_LAST, "SRC_RAW out of range");
+
 static bool mc_kind_valid(uint16_t kind) {
-  return kind <= EXP_TYPE_FROM_ID || (kind >= SRC_FILE && kind <= SRC_REGION_CLAUSE);
+  return kind <= EXP_KIND_LAST || (kind >= SRC_FILE && kind <= SRC_KIND_LAST);
 }
 
 static bool mc_restore_source(int fd, const unsigned char *meta, size_t file_size,
