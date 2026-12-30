@@ -95,23 +95,25 @@ pub fn unlock(value: *const Mutex) {
   if UnfairLock { unfair_unlock(&cell.state.value) } else { wait_mutex_unlock(cell) }
 }
 
-pub nocopy struct Condition { sequence: atomic.AtomicU32 }
-pub nocopy struct Semaphore { count: atomic.AtomicU32 }
+pub nocopy struct Condition { sequence: atomic.AtomicU32, waiters: atomic.AtomicU32 }
+pub nocopy struct Semaphore { count: atomic.AtomicU32, waiters: atomic.AtomicU32 }
 pub nocopy struct Once { state: atomic.AtomicU32 }
 
 pub fn condition() Condition {
-  return Condition{ sequence: atomic.atomic_u32(0) }
+  return Condition{ sequence: atomic.atomic_u32(0), waiters: atomic.atomic_u32(0) }
 }
 
 // Mutex must be held on entry. Spurious wakeups are allowed: always wait in a predicate loop.
 pub fn condition_wait(value: *const Condition, lock_value: *const Mutex) {
   cell := #cast(*Condition, value)
+  _ = atomic.fetch_add_u32(&cell.waiters, 1, atomic.SeqCst)
   sequence := atomic.load_u32(&cell.sequence, atomic.SeqCst)
   unlock(lock_value)
   result := native_wait(&cell.sequence, sequence)
   for native_wait_interrupted(result) {
     result = native_wait(&cell.sequence, sequence)
   }
+  _ = atomic.fetch_sub_u32(&cell.waiters, 1, atomic.Relaxed)
   lock(lock_value)
 }
 
@@ -127,6 +129,8 @@ pub fn condition_wait_timeout(value: *const Condition, lock_value: *const Mutex,
   if timeout == 0 { return .TimedOut }
   cell := #cast(*Condition, value)
   deadline := time.deadline_after(timeout)
+  _ = atomic.fetch_add_u32(&cell.waiters, 1, atomic.SeqCst)
+  defer _ = atomic.fetch_sub_u32(&cell.waiters, 1, atomic.Relaxed)
   sequence := atomic.load_u32(&cell.sequence, atomic.SeqCst)
   unlock(lock_value)
   result := Wait.TimedOut
@@ -156,16 +160,38 @@ pub fn condition_wait_timeout(value: *const Condition, lock_value: *const Mutex,
 pub fn condition_signal(value: *const Condition) {
   cell := #cast(*Condition, value)
   _ = atomic.fetch_add_u32(&cell.sequence, 1, atomic.SeqCst)
-  native_wake(&cell.sequence, false)
+  if atomic.load_u32(&cell.waiters, atomic.SeqCst) > 0 {
+    native_wake(&cell.sequence, false)
+  }
 }
 pub fn condition_broadcast(value: *const Condition) {
   cell := #cast(*Condition, value)
   _ = atomic.fetch_add_u32(&cell.sequence, 1, atomic.SeqCst)
-  native_wake(&cell.sequence, true)
+  if atomic.load_u32(&cell.waiters, atomic.SeqCst) > 0 {
+    native_wake(&cell.sequence, true)
+  }
+}
+
+// Internal fast path when caller holds the mutex paired with `value`: every
+// waiter increments `waiters` before releasing that mutex, so `waiters == 0`
+// guarantees no waiter is parked without incurring an atomic RMW on `sequence`.
+fn condition_signal_locked(value: *const Condition) {
+  cell := #cast(*Condition, value)
+  if atomic.load_u32(&cell.waiters, atomic.Relaxed) > 0 {
+    _ = atomic.fetch_add_u32(&cell.sequence, 1, atomic.SeqCst)
+    native_wake(&cell.sequence, false)
+  }
+}
+fn condition_broadcast_locked(value: *const Condition) {
+  cell := #cast(*Condition, value)
+  if atomic.load_u32(&cell.waiters, atomic.Relaxed) > 0 {
+    _ = atomic.fetch_add_u32(&cell.sequence, 1, atomic.SeqCst)
+    native_wake(&cell.sequence, true)
+  }
 }
 
 pub fn semaphore(count: u32) Semaphore {
-  return Semaphore{ count: atomic.atomic_u32(count) }
+  return Semaphore{ count: atomic.atomic_u32(count), waiters: atomic.atomic_u32(0) }
 }
 pub fn semaphore_try_wait(value: *const Semaphore) bool {
   cell := #cast(*Semaphore, value)
@@ -181,6 +207,9 @@ pub fn semaphore_try_wait(value: *const Semaphore) bool {
 }
 pub fn semaphore_wait(value: *const Semaphore) {
   cell := #cast(*Semaphore, value)
+  if semaphore_try_wait(cell) { return }
+  _ = atomic.fetch_add_u32(&cell.waiters, 1, atomic.SeqCst)
+  defer _ = atomic.fetch_sub_u32(&cell.waiters, 1, atomic.Relaxed)
   for !semaphore_try_wait(cell) {
     _ = native_wait(&cell.count, 0)
   }
@@ -196,7 +225,9 @@ pub fn semaphore_post(value: *const Semaphore) {
     if atomic.compare_exchange_u32(&cell.count, current, current + 1, atomic.SeqCst) { break }
     current = atomic.load_u32(&cell.count, atomic.SeqCst)
   }
-  native_wake(&cell.count, false)
+  if atomic.load_u32(&cell.waiters, atomic.SeqCst) > 0 {
+    native_wake(&cell.count, false)
+  }
 }
 
 pub fn once() Once {

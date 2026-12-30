@@ -49,6 +49,7 @@ pub nocopy struct Pool {
   head: usize,
   count: usize,
   running: usize,
+  waiting: usize,
   stopping: bool,
   workers: []*thread.Thread,
   // Handles from spawner instead of workers, when started by start_spawned.
@@ -62,7 +63,9 @@ fn worker(pool: *Pool) {
   sync.lock(&pool.lock)
   for true {
     for pool.count == 0 && !pool.stopping {
+      pool.waiting += 1
       sync.condition_wait(&pool.ready, &pool.lock)
+      pool.waiting -= 1
     }
     if pool.count == 0 { break }
     task := pool.tasks[pool.head]
@@ -131,8 +134,11 @@ fn submit_task(pool: *Pool, task: Task) bool {
   if idx >= pool.tasks.len { idx -= pool.tasks.len }
   pool.tasks[idx] = task
   pool.count += 1
-  sync.condition_signal(&pool.ready)
+  wake := pool.waiting > 0
   sync.unlock(&pool.lock)
+  if wake {
+    sync.condition_signal(&pool.ready)
+  }
   return true
 }
 

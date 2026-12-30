@@ -37,7 +37,7 @@ pub fn wg_add(wg: *const WaitGroup, delta: i64) {
     #panic("sync.WaitGroup negative counter")
   }
   if cell.count == 0 {
-    condition_broadcast(&cell.cond)
+    condition_broadcast_locked(&cell.cond)
   }
   unlock(&cell.lock)
 }
@@ -145,7 +145,7 @@ pub fn runlock(rw: *const RwLock) {
   }
   cell.active_readers -= 1
   if cell.active_readers == 0 && cell.waiting_writers > 0 {
-    condition_signal(&cell.writers_ok)
+    condition_signal_locked(&cell.writers_ok)
   }
   unlock(&cell.lock)
 }
@@ -195,9 +195,9 @@ pub fn wunlock(rw: *const RwLock) {
   cell.writer_active = false
   cell.writer_owner = 0
   if cell.waiting_writers > 0 {
-    condition_signal(&cell.writers_ok)
+    condition_signal_locked(&cell.writers_ok)
   } else {
-    condition_broadcast(&cell.readers_ok)
+    condition_broadcast_locked(&cell.readers_ok)
   }
   unlock(&cell.lock)
 }
@@ -231,7 +231,7 @@ pub fn barrier_wait(b: *const Barrier) bool {
   if cell.arrived >= cell.parties {
     cell.arrived = 0
     cell.generation = #wrapping(cell.generation + 1)
-    condition_broadcast(&cell.cond)
+    condition_broadcast_locked(&cell.cond)
     unlock(&cell.lock)
     return true
   }
@@ -254,6 +254,8 @@ pub fn semaphore_acquire_timeout(s: *const Semaphore, timeout_ns: u64) bool {
   if semaphore_try_wait(cell) { return true }
   if timeout_ns == 0 { return false }
   deadline := time.deadline_after(clamp_timeout_ns(timeout_ns))
+  _ = atomic.fetch_add_u32(&cell.waiters, 1, atomic.SeqCst)
+  defer _ = atomic.fetch_sub_u32(&cell.waiters, 1, atomic.Relaxed)
   for {
     if semaphore_try_wait(cell) { return true }
     rem := time.deadline_remaining(&deadline)

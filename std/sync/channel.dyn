@@ -55,7 +55,7 @@ fn channel_put<T>(c: *Channel<T>, value: T) {
   if idx >= c.items.len { idx -= c.items.len }
   c.items[idx] = #take(&value)
   c.count += 1
-  condition_signal(&c.readable)
+  condition_signal_locked(&c.readable)
 }
 
 // Caller holds the lock and has checked that a value is queued.
@@ -65,7 +65,7 @@ fn channel_take<T>(c: *Channel<T>) T {
   if next == c.items.len { next = 0 }
   c.head = next
   c.count -= 1
-  condition_signal(&c.writable)
+  condition_signal_locked(&c.writable)
   return #take(&value)
 }
 
@@ -147,8 +147,8 @@ pub fn close<T>(ch: *const Channel<T>) {
   channel_check(c)
   lock(&c.lock)
   c.closed = true
-  condition_broadcast(&c.readable)
-  condition_broadcast(&c.writable)
+  condition_broadcast_locked(&c.readable)
+  condition_broadcast_locked(&c.writable)
   unlock(&c.lock)
 }
 

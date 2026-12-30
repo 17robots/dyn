@@ -57,7 +57,7 @@ pub fn cancel(tok: *const CancelToken) {
   t := #cast(*CancelToken, tok)
   lock(&t.wake_lock)
   atomic.store_u32(&t.cancelled, 1, atomic.Release)
-  condition_broadcast(&t.wake_cond)
+  condition_broadcast_locked(&t.wake_cond)
   unlock(&t.wake_lock)
 }
 
