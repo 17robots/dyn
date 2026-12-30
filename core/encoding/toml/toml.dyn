@@ -2,19 +2,25 @@ use io "core/io"
 use parse "core/parse"
 use utf8 "core/unicode/utf8"
 use "core/bytes"
+use "core/slice"
 use strings "core/strings"
 // TOML 1.0 tree. All parsed strings, keys and scalar lexemes are region-owned.
 // Integer/float/date/time text preserves spelling
 // no conversion loses precision.
 pub enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }
-pub struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }
+pub struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, buckets: []*Value, child_count: u32, defined: bool, header_defined: bool, sealed: bool, table_array: bool }
 pub const Nil: Value = Value{}
 struct Parser { source: []const u8, at: usize, failed: bool, oom: bool, depth: usize }
+fn key_hash(key: []const u8) u64 {
+  h: u64 = 14695981039346656037
+  for b in key {
+    h = #wrapping((h ^ b) * 1099511628211)
+  }
+  return h
+}
 fn copy(source: []const u8) []u8 in region {
   result := #alloc_many(u8, source.len)
-  for i in 0..source.len {
-    result[i] = source[i]
-  }
+  _ = slice.copy(result, source)
   return result
 }
 fn try_copy(parser: *Parser, source: []const u8) []u8 in region {
@@ -25,9 +31,7 @@ fn try_copy(parser: *Parser, source: []const u8) []u8 in region {
     parser.oom = true
     return empty
   }
-  for i in 0..source.len {
-    result[i] = source[i]
-  }
+  _ = slice.copy(result, source)
   return result
 }
 fn try_node(parser: *Parser, kind: Kind) *Value in region {
@@ -43,7 +47,61 @@ fn link(parent, child: *Value) {
   if parent.last == nil { parent.first = child } else { parent.last.next = child }
   parent.last = child
 }
+fn table_insert_bucket(buckets: []*Value, child: *Value) {
+  mask := buckets.len - 1
+  slot := #cast(usize, key_hash(child.key)) & mask
+  for buckets[slot] != nil {
+    slot = (slot + 1) & mask
+  }
+  buckets[slot] = child
+}
+fn link_table(parser: *Parser, parent, child: *Value) in region {
+  if parent.last == nil { parent.first = child } else { parent.last.next = child }
+  parent.last = child
+  parent.child_count += 1
+  if parent.buckets.len == 0 {
+    if parent.child_count <= 16 { return }
+    buckets := #try_alloc_many(*Value, 64) catch {
+      parser.failed = true
+      parser.oom = true
+      return
+    }
+    cur := parent.first
+    for cur != nil {
+      table_insert_bucket(buckets, cur)
+      cur = cur.next
+    }
+    parent.buckets = buckets
+    return
+  }
+  if #cast(usize, parent.child_count) * 2 > parent.buckets.len {
+    new_cap := parent.buckets.len * 2
+    buckets := #try_alloc_many(*Value, new_cap) catch {
+      parser.failed = true
+      parser.oom = true
+      return
+    }
+    cur := parent.first
+    for cur != nil {
+      table_insert_bucket(buckets, cur)
+      cur = cur.next
+    }
+    parent.buckets = buckets
+    return
+  }
+  table_insert_bucket(parent.buckets, child)
+}
 fn find(parent: *Value, key: []const u8) *Value {
+  if parent.buckets.len > 0 {
+    mask := parent.buckets.len - 1
+    slot := #cast(usize, key_hash(key)) & mask
+    for true {
+      entry := parent.buckets[slot]
+      if entry == nil { return nil }
+      if bytes.equal(entry.key, key) { return entry }
+      slot = (slot + 1) & mask
+    }
+  }
   value := parent.first
   for value != nil {
     if bytes.equal(value.key, key) { return value }
@@ -53,6 +111,16 @@ fn find(parent: *Value, key: []const u8) *Value {
 }
 pub fn member(parent: *const Value, key: []const u8) *const Value {
   if parent == nil || parent.kind != .Table { return &Nil }
+  if parent.buckets.len > 0 {
+    mask := parent.buckets.len - 1
+    slot := #cast(usize, key_hash(key)) & mask
+    for true {
+      entry := parent.buckets[slot]
+      if entry == nil { return &Nil }
+      if bytes.equal(entry.key, key) { return entry }
+      slot = (slot + 1) & mask
+    }
+  }
   value := parent.first
   for value != nil {
     if bytes.equal(value.key, key) { return value }
@@ -120,12 +188,37 @@ fn quoted(parser: *Parser, key: bool) []const u8 in region out {
   quote := peek(parser)
   parser.at += 1
   multiline := !key && parser.source.len - parser.at >= 2 && parser.source[parser.at] == quote && parser.source[parser.at + 1] == quote
+  prefix_start := parser.at
   if multiline {
     parser.at += 2
     _ = newline(parser)
+    prefix_start = parser.at
+  } else {
+    // Fast path: unescaped single-line basic ("...") or literal ('...') strings.
+    for parser.at < parser.source.len {
+      c := parser.source[parser.at]
+      if c == quote {
+        raw := parser.source[prefix_start..parser.at]
+        parser.at += 1
+        return try_copy(parser, raw)
+      }
+      if c == 92 && quote == 34 { break }
+      if c == 10 || c == 13 || (c < 32 && c != 9) || c == 127 {
+        parser.failed = true
+        return ""
+      }
+      parser.at += 1
+    }
+    if parser.at == parser.source.len {
+      parser.failed = true
+      return ""
+    }
   }
   region scratch(from: &out) {
     output := strings.make_builder(0)
+    if !multiline && parser.at > prefix_start {
+      strings.push_bytes(&output, parser.source[prefix_start..parser.at])
+    }
     for parser.at < parser.source.len {
       c := peek(parser)
       if c == quote {
@@ -376,12 +469,15 @@ fn scalar_kind(source: []const u8) Kind {
   if negative {
     maximum += 1
   }
+  ubase := #cast(u64, base)
+  max_div := maximum / ubase
+  max_rem := maximum % ubase
   number: u64 = 0
   for i in start..source.len {
     if source[i] == 95 { continue }
     digit := #cast(u64, hex(source[i]))
-    if number > (maximum - digit) / #cast(u64, base) { return .Missing }
-    number = number * #cast(u64, base) + digit
+    if number > max_div || (number == max_div && digit > max_rem) { return .Missing }
+    number = number * ubase + digit
   }
   return .Integer
 }
@@ -498,7 +594,8 @@ fn assign(parser: *Parser, table: *Value) in region {
         if child == nil { return }
         child.key = key
         child.defined = true
-        link(parent, child)
+        link_table(parser, parent, child)
+        if parser.failed { return }
       }
       if child.kind != .Table || child.sealed || child.header_defined {
         parser.failed = true
@@ -517,7 +614,7 @@ fn assign(parser: *Parser, table: *Value) in region {
     child := value(parser)
     if child == nil || parser.failed { return }
     child.key = key
-    link(parent, child)
+    link_table(parser, parent, child)
     return
   }
 }
@@ -540,7 +637,8 @@ fn header(parser: *Parser, root: *Value) *Value in region {
         if child == nil { return root }
         child.table_array = true
         child.key = key
-        link(parent, child)
+        link_table(parser, parent, child)
+        if parser.failed { return root }
       }
       if child.kind != .Array || !child.table_array {
         parser.failed = true
@@ -556,7 +654,8 @@ fn header(parser: *Parser, root: *Value) *Value in region {
         child = try_node(parser, .Table)
         if child == nil { return root }
         child.key = key
-        link(parent, child)
+        link_table(parser, parent, child)
+        if parser.failed { return root }
       }
       if !final && child.kind == .Array && child.table_array {
         child = child.last
@@ -649,10 +748,17 @@ fn valid_children(current: *const Value) bool {
     fast = fast.next.next
     if slow == fast { return false }
   }
-  if current.kind == .Table {
-    child := current.first
+  if current.kind != .Table { return true }
+  count: usize = 0
+  child := current.first
+  for child != nil {
+    if !utf8.valid(child.key) { return false }
+    count += 1
+    child = child.next
+  }
+  if count <= 16 {
+    child = current.first
     for child != nil {
-      if !utf8.valid(child.key) { return false }
       previous := current.first
       for previous != child {
         if bytes.equal(previous.key, child.key) { return false }
@@ -660,8 +766,32 @@ fn valid_children(current: *const Value) bool {
       }
       child = child.next
     }
+    return true
   }
-  return true
+  region check {
+    cap: usize = 64
+    for cap < count * 2 {
+      if cap > 1073741824 { return false }
+      cap *= 2
+    }
+    seen := #try_alloc_many(*const Value, cap) catch { return false }
+    mask := cap - 1
+    child = current.first
+    for child != nil {
+      slot := #cast(usize, key_hash(child.key)) & mask
+      for true {
+        entry := seen[slot]
+        if entry == nil {
+          seen[slot] = child
+          break
+        }
+        if bytes.equal(entry.key, child.key) { return false }
+        slot = (slot + 1) & mask
+      }
+      child = child.next
+    }
+    return true
+  }
 }
 fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool in region {
   if current == nil || depth >= 64 { return false }
@@ -707,12 +837,12 @@ fn emit(output: *strings.Builder, current: *const Value, depth: usize) bool in r
 // A tree that is not a valid TOML document fails with InvalidInput without
 // allocating in the caller's region.
 pub fn encode(root: *const Value) []u8!io.IoErr in region out {
-  if root == nil || root.kind != .Table || !valid_children(root) { fail .InvalidInput }
+  if root == nil || root.kind != .Table { fail .InvalidInput }
   region scratch {
+    if !valid_children(root) { fail .InvalidInput }
     output := strings.make_builder(0)
     child := root.first
     for child != nil {
-      if !utf8.valid(child.key) { fail .InvalidInput }
       emit_string(&output, child.key)
       strings.push(&output, " = ")
       if !emit(&output, child, 0) { fail .InvalidInput }

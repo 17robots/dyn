@@ -1397,7 +1397,7 @@ needs an operating system.
 - `fn unmarshal<T>(source: str) T!parse.ParseErr in region`: Parses TOML source and decodes it directly into a typed Dyn value T.
 - `fn unmarshal_strict<T>(source: str) T!parse.ParseErr in region`: Parses TOML source and decodes it strictly into T, rejecting unknown keys.
 - `enum Kind { Missing, String, Integer, Float, Bool, DateTime, Array, Table }`: TOML 1.0 tree.
-- `struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, defined: bool, header_defined: bool, sealed: bool, table_array: bool }`
+- `struct Value { kind: Kind, text: []const u8, boolean: bool, key: []const u8, first: *Value, last: *Value, next: *Value, buckets: []*Value, child_count: u32, defined: bool, header_defined: bool, sealed: bool, table_array: bool }`
 - `const Nil: Value = Value{}`
 - `fn member(parent: *const Value, key: []const u8) *const Value`
 - `fn index(parent: *const Value, at: usize) *const Value`

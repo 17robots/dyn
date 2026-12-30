@@ -2,6 +2,7 @@ use parse "core/parse"
 use math "core/math"
 use binary "core/encoding/binary"
 use "core/mem"
+use "core/slice"
 
 // A face borrows immutable font bytes. Keep them alive for every lookup/raster.
 // This initial reader supports SFNT TrueType outlines and Unicode cmap 4/12.
@@ -186,36 +187,79 @@ pub fn glyph_index(face: *const Face, codepoint: u32) u16 {
   }
   if codepoint > 65535 { return 0 }
   segments := #cast(usize, binary.load_u16_be(sub[6..])) / 2
-  for i in 0..segments {
-    end := #cast(u32, binary.load_u16_be(sub[14 + i * 2..]))
-    if codepoint > end { continue }
-    start := #cast(u32, binary.load_u16_be(sub[16 + segments * 2 + i * 2..]))
-    if codepoint < start { return 0 }
-    delta := binary.load_u16_be(sub[16 + segments * 4 + i * 2..])
-    at := 16 + segments * 6 + i * 2
-    range := #cast(usize, binary.load_u16_be(sub[at..]))
-    value := #cast(u16, codepoint)
-    if range != 0 {
-      skip := #cast(usize, (codepoint - start)) * 2
-      if range > sub.len - at || !fits(sub, at + range, skip + 2) { return 0 }
-      value = binary.load_u16_be(sub[at + range + skip..])
-      if value == 0 { return 0 }
+  if segments == 0 { return 0 }
+  low: usize = 0
+  if codepoint > binary.load_u16_be(sub[14..]) {
+    low = 1
+    high := segments
+    for low < high {
+      mid := low + (high - low) / 2
+      end := #cast(u32, binary.load_u16_be(sub[14 + mid * 2..]))
+      if end < codepoint {
+        low = mid + 1
+      } else {
+        high = mid
+      }
     }
-    // idDelta is modulo 65536.
-    value = #wrapping(value + delta)
-    if value >= face.glyphs { return 0 }
-    return value
   }
-  return 0
+  if low >= segments { return 0 }
+  i := low
+  start := #cast(u32, binary.load_u16_be(sub[16 + segments * 2 + i * 2..]))
+  if codepoint < start { return 0 }
+  delta := binary.load_u16_be(sub[16 + segments * 4 + i * 2..])
+  at := 16 + segments * 6 + i * 2
+  range := #cast(usize, binary.load_u16_be(sub[at..]))
+  value := #cast(u16, codepoint)
+  if range != 0 {
+    skip := #cast(usize, (codepoint - start)) * 2
+    if range > sub.len - at || !fits(sub, at + range, skip + 2) { return 0 }
+    value = binary.load_u16_be(sub[at + range + skip..])
+    if value == 0 { return 0 }
+  }
+  // idDelta is modulo 65536.
+  value = #wrapping(value + delta)
+  if value >= face.glyphs { return 0 }
+  return value
 }
 struct Point { x: f64, y: f64, on: bool }
-struct Edge { a: Point, b: Point }
+struct Edge { y0: f64, y1: f64, x0: f64, slope: f64, dir: i32, next: i32 }
+struct EdgeList { items: []Edge, len: usize, total: usize, limit: usize, max_y: f64 }
 fn midpoint(a, b: Point) Point {
   return Point{ x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, on: true }
 }
-fn edge(edges: []Edge, used: *usize, a, b: Point) {
-  edges[used.*] = Edge{ a: a, b: b }
-  used.* += 1
+fn push_edge(list: *EdgeList, a, b: Point) bool in region {
+  list.total += 1
+  if a.y == b.y { return true }
+  y0 := a.y
+  y1 := b.y
+  x0 := a.x
+  dir: i32 = 1
+  if b.y < a.y {
+    y0 = b.y
+    y1 = a.y
+    x0 = b.x
+    dir = -1
+  }
+  if y1 <= 0.0 || y0 >= list.max_y { return true }
+  if list.len == list.items.len {
+    new_cap := list.items.len * 2
+    if new_cap < 64 { new_cap = 64 }
+    if new_cap > list.limit { new_cap = list.limit }
+    if new_cap <= list.items.len { return false }
+    grown := #try_alloc_many(Edge, new_cap) catch { return false }
+    _ = slice.copy(grown[..list.len], list.items[..list.len])
+    list.items = grown
+  }
+  list.items[list.len] = Edge{
+    y0: y0,
+    y1: y1,
+    x0: x0,
+    slope: (b.x - a.x) / (b.y - a.y),
+    dir: dir,
+    next: -1,
+  }
+  list.len += 1
+  return true
 }
 // Horizontal pixel advance for glyph index at pixels_per_em without
 // rasterizing or allocating a bitmap. Returns 0 for invalid inputs.
@@ -292,8 +336,12 @@ pub fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.
     // Each off-curve point produces at most 128 flattened edges; on-curve
     // segments need one. Bound this temporary expansion explicitly.
     if count > 8192 { fail .TooLarge(0) }
-    edges := #try_alloc_many(Edge, count * 129 + ends.len) catch { fail .TooLarge(0) }
-    used: usize = 0
+    max_edges := count * 129 + ends.len
+    init_cap := count * 4 + ends.len
+    if init_cap < 64 { init_cap = 64 }
+    if init_cap > max_edges { init_cap = max_edges }
+    init_edges := #try_alloc_many(Edge, init_cap) catch { fail .TooLarge(0) }
+    list := EdgeList{ items: init_edges, limit: max_edges, max_y: #cast(f64, height) }
     first: usize = 0
     for last in ends {
       a := points[first]
@@ -312,7 +360,7 @@ pub fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.
         point := points[cursor]
         cursor += 1
         if point.on {
-          edge(edges, &used, current, point)
+          if !push_edge(&list, current, point) { fail .TooLarge(0) }
           current = point
           continue
         }
@@ -339,39 +387,118 @@ pub fn raster(face: *const Face, index: u16, pixels_per_em: usize) Bitmap!parse.
           u := 1.0 - t
           next := Point{ x: u * u * start_point.x + 2.0 * u * t * point.x + t * t * destination.x,
             y: u * u * start_point.y + 2.0 * u * t * point.y + t * t * destination.y, on: true }
-          edge(edges, &used, current, next)
+          if !push_edge(&list, current, next) { fail .TooLarge(0) }
           current = next
         }
       }
-      edge(edges, &used, current, origin)
+      if !push_edge(&list, current, origin) { fail .TooLarge(0) }
       first = last + 1
     }
-    if used != 0 && width * height > 16777216 / used { fail .TooLarge(0) }
+    if list.total != 0 && width * height > 16777216 / list.total { fail .TooLarge(0) }
+    if width == 0 || height == 0 {
+      in out {
+        bitmap.pixels = #try_alloc_many(u8, 0) catch { fail .TooLarge(0) }
+      }
+      return bitmap
+    }
+    active_count := list.len
+    sub_w := width * 4
+    bucket_head := #try_alloc_many(i32, height) catch { fail .TooLarge(0) }
+    for y in 0..height {
+      bucket_head[y] = -1
+    }
+    active := #try_alloc_many(usize, active_count) catch { fail .TooLarge(0) }
+    delta := #try_alloc_many(i32, sub_w + 1) catch { fail .TooLarge(0) }
+    row_hits := #try_alloc_many(u8, width) catch { fail .TooLarge(0) }
     in out {
       bitmap.pixels = #try_alloc_many(u8, width * height) catch { fail .TooLarge(0) }
     }
+    if active_count == 0 { return bitmap }
+    edges := list.items
+    for i in 0..active_count {
+      sy0 := #cast(isize, math.floor(edges[i].y0))
+      bucket: usize = 0
+      if sy0 > 0 {
+        if #cast(usize, sy0) >= height { continue }
+        bucket = #cast(usize, sy0)
+      }
+      edges[i].next = bucket_head[bucket]
+      bucket_head[bucket] = #cast(i32, i)
+    }
+    max_px := (#cast(f64, sub_w - 1) + 0.5) * 0.25
+    active_len: usize = 0
     for y in 0..height {
+      row_py0 := #cast(f64, y) + 0.125
+      write: usize = 0
+      for ai in 0..active_len {
+        idx := active[ai]
+        if edges[idx].y1 > row_py0 {
+          active[write] = idx
+          write += 1
+        }
+      }
+      active_len = write
+      head := bucket_head[y]
+      for head >= 0 {
+        idx := #cast(usize, head)
+        head = edges[idx].next
+        if edges[idx].y1 > row_py0 {
+          active[active_len] = idx
+          active_len += 1
+        }
+      }
+      if active_len == 0 { continue }
       for x in 0..width {
-        hits: u32 = 0
-        for sy in 0..4 {
-          for sx in 0..4 {
-            px := #cast(f64, x) + (#cast(f64, sx) + 0.5) / 4.0
-            py := #cast(f64, y) + (#cast(f64, sy) + 0.5) / 4.0
-            winding: i32 = 0
-            for e in edges[..used] {
-              if (e.a.y <= py && e.b.y > py) || (e.b.y <= py && e.a.y > py) {
-                crossing := e.a.x + (py - e.a.y) * (e.b.x - e.a.x) / (e.b.y - e.a.y)
-                if crossing > px {
-                  if e.b.y > e.a.y { winding += 1 } else { winding -= 1 }
-                }
+        row_hits[x] = 0
+      }
+      for sy in 0..4 {
+        py := #cast(f64, y) + (#cast(f64, sy) + 0.5) * 0.25
+        any_crossing := false
+        for ai in 0..active_len {
+          e := &edges[active[ai]]
+          if e.y0 <= py && e.y1 > py {
+            cx := e.x0 + (py - e.y0) * e.slope
+            if cx > 0.125 {
+              limit: usize = sub_w
+              if cx <= max_px {
+                limit = #cast(usize, math.ceil(cx * 4.0 - 0.5))
+                if limit > sub_w { limit = sub_w }
+                if limit > 0 && !(cx > (#cast(f64, limit - 1) + 0.5) * 0.25) { limit -= 1 }
+                if limit < sub_w && cx > (#cast(f64, limit) + 0.5) * 0.25 { limit += 1 }
               }
-            }
-            if winding != 0 {
-              hits += 1
+              if limit > 0 {
+                delta[0] += e.dir
+                delta[limit] -= e.dir
+                any_crossing = true
+              }
             }
           }
         }
-        bitmap.pixels[y * width + x] = #cast(u8, ((hits * 255 + 8) / 16))
+        if any_crossing {
+          winding: i32 = 0
+          for x in 0..width {
+            base := x * 4
+            h: u8 = 0
+            winding += delta[base]
+            delta[base] = 0
+            if winding != 0 { h += 1 }
+            winding += delta[base + 1]
+            delta[base + 1] = 0
+            if winding != 0 { h += 1 }
+            winding += delta[base + 2]
+            delta[base + 2] = 0
+            if winding != 0 { h += 1 }
+            winding += delta[base + 3]
+            delta[base + 3] = 0
+            if winding != 0 { h += 1 }
+            row_hits[x] += h
+          }
+          delta[sub_w] = 0
+        }
+      }
+      row_off := y * width
+      for x in 0..width {
+        bitmap.pixels[row_off + x] = #cast(u8, ((#cast(u32, row_hits[x]) * 255 + 8) / 16))
       }
     }
     return bitmap

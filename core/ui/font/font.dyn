@@ -74,6 +74,7 @@ fn layout_advance(raw: rawptr, codepoint: u32) f64 {
 }
 fn layout_kerning(raw: rawptr, left, right: u32) f64 {
   adapter := #cast(*const LayoutAdapter, raw)
+  if adapter.face.kern.len < 4 { return 0.0 }
   a: u16 = 0
   b: u16 = 0
   if font.atlas_glyph(adapter.atlas, left).codepoint == left {

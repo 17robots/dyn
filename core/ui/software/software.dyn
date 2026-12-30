@@ -1,6 +1,7 @@
 use ui "core/ui"
 use utf8 "core/unicode/utf8"
 use math "core/math"
+use binary "core/encoding/binary"
 
 // Straight-alpha RGBA bytes. stride includes row padding, in bytes; pixels
 // contains height full strides. The surface and its bytes remain caller-owned.
@@ -46,8 +47,37 @@ fn valid_image(image: *const Image) bool {
   if image.stride < width * 4 || image.stride == 0 { return false }
   return height <= image.pixels.len / image.stride
 }
+fn div255(u: u32) u32 {
+  return (u + 1 + (u >> 8)) >> 8
+}
+fn blend_alpha_at(pixels: []u8, at: usize, r, g, b: u8, alpha: u32) {
+  old_alpha := #cast(u32, pixels[at + 3])
+  if old_alpha == 255 {
+    inv_a := 255 - alpha
+    pixels[at] = #cast(u8, div255(r * alpha + pixels[at] * inv_a + 127))
+    pixels[at + 1] = #cast(u8, div255(g * alpha + pixels[at + 1] * inv_a + 127))
+    pixels[at + 2] = #cast(u8, div255(b * alpha + pixels[at + 2] * inv_a + 127))
+    return
+  }
+  if old_alpha == 0 {
+    pixels[at] = r
+    pixels[at + 1] = g
+    pixels[at + 2] = b
+    pixels[at + 3] = #cast(u8, alpha)
+    return
+  }
+  inv_a := 255 - alpha
+  sa := alpha * 255
+  da := old_alpha * inv_a
+  denom := sa + da
+  half := denom >> 1
+  pixels[at] = #cast(u8, ((r * sa + pixels[at] * da + half) / denom))
+  pixels[at + 1] = #cast(u8, ((g * sa + pixels[at + 1] * da + half) / denom))
+  pixels[at + 2] = #cast(u8, ((b * sa + pixels[at + 2] * da + half) / denom))
+  pixels[at + 3] = #cast(u8, div255(denom + 127))
+}
 fn blend(surface: *Surface, x, y: i32, tint: ui.Color, coverage: u8) {
-  alpha := (#cast(u32, tint.a) * #cast(u32, coverage) + 127) / 255
+  alpha := div255(#cast(u32, tint.a) * #cast(u32, coverage) + 127)
   if alpha == 0 { return }
   at := #cast(usize, y) * surface.stride + #cast(usize, x) * 4
   // Full coverage replaces every destination component, including alpha.
@@ -58,33 +88,83 @@ fn blend(surface: *Surface, x, y: i32, tint: ui.Color, coverage: u8) {
     surface.pixels[at + 3] = 255
     return
   }
-  old_alpha := #cast(u32, surface.pixels[at + 3])
-  denominator := alpha * 255 + old_alpha * (255 - alpha)
-  components: [3]u8 = [tint.r, tint.g, tint.b]
-  for i in 0..3 {
-    source := components[i] * alpha * 255
-    destination := surface.pixels[at + i] * old_alpha * (255 - alpha)
-    surface.pixels[at + i] = #cast(u8, ((source + destination + denominator / 2) / denominator))
-  }
-  surface.pixels[at + 3] = #cast(u8, ((denominator + 127) / 255))
+  blend_alpha_at(surface.pixels, at, tint.r, tint.g, tint.b, alpha)
 }
 fn rectangle(surface: *Surface, bounds: ui.Rect, tint: ui.Color) {
-  for y in 0..bounds.height {
-    for x in 0..bounds.width {
-      blend(surface, bounds.x + x, bounds.y + y, tint, 255)
+  if tint.a == 0 || bounds.width <= 0 || bounds.height <= 0 { return }
+  pixels := surface.pixels
+  stride := surface.stride
+  w := #cast(usize, bounds.width)
+  h := #cast(usize, bounds.height)
+  row_bytes := w * 4
+  base_x := #cast(usize, bounds.x) * 4
+  r := tint.r
+  g := tint.g
+  b := tint.b
+  if tint.a == 255 {
+    px32 := #cast(u32, r) | (#cast(u32, g) << 8) | (#cast(u32, b) << 16) | (#cast(u32, 255) << 24)
+    px64 := #cast(u64, px32) | (#cast(u64, px32) << 32)
+    pair_bytes := (w >> 1) * 8
+    for y in 0..h {
+      row_off := (#cast(usize, bounds.y) + y) * stride + base_x
+      row := pixels[row_off..row_off + row_bytes]
+      at: usize = 0
+      for at < pair_bytes {
+        binary.store_u64_le(row[at..], px64)
+        at += 8
+      }
+      if at < row_bytes {
+        row[at] = r
+        row[at + 1] = g
+        row[at + 2] = b
+        row[at + 3] = 255
+      }
+    }
+    return
+  }
+  alpha := #cast(u32, tint.a)
+  inv_a := 255 - alpha
+  sr := r * alpha + 127
+  sg := g * alpha + 127
+  sb := b * alpha + 127
+  sa := alpha * 255
+  sr255 := r * sa
+  sg255 := g * sa
+  sb255 := b * sa
+  a8 := tint.a
+  for y in 0..h {
+    row_off := (#cast(usize, bounds.y) + y) * stride + base_x
+    row := pixels[row_off..row_off + row_bytes]
+    at: usize = 0
+    for at < row_bytes {
+      old_alpha := #cast(u32, row[at + 3])
+      if old_alpha == 255 {
+        row[at] = #cast(u8, div255(sr + row[at] * inv_a))
+        row[at + 1] = #cast(u8, div255(sg + row[at + 1] * inv_a))
+        row[at + 2] = #cast(u8, div255(sb + row[at + 2] * inv_a))
+      } else if old_alpha == 0 {
+        row[at] = r
+        row[at + 1] = g
+        row[at + 2] = b
+        row[at + 3] = a8
+      } else {
+        da := old_alpha * inv_a
+        denom := sa + da
+        half := denom >> 1
+        row[at] = #cast(u8, ((sr255 + row[at] * da + half) / denom))
+        row[at + 1] = #cast(u8, ((sg255 + row[at + 1] * da + half) / denom))
+        row[at + 2] = #cast(u8, ((sb255 + row[at + 2] * da + half) / denom))
+        row[at + 3] = #cast(u8, div255(denom + 127))
+      }
+      at += 4
     }
   }
 }
 
-// Coverage of a rounded rectangle at a pixel center, from its signed distance.
-// GPU renderers evaluate the same expression.
-pub fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8 {
-  distance := sdf_distance(shape, radius, 0, x, y)
-  coverage := math.clamp(0.5 - distance, 0.0, 1.0)
-  return #cast(u8, coverage * 255.0 + 0.5)
+struct SdfParams {
+  sx: f32, sy: f32, half_x: f32, half_y: f32, ext_x: f32, ext_y: f32, r: f32,
 }
-
-fn sdf_distance(shape: ui.Rect, radius, softness, x, y: i32) f32 {
+fn make_sdf(shape: ui.Rect, radius, softness: i32) SdfParams {
   half_x := #cast(f32, shape.width) / 2.0
   half_y := #cast(f32, shape.height) / 2.0
   soft := #cast(f32, softness)
@@ -94,33 +174,147 @@ fn sdf_distance(shape: ui.Rect, radius, softness, x, y: i32) f32 {
   if r < 0.0 {
     r = 0.0
   }
-  qx := math.abs(#cast(f32, x) + 0.5 - #cast(f32, shape.x) - half_x) - (inner_x - r)
-  qy := math.abs(#cast(f32, y) + 0.5 - #cast(f32, shape.y) - half_y) - (inner_y - r)
-  outside_x := math.max(qx, 0.0)
-  outside_y := math.max(qy, 0.0)
-  return math.sqrt(outside_x * outside_x + outside_y * outside_y) + math.min(math.max(qx, qy), 0.0) - r
+  return SdfParams{
+    sx: #cast(f32, shape.x),
+    sy: #cast(f32, shape.y),
+    half_x: half_x,
+    half_y: half_y,
+    ext_x: inner_x - r,
+    ext_y: inner_y - r,
+    r: r,
+  }
+}
+fn sdf_qy(p: *const SdfParams, y: i32) f32 {
+  return math.abs(#cast(f32, y) + 0.5 - p.sy - p.half_y) - p.ext_y
+}
+fn sdf_eval(p: *const SdfParams, x: i32, qy: f32) f32 {
+  qx := math.abs(#cast(f32, x) + 0.5 - p.sx - p.half_x) - p.ext_x
+  if qx > 0.0 && qy > 0.0 { return math.sqrt(qx * qx + qy * qy) - p.r }
+  if qx > qy { return qx - p.r }
+  return qy - p.r
 }
 
-fn rounded(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius: i32, tint: ui.Color) {
-  for y in 0..clip.height {
-    for x in 0..clip.width {
-      coverage := rounded_coverage(shape, radius, clip.x + x, clip.y + y)
+// Coverage of a rounded rectangle at a pixel center, from its signed distance.
+// GPU renderers evaluate the same expression.
+pub fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8 {
+  p := make_sdf(shape, radius, 0)
+  distance := sdf_eval(&p, x, sdf_qy(&p, y))
+  coverage := math.clamp(0.5 - distance, 0.0, 1.0)
+  return #cast(u8, coverage * 255.0 + 0.5)
+}
+
+fn sdf_distance(shape: ui.Rect, radius, softness, x, y: i32) f32 {
+  p := make_sdf(shape, radius, softness)
+  return sdf_eval(&p, x, sdf_qy(&p, y))
+}
+
+fn rounded_span(surface: *Surface, area: ui.Rect, p: *const SdfParams, tint: ui.Color) {
+  if area.width <= 0 || area.height <= 0 { return }
+  pixels := surface.pixels
+  stride := surface.stride
+  for y in 0..area.height {
+    py := area.y + y
+    qy := sdf_qy(p, py)
+    row_off := #cast(usize, py) * stride
+    for x in 0..area.width {
+      px := area.x + x
+      distance := sdf_eval(p, px, qy)
+      cov_f := math.clamp(0.5 - distance, 0.0, 1.0)
+      coverage := #cast(u8, cov_f * 255.0 + 0.5)
       if coverage != 0 {
-        blend(surface, clip.x + x, clip.y + y, tint, coverage)
+        alpha := div255(#cast(u32, tint.a) * #cast(u32, coverage) + 127)
+        if alpha != 0 {
+          at := row_off + #cast(usize, px) * 4
+          if alpha == 255 {
+            pixels[at] = tint.r
+            pixels[at + 1] = tint.g
+            pixels[at + 2] = tint.b
+            pixels[at + 3] = 255
+          } else {
+            blend_alpha_at(pixels, at, tint.r, tint.g, tint.b, alpha)
+          }
+        }
       }
     }
   }
 }
 
+fn rounded(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius: i32, tint: ui.Color) {
+  if tint.a == 0 || clip.width <= 0 || clip.height <= 0 { return }
+  p := make_sdf(shape, radius, 0)
+  if p.r < 1.0 {
+    rounded_span(surface, clip, &p, tint)
+    return
+  }
+  ri := #cast(i32, math.ceil(p.r))
+  top_h := ri
+  if top_h > shape.height { top_h = shape.height }
+  bot_y := shape.y + shape.height - ri
+  if bot_y < shape.y + top_h { bot_y = shape.y + top_h }
+  bot_h := shape.y + shape.height - bot_y
+  mid_y := shape.y + top_h
+  mid_h := bot_y - mid_y
+
+  left_w := ri
+  if left_w > shape.width { left_w = shape.width }
+  right_x := shape.x + shape.width - ri
+  if right_x < shape.x + left_w { right_x = shape.x + left_w }
+  right_w := shape.x + shape.width - right_x
+  mid_x := shape.x + left_w
+  mid_w := right_x - mid_x
+
+  if top_h > 0 {
+    rounded_span(surface, ui.intersect(clip, ui.Rect{ x: shape.x, y: shape.y, width: left_w, height: top_h }), &p, tint)
+    if mid_w > 0 {
+      rectangle(surface, ui.intersect(clip, ui.Rect{ x: mid_x, y: shape.y, width: mid_w, height: top_h }), tint)
+    }
+    if right_w > 0 {
+      rounded_span(surface, ui.intersect(clip, ui.Rect{ x: right_x, y: shape.y, width: right_w, height: top_h }), &p, tint)
+    }
+  }
+  if mid_h > 0 {
+    rectangle(surface, ui.intersect(clip, ui.Rect{ x: shape.x, y: mid_y, width: shape.width, height: mid_h }), tint)
+  }
+  if bot_h > 0 {
+    rounded_span(surface, ui.intersect(clip, ui.Rect{ x: shape.x, y: bot_y, width: left_w, height: bot_h }), &p, tint)
+    if mid_w > 0 {
+      rectangle(surface, ui.intersect(clip, ui.Rect{ x: mid_x, y: bot_y, width: mid_w, height: bot_h }), tint)
+    }
+    if right_w > 0 {
+      rounded_span(surface, ui.intersect(clip, ui.Rect{ x: right_x, y: bot_y, width: right_w, height: bot_h }), &p, tint)
+    }
+  }
+}
+
 fn soft_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius, softness: i32, tint: ui.Color) {
+  if tint.a == 0 || clip.width <= 0 || clip.height <= 0 { return }
+  p := make_sdf(shape, radius, softness)
   soft := #cast(f32, softness)
+  two_soft := 2.0 * soft
+  pixels := surface.pixels
+  stride := surface.stride
   for y in 0..clip.height {
+    py := clip.y + y
+    qy := sdf_qy(&p, py)
+    row_off := #cast(usize, py) * stride
     for x in 0..clip.width {
-      distance := sdf_distance(shape, radius, softness, clip.x + x, clip.y + y)
-      t := math.clamp((soft - distance) / (2.0 * soft), 0.0, 1.0)
+      px := clip.x + x
+      distance := sdf_eval(&p, px, qy)
+      t := math.clamp((soft - distance) / two_soft, 0.0, 1.0)
       coverage := #cast(u8, t * t * (3.0 - 2.0 * t) * 255.0 + 0.5)
       if coverage != 0 {
-        blend(surface, clip.x + x, clip.y + y, tint, coverage)
+        alpha := div255(#cast(u32, tint.a) * #cast(u32, coverage) + 127)
+        if alpha != 0 {
+          at := row_off + #cast(usize, px) * 4
+          if alpha == 255 {
+            pixels[at] = tint.r
+            pixels[at + 1] = tint.g
+            pixels[at + 2] = tint.b
+            pixels[at + 3] = 255
+          } else {
+            blend_alpha_at(pixels, at, tint.r, tint.g, tint.b, alpha)
+          }
+        }
       }
     }
   }
@@ -138,28 +332,60 @@ fn gradient_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius: i32, 
   dg := color_b.g - ag
   db := color_b.b - ab
   da := color_b.a - aa
+  has_radius := radius > 0
+  p := make_sdf(shape, radius, 0)
+  sx := #cast(f32, shape.x)
+  sy := #cast(f32, shape.y)
+  pixels := surface.pixels
+  stride := surface.stride
   for row in 0..clip.height {
     py := clip.y + row
-    for col in 0..clip.width {
-      px := clip.x + col
-      coverage: u8 = 255
-      if radius > 0 {
-        coverage = rounded_coverage(shape, radius, px, py)
-        if coverage == 0 { continue }
-      }
-      t: f32 = 0.0
-      if vertical {
-        t = math.clamp((#cast(f32, py) + 0.5 - #cast(f32, shape.y)) / bh, 0.0, 1.0)
-      } else {
-        t = math.clamp((#cast(f32, px) + 0.5 - #cast(f32, shape.x)) / bw, 0.0, 1.0)
-      }
-      c := ui.Color{
+    qy: f32 = 0.0
+    if has_radius {
+      qy = sdf_qy(&p, py)
+    }
+    row_off := #cast(usize, py) * stride
+    vc := ui.Color{}
+    if vertical {
+      t := math.clamp((#cast(f32, py) + 0.5 - sy) / bh, 0.0, 1.0)
+      vc = ui.Color{
         r: #cast(u8, math.clamp(ar + dr * t, 0.0, 255.0) + 0.5),
         g: #cast(u8, math.clamp(ag + dg * t, 0.0, 255.0) + 0.5),
         b: #cast(u8, math.clamp(ab + db * t, 0.0, 255.0) + 0.5),
         a: #cast(u8, math.clamp(aa + da * t, 0.0, 255.0) + 0.5),
       }
-      blend(surface, px, py, c, coverage)
+      if vc.a == 0 { continue }
+    }
+    for col in 0..clip.width {
+      px := clip.x + col
+      coverage: u8 = 255
+      if has_radius {
+        distance := sdf_eval(&p, px, qy)
+        coverage = #cast(u8, math.clamp(0.5 - distance, 0.0, 1.0) * 255.0 + 0.5)
+        if coverage == 0 { continue }
+      }
+      c := vc
+      if !vertical {
+        t := math.clamp((#cast(f32, px) + 0.5 - sx) / bw, 0.0, 1.0)
+        c = ui.Color{
+          r: #cast(u8, math.clamp(ar + dr * t, 0.0, 255.0) + 0.5),
+          g: #cast(u8, math.clamp(ag + dg * t, 0.0, 255.0) + 0.5),
+          b: #cast(u8, math.clamp(ab + db * t, 0.0, 255.0) + 0.5),
+          a: #cast(u8, math.clamp(aa + da * t, 0.0, 255.0) + 0.5),
+        }
+      }
+      alpha := div255(#cast(u32, c.a) * #cast(u32, coverage) + 127)
+      if alpha != 0 {
+        at := row_off + #cast(usize, px) * 4
+        if alpha == 255 {
+          pixels[at] = c.r
+          pixels[at + 1] = c.g
+          pixels[at + 2] = c.b
+          pixels[at + 3] = 255
+        } else {
+          blend_alpha_at(pixels, at, c.r, c.g, c.b, alpha)
+        }
+      }
     }
   }
 }
@@ -195,19 +421,18 @@ fn draw_line(surface: *Surface, clip: ui.Rect, line: [5]f32, tint: ui.Color) {
   }
 }
 
-fn bordered_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius, border_width: i32, fill, border: ui.Color) {
-  fr := #cast(f32, fill.r) / 255.0
-  fg := #cast(f32, fill.g) / 255.0
-  fb := #cast(f32, fill.b) / 255.0
-  fa := #cast(f32, fill.a) / 255.0
-  br := #cast(f32, border.r) / 255.0
-  bg := #cast(f32, border.g) / 255.0
-  bb := #cast(f32, border.b) / 255.0
-  ba_full := #cast(f32, border.a) / 255.0
-  bw := #cast(f32, border_width)
-  for y in 0..clip.height {
-    for x in 0..clip.width {
-      distance := sdf_distance(shape, radius, 0, clip.x + x, clip.y + y)
+fn bordered_span(surface: *Surface, area: ui.Rect, p: *const SdfParams, bw: f32,
+  fr, fg, fb, fa, br, bg, bb, ba_full: f32) {
+  if area.width <= 0 || area.height <= 0 { return }
+  pixels := surface.pixels
+  stride := surface.stride
+  for y in 0..area.height {
+    py := area.y + y
+    qy := sdf_qy(p, py)
+    row_off := #cast(usize, py) * stride
+    for x in 0..area.width {
+      px := area.x + x
+      distance := sdf_eval(p, px, qy)
       outer_a := math.clamp(0.5 - distance, 0.0, 1.0)
       if outer_a <= 0.0 { continue }
       border_t := math.clamp(0.5 + distance + bw, 0.0, 1.0)
@@ -219,15 +444,70 @@ fn bordered_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius, borde
       og_c := (bg * ba + fg * fa * (1.0 - ba)) * inv
       ob_c := (bb * ba + fb * fa * (1.0 - ba)) * inv
       final_a := out_a * outer_a
-      color := ui.Color{
-        r: #cast(u8, math.clamp(or_c, 0.0, 1.0) * 255.0 + 0.5),
-        g: #cast(u8, math.clamp(og_c, 0.0, 1.0) * 255.0 + 0.5),
-        b: #cast(u8, math.clamp(ob_c, 0.0, 1.0) * 255.0 + 0.5),
-        a: #cast(u8, math.clamp(final_a, 0.0, 1.0) * 255.0 + 0.5),
+      cr := #cast(u8, math.clamp(or_c, 0.0, 1.0) * 255.0 + 0.5)
+      cg := #cast(u8, math.clamp(og_c, 0.0, 1.0) * 255.0 + 0.5)
+      cb := #cast(u8, math.clamp(ob_c, 0.0, 1.0) * 255.0 + 0.5)
+      ca := #cast(u32, #cast(u8, math.clamp(final_a, 0.0, 1.0) * 255.0 + 0.5))
+      if ca != 0 {
+        at := row_off + #cast(usize, px) * 4
+        if ca == 255 {
+          pixels[at] = cr
+          pixels[at + 1] = cg
+          pixels[at + 2] = cb
+          pixels[at + 3] = 255
+        } else {
+          blend_alpha_at(pixels, at, cr, cg, cb, ca)
+        }
       }
-      blend(surface, clip.x + x, clip.y + y, color, 255)
     }
   }
+}
+
+fn bordered_rect(surface: *Surface, clip: ui.Rect, shape: ui.Rect, radius, border_width: i32, fill, border: ui.Color) {
+  if clip.width <= 0 || clip.height <= 0 { return }
+  p := make_sdf(shape, radius, 0)
+  fr := #cast(f32, fill.r) / 255.0
+  fg := #cast(f32, fill.g) / 255.0
+  fb := #cast(f32, fill.b) / 255.0
+  fa := #cast(f32, fill.a) / 255.0
+  br := #cast(f32, border.r) / 255.0
+  bg := #cast(f32, border.g) / 255.0
+  bb := #cast(f32, border.b) / 255.0
+  ba_full := #cast(f32, border.a) / 255.0
+  bw := #cast(f32, border_width)
+  pad := #cast(i32, math.ceil(p.r))
+  if border_width + 1 > pad { pad = border_width + 1 }
+  if pad >= 0 && #cast(i64, pad) * 2 < #cast(i64, shape.width) && #cast(i64, pad) * 2 < #cast(i64, shape.height) {
+    inner := ui.intersect(clip, ui.Rect{
+      x: shape.x + pad,
+      y: shape.y + pad,
+      width: shape.width - pad * 2,
+      height: shape.height - pad * 2,
+    })
+    if inner.width > 0 && inner.height > 0 {
+      rectangle(surface, inner, fill)
+      top_h := inner.y - clip.y
+      if top_h > 0 {
+        bordered_span(surface, ui.Rect{ x: clip.x, y: clip.y, width: clip.width, height: top_h }, &p, bw, fr, fg, fb, fa, br, bg, bb, ba_full)
+      }
+      bot_y := inner.y + inner.height
+      bot_h := clip.y + clip.height - bot_y
+      if bot_h > 0 {
+        bordered_span(surface, ui.Rect{ x: clip.x, y: bot_y, width: clip.width, height: bot_h }, &p, bw, fr, fg, fb, fa, br, bg, bb, ba_full)
+      }
+      left_w := inner.x - clip.x
+      if left_w > 0 {
+        bordered_span(surface, ui.Rect{ x: clip.x, y: inner.y, width: left_w, height: inner.height }, &p, bw, fr, fg, fb, fa, br, bg, bb, ba_full)
+      }
+      right_x := inner.x + inner.width
+      right_w := clip.x + clip.width - right_x
+      if right_w > 0 {
+        bordered_span(surface, ui.Rect{ x: right_x, y: inner.y, width: right_w, height: inner.height }, &p, bw, fr, fg, fb, fa, br, bg, bb, ba_full)
+      }
+      return
+    }
+  }
+  bordered_span(surface, clip, &p, bw, fr, fg, fb, fa, br, bg, bb, ba_full)
 }
 
 fn clamp_index(value, limit: i32) usize {
@@ -243,8 +523,76 @@ fn draw_image(surface: *Surface, command: *const ui.Command, clip: ui.Rect, imag
   bw := #cast(f32, command.bounds.width)
   bh := #cast(f32, command.bounds.height)
   if bw <= 0.0 || bh <= 0.0 { return true }
+  if command.color.a == 0 { return true }
   u0 := command.uv[0]
   v0 := command.uv[1]
+  // Exact 1:1 unscaled fast path when UV is [0,0,1,1], dimensions match, and radius is 0.
+  if command.radius == 0 &&
+    command.bounds.width == img.width && command.bounds.height == img.height &&
+    u0 == 0.0 && v0 == 0.0 && command.uv[2] == 1.0 && command.uv[3] == 1.0 &&
+    clip.x >= command.bounds.x && clip.y >= command.bounds.y &&
+    #cast(i64, clip.x) + #cast(i64, clip.width) <= #cast(i64, command.bounds.x) + #cast(i64, command.bounds.width) &&
+    #cast(i64, clip.y) + #cast(i64, clip.height) <= #cast(i64, command.bounds.y) + #cast(i64, command.bounds.height) {
+    pixels := surface.pixels
+    dst_stride := surface.stride
+    src_pixels := img.pixels
+    src_stride := img.stride
+    off_x := #cast(usize, clip.x - command.bounds.x) * 4
+    off_y := #cast(usize, clip.y - command.bounds.y)
+    dst_x := #cast(usize, clip.x) * 4
+    row_bytes := #cast(usize, clip.width) * 4
+    if command.color.r == 255 && command.color.g == 255 && command.color.b == 255 && command.color.a == 255 {
+      for row in 0..#cast(usize, clip.height) {
+        src_off := (off_y + row) * src_stride + off_x
+        dst_off := (#cast(usize, clip.y) + row) * dst_stride + dst_x
+        srow := src_pixels[src_off..src_off + row_bytes]
+        drow := pixels[dst_off..dst_off + row_bytes]
+        at: usize = 0
+        for at < row_bytes {
+          sa := #cast(u32, srow[at + 3])
+          if sa == 255 {
+            drow[at] = srow[at]
+            drow[at + 1] = srow[at + 1]
+            drow[at + 2] = srow[at + 2]
+            drow[at + 3] = 255
+          } else if sa != 0 {
+            blend_alpha_at(drow, at, srow[at], srow[at + 1], srow[at + 2], sa)
+          }
+          at += 4
+        }
+      }
+      return true
+    }
+    tr_u := #cast(u32, command.color.r)
+    tg_u := #cast(u32, command.color.g)
+    tb_u := #cast(u32, command.color.b)
+    ta_u := #cast(u32, command.color.a)
+    for row in 0..#cast(usize, clip.height) {
+      src_off := (off_y + row) * src_stride + off_x
+      dst_off := (#cast(usize, clip.y) + row) * dst_stride + dst_x
+      srow := src_pixels[src_off..src_off + row_bytes]
+      drow := pixels[dst_off..dst_off + row_bytes]
+      at: usize = 0
+      for at < row_bytes {
+        sa := div255(srow[at + 3] * ta_u + 127)
+        if sa != 0 {
+          cr := #cast(u8, div255(srow[at] * tr_u + 127))
+          cg := #cast(u8, div255(srow[at + 1] * tg_u + 127))
+          cb := #cast(u8, div255(srow[at + 2] * tb_u + 127))
+          if sa == 255 {
+            drow[at] = cr
+            drow[at + 1] = cg
+            drow[at + 2] = cb
+            drow[at + 3] = 255
+          } else {
+            blend_alpha_at(drow, at, cr, cg, cb, sa)
+          }
+        }
+        at += 4
+      }
+    }
+    return true
+  }
   du := command.uv[2] - u0
   dv := command.uv[3] - v0
   iw := #cast(f32, img.width)
@@ -253,8 +601,14 @@ fn draw_image(surface: *Surface, command: *const ui.Command, clip: ui.Rect, imag
   tg := #cast(f32, command.color.g) / 255.0
   tb := #cast(f32, command.color.b) / 255.0
   ta := #cast(f32, command.color.a) / 255.0
+  has_radius := command.radius > 0
+  p := make_sdf(command.bounds, command.radius, 0)
   for row in 0..clip.height {
     py := clip.y + row
+    qy: f32 = 0.0
+    if has_radius {
+      qy = sdf_qy(&p, py)
+    }
     ty := (#cast(f32, py) + 0.5 - #cast(f32, command.bounds.y)) / bh
     v := math.clamp(v0 + dv * ty, 0.0, 1.0)
     fy := v * ih - 0.5
@@ -267,8 +621,9 @@ fn draw_image(surface: *Surface, command: *const ui.Command, clip: ui.Rect, imag
     for col in 0..clip.width {
       px := clip.x + col
       coverage: u8 = 255
-      if command.radius > 0 {
-        coverage = rounded_coverage(command.bounds, command.radius, px, py)
+      if has_radius {
+        distance := sdf_eval(&p, px, qy)
+        coverage = #cast(u8, math.clamp(0.5 - distance, 0.0, 1.0) * 255.0 + 0.5)
         if coverage == 0 { continue }
       }
       tx := (#cast(f32, px) + 0.5 - #cast(f32, command.bounds.x)) / bw
@@ -310,6 +665,7 @@ fn draw_glyph(surface: *Surface, clip: ui.Rect, tint: ui.Color, font: Font, code
   }
   glyph := font.glyph(font.data, codepoint)
   if !valid_glyph(&glyph) { return DrawResult{} }
+  if tint.a == 0 { return DrawResult{ advance: glyph.advance, ok: true } }
   left := x + glyph.x_offset
   top := y + glyph.y_offset
   // Intersect in i64: bearings may place the glyph outside i32 coordinates.
@@ -331,23 +687,92 @@ fn draw_glyph(surface: *Surface, clip: ui.Rect, tint: ui.Color, font: Font, code
   if gb > cb {
     gb = cb
   }
-  for gy < gb {
-    px := gx
-    for px < gr {
-      if glyph.rgba {
-        at := #cast(usize, (gy - top)) * glyph.stride + #cast(usize, (px - left)) * 4
-        ga := (#cast(u32, glyph.pixels[at + 3]) * #cast(u32, tint.a) + 127) / 255
-        if ga != 0 {
-          color := ui.Color{ r: glyph.pixels[at], g: glyph.pixels[at + 1], b: glyph.pixels[at + 2], a: #cast(u8, ga) }
-          blend(surface, #cast(i32, px), #cast(i32, gy), color, 255)
+  if gx >= gr || gy >= gb { return DrawResult{ advance: glyph.advance, ok: true } }
+  pixels := surface.pixels
+  dst_stride := surface.stride
+  src_pixels := glyph.pixels
+  src_stride := glyph.stride
+  cols := #cast(usize, gr - gx)
+  rows := #cast(usize, gb - gy)
+  src_x := #cast(usize, gx - left)
+  src_y := #cast(usize, gy - top)
+  dst_x := #cast(usize, gx) * 4
+  dst_y := #cast(usize, gy)
+  if glyph.rgba {
+    src_x4 := src_x * 4
+    ta_u := #cast(u32, tint.a)
+    for row in 0..rows {
+      src_row := (src_y + row) * src_stride + src_x4
+      dst_row := (dst_y + row) * dst_stride + dst_x
+      for col in 0..cols {
+        sat := src_row + col * 4
+        raw_a := #cast(u32, src_pixels[sat + 3])
+        if raw_a == 0 { continue }
+        ga := div255(raw_a * ta_u + 127)
+        if ga == 0 { continue }
+        dat := dst_row + col * 4
+        if ga == 255 {
+          pixels[dat] = src_pixels[sat]
+          pixels[dat + 1] = src_pixels[sat + 1]
+          pixels[dat + 2] = src_pixels[sat + 2]
+          pixels[dat + 3] = 255
+        } else {
+          blend_alpha_at(pixels, dat, src_pixels[sat], src_pixels[sat + 1], src_pixels[sat + 2], ga)
         }
-      } else {
-        coverage := glyph.pixels[#cast(usize, (gy - top)) * glyph.stride + #cast(usize, (px - left))]
-        blend(surface, #cast(i32, px), #cast(i32, gy), tint, coverage)
       }
-      px += 1
     }
-    gy += 1
+    return DrawResult{ advance: glyph.advance, ok: true }
+  }
+  tr := tint.r
+  tg := tint.g
+  tb := tint.b
+  tr_u := #cast(u32, tr)
+  tg_u := #cast(u32, tg)
+  tb_u := #cast(u32, tb)
+  if tint.a == 255 {
+    for row in 0..rows {
+      src_row := (src_y + row) * src_stride + src_x
+      dst_row := (dst_y + row) * dst_stride + dst_x
+      for col in 0..cols {
+        cov := #cast(u32, src_pixels[src_row + col])
+        if cov == 0 { continue }
+        dat := dst_row + col * 4
+        if cov == 255 {
+          pixels[dat] = tr
+          pixels[dat + 1] = tg
+          pixels[dat + 2] = tb
+          pixels[dat + 3] = 255
+        } else if pixels[dat + 3] == 255 {
+          inv_a := 255 - cov
+          pixels[dat] = #cast(u8, div255(tr_u * cov + pixels[dat] * inv_a + 127))
+          pixels[dat + 1] = #cast(u8, div255(tg_u * cov + pixels[dat + 1] * inv_a + 127))
+          pixels[dat + 2] = #cast(u8, div255(tb_u * cov + pixels[dat + 2] * inv_a + 127))
+        } else {
+          blend_alpha_at(pixels, dat, tr, tg, tb, cov)
+        }
+      }
+    }
+    return DrawResult{ advance: glyph.advance, ok: true }
+  }
+  ta_u := #cast(u32, tint.a)
+  for row in 0..rows {
+    src_row := (src_y + row) * src_stride + src_x
+    dst_row := (dst_y + row) * dst_stride + dst_x
+    for col in 0..cols {
+      cov := #cast(u32, src_pixels[src_row + col])
+      if cov == 0 { continue }
+      alpha := div255(ta_u * cov + 127)
+      if alpha == 0 { continue }
+      dat := dst_row + col * 4
+      if pixels[dat + 3] == 255 {
+        inv_a := 255 - alpha
+        pixels[dat] = #cast(u8, div255(tr_u * alpha + pixels[dat] * inv_a + 127))
+        pixels[dat + 1] = #cast(u8, div255(tg_u * alpha + pixels[dat + 1] * inv_a + 127))
+        pixels[dat + 2] = #cast(u8, div255(tb_u * alpha + pixels[dat + 2] * inv_a + 127))
+      } else {
+        blend_alpha_at(pixels, dat, tr, tg, tb, alpha)
+      }
+    }
   }
   return DrawResult{ advance: glyph.advance, ok: true }
 }
