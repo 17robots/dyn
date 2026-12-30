@@ -94,6 +94,125 @@ with tempfile.TemporaryDirectory(prefix='dyn-time-zones-') as directory:
     assert not missing, missing[:8]
     system = [line for line in got if line.startswith('system ')]
     assert system and system[0] != 'system ', got[-1]
+
+    # Unix zone cache regression checks: independent cloned-Zone mutability,
+    # >32-slot LRU eviction, TZ=":" InvalidInput, POSIX TZ caching, and
+    # TZ=/abs/path metadata invalidation.
+    extra_zones = [
+        'UTC', 'Europe/London', 'Europe/Berlin', 'Europe/Paris', 'Europe/Madrid', 'Europe/Rome',
+        'Europe/Dublin', 'Europe/Stockholm', 'Europe/Warsaw', 'Europe/Athens', 'Europe/Zurich',
+        'Europe/Vienna', 'Europe/Prague', 'Europe/Brussels', 'Europe/Amsterdam', 'Europe/Lisbon',
+        'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles',
+        'America/Toronto', 'America/Vancouver', 'America/Sao_Paulo', 'America/Santiago',
+        'America/Bogota', 'America/Lima', 'America/Mexico_City', 'America/St_Johns',
+        'Asia/Tokyo', 'Asia/Seoul', 'Asia/Shanghai', 'Asia/Singapore', 'Asia/Kolkata',
+        'Asia/Dubai', 'Asia/Bangkok', 'Asia/Hong_Kong', 'Australia/Sydney',
+        'Australia/Melbourne', 'Pacific/Auckland', 'Africa/Cairo',
+    ]
+    available_extra = [name for name in extra_zones if (Path('/usr/share/zoneinfo') / name).is_file()]
+    assert len(available_extra) > 32, f'expected >32 zoneinfo entries, found {len(available_extra)}'
+    cache_dir = project / 'cache_check'
+    cache_dir.mkdir()
+    tz_file = cache_dir / 'custom.tzif'
+    shutil.copyfile('/usr/share/zoneinfo/Europe/Berlin', tz_file)
+    zone_array = ', '.join(f'"{name}"' for name in available_extra)
+    (cache_dir / 'main.dyn').write_text(f'''use fs "std/fs"
+use time "std/time"
+use zone "std/time/zone"
+
+const EVICT_ZONES: [{len(available_extra)}]str = [{zone_array}]
+
+fn system_invalid() bool in region {{
+  _ = zone.system() catch err {{
+    case err {{
+      .InvalidInput => {{ return true }}
+      _ => {{ return false }}
+    }}
+  }}
+  return false
+}}
+
+fn main() {{
+  region {{
+    // 1. Independent mutability of cloned Zone slices.
+    a := zone.load("America/New_York") catch {{ #panic("load a") }}
+    b := zone.load("America/New_York") catch {{ #panic("load b") }}
+    if a.transitions.len == 0 || a.transition_types.len == 0 || a.types.len == 0 {{
+      #panic("empty ny")
+    }}
+    orig_tr := a.transitions[0]
+    orig_tt := a.transition_types[0]
+    orig_off := a.types[0].offset
+    a.transitions[0] = orig_tr + 12345
+    a.transition_types[0] = 255
+    a.types[0].offset = orig_off + 9999
+    if b.transitions[0] != orig_tr || b.transition_types[0] != orig_tt || b.types[0].offset != orig_off {{
+      #panic("sibling clone mutated")
+    }}
+    c := zone.load("America/New_York") catch {{ #panic("load c") }}
+    if c.transitions[0] != orig_tr || c.transition_types[0] != orig_tt || c.types[0].offset != orig_off {{
+      #panic("cache entry mutated")
+    }}
+
+    // 2. >32-zone eviction across multiple rounds without leaking or corrupting slots.
+    for round in 0..3 {{
+      for name in EVICT_ZONES {{
+        region {{
+          loaded := zone.load(name) catch {{ #panic("evict load") }}
+          if loaded.name != name {{ #panic("evict name") }}
+        }}
+      }}
+    }}
+
+    // 3. TZ=/abs/path cache hit followed by file replacement invalidation.
+    // Check TZ=":" when TZ_MODE=colon, POSIX when TZ_MODE=posix, file when TZ_MODE=file.
+    first_sys := zone.system() catch {{ #panic("sys 1") }}
+    second_sys := zone.system() catch {{ #panic("sys 2") }}
+    if first_sys.name != second_sys.name {{ #panic("sys name mismatch") }}
+    if first_sys.name == "{tz_file}" {{
+      t := time.Instant{{ seconds: 1704067200 }}
+      if zone.local(&first_sys, t).offset != 3600 {{ #panic("expected berlin offset") }}
+      tokyo := fs.read_all("/usr/share/zoneinfo/Asia/Tokyo", 1048576) catch {{ #panic("read tokyo") }}
+      fs.write_all("{tz_file}", tokyo) catch {{ #panic("write tokyo") }}
+      updated := zone.system() catch {{ #panic("sys updated") }}
+      if zone.local(&updated, t).offset != 32400 {{ #panic("expected tokyo offset after file change") }}
+    }} else if first_sys.name == "CET-1CEST,M3.5.0,M10.5.0/3" {{
+      t := time.Instant{{ seconds: 1704067200 }}
+      if zone.local(&second_sys, t).offset != 3600 {{ #panic("expected cet posix offset") }}
+    }}
+  }}
+}}
+''')
+    cache_bin = cache_dir / 'cache_check'
+    subprocess.run([DYN, 'build', str(cache_dir), '--no-cache', '--quiet', '--output', str(cache_bin)], check=True, timeout=300)
+    base_env = dict(os.environ)
+    base_env.pop('TZ', None)
+    subprocess.run([str(cache_bin)], check=True, env=base_env, timeout=60)
+    posix_env = dict(base_env, TZ='CET-1CEST,M3.5.0,M10.5.0/3')
+    subprocess.run([str(cache_bin)], check=True, env=posix_env, timeout=60)
+    file_env = dict(base_env, TZ=str(tz_file))
+    subprocess.run([str(cache_bin)], check=True, env=file_env, timeout=60)
+
+    colon_dir = project / 'colon_check'
+    colon_dir.mkdir()
+    (colon_dir / 'main.dyn').write_text('''use zone "std/time/zone"
+
+fn main() {
+  region {
+    _ = zone.system() catch err {
+      case err {
+        .InvalidInput => { return }
+        _ => { #panic("wrong error for TZ=:") }
+      }
+    }
+    #panic("expected InvalidInput for TZ=:")
+  }
+}
+''')
+    colon_bin = colon_dir / 'colon_check'
+    subprocess.run([DYN, 'build', str(colon_dir), '--no-cache', '--quiet', '--output', str(colon_bin)], check=True, timeout=300)
+    subprocess.run([str(colon_bin)], check=True, env=dict(base_env, TZ=':'), timeout=60)
+
     for target in ('aarch64-macos', 'x86_64-windows', 'aarch64-windows'):
         subprocess.run([DYN, 'build', str(project), '--no-cache', '--quiet', '--target', target, '--output', str(project / target)], check=True, timeout=300)
     if shutil.which('wine'):

@@ -1,12 +1,267 @@
 #target(family: unix)
 
+use sync "std/sync"
+
 // Linux and macOS read the TZif database; the kernel files supply read_link.
 const zoneinfo_root: str = "/usr/share/zoneinfo"
 
-fn platform_load(name: str) Zone!io.IoErr in region {
-  return try posix_load(name)
+const ZONE_CACHE_SLOTS: usize = 32
+const CACHE_EMPTY: u8 = 0
+const CACHE_NAME: u8 = 1
+const CACHE_TZ_PATH: u8 = 2
+const CACHE_TZ_POSIX: u8 = 3
+const CACHE_LOCALTIME: u8 = 4
+
+struct ZoneCacheSlot {
+  mem: region,
+  zone: Zone,
+  meta: fs.Metadata,
+  key: str,
+  stamp: u64,
+  kind: u8,
 }
 
-fn platform_system() Zone!io.IoErr in region {
-  return try posix_system()
+struct ZoneCache {
+  clock: u64,
+  slots: [ZONE_CACHE_SLOTS]ZoneCacheSlot,
+}
+
+zone_cache: sync.Locked<ZoneCache>
+
+fn copy_str_into(buf: []u8, at: *usize, text: str) str {
+  if text.len == 0 { return "" }
+  start := at.*
+  _ = slice.copy(buf[start..start + text.len], #cast([]const u8, text))
+  at.* = start + text.len
+  return #cast(str, buf[start..start + text.len])
+}
+
+// Deep-clones a parsed Zone into the caller's active region, packing all
+// string data into a single contiguous allocation (at most 4 allocations total).
+fn clone_zone(src: *const Zone) Zone in region {
+  str_total := src.name.len + src.standard.abbreviation.len + src.daylight.abbreviation.len
+  for i in 0..src.types.len {
+    str_total += src.types[i].abbreviation.len
+  }
+  blob: []u8
+  if str_total > 0 {
+    blob = #alloc_many(u8, str_total)
+  }
+  at: usize = 0
+  dst := Zone{
+    name: copy_str_into(blob, &at, src.name),
+    has_rule: src.has_rule,
+    standard: Type{
+      offset: src.standard.offset,
+      dst: src.standard.dst,
+      abbreviation: copy_str_into(blob, &at, src.standard.abbreviation),
+    },
+    daylight: Type{
+      offset: src.daylight.offset,
+      dst: src.daylight.dst,
+      abbreviation: copy_str_into(blob, &at, src.daylight.abbreviation),
+    },
+    has_daylight: src.has_daylight,
+    start: src.start,
+    end: src.end,
+  }
+  if src.transitions.len > 0 {
+    transitions := #alloc_many(i64, src.transitions.len)
+    _ = slice.copy(transitions, src.transitions)
+    dst.transitions = transitions
+  }
+  if src.transition_types.len > 0 {
+    transition_types := #alloc_many(u8, src.transition_types.len)
+    _ = slice.copy(transition_types, src.transition_types)
+    dst.transition_types = transition_types
+  }
+  if src.types.len > 0 {
+    types := #alloc_many(Type, src.types.len)
+    for i in 0..src.types.len {
+      t := src.types[i]
+      types[i] = Type{
+        offset: t.offset,
+        dst: t.dst,
+        abbreviation: copy_str_into(blob, &at, t.abbreviation),
+      }
+    }
+    dst.types = types
+  }
+  return dst
+}
+
+fn zone_cache_get(kind: u8, key: str, check_meta: bool, meta: fs.Metadata, out_zone: *Zone) bool in region {
+  cache := sync.acquire(&zone_cache)
+  defer sync.release(&zone_cache)
+  for i in 0..ZONE_CACHE_SLOTS {
+    slot := &cache.slots[i]
+    if slot.kind != kind || slot.key.len != key.len || slot.key != key { continue }
+    if check_meta && !fs.unchanged(slot.meta, meta) { return false }
+    cache.clock += 1
+    slot.stamp = cache.clock
+    out_zone.* = clone_zone(&slot.zone)
+    return true
+  }
+  return false
+}
+
+fn zone_cache_get_tz(key: str, out_zone: *Zone) bool in region {
+  cache := sync.acquire(&zone_cache)
+  defer sync.release(&zone_cache)
+  for i in 0..ZONE_CACHE_SLOTS {
+    slot := &cache.slots[i]
+    if (slot.kind != CACHE_NAME && slot.kind != CACHE_TZ_POSIX) || slot.key.len != key.len || slot.key != key {
+      continue
+    }
+    cache.clock += 1
+    slot.stamp = cache.clock
+    out_zone.* = clone_zone(&slot.zone)
+    return true
+  }
+  return false
+}
+
+fn zone_cache_put(kind: u8, key: str, meta: fs.Metadata, src: *const Zone) {
+  cache := sync.acquire(&zone_cache)
+  defer sync.release(&zone_cache)
+  chosen: usize = ZONE_CACHE_SLOTS
+  empty: usize = ZONE_CACHE_SLOTS
+  oldest_index: usize = 0
+  oldest_stamp: u64 = 18446744073709551615
+  for i in 0..ZONE_CACHE_SLOTS {
+    slot := &cache.slots[i]
+    if slot.kind == CACHE_EMPTY {
+      if empty == ZONE_CACHE_SLOTS {
+        empty = i
+      }
+      continue
+    }
+    if (kind == CACHE_LOCALTIME && slot.kind == CACHE_LOCALTIME) ||
+      (slot.kind == kind && slot.key.len == key.len && slot.key == key) {
+      chosen = i
+      break
+    }
+    if slot.stamp < oldest_stamp {
+      oldest_stamp = slot.stamp
+      oldest_index = i
+    }
+  }
+  if chosen == ZONE_CACHE_SLOTS {
+    if empty != ZONE_CACHE_SLOTS {
+      chosen = empty
+    } else {
+      chosen = oldest_index
+    }
+  }
+  slot := &cache.slots[chosen]
+  #clear(&slot.mem)
+  slot.kind = CACHE_EMPTY
+  slot.key = ""
+  slot.stamp = 0
+  slot.meta = fs.Metadata{}
+  slot.zone = Zone{}
+  in slot.mem {
+    if key.len > 0 {
+      copied := #alloc_many(u8, key.len)
+      _ = slice.copy(copied, #cast([]const u8, key))
+      slot.key = #cast(str, copied)
+    }
+    slot.zone = clone_zone(src)
+  }
+  cache.clock += 1
+  slot.stamp = cache.clock
+  slot.meta = meta
+  slot.kind = kind
+}
+
+// Stack-buffered variant of local_name() for zero-allocation /etc/localtime validation.
+fn local_name_into(storage: []u8) str {
+  length := read_link("/etc/localtime\x00", storage)
+  if length > 0 {
+    target := storage[..#cast(usize, length)]
+    marker: []const u8 = "zoneinfo/"
+    at := bytes.find(target, marker) catch target.len
+    if at != target.len { return #cast(str, target[at + marker.len..]) }
+  }
+  return "localtime"
+}
+
+fn platform_load(name: str) Zone!io.IoErr in region out {
+  cached := Zone{}
+  if zone_cache_get(CACHE_NAME, name, false, fs.Metadata{}, &cached) { return cached }
+  region scratch {
+    loaded := try posix_load(name)
+    zone_cache_put(CACHE_NAME, name, fs.Metadata{}, &loaded)
+    in out {
+      return clone_zone(&loaded)
+    }
+  }
+}
+
+fn platform_system() Zone!io.IoErr in region out {
+  region scratch {
+    text := process.environment_or("TZ", "")
+    if text.len != 0 {
+      if text[0] == ':' {
+        text = text[1..]
+        if text.len == 0 { fail .InvalidInput }
+      }
+      if text[0] == '/' {
+        meta := try fs.metadata(text)
+        in out {
+          cached := Zone{}
+          if zone_cache_get(CACHE_TZ_PATH, text, true, meta, &cached) { return cached }
+        }
+        loaded := try read_zone(text, text)
+        zone_cache_put(CACHE_TZ_PATH, text, meta, &loaded)
+        in out {
+          return clone_zone(&loaded)
+        }
+      }
+      in out {
+        cached := Zone{}
+        if zone_cache_get_tz(text, &cached) { return cached }
+      }
+      if !strings.contains(text, "..") {
+        loaded := posix_load(text) catch {
+          rule := parse_posix(text) catch { fail .InvalidInput }
+          zone_cache_put(CACHE_TZ_POSIX, text, fs.Metadata{}, &rule)
+          in out {
+            return clone_zone(&rule)
+          }
+        }
+        zone_cache_put(CACHE_NAME, text, fs.Metadata{}, &loaded)
+        in out {
+          return clone_zone(&loaded)
+        }
+      }
+      rule := parse_posix(text) catch { fail .InvalidInput }
+      zone_cache_put(CACHE_TZ_POSIX, text, fs.Metadata{}, &rule)
+      in out {
+        return clone_zone(&rule)
+      }
+    }
+    meta := fs.metadata("/etc/localtime") catch err {
+      case err {
+        .NotFound => { return utc() }
+        _ => { fail err }
+      }
+    }
+    storage: [4096]u8
+    name := local_name_into(storage[..])
+    in out {
+      cached := Zone{}
+      if zone_cache_get(CACHE_LOCALTIME, name, true, meta, &cached) { return cached }
+    }
+    loaded := read_zone(name, "/etc/localtime") catch err {
+      case err {
+        .NotFound => { return utc() }
+        _ => { fail err }
+      }
+    }
+    zone_cache_put(CACHE_LOCALTIME, name, meta, &loaded)
+    in out {
+      return clone_zone(&loaded)
+    }
+  }
 }

@@ -4635,7 +4635,7 @@ needs an operating system.
 - `fn wg_done(wg: *const WaitGroup)`: Decrements the WaitGroup counter by one.
 - `fn wg_wait(wg: *const WaitGroup)`: Blocks until the WaitGroup counter reaches zero.
 - `fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool`: Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
-- `nocopy struct RwLock { lock: Mutex, readers_ok: Condition, writers_ok: Condition, active_readers: usize, waiting_writers: usize, writer_owner: u64, writer_active: bool, }`: Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
+- `nocopy struct RwLock { state: atomic.AtomicU32, writer_waiters: atomic.AtomicU32, writer_wake: atomic.AtomicU32, writer_owner: atomic.AtomicU64, }`: Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
 - `fn rwlock() RwLock`
 - `fn rlock(rw: *const RwLock)`
 - `fn try_rlock(rw: *const RwLock) bool`
