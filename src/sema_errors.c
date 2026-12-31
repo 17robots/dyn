@@ -48,7 +48,6 @@ typedef struct {
   bool in_addr;
   uint32_t race_read_fn;
   uint32_t race_write_fn;
-  uint32_t race_sync_fn;
   uint32_t str_eq_fn;
   uint8_t *scan_memo;
   uint32_t scan_len;
@@ -342,8 +341,6 @@ static bool el_expr_scan(const DynAstProgram *a, DynExprId id, bool *has_errdefe
   case DYN_EXPR_IF:
   case DYN_EXPR_CASE:
   case DYN_EXPR_TAKE:
-  case DYN_EXPR_TIE:
-  case DYN_EXPR_RACE_SYNC:
     needs = true;
     break;
   case DYN_EXPR_BINARY:
@@ -421,8 +418,6 @@ static bool el_expr_scan_memo(const DynAstProgram *a, DynExprId id, uint8_t *mem
   case DYN_EXPR_IF:
   case DYN_EXPR_CASE:
   case DYN_EXPR_TAKE:
-  case DYN_EXPR_TIE:
-  case DYN_EXPR_RACE_SYNC:
     needs = true;
     break;
   case DYN_EXPR_BINARY:
@@ -1839,20 +1834,6 @@ static void el_lower_stmt(ErrLower *el, uint32_t stmt_id, ErrStmtBuf *out, uint3
   if (st.kind == DYN_STMT_EXPR && st.expression != DYN_NO_EXPR) {
     DynExprKind ek = a->expressions[st.expression].kind;
     DynType et = a->expressions[st.expression].type;
-    if (ek == DYN_EXPR_TIE) return;
-    if (ek == DYN_EXPR_RACE_SYNC) {
-      if (el->race_sync_fn != UINT32_MAX) {
-        DynExprId call = sema_push_expr(a, (DynAstExpr){
-            .kind = DYN_EXPR_CALL, .type = DYN_TYPE_VOID, .span = st.span,
-            .left = DYN_NO_EXPR, .right = DYN_NO_EXPR, .integer = el->race_sync_fn,
-            .item_start = (uint32_t)a->item_count, .item_count = 0});
-        if (call != DYN_NO_EXPR) {
-          a->statements[stmt_id].expression = call;
-          el_buf_push(out, stmt_id, a);
-        }
-      }
-      return;
-    }
     DynExprId lowered = el_lower_expr(el, st.expression, out, loop_depth);
     if ((ek == DYN_EXPR_TRY || ek == DYN_EXPR_CATCH) && et == DYN_TYPE_VOID)
       return; /* Lowered case statement already emitted into `out`. */
@@ -2293,7 +2274,7 @@ static void el_debug_frame(ErrLower *el, Sema *sema, ElFrame *f, ErrStmtBuf *pre
 
 static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn_id, bool has_errdefer,
                                        bool instrument_race, uint32_t race_read_fn,
-                                       uint32_t race_write_fn, uint32_t race_sync_fn,
+                                       uint32_t race_write_fn,
                                        uint32_t str_eq_fn,
                                        uint32_t set_memory_checks_fn,
                                        uint32_t memory_exit_fn, uint32_t set_region_stats_fn,
@@ -2311,7 +2292,6 @@ static void sema_lower_errors_function(Sema *sema, DynAstProgram *a, uint32_t fn
       .instrument_race = instrument_race,
       .race_read_fn = race_read_fn,
       .race_write_fn = race_write_fn,
-      .race_sync_fn = race_sync_fn,
       .str_eq_fn = str_eq_fn,
       .scan_memo = scan_memo,
       .scan_len = scan_len};
@@ -2725,7 +2705,6 @@ void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
   uint32_t report_region_stats_fn = region_stats ? sema_prelude_function(a, s, "dyn_region_report_stats") : UINT32_MAX;
   uint32_t race_read_fn = race ? sema_prelude_function(a, s, "dyn_race_read") : UINT32_MAX;
   uint32_t race_write_fn = race ? sema_prelude_function(a, s, "dyn_race_write") : UINT32_MAX;
-  uint32_t race_sync_fn = race ? sema_prelude_function(a, s, "dyn_race_sync") : UINT32_MAX;
   uint32_t str_eq_fn = sema_prelude_function(a, s, "dyn_builtin_str_eq");
   uint8_t *err_flags = NULL;
 #ifndef _WIN32
@@ -2763,7 +2742,7 @@ void sema_lower_errors_all(Sema *sema, DynAstProgram *a, const DynSource *s) {
       if (!scan_memo) { free(err_flags); a->allocation_failed = true; return; }
     }
     if (!el_relocate_fn_locals(a, f)) { free(scan_memo); free(err_flags); return; }
-    sema_lower_errors_function(sema, a, f, has_errdefer, fn_race, race_read_fn, race_write_fn, race_sync_fn,
+    sema_lower_errors_function(sema, a, f, has_errdefer, fn_race, race_read_fn, race_write_fn,
                                str_eq_fn,
                                fn_memory_checks ? set_memory_checks_fn : UINT32_MAX,
                                fn_memory_checks ? memory_exit_fn : UINT32_MAX,

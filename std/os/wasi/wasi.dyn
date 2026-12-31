@@ -1,6 +1,4 @@
-#raw
-#target(kernel: wasi)
-#no_race_check
+#file(raw, target(kernel: wasi), no_race_check)
 use io "core/io"
 use "core/math"
 // The runtime's read and write: the WASI errno, 0 on success, with the count

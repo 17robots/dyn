@@ -1,2 +1,2 @@
-#target(kernel: darwin)
+#file(target(kernel: darwin))
 fn executable() str { return "./macos-process" }

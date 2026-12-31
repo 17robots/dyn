@@ -1,5 +1,4 @@
-#target(kernel: linux)
-
+#file(target(kernel: linux))
 fn font_directories(output: []str) usize in region {
   output[0] = "/usr/share/fonts"
   output[1] = "/usr/local/share/fonts"

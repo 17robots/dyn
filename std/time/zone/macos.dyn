@@ -1,4 +1,4 @@
-#target(kernel: darwin)
+#file(target(kernel: darwin))
 use "std/os/macos/sys"
 
 // readlink(path, storage); path ends in a zero byte.

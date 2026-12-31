@@ -431,6 +431,28 @@ and `io.copy` copies a reader to a writer.
 Treat partial operations and native errors as ordinary results. Do not assume text is C-compatible;
 use `core/c` helpers at explicit FFI boundaries.
 
+## Metaprogramming and reflection
+
+Use plain structs, tagged `enum`s, and concrete functions for application logic. Reserve compile-time
+reflection for data-driven library plumbing (codecs, DB row mappers, formatters, CLI parsers) and
+pluggable checkers. There is one way for each job:
+
+- **Attach compile-time data or checker tags:** `#meta(...)` in trailing header position
+  (`struct S #meta(Tag)`, `fn f() R #meta(Tag)`, `x: T #meta(Tag)`, `<T: struct #meta(Tag)>`), or at
+  the top of a file for whole-file rules.
+- **Check or require metadata:** `#has_meta(target, Tag)` in expressions and `<T: #has_meta(Tag)>`
+  in generic signatures (combine multiple constraints with `&`).
+- **Read metadata fields:** `#metaof(target, Tag)` (compile-time constant, zero runtime cost).
+- **Inspect types and unroll members:** `#typeof(T)` + `#for f in #typeof(T).fields` + `#field(x, f)` /
+  `#type(f.type_id)` for structs, `#variant` for enums, `#case T` for exact type dispatch, and `#if`
+  for property checks.
+- **Put public bounds in the signature** (`<T: struct & #has_meta(Packet)>`, `<T: f32 | f64>`,
+  `<T #meta(sync_check.Send)>`) instead of leaving `<T>` unconstrained and failing deep inside the body.
+- **No `#[derive]` or marker-tag soup:** plain structs already work with zero `#meta(...)` tags for
+  defaults, `==`, all `core/encoding/*` codecs, `std/db/postgres`, `vendor/sqlite`, and `sync_check.Send`.
+  Only attach `#meta(...)` for field overrides (`Skip`, `Name`), real config data (prefer **one** config
+  struct with defaulted fields over a pile of empty marker tags), or checker boundaries on functions/params.
+
 ## C interoperability
 
 Keep foreign declarations narrow and wrap them with a Dyn-shaped API. State ownership in the wrapper.

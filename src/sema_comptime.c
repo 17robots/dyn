@@ -1548,3 +1548,47 @@ static void error_missing_variants(DynAstProgram *a, DynSpan span, const DynSour
     snprintf(message + used, sizeof(message) - (size_t)used, " and %u more", missing - listed);
   sema_error_span(span, s, errors, message);
 }
+
+void sema_comptime_emit_vets(const DynAstProgram *a, const DynSource *s) {
+  for (size_t vi = 0; vi < a->comptime_vet_count; ++vi) {
+    const DynAstComptimeVet *cv = &a->comptime_vets[vi];
+    if (cv->kind == DYN_COMPTIME_VET_IF_CONSTANT) {
+      if (cv->span.start_byte + 3 <= s->length && !memcmp(s->text + cv->span.start_byte, "#if", 3))
+        dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 3, "if", false);
+      sema_vet_note(s, cv->span, false,
+                    "#if condition does not depend on generics, #for, #typeof, #has_meta, or #target; use regular `if` so both branches stay typechecked");
+    } else if (cv->kind == DYN_COMPTIME_VET_CASE_CONSTANT) {
+      if (cv->span.start_byte + 5 <= s->length && !memcmp(s->text + cv->span.start_byte, "#case", 5))
+        dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 5, "case", false);
+      sema_vet_note(s, cv->span, false,
+                    "#case subject does not depend on generics, #for, #typeof, #has_meta, or #target; use regular `case` so all arms stay typechecked");
+    } else if (cv->kind == DYN_COMPTIME_VET_CASE_NO_EXPAND) {
+      if (cv->span.start_byte + 5 <= s->length && !memcmp(s->text + cv->span.start_byte, "#case", 5))
+        dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 5, "case", true);
+      sema_vet_note(s, cv->span, false,
+                    "#case on a runtime enum has no compile-time expanded arms; use regular `case` instead");
+    } else if (cv->kind == DYN_COMPTIME_VET_CASE_REFLECT) {
+      if (cv->span.start_byte + 4 <= s->length && !memcmp(s->text + cv->span.start_byte, "case", 4))
+        dyn_diagnostic_fix(s, cv->span.start_byte, cv->span.start_byte, cv->span.start_byte + 4, "#case", true);
+      sema_vet_note(s, cv->span, false,
+                    "case subject is a compile-time reflection value; use `#case` to prune unmatched arms at compile time");
+    } else if (cv->kind == DYN_COMPTIME_VET_EXPANSION && cv->expanded_stmts > DYN_COMPTIME_VET_THRESHOLD) {
+      char msg[256];
+      const char *fname = "function";
+      char fbuf[96];
+      if (cv->fn_id < a->function_count) {
+        DynSpan fn = a->functions[cv->fn_id].name;
+        size_t off = dyn_module_prefix_length(s->text + fn.start_byte, fn.end_byte - fn.start_byte);
+        size_t len = (fn.end_byte - fn.start_byte) - off;
+        if (len >= sizeof(fbuf)) len = sizeof(fbuf) - 1;
+        memcpy(fbuf, s->text + fn.start_byte + off, len);
+        fbuf[len] = '\0';
+        fname = fbuf;
+      }
+      snprintf(msg, sizeof(msg),
+               "`%s` expanded %u statements from `#for`/`#case` (threshold %u); consider a runtime `for` loop or a helper function to avoid instruction-cache bloat",
+               fname, cv->expanded_stmts, DYN_COMPTIME_VET_THRESHOLD);
+      sema_vet_note(s, cv->span, false, msg);
+    }
+  }
+}

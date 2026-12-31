@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 // Multi-threaded work-stealing fiber pool backed by per-worker Chase-Lev
 // lock-free deques (cache-line padded to prevent false sharing).
 //

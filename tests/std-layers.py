@@ -37,7 +37,7 @@ for module, layer in layers.items():
     if layer == 'std':
         continue
     for path in sorted((ROOT / module).glob('*.dyn')):
-        if not bare_metal(path):
+        if path.name.endswith('_checker.dyn') or not bare_metal(path):
             continue
         for use in re.findall(r'^use .*$', path.read_text(), re.M):
             for imported in re.findall(r'"((?:core|std|vendor)/[^"]+)"', use):

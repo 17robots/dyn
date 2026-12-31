@@ -39,7 +39,7 @@ The compiler and runtime enforce the structural rules automatically:
 - **Scope-depth escape checking (compile time):** returning a local's address, storing it in a
   global, or letting a pointer, slice, `str`, `[..]T`, or `map[K]V` escape from an inner `region`
   or `in x.mem` block to an outer target is a compile error.
-- **Borrowed-result tie checking (compile time):** functions annotated with `#tie(return, dep)`
+- **Borrowed-result tie checking (compile time):** functions with `#meta(mem.TieReturn)` parameters (or inferred return ties)
   (such as `json.parse_borrowed` and `strings.split`) are statically rejected if their result
   escapes the region of `dep`.
 - **Auto-release of `region` fields:** any struct, array, `[..]T`, or `map[K]V` holding a `region`
@@ -91,7 +91,7 @@ several of these tiers:
 4. **Choose owned vs. borrowed parsers deliberately.** Use `json.parse` / `json.parse_bytes` and
    `strings.split_owned` whenever results cross region boundaries (100% self-contained). Use
    `json.parse_borrowed` or `strings.split` only when the input buffer stays alive and bounded
-   (enforced at compile time by `#tie`).
+   (enforced at compile time by `std/region_check`).
 
 ### Universal systems rules
 

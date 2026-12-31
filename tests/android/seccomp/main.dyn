@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // tests/android-seccomp.py runs this under bionic's app seccomp filter: it
 // makes the system calls an app's Dyn code makes, and prints "ok" only when
 // every one returned (a call outside the filter kills it with SIGSYS).

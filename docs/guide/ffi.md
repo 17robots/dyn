@@ -12,8 +12,8 @@ native symbols in one build are rejected. Parameters and results require concret
 counts and Dyn-side types are checked at compile time.
 
 `dyn build app --link native.o --link support.a` passes explicit application FFI inputs to the linker.
-Packages declare native dependencies directly in Dyn source with `#link("SDL3")`. Importing that
-package automatically locates and links the declared native library. Put `#link` in a target-gated
+Packages declare native dependencies directly in Dyn source with `#file(link("SDL3"))`. Importing that
+package automatically locates and links the declared native library. Put `#file(link(...))` in a target-gated
 source file when dependencies differ by platform. `DYN_LIBRARY_PATH` adds colon-separated search
 directories; an explicit matching `--link` input overrides discovery.
 On Linux and Android the built-in linker also takes an import stub in place of a shared library it

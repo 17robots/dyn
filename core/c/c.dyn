@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use io "core/io"
 use "core/slice"
 

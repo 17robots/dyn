@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 NATIVE = ROOT / 'vendor/window/native'
 
-UNIT = r'''#raw
+UNIT = r'''#file(raw)
 use pacing "vendor/window/pacing"
 use x11 "vendor/window/x11"
 use io "core/io"
@@ -85,7 +85,7 @@ int main(void) {
 }
 '''
 
-LIVE = r'''#raw
+LIVE = r'''#file(raw)
 use window "vendor/window/wayland"
 use pacing "vendor/window/pacing"
 use time "std/time"

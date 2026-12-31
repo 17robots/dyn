@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("SDL3_ttf"))
 use io "core/io"
 use "core/c"
 use "vendor/sdl3"
-#link("SDL3_ttf")
 pub type Font = rawptr
 pub struct Size { width: i32, height: i32 }
 // Init/quit must be balanced; destroy fonts before quit. Use each font on its

@@ -1,8 +1,6 @@
-#raw
-#target(kernel: windows)
-#no_race_check
-
+#file(raw, target(kernel: windows), no_race_check)
 use io "core/io"
+use atomic "core/sync/atomic"
 use win "std/os/windows"
 
 pub struct Thread { native: win.Thread }
@@ -15,7 +13,7 @@ fn spawn_untyped(stack: []u8, entry: fn(rawptr) isize, context: rawptr) *Thread!
 fn spawn_with_size_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *Thread!io.IoErr in region {
   if stack_size < 256 || entry == nil { fail .InvalidInput }
   thread := #alloc(Thread)
-  #race_sync()
+  atomic.race_sync()
   if !win.thread_spawn(&thread.native, stack_size, entry, context) {
     error := win.thread_error()
     fail io.windows_err(error)
@@ -28,7 +26,7 @@ fn spawn_with_size_untyped(stack_size: usize, entry: fn(rawptr) isize, context: 
 pub fn join(thread: *Thread) !io.IoErr {
   if thread.native.handle == nil { return }
   if !win.thread_join(&thread.native) { fail io.windows_err(win.thread_error()) }
-  #race_sync()
+  atomic.race_sync()
 }
 
 // Identifies an unjoined thread; this is not a portable liveness check.

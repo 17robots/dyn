@@ -1,3 +1,4 @@
+#file(target(kernel: linux))
 // TLS for std/net/http/evented through vendor/openssl/tls (OpenSSL 3, Linux).
 // Importing this module links libssl and libcrypto; evented itself does not.
 //
@@ -16,7 +17,6 @@
 // refuses this transport without a spawner from std/thread/posix. The context,
 // Transport and Spawner must outlive the workers: release the context with
 // tls.config_release only after evented.join returns.
-#target(kernel: linux)
 
 use io "core/io"
 use http "std/net/http"

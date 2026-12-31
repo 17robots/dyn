@@ -211,7 +211,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-backend-regressions-') as temporary
     if sys.platform == 'linux':
         directory = root / 'foreign-global-alias'
         directory.mkdir()
-        (directory / 'main.dyn').write_text('''#raw
+        (directory / 'main.dyn').write_text('''#file(raw)
 extern value "backend_foreign_value": u64
 extern plain: u64
 fn initial() u64 { return value + plain }

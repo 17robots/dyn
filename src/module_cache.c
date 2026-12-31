@@ -34,7 +34,7 @@
 #include "dyn_cache_dir.h"
 #include "syntax_depth.h"
 
-#define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443034) /* "DYNMOD04" */
+#define MOD_CACHE_MAGIC UINT64_C(0x44594e4d4f443036) /* "DYNMOD06" */
 
 enum {
   MOD_FILE_COMPACT_VALIDATED = 1u << 1,
@@ -230,6 +230,9 @@ bool mod_mc_cache_path(const Resolver *r, const DynSources *root_sources,
   cfg = mc_hash_u64(cfg, r->context.compiler_hash);
   cfg = mc_hash_str(cfg, DYN_FRONTEND_VERSION);
   cfg = mc_hash_str(cfg, target ? target->name : "");
+  uint64_t target_flags = target ? ((target->no_float ? 1u : 0u) | (target->supervisor ? 2u : 0u) |
+                                    (target->race ? 4u : 0u)) : 0u;
+  cfg = mc_hash_u64(cfg, target_flags);
   cfg = mc_hash_u64(cfg, r->context.include_tests ? 1u : 0u);
   cfg = mc_hash_str(cfg, r->entry);
   cfg = mc_hash_str(cfg, r->root);

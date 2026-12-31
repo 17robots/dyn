@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Region-handle and callback bridge for core/ui/font's lazy glyph cache.
 use software "core/ui/software"
 

@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 // Socket descriptors, the level under std/net's Listener and Connection: open,
 // bind, connect, listen, accept, send and receive on a raw descriptor, the
 // socket options, poll and wait, and the socket addresses both levels use.
@@ -8,6 +8,7 @@
 use fmt "core/fmt"
 use io "core/io"
 use clock "std/time"
+use "std/vet"
 
 pub const AddressFamilyIpv4: usize = 2
 pub const AddressFamilyUnix: usize = 1
@@ -164,7 +165,7 @@ pub fn bind_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr {
 }
 
 // An empty address fails with InvalidInput.
-pub fn connect(descriptor: isize, address: []const u8) !io.IoErr {
+pub fn connect(descriptor: isize, address: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   if address.len == 0 { fail .InvalidInput }
   _ = try check(native_connect(descriptor, &address[0], address.len))
 }
@@ -175,7 +176,7 @@ pub fn bind(descriptor: isize, address: []const u8) !io.IoErr {
 }
 
 // Accepts one connection: its descriptor.
-pub fn accept(descriptor: isize) isize!io.IoErr {
+pub fn accept(descriptor: isize) isize!io.IoErr #meta(vet.BlockingIO) {
   return try check(native_accept(descriptor, nil, nil, false))
 }
 
@@ -263,7 +264,7 @@ pub fn peer_address(descriptor: isize, address: *Address) !io.IoErr {
 }
 
 // Sends what the socket takes now, up to all of bytes; the count sent.
-pub fn send(descriptor: isize, bytes: []const u8, flags: usize) usize!io.IoErr {
+pub fn send(descriptor: isize, bytes: []const u8, flags: usize) usize!io.IoErr #meta(vet.BlockingIO) {
   if bytes.len == 0 { return 0 }
   return #cast(usize, try check(send_native(descriptor, bytes, flags)))
 }

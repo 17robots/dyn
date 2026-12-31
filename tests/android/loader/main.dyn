@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use "std/console"
 use fs "std/fs"
 use process "std/process"

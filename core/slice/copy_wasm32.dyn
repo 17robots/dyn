@@ -1,6 +1,4 @@
-#raw
-#target(arch: wasm32)
-
+#file(raw, target(arch: wasm32))
 fn copy_bytes_target(d: usize, s: usize, n: usize) {
   copy_forward_raw(d, s, n)
 }

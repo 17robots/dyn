@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Storage belongs to this Wasm instance, not a temporary function stack.
 backing: [65536]u8
 used: usize = 0

@@ -6,7 +6,7 @@ aarch64 and riscv64 Linux targets:
    At runtime, _start self-relocates .data/.data.rel.ro/.got and marks
    PT_GNU_RELRO read-only (verified via /proc/self/maps), and ASLR randomizes
    code/data addresses across runs when enabled by the kernel.
-2. Dynamic executables (#link("c")) are dynamic PIE (ET_DYN, DF_1_PIE, PT_PHDR,
+2. Dynamic executables (#file(link("c"))) are dynamic PIE (ET_DYN, DF_1_PIE, PT_PHDR,
    PT_INTERP, PT_GNU_RELRO, DT_DEBUG) and run cleanly.
 3. --no-pie emits fixed-base ET_EXEC (both static and dynamic), runs cleanly,
    and keys the build cache separately from --pie.
@@ -113,8 +113,8 @@ fn main() {
 }
 '''
 
-DYNAMIC_SRC = '''#raw
-#link("c")
+DYNAMIC_SRC = '''#file(raw)
+#file(link("c"))
 use "std/console"
 use "std/fs"
 
@@ -322,7 +322,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-elf-pie-') as directory:
             if runs > 1:
                 assert len(codes) > 1 and len(datas) > 1, f'{label}: expected ASLR randomization, got {codes} / {datas}'
 
-    # 2. Dynamic PIE (#link("c")) on x86_64-linux.
+    # 2. Dynamic PIE (#file(link("c"))) on x86_64-linux.
     if on_x64_linux:
         for label, extra in (('x86_64 dynamic debug', []), ('x86_64 dynamic release', ['--release'])):
             exe = work / label.replace(' ', '_')
@@ -397,7 +397,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-elf-pie-') as directory:
     if on_x64_linux and cc:
         bad_dir = work / 'bad_pie'
         bad_dir.mkdir()
-        (bad_dir / 'main.dyn').write_text('#raw\nextern fn get_val "bad_abs_val"() i64\nfn main() { if get_val() == 0 { #panic("bad") } }\n')
+        (bad_dir / 'main.dyn').write_text('#file(raw)\nextern fn get_val "bad_abs_val"() i64\nfn main() { if get_val() == 0 { #panic("bad") } }\n')
         # Absolute 32-bit relocation (R_X86_64_32) in .text.
         (work / 'abs.S').write_text(
             '.text\n.global bad_abs_val\nbad_abs_val:\n    mov $bad_abs_target, %eax\n    ret\n'

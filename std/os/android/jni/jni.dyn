@@ -1,5 +1,4 @@
-#raw
-#target(libc: bionic)
+#file(raw, target(libc: bionic), no_race_check)
 // JNI from a Dyn shared library on Android: the calls a native method
 // needs to take and return strings, and the version JNI_OnLoad returns.
 // A Java class declares `static native int add(int a, int b)`, loads the
@@ -15,7 +14,6 @@
 // allocates. Each call goes through the JNIEnv function table, by the slot
 // jni.h gives it.
 
-#no_race_check
 use io "core/io"
 use c "core/c"
 

@@ -1,7 +1,6 @@
-#raw
+#file(raw, link("pcre2-8"))
 use io "core/io"
 use parse "core/parse"
-#link("pcre2-8")
 // PCRE2 8-bit API. Compiled patterns and match data are provider-owned.
 pub type Pattern = rawptr
 pub type MatchData = rawptr

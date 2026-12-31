@@ -1,4 +1,4 @@
-#target(arch: riscv32, kernel: none)
+#file(target(arch: riscv32, kernel: none))
 // NS16550 UART on the QEMU virt board: transmit register and line status.
 use uart "core/embedded/uart"
 

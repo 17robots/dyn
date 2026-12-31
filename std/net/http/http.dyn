@@ -7,6 +7,7 @@ use fmt "core/fmt"
 use urls "core/net/url"
 use clock "std/time"
 use "core/math"
+use "std/vet"
 
 pub enum Framing { None, Length, Chunked, Close }
 // Parser offsets are byte positions in the supplied input; zero also denotes an
@@ -826,13 +827,13 @@ pub fn respond_buffered(response: *Response, length: usize, options: ResponseOpt
 
 // Writes the whole response: head and body. Bad options, or a response
 // already started, fail with InvalidInput before anything is written.
-pub fn respond(response: *Response, body: []const u8, options: ResponseOptions) !io.IoErr {
+pub fn respond(response: *Response, body: []const u8, options: ResponseOptions) !io.IoErr #meta(vet.BlockingIO) {
   try response_begin(response, options, body.len, false, body, false)
   response.finished = true
 }
 
 // Writes the whole response with a text (str) body.
-pub fn respond_str(response: *Response, body: str, options: ResponseOptions) !io.IoErr {
+pub fn respond_str(response: *Response, body: str, options: ResponseOptions) !io.IoErr #meta(vet.BlockingIO) {
   try respond(response, body, options)
 }
 

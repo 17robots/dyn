@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Persistent region-handle and text-measure callback bridge for core/ui/box.
 
 fn stash_persistent_region() rawptr in region persistent {

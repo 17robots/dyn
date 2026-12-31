@@ -1,6 +1,4 @@
-#raw
-#target(pointer_bits: 64)
-
+#file(raw, target(pointer_bits: 64), no_race_check)
 // A value and the mutex that guards it, so the value is only reached under
 // its lock:
 //
@@ -14,7 +12,6 @@
 // use it between the two and do not keep it. A Locked is nocopy: a copy would
 // guard nothing. Hold one lock at a time where you can, and take several in
 // the same order everywhere.
-#no_race_check
 pub nocopy struct Locked<T> { lock: Mutex, value: T }
 
 // A Locked holding value. A zero Locked holds a zero value and works as well.
@@ -27,7 +24,7 @@ pub fn locked<T>(value: T) Locked<T> {
 
 // Waits for the lock and returns the value's address. Pair it with
 // release, usually as defer sync.release(&guarded).
-pub fn acquire<T>(guarded: *const Locked<T>) *T {
+pub fn acquire<T>(guarded: *const Locked<T>) *T #meta(vet.Lock) {
   cell := #cast(*Locked<T>, guarded)
   lock(&cell.lock)
   return &cell.value
@@ -42,7 +39,7 @@ pub fn try_acquire<T>(guarded: *const Locked<T>) *T {
 }
 
 // Gives the lock back. The address from acquire stops being safe to use.
-pub fn release<T>(guarded: *const Locked<T>) {
+pub fn release<T>(guarded: *const Locked<T>) #meta(vet.Unlock) {
   cell := #cast(*Locked<T>, guarded)
   unlock(&cell.lock)
 }

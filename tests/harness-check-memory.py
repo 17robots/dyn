@@ -25,7 +25,7 @@ fn fuzz_nothing(input: []const u8) {
   _ = input.len
 }
 '''
-STALE = '''#raw
+STALE = '''#file(raw)
 use "std/testing"
 
 fn test_stale_region() {

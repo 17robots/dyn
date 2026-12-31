@@ -35,6 +35,8 @@ bool ssa_frame_offset(Ssa *s, int32_t id, int64_t *offset) {
    same basic block completely overwrite every byte before any read. */
 bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
   bool changed = false;
+  bool any_small = false;
+  if (s->has_zeromem) {
   /* Pass 1: eliminate redundant nested SO_ZEROMEMs and zero-constant SO_STOREs
      subsumed by an earlier SO_ZEROMEM in the same block (e.g. error-union +
      struct-literal double-zeroing in `return FrameResult{ ... }`), and split
@@ -53,6 +55,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
       uint8_t zrop = s->values[zroot].op;
       if (zrop != SO_FRAME && zrop != SO_PARAM) continue;
       int64_t zsize = ssa_aux(s, z);
+      if (zsize <= 64) any_small = true;
       int64_t clo = zoff, chi = zoff + zsize;
       /* Sub-pass 1a: kill subsumed SO_ZEROMEMs and zero SO_STOREs. */
       for (int32_t uid = s->val_links[zid].next; uid >= 0 && clo < chi; uid = s->val_links[uid].next) {
@@ -127,6 +130,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
                 z->dead = true; z->effect = false; changed = true;
               } else if (pre > 0 && suf == 0) {
                 ssa_set_aux(s, z, pre); changed = true;
+                if (pre <= 64) any_small = true;
               } else if (pre == 0 && suf > 0) {
                 int32_t addr = ssa_value(s, b, SO_LEA, SC_INT, z->a, -1, -1, suf_off - zoff, 0);
                 if (!s->failed) {
@@ -135,6 +139,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
                   ssa_set_aux(s, &s->values[zid], suf);
                   ssa_block_insert_before(s, b, zid, (uint32_t)addr);
                   changed = true;
+                  if (suf <= 64) any_small = true;
                 }
               } else {
                 /* Both prefix and suffix remain: shrink z to prefix and insert
@@ -149,6 +154,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
                   ssa_block_insert_after(s, b, zid, (uint32_t)addr);
                   ssa_block_insert_after(s, b, addr, (uint32_t)sz2);
                   changed = true;
+                  if (pre <= 64 || suf <= 64) any_small = true;
                 }
               }
               block = &s->blocks[b];
@@ -184,6 +190,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
   }
+  if (any_small) {
   /* Pass 2: delete small SO_ZEROMEMs (<= 64 B) completely covered by stores,
      and trim leading/trailing overwritten bytes on any remaining <= 64 B zero. */
   for (uint32_t i = 0; i < n && !s->failed; ++i) {
@@ -291,6 +298,8 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
   }
+  } /* any_small */
+  } /* s->has_zeromem */
   /* Pass 3: eliminate dead SO_STORE / SO_ZEROMEM / SO_COPYMEM writes to frame
      regions that are never read and whose addresses never escape. */
   if (s->region_count && !s->failed) {
@@ -375,7 +384,7 @@ bool ssa_dead_zeromem(Ssa *s, const uint32_t *order, uint32_t n) {
   /* Pass 4: cross-block dead SO_FILLMEM / SO_ZEROMEM elimination for freshly
      bump-allocated fixed-region buffers that are completely overwritten by an
      immediate SO_COPYN / SO_COPYMEM in the post-alloc merge block. */
-  if (!s->failed) {
+  if (s->has_zeromem && !s->failed) {
     for (uint32_t i = 0; i < n && !s->failed; ++i) {
       uint32_t zb_id = order[i];
       SsaBlock *zb = &s->blocks[zb_id];
@@ -719,9 +728,16 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
     int32_t r = ssa_region(s, (int32_t)s->x87_offset);
     if (r >= 0) state[r] |= REGION_ESCAPED;
   }
+  SsaMark cls_mark = ssa_mark(s);
   size_t bit_words = ((size_t)s->value_count + 63) / 64;
   uint64_t *frame_bits = bit_words ? ssa_temp_zero(s, bit_words * sizeof(uint64_t)) : NULL;
-  if (bit_words && !frame_bits) { ssa_out_of_memory(s); return false; }
+  int32_t *frame_off = s->value_count ? ssa_temp(s, (size_t)s->value_count * sizeof(int32_t)) : NULL;
+  int32_t *frame_reg = s->value_count ? ssa_temp(s, (size_t)s->value_count * sizeof(int32_t)) : NULL;
+  if ((bit_words && !frame_bits) || (s->value_count && (!frame_off || !frame_reg))) {
+    ssa_rewind(s, cls_mark);
+    ssa_out_of_memory(s);
+    return false;
+  }
   bool any_simd = false, any_copymem = false;
   const SsaValue *values = s->values;
   const uint32_t *lists = s->lists;
@@ -732,19 +748,41 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
       if (v->dead) continue;
       uint8_t op = v->op;
       if (op == SO_FRAME) {
-        frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+        int64_t off = ssa_aux(s, v);
+        if (off >= INT32_MIN && off <= INT32_MAX) {
+          frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+          frame_off[id] = (int32_t)off;
+          frame_reg[id] = ssa_region(s, off);
+        }
         continue;
       }
       if (op == SO_LEA && v->b < 0) {
-        if (v->a >= 0 && ((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1))
-          frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+        if (v->a >= 0 && ((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1)) {
+          int64_t delta = ssa_aux(s, v);
+          int64_t off = (int64_t)frame_off[v->a] + delta;
+          if (off >= INT32_MIN && off <= INT32_MAX) {
+            frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+            frame_off[id] = (int32_t)off;
+            frame_reg[id] = delta == 0 ? frame_reg[v->a] : ssa_region(s, off);
+          }
+        }
         continue;
       }
       if (op == SO_COPY) {
-        int64_t dummy;
-        if (v->a >= 0 && (((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1) ||
-                          ssa_frame_offset(s, v->a, &dummy)))
-          frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+        if (v->a >= 0) {
+          if ((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1) {
+            frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+            frame_off[id] = frame_off[v->a];
+            frame_reg[id] = frame_reg[v->a];
+          } else {
+            int64_t off;
+            if (ssa_frame_offset(s, v->a, &off) && off >= INT32_MIN && off <= INT32_MAX) {
+              frame_bits[(uint32_t)id >> 6] |= UINT64_C(1) << ((uint32_t)id & 63);
+              frame_off[id] = (int32_t)off;
+              frame_reg[id] = ssa_region(s, off);
+            }
+          }
+        }
         continue;
       }
       if (op == SO_CONST || op == SO_PARAM || op == SO_SYMBOL || op == SO_THREAD_PTR)
@@ -754,10 +792,19 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
   do {                                                                                                     \
     int32_t opnd_ = (operand_);                                                                            \
     if (opnd_ < 0) break;                                                                                  \
-    if ((check_bits_) && !((frame_bits[(uint32_t)opnd_ >> 6] >> ((uint32_t)opnd_ & 63)) & 1)) break;       \
     int64_t offset_;                                                                                       \
-    if (!ssa_frame_offset(s, opnd_, &offset_)) break;                                                      \
-    int32_t r_ = ssa_region(s, offset_);                                                                   \
+    int32_t r_;                                                                                            \
+    if ((frame_bits[(uint32_t)opnd_ >> 6] >> ((uint32_t)opnd_ & 63)) & 1) {                                \
+      offset_ = frame_off[opnd_];                                                                          \
+      r_ = frame_reg[opnd_];                                                                               \
+    } else if (check_bits_) {                                                                              \
+      break;                                                                                               \
+    } else {                                                                                               \
+      uint8_t oop_ = values[opnd_].op;                                                                     \
+      if (oop_ != SO_FRAME && oop_ != SO_LEA && oop_ != SO_COPY) break;                                    \
+      if (!ssa_frame_offset(s, opnd_, &offset_)) break;                                                    \
+      r_ = ssa_region(s, offset_);                                                                         \
+    }                                                                                                      \
     if (r_ < 0) break;                                                                                     \
     bool address_ = (is_addr_), source_ = (is_src_);                                                       \
     bool memory_ = ((op == SO_LOAD || op == SO_STORE) && address_ && v->b < 0) ||                          \
@@ -806,15 +853,14 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
       for (unsigned c = 0; c < 4; ++c) {
         int32_t opnd = controls[c];
         if (opnd < 0 || !((frame_bits[(uint32_t)opnd >> 6] >> ((uint32_t)opnd & 63)) & 1)) continue;
-        int64_t offset;
-        int32_t r = ssa_frame_offset(s, opnd, &offset) ? ssa_region(s, offset) : -1;
+        int32_t r = frame_reg[opnd];
         if (r >= 0) state[r] |= REGION_ESCAPED;
       }
     }
   }
   /* Propagate REGION_SIMD across 16/32-byte SO_COPYMEM so ssa_snapshot_copy
      keeps vector loads/stores intact for ssa_promote_simd. */
-  if (!any_simd) return any_copymem;
+  if (!any_simd) { ssa_rewind(s, cls_mark); return any_copymem; }
   bool simd_changed = true;
   for (unsigned pass = 0; pass < 4 && simd_changed; ++pass) {
     simd_changed = false;
@@ -823,9 +869,8 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
       SSA_FOR_VAL(s, block, id) {
         SsaValue *v = &s->values[id];
         if (v->dead || v->op != SO_COPYMEM || (ssa_aux(s, v) != 16 && ssa_aux(s, v) != 32)) continue;
-        int64_t doff = 0, soff = 0;
-        int32_t dr = v->a >= 0 && ssa_frame_offset(s, v->a, &doff) ? ssa_region(s, doff) : -1;
-        int32_t sr = v->b >= 0 && ssa_frame_offset(s, v->b, &soff) ? ssa_region(s, soff) : -1;
+        int32_t dr = (v->a >= 0 && ((frame_bits[(uint32_t)v->a >> 6] >> ((uint32_t)v->a & 63)) & 1)) ? frame_reg[v->a] : -1;
+        int32_t sr = (v->b >= 0 && ((frame_bits[(uint32_t)v->b >> 6] >> ((uint32_t)v->b & 63)) & 1)) ? frame_reg[v->b] : -1;
         if (dr >= 0 && sr >= 0) {
           if ((state[dr] & REGION_SIMD) && !(state[sr] & REGION_SIMD)) { state[sr] |= REGION_SIMD; simd_changed = true; }
           if ((state[sr] & REGION_SIMD) && !(state[dr] & REGION_SIMD)) { state[dr] |= REGION_SIMD; simd_changed = true; }
@@ -833,6 +878,7 @@ bool ssa_classify_regions(Ssa *s, const uint32_t *order, uint32_t n, uint8_t *st
       }
     }
   }
+  ssa_rewind(s, cls_mark);
   return any_copymem;
 }
 /* Replaces value `old_id` in block b with `count` new values. */
@@ -855,6 +901,7 @@ static bool ssa_copy_known(Ssa *s, uint32_t b, int32_t old_id, const int32_t *ow
     /* Keep the fill as one operation: its target emitter handles arbitrary
        destination alignment without manufacturing byte stores here. */
     v->op = SO_ZEROMEM;
+    s->has_zeromem = true;
     v->b = v->c = -1;
     ssa_set_aux2(s, v, 0);
     *resume = old_id;

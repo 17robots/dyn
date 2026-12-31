@@ -13,7 +13,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-REMOVED = {'#len', '#instance', '#offset', '#step', '#syscall', '#init', '#sizeof', '#alignof', '#offsetof', '#min', '#max', '#variants', '#simd_le', '#upsert', '#clone'}
+REMOVED = {'#len', '#instance', '#offset', '#step', '#syscall', '#init', '#sizeof', '#alignof', '#offsetof', '#min', '#max', '#variants', '#simd_le', '#simd_min', '#simd_max', '#simd_shuffle', '#simd_lookup', '#simd_movemask', '#simd_eq', '#simd_lt', '#upsert', '#clone'}
 
 table = re.findall(r'^  \{"(#[a-z_]+)", DYN_BUILTIN_([A-Z]+),', (ROOT / 'src/builtins.h').read_text(), re.M)
 names = {name for name, _ in table}

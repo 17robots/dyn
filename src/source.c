@@ -286,6 +286,9 @@ static int sources_load(const DynContext *context, const char *dir,
     if (!single && !(context && context->include_tests) &&
         n >= 9 && strcmp(entry->d_name + n - 9, "_test.dyn") == 0)
       continue;
+    if (!single && !(context && context->include_checkers) &&
+        n >= 12 && strcmp(entry->d_name + n - 12, "_checker.dyn") == 0)
+      continue;
     if (out->count == DYN_MAX_MODULE_SOURCES) {
       closedir(d);
       EARLIER(0);
@@ -411,24 +414,45 @@ static const char *source_skip_trivia(const char *p) {
   }
 }
 static const char *source_target_directive(const char *p) {
-  if (!strstr(p, "#target"))
+  if (!p || !strstr(p, "#file"))
     return NULL;
   while (*(p = source_skip_trivia(p))) {
-    if (*p == '\"' || *p == '\'') {
-      char quote = *p++;
-      while (*p && *p != quote) {
-        if (*p == '\\' && p[1])
-          ++p;
+    if (p[0] == '#' && p[1] == '!') {
+      while (*p && *p != '\n') ++p;
+      continue;
+    }
+    if (p[0] == '#' && !strncmp(p, "#file", 5) &&
+        !(isalnum((unsigned char)p[5]) || p[5] == '_')) {
+      p = source_skip_trivia(p + 5);
+      if (*p != '(') return NULL;
+      ++p;
+      int depth = 1;
+      while (*p && depth > 0) {
+        p = source_skip_trivia(p);
+        if (!*p) break;
+        if (*p == '"' || *p == '\'') {
+          char quote = *p++;
+          while (*p && *p != quote) {
+            if (*p == '\\' && p[1]) ++p;
+            ++p;
+          }
+          if (*p) ++p;
+          continue;
+        }
+        if (*p == '(') { ++depth; ++p; continue; }
+        if (*p == ')') { --depth; ++p; continue; }
+        if (depth == 1 && (isalpha((unsigned char)*p) || *p == '_')) {
+          const char *ws = p;
+          while (isalnum((unsigned char)*p) || *p == '_') ++p;
+          if ((size_t)(p - ws) == 6 && !memcmp(ws, "target", 6))
+            return p;
+          continue;
+        }
         ++p;
       }
-      if (*p)
-        ++p;
-    } else {
-      if (*p == '#' && !strncmp(p, "#target", 7) &&
-          !(isalnum((unsigned char)p[7]) || p[7] == '_'))
-        return p + 7;
-      ++p;
+      continue;
     }
+    break;
   }
   return NULL;
 }
@@ -455,7 +479,7 @@ static int source_target_scan_for(const char *text, const DynTarget *target) {
   /* Most files have no target directive. The substring test is only a
      rejection fast path; the lexer below still excludes comments/literals. */
   if (!text) return 1;
-  if (!strstr(text, "#target")) return 1;
+  if (!strstr(text, "#file")) return 1;
   const char *p = source_target_directive(text);
   if (!p)
     return 1;
@@ -642,7 +666,6 @@ bool dyn_module_member_gap(const DynContext *context, const char *directory, con
 static const char instrumentation_prelude[] =
     "extern fn dyn_race_read \"dyn_race_read\"(address: u64, size: u64)\n"
     "extern fn dyn_race_write \"dyn_race_write\"(address: u64, size: u64)\n"
-    "extern fn dyn_race_sync \"dyn_race_sync\"()\n"
     "extern fn dyn_set_memory_checks \"dyn_set_memory_checks\"(enabled: u64)\n"
     "extern fn dyn_memory_exit \"dyn_memory_exit\"()\n"
     "extern fn dyn_debug_frame \"dyn_debug_frame\"(size: usize) usize\n"
@@ -1400,6 +1423,7 @@ static bool sdk_directory_declares_pub(const char *directory, const char *member
     size_t n = strlen(e->d_name);
     if (n <= 4 || strcmp(e->d_name + n - 4, ".dyn") != 0) continue;
     if (n > 9 && !strcmp(e->d_name + n - 9, "_test.dyn")) continue;
+    if (n > 12 && !strcmp(e->d_name + n - 12, "_checker.dyn")) continue;
     char stack_full[4096];
     bool full_heap = false;
     char *full = source_path_join_buf(directory, e->d_name, stack_full, sizeof(stack_full), &full_heap);

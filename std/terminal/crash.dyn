@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 use atomic "core/sync/atomic"
 
 // The crash latch on Linux, macOS and Windows: claimed by the one session

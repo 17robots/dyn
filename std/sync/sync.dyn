@@ -1,9 +1,9 @@
-#raw
-#target(pointer_bits: 64)
-#no_race_check
+#file(raw, target(pointer_bits: 64), no_race_check)
 use io "core/io"
 use time "std/time"
 use atomic "core/sync/atomic"
+use "std/sync_check"
+use "std/vet"
 
 pub nocopy struct Mutex { state: atomic.AtomicU32, owner: atomic.AtomicU64 }
 
@@ -80,18 +80,18 @@ pub fn try_lock(value: *const Mutex) bool {
     locked = wait_mutex_try_lock(cell)
   }
   if locked {
-    #race_sync()
+    atomic.race_sync()
   }
   return locked
 }
-pub fn lock(value: *const Mutex) {
+pub fn lock(value: *const Mutex) #meta(vet.Lock) {
   cell := #cast(*Mutex, value)
   if UnfairLock { unfair_lock(&cell.state.value) } else { wait_mutex_lock(cell) }
-  #race_sync()
+  atomic.race_sync()
 }
-pub fn unlock(value: *const Mutex) {
+pub fn unlock(value: *const Mutex) #meta(vet.Unlock) {
   cell := #cast(*Mutex, value)
-  #race_sync()
+  atomic.race_sync()
   if UnfairLock { unfair_unlock(&cell.state.value) } else { wait_mutex_unlock(cell) }
 }
 
@@ -198,7 +198,7 @@ pub fn semaphore_try_wait(value: *const Semaphore) bool {
   current := atomic.load_u32(&cell.count, atomic.SeqCst)
   for current > 0 {
     if atomic.compare_exchange_u32(&cell.count, current, current - 1, atomic.SeqCst) {
-      #race_sync()
+      atomic.race_sync()
       return true
     }
     current = atomic.load_u32(&cell.count, atomic.SeqCst)
@@ -216,7 +216,7 @@ pub fn semaphore_wait(value: *const Semaphore) {
 }
 pub fn semaphore_post(value: *const Semaphore) {
   cell := #cast(*Semaphore, value)
-  #race_sync()
+  atomic.race_sync()
   current := atomic.load_u32(&cell.count, atomic.SeqCst)
   for {
     if current == 0xffffffff {
@@ -237,19 +237,19 @@ pub fn once() Once {
 pub fn once_begin(value: *const Once) bool {
   cell := #cast(*Once, value)
   if atomic.load_u32(&cell.state, atomic.Acquire) == 2 {
-    #race_sync()
+    atomic.race_sync()
     return false
   }
   if atomic.compare_exchange_u32(&cell.state, 0, 1, atomic.SeqCst) { return true }
   for atomic.load_u32(&cell.state, atomic.SeqCst) != 2 {
     _ = native_wait(&cell.state, 1)
   }
-  #race_sync()
+  atomic.race_sync()
   return false
 }
 pub fn once_complete(value: *const Once) {
   cell := #cast(*Once, value)
-  #race_sync()
+  atomic.race_sync()
   if atomic.exchange_u32(&cell.state, 2, atomic.SeqCst) != 1 {
     #panic("once_complete without once_begin")
   }

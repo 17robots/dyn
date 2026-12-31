@@ -1,7 +1,6 @@
-#raw
+#file(raw, target(family: unix))
 use io "core/io"
 use signal "std/process/signal"
-#target(family: unix)
 
 extern fn swap_panic_hook "dyn_swap_panic_hook"(hook: fn(*const u8, u64)) fn(*const u8, u64)
 

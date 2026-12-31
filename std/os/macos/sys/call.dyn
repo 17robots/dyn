@@ -1,5 +1,4 @@
-#raw
-#target(kernel: darwin)
+#file(raw, target(kernel: darwin), no_race_check)
 // Darwin system calls: syscall0 to syscall6 make the call numbered in
 // sys.dyn (the BSD class is added here) and return its result, or the
 // error as a negative errno, as on Linux:
@@ -11,7 +10,6 @@
 // aarch64; Darwin sets the carry flag on failure with errno in the result
 // register, which the functions negate.
 
-#no_race_check
 pub fn syscall0(number: u64) isize {
   return raw0(number)
 }

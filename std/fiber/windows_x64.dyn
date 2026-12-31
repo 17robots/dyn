@@ -1,6 +1,4 @@
-#raw
-#target(kernel: windows, arch: x86_64)
-
+#file(raw, target(kernel: windows, arch: x86_64))
 extern fn fiber_boot "dyn_fiber_boot"()
 
 // The frame dyn_fiber_switch loads first, from sp up: xmm6 to xmm15 (zero),

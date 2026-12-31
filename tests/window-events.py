@@ -53,7 +53,7 @@ void *dyn_wake_thread(int (*wake)(void*),void *context) {
 }
 int dyn_join_wake(void*p){Work*w=p;pthread_join(w->thread,NULL);int result=w->result;free(w);return result;}
 '''
-X11 = r'''#raw
+X11 = r'''#file(raw)
 use io "core/io"
 use window "vendor/window"
 use events "vendor/window/events"
@@ -96,8 +96,8 @@ fn window_wake(p0: *const window.Window) Failure {
   return Failure{}
 }
 
-#link("pthread")
-#link("c")
+#file(link("pthread"))
+#file(link("c"))
 extern fn key "dyn_send_key"(display:rawptr,handle:usize,symbol:usize,modifiers:u32,down:i32)
 extern fn close_event "dyn_send_close"(display:rawptr,handle:usize,protocol:usize,atom:usize)
 extern fn wake_thread "dyn_wake_thread"(callback:fn(rawptr)i32,context:rawptr) rawptr
@@ -175,7 +175,7 @@ fn main() {
  check(window.next_event(&host,&event) && event.kind == events.Kind.Close)
 }
 '''
-WAYLAND_WAKE = r'''#raw
+WAYLAND_WAKE = r'''#file(raw)
 use io "core/io"
 use window "vendor/window/wayland"
 use events "vendor/window/events"
@@ -218,8 +218,8 @@ fn window_wake(p0: *const window.Window) Failure {
   return Failure{}
 }
 
-#link("pthread")
-#link("c")
+#file(link("pthread"))
+#file(link("c"))
 extern fn wake_thread "dyn_wake_thread"(callback:fn(rawptr)i32,context:rawptr) rawptr
 extern fn join_wake "dyn_join_wake"(worker:rawptr) i32
 fn check(ok:bool){if !ok{#panic("Wayland external wake")}}
@@ -260,7 +260,7 @@ int Xutf8LookupString(XIC context,XKeyPressedEvent *event,char *buffer,int capac
  *status=XLookupBoth;return needed;
 }
 '''
-XIM_SOURCE = r'''#raw
+XIM_SOURCE = r'''#file(raw)
 use io "core/io"
 use window "vendor/window"
 use events "vendor/window/events"

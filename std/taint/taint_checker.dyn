@@ -1,0 +1,528 @@
+use "std/checker"
+
+const CLEAN: u8 = 0
+const TAINTED: u8 = 1
+
+struct TaintTags {
+  untrusted: u32,
+  sanitized: u32,
+  sql_sink: u32,
+  html_sink: u32,
+}
+
+struct AliasEdge {
+  ptr_slot: u32,
+  target_slot: u32,
+}
+
+struct AliasMap {
+  edges: []const AliasEdge,
+}
+
+struct TaintDfState {
+  ctx: *const checker.Context,
+  tags: *const TaintTags,
+  aliases: *const AliasMap,
+  fn_ret_tainted: []const u8,
+  fn_is_sink: []const u8,
+  n_fns: u32,
+  local_start: u32,
+  local_count: u32,
+}
+
+pub fn check(ctx: *const checker.Context) {
+  tags := TaintTags{
+    untrusted: checker.tag(ctx, "Untrusted"),
+    sanitized: checker.tag(ctx, "Sanitized"),
+    sql_sink: checker.tag(ctx, "SqlSink"),
+    html_sink: checker.tag(ctx, "HtmlSink"),
+  }
+  if tags.untrusted == checker.NO_TYPE { return }
+  if tags.sql_sink == checker.NO_TYPE && tags.html_sink == checker.NO_TYPE { return }
+  // O(1) fast-path: if no #meta(taint.Untrusted) exists anywhere in the program,
+  // exit immediately without scanning std/db/postgres or vendor/sqlite sinks.
+  if checker.touching_fn_count(ctx, tags.untrusted) == 0 { return }
+
+  n_fns := checker.fn_count(ctx)
+  if n_fns == 0 { return }
+
+  region scratch {
+    // Use tag-indexed host queries (including nested container/fallible aliases) in O(tagged fns).
+    fn_ret_tainted := #alloc_many(u8, #cast(usize, n_fns))
+    fn_is_sink := #alloc_many(u8, #cast(usize, n_fns))
+
+    ut_cnt := checker.tagged_fn_count(ctx, tags.untrusted)
+    for i in 0..ut_cnt {
+      fid := checker.tagged_fn(ctx, tags.untrusted, i)
+      if fid < n_fns {
+        if checker.fn_has_meta(ctx, fid, tags.untrusted) ||
+          checker.has_nested_meta(ctx, checker.META_RETURN, fid, 0, tags.untrusted) {
+          fn_ret_tainted[fid] = TAINTED
+        }
+      }
+    }
+    sql_cnt := checker.tagged_fn_count(ctx, tags.sql_sink)
+    for i in 0..sql_cnt {
+      fid := checker.tagged_fn(ctx, tags.sql_sink, i)
+      if fid < n_fns { fn_is_sink[fid] = 1 }
+    }
+    html_cnt := checker.tagged_fn_count(ctx, tags.html_sink)
+    for i in 0..html_cnt {
+      fid := checker.tagged_fn(ctx, tags.html_sink, i)
+      if fid < n_fns { fn_is_sink[fid] = 1 }
+    }
+
+    if sql_cnt == 0 && html_cnt == 0 { return }
+
+    sql_touch := checker.touching_fn_count(ctx, tags.sql_sink)
+    html_touch := checker.touching_fn_count(ctx, tags.html_sink)
+    if sql_touch == 0 && html_touch == 0 { return }
+
+    visited_fn := #alloc_many(u8, #cast(usize, n_fns))
+    cands: [..]u32
+    max_lc: u32 = 64
+    for i in 0..sql_touch {
+      fid := checker.touching_fn(ctx, tags.sql_sink, i)
+      if fid < n_fns && visited_fn[fid] == 0 {
+        visited_fn[fid] = 1
+        #push(&cands, fid)
+        lc := checker.fn_info(ctx, fid).local_count
+        if lc > max_lc { max_lc = lc }
+      }
+    }
+    for i in 0..html_touch {
+      fid := checker.touching_fn(ctx, tags.html_sink, i)
+      if fid < n_fns && visited_fn[fid] == 0 {
+        visited_fn[fid] = 1
+        #push(&cands, fid)
+        lc := checker.fn_info(ctx, fid).local_count
+        if lc > max_lc { max_lc = lc }
+      }
+    }
+    init_buf := #alloc_many(u8, #cast(usize, max_lc))
+
+    for ci in 0..cands.len {
+      fid := cands[ci]
+      finfo := checker.fn_info(ctx, fid)
+      if (finfo.flags & checker.FN_GENERIC) != 0 || (finfo.flags & checker.FN_FOREIGN) != 0 {
+        continue
+      }
+      if finfo.body_count == 0 { continue }
+
+      lmap := checker.local_map(&finfo, init_buf, CLEAN)
+      for p in 0..finfo.param_count {
+        pi := checker.param_info(ctx, fid, p)
+        if checker.has_nested_meta(ctx, checker.META_PARAM, fid, p, tags.untrusted) {
+          checker.local_set(&lmap, pi.local_id, TAINTED)
+        }
+      }
+
+      region fn_work {
+        edge_list: [..]AliasEdge
+        collect_fn_aliases(ctx, fid, &finfo, &edge_list)
+        close_aliases(&edge_list)
+        aliases := AliasMap{ edges: edge_list[..] }
+
+        if !fn_needs_cfg(ctx, fid, &finfo) {
+          for si in 0..finfo.body_count {
+            apply_stmt(ctx, &tags, &aliases, &lmap, fn_ret_tainted, fn_is_sink, n_fns,
+              checker.fn_body_stmt(ctx, fid, si), true)
+          }
+        } else {
+          cfg := checker.build_cfg(ctx, fid)
+          df := TaintDfState{
+            ctx: ctx,
+            tags: &tags,
+            aliases: &aliases,
+            fn_ret_tainted: fn_ret_tainted,
+            fn_is_sink: fn_is_sink,
+            n_fns: n_fns,
+            local_start: finfo.local_start,
+            local_count: finfo.local_count,
+          }
+          checker.cfg_run_forward(
+            &cfg,
+            #cast(usize, finfo.local_count),
+            lmap.items,
+            CLEAN,
+            &df,
+            taint_join,
+            taint_eq,
+            taint_transfer,
+            taint_emit,
+          )
+        }
+      }
+    }
+  }
+}
+
+fn slot_of(local_start: u32, local_count: u32, lid: u32) u32 {
+  if lid < local_start || lid >= local_start + local_count { return checker.NO_EXPR }
+  return lid - local_start
+}
+
+fn add_alias_edge(edges: *[..]AliasEdge, ptr_slot: u32, target_slot: u32) in region {
+  if ptr_slot == checker.NO_EXPR || target_slot == checker.NO_EXPR || ptr_slot == target_slot { return }
+  for i in 0..edges.len {
+    if edges.*[i].ptr_slot == ptr_slot && edges.*[i].target_slot == target_slot { return }
+  }
+  if edges.len < 512 {
+    #push(edges, AliasEdge{ ptr_slot: ptr_slot, target_slot: target_slot })
+  }
+}
+
+fn extract_alias_target_local(ctx: *const checker.Context, eid: u32) u32 {
+  if eid == checker.NO_EXPR { return checker.NO_EXPR }
+  cur := eid
+  for _ in 0..16 {
+    if cur == checker.NO_EXPR { return checker.NO_EXPR }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_CAST {
+      cur = e.left
+      continue
+    }
+    if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR { return root_local_of(ctx, e.left) }
+    if e.kind == checker.EXPR_LOCAL {
+      td := checker.type_info(ctx, e.type_id)
+      if td.kind == checker.TYPE_PTR { return checker.local_ref_id(&e) }
+    }
+    return checker.NO_EXPR
+  }
+  return checker.NO_EXPR
+}
+
+fn collect_stmt_aliases(ctx: *const checker.Context, local_start: u32, local_count: u32,
+  sid: u32, edges: *[..]AliasEdge, depth: u32) in region {
+  if depth > 64 { return }
+  st := checker.stmt_info(ctx, sid)
+  if st.kind == checker.STMT_LOCAL && st.expr != checker.NO_EXPR {
+    ps := slot_of(local_start, local_count, st.local_id)
+    if ps != checker.NO_EXPR {
+      tgt := extract_alias_target_local(ctx, st.expr)
+      ts := slot_of(local_start, local_count, tgt)
+      add_alias_edge(edges, ps, ts)
+    }
+  } else if st.kind == checker.STMT_ASSIGN && st.expr != checker.NO_EXPR {
+    dst := st.local_id
+    if st.target != checker.NO_EXPR {
+      te := checker.expr_info(ctx, st.target)
+      if te.kind == checker.EXPR_LOCAL { dst = checker.local_ref_id(&te) } else { dst = checker.NO_EXPR }
+    }
+    ps := slot_of(local_start, local_count, dst)
+    if ps != checker.NO_EXPR {
+      tgt := extract_alias_target_local(ctx, st.expr)
+      ts := slot_of(local_start, local_count, tgt)
+      add_alias_edge(edges, ps, ts)
+    }
+  }
+  for i in 0..st.body_count {
+    collect_stmt_aliases(ctx, local_start, local_count, checker.stmt_body_child(ctx, sid, i), edges, depth + 1)
+  }
+  for i in 0..st.else_count {
+    collect_stmt_aliases(ctx, local_start, local_count, checker.stmt_else_child(ctx, sid, i), edges, depth + 1)
+  }
+  if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        collect_stmt_aliases(ctx, local_start, local_count, checker.stmt_case_arm_body_child(ctx, sid, a, i), edges, depth + 1)
+      }
+    }
+  }
+}
+
+fn collect_fn_aliases(ctx: *const checker.Context, fid: u32, finfo: *const checker.FnInfo,
+  edges: *[..]AliasEdge) in region {
+  for i in 0..finfo.body_count {
+    collect_stmt_aliases(ctx, finfo.local_start, finfo.local_count, checker.fn_body_stmt(ctx, fid, i), edges, 0)
+  }
+}
+
+fn close_aliases(edges: *[..]AliasEdge) in region {
+  for _ in 0..8 {
+    before := edges.len
+    for i in 0..before {
+      p := edges.*[i].ptr_slot
+      mid := edges.*[i].target_slot
+      for j in 0..before {
+        if edges.*[j].ptr_slot == mid {
+          add_alias_edge(edges, p, edges.*[j].target_slot)
+        }
+      }
+    }
+    if edges.len == before { break }
+  }
+}
+
+fn taint_local_and_aliases(aliases: *const AliasMap, lmap: *checker.LocalMap<u8>, lid: u32) {
+  slot := checker.local_slot(lmap, lid)
+  if slot == checker.NO_EXPR { return }
+  lmap.items[slot] = TAINTED
+  for i in 0..aliases.edges.len {
+    if aliases.edges[i].ptr_slot == slot {
+      ts := aliases.edges[i].target_slot
+      if ts < lmap.count { lmap.items[ts] = TAINTED }
+    }
+  }
+}
+
+fn local_or_alias_tainted(aliases: *const AliasMap, lmap: *const checker.LocalMap<u8>, lid: u32) u8 {
+  slot := checker.local_slot(lmap, lid)
+  if slot == checker.NO_EXPR { return CLEAN }
+  res := lmap.items[slot]
+  if res == TAINTED { return TAINTED }
+  for i in 0..aliases.edges.len {
+    if aliases.edges[i].ptr_slot == slot {
+      ts := aliases.edges[i].target_slot
+      if ts < lmap.count && lmap.items[ts] == TAINTED { return TAINTED }
+    }
+  }
+  return CLEAN
+}
+
+fn fn_needs_cfg(ctx: *const checker.Context, fid: u32, finfo: *const checker.FnInfo) bool {
+  for si in 0..finfo.body_count {
+    st := checker.stmt_info(ctx, checker.fn_body_stmt(ctx, fid, si))
+    case checker.stmt_kind(st.kind) {
+      checker.StmtKind.If, checker.StmtKind.For, checker.StmtKind.Case,
+      checker.StmtKind.Defer, checker.StmtKind.ErrDefer,
+      checker.StmtKind.Region, checker.StmtKind.In => {
+        return true
+      }
+      _ => {}
+    }
+  }
+  return false
+}
+
+fn taint_join(df: *TaintDfState, slot: usize, a: u8, b: u8) u8 {
+  _ = df
+  _ = slot
+  return a | b
+}
+
+fn taint_eq(df: *TaintDfState, a: u8, b: u8) bool {
+  _ = df
+  return a == b
+}
+
+fn taint_transfer(df: *TaintDfState, bid: u32, stmts: []const u32, slots: []u8) {
+  _ = bid
+  lmap := checker.LocalMap<u8>{ start: df.local_start, count: df.local_count, items: slots }
+  for i in 0..stmts.len {
+    apply_stmt(df.ctx, df.tags, df.aliases, &lmap, df.fn_ret_tainted, df.fn_is_sink, df.n_fns, stmts[i], false)
+  }
+}
+
+fn taint_emit(df: *TaintDfState, bid: u32, stmts: []const u32, slots: []u8) {
+  _ = bid
+  lmap := checker.LocalMap<u8>{ start: df.local_start, count: df.local_count, items: slots }
+  for i in 0..stmts.len {
+    apply_stmt(df.ctx, df.tags, df.aliases, &lmap, df.fn_ret_tainted, df.fn_is_sink, df.n_fns, stmts[i], true)
+  }
+}
+
+fn root_local_of(ctx: *const checker.Context, eid: u32) u32 {
+  cur := eid
+  for step in 0..16 {
+    _ = step
+    if cur == checker.NO_EXPR { return checker.NO_EXPR }
+    e := checker.expr_info(ctx, cur)
+    case checker.expr_kind(e.kind) {
+      checker.ExprKind.Local => { return checker.local_ref_id(&e) }
+      checker.ExprKind.Field, checker.ExprKind.Index, checker.ExprKind.Slice,
+      checker.ExprKind.Convert, checker.ExprKind.Unary => {
+        cur = e.left
+      }
+      _ => { return checker.NO_EXPR }
+    }
+  }
+  return checker.NO_EXPR
+}
+
+fn apply_stmt(ctx: *const checker.Context, tags: *const TaintTags, aliases: *const AliasMap,
+  lmap: *checker.LocalMap<u8>, fn_ret_tainted: []const u8, fn_is_sink: []const u8, n_fns: u32,
+  sid: u32, emit: bool) {
+  st := checker.stmt_info(ctx, sid)
+  case checker.stmt_kind(st.kind) {
+    checker.StmtKind.Local => {
+      t := CLEAN
+      if st.expr != checker.NO_EXPR {
+        t = eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, st.expr, emit)
+      }
+      if checker.has_nested_meta(ctx, checker.META_LOCAL, st.local_id, 0, tags.untrusted) {
+        t = TAINTED
+      }
+      if checker.local_has_meta(ctx, st.local_id, tags.sanitized) { t = CLEAN }
+      checker.local_set(lmap, st.local_id, t)
+    }
+    checker.StmtKind.Assign => {
+      rhs_t := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, st.expr, emit)
+      if st.target == checker.NO_EXPR {
+        slot := checker.local_slot(lmap, st.local_id)
+        if slot != checker.NO_EXPR {
+          if st.op != checker.OP_NONE {
+            lmap.items[slot] = lmap.items[slot] | rhs_t
+          } else {
+            lmap.items[slot] = rhs_t
+          }
+        }
+      } else {
+        tgt := checker.expr_info(ctx, st.target)
+        if checker.expr_kind(tgt.kind) == checker.ExprKind.Local {
+          slot := checker.local_slot(lmap, checker.local_ref_id(&tgt))
+          if slot != checker.NO_EXPR {
+            if st.op != checker.OP_NONE {
+              lmap.items[slot] = lmap.items[slot] | rhs_t
+            } else {
+              lmap.items[slot] = rhs_t
+            }
+          }
+        } else {
+          _ = eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, st.target, emit)
+          if rhs_t == TAINTED {
+            base_lid := root_local_of(ctx, st.target)
+            if base_lid != checker.NO_EXPR {
+              taint_local_and_aliases(aliases, lmap, base_lid)
+            }
+          }
+        }
+      }
+    }
+    checker.StmtKind.Expr, checker.StmtKind.Return, checker.StmtKind.Fail,
+    checker.StmtKind.Panic, checker.StmtKind.Assert,
+    checker.StmtKind.If, checker.StmtKind.For, checker.StmtKind.Case => {
+      if st.expr != checker.NO_EXPR {
+        _ = eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, st.expr, emit)
+      }
+    }
+    _ => {}
+  }
+}
+
+fn eval_expr(ctx: *const checker.Context, tags: *const TaintTags, aliases: *const AliasMap,
+  lmap: *checker.LocalMap<u8>, fn_ret_tainted: []const u8, fn_is_sink: []const u8, n_fns: u32,
+  eid: u32, emit: bool) u8 {
+  if eid == checker.NO_EXPR { return CLEAN }
+  e := checker.expr_info(ctx, eid)
+  case checker.expr_kind(e.kind) {
+    checker.ExprKind.Local => {
+      return local_or_alias_tainted(aliases, lmap, checker.local_ref_id(&e))
+    }
+    checker.ExprKind.Binary => {
+      lt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      rt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.right, emit)
+      return lt | rt
+    }
+    checker.ExprKind.Unary, checker.ExprKind.Convert, checker.ExprKind.Cast, checker.ExprKind.Try => {
+      return eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+    }
+    checker.ExprKind.Catch => {
+      lt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      rt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.right, emit)
+      return lt | rt
+    }
+    checker.ExprKind.Field => {
+      bt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      base_info := checker.expr_info(ctx, e.left)
+      if checker.has_nested_meta(ctx, checker.META_FIELD, base_info.type_id, checker.field_index(&e), tags.untrusted) {
+        return TAINTED
+      }
+      return bt
+    }
+    checker.ExprKind.Index, checker.ExprKind.Slice => {
+      bt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      _ = eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.right, emit)
+      return bt
+    }
+    checker.ExprKind.Push => {
+      lt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      rt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.right, emit)
+      if rt == TAINTED {
+        base_lid := root_local_of(ctx, e.left)
+        if base_lid != checker.NO_EXPR { taint_local_and_aliases(aliases, lmap, base_lid) }
+      }
+      return lt | rt
+    }
+    checker.ExprKind.Set => {
+      lt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      kt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.right, emit)
+      vt := CLEAN
+      if e.extra2 > 0 {
+        vt = eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, checker.expr_item(ctx, eid, 0), emit)
+      }
+      if (kt | vt) == TAINTED {
+        base_lid := root_local_of(ctx, e.left)
+        if base_lid != checker.NO_EXPR { taint_local_and_aliases(aliases, lmap, base_lid) }
+      }
+      return lt | kt | vt
+    }
+    checker.ExprKind.Get => {
+      lt := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      _ = eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.right, emit)
+      return lt
+    }
+    checker.ExprKind.Struct, checker.ExprKind.Array => {
+      acc := CLEAN
+      for i in 0..checker.item_count(&e) {
+        acc = acc | eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, checker.expr_item(ctx, eid, i), emit)
+      }
+      return acc
+    }
+    checker.ExprKind.Call => {
+      callee := checker.call_callee(&e)
+      any_arg_tainted := CLEAN
+      check_sink := emit && callee < n_fns && fn_is_sink[callee] != 0
+      argc := checker.call_arg_count(&e)
+      for i in 0..argc {
+        arg_eid := checker.expr_item(ctx, eid, i)
+        at := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, arg_eid, emit)
+        any_arg_tainted = any_arg_tainted | at
+        if check_sink && at == TAINTED {
+          arg_info := checker.expr_info(ctx, arg_eid)
+          if checker.param_has_meta(ctx, callee, i, tags.sql_sink) {
+            d := checker.error_at(ctx, arg_info.span, "taint: untrusted value flows into SQL sink; sanitize or bind as a parameter")
+            pinfo := checker.param_info(ctx, callee, i)
+            checker.diag_note(ctx, d, pinfo.name, "SQL sink parameter declared here")
+          }
+          if checker.param_has_meta(ctx, callee, i, tags.html_sink) {
+            d := checker.error_at(ctx, arg_info.span, "taint: untrusted value flows into HTML sink; escape before rendering")
+            pinfo := checker.param_info(ctx, callee, i)
+            checker.diag_note(ctx, d, pinfo.name, "HTML sink parameter declared here")
+          }
+        }
+      }
+      is_sanitizer := callee < n_fns &&
+        (checker.fn_has_meta(ctx, callee, tags.sanitized) || checker.fn_return_has_meta(ctx, callee, tags.sanitized))
+      callee_tainted := callee < n_fns && fn_ret_tainted[callee] == TAINTED
+      // Mutable pointer out-parameter propagation: if a non-sanitizer call receives a mutable
+      // pointer argument alongside tainted data (or is itself an Untrusted source), taint pointees.
+      if !is_sanitizer && (any_arg_tainted == TAINTED || callee_tainted) {
+        for i in 0..argc {
+          arg_eid := checker.expr_item(ctx, eid, i)
+          if arg_eid == checker.NO_EXPR { continue }
+          ai := checker.expr_info(ctx, arg_eid)
+          atd := checker.type_info(ctx, ai.type_id)
+          if atd.kind == checker.TYPE_PTR && (atd.flags & checker.TYPE_FLAG_CONST) == 0 {
+            base_lid := root_local_of(ctx, arg_eid)
+            if base_lid != checker.NO_EXPR {
+              taint_local_and_aliases(aliases, lmap, base_lid)
+            }
+          }
+        }
+      }
+      if is_sanitizer { return CLEAN }
+      if callee_tainted { return TAINTED }
+      return any_arg_tainted
+    }
+    checker.ExprKind.CallPtr => {
+      acc := eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, e.left, emit)
+      for i in 0..checker.call_arg_count(&e) {
+        acc = acc | eval_expr(ctx, tags, aliases, lmap, fn_ret_tainted, fn_is_sink, n_fns, checker.expr_item(ctx, eid, i), emit)
+      }
+      return acc
+    }
+    _ => { return CLEAN }
+  }
+}

@@ -1,10 +1,9 @@
-#raw
+#file(raw, link("dyn_ui_vulkan"))
 use ui "core/ui"
 use software "core/ui/software"
 use utf8 "core/unicode/utf8"
 use io "core/io"
 use "core/slice"
-#link("dyn_ui_vulkan")
 // Headless Vulkan compute renderer. Ordered integer compositing matches the
 // software renderer, including straight alpha over transparent destinations.
 // Supports solid/rounded/bordered/shadow/gradient rectangles, antialiased lines,

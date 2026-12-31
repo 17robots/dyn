@@ -1,4 +1,4 @@
-#target(arch: thumbv7em, kernel: none)
+#file(target(arch: thumbv7em, kernel: none))
 // CMSDK UART0 on the QEMU mps2-an500 board: data register and state (bit 0:
 // transmit buffer full).
 use uart "core/embedded/uart"

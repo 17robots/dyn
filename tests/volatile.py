@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""#raw
+"""#file(raw)
 #volatile_load / #volatile_store and core/embedded/mmio built on them.
 
 Values round-trip at every width in debug and release. In the disassembly of
@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-VALUES = '''#raw
+VALUES = '''#file(raw)
 use "std/console"
 
 cells: [2]u64
@@ -35,7 +35,7 @@ fn main() {
 '''
 EXPECTED = '17 8721 1144201745 9833440827789222417\n-1 255\n-2\n'
 
-PROBE = '''#raw
+PROBE = '''#file(raw)
 use "core/embedded/mmio"
 
 const Status: usize = 0x10000005
@@ -168,11 +168,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-volatile-') as temporary:
         ('#volatile_store(0x1000, 1)', 'expected'),
     ]
     for statement, message in cases:
-        (errors / 'main.dyn').write_text(f'#raw\nfn main() {{\n  {statement}\n}}\n')
+        (errors / 'main.dyn').write_text(f'#file(raw)\nfn main() {{\n  {statement}\n}}\n')
         result = run(DYN, 'build', errors, '--quiet', '--no-cache', '--output', errors / 'out', check=False)
         assert result.returncode and message in result.stdout, (statement, result.stdout)
     for value, check in (('6', 'pointer.aligned.ok'), ('0', 'pointer.nonnull.ok')):
-        (errors / 'main.dyn').write_text(f'#raw\nfn main() {{\n  base: usize = {value}\n  x := #volatile_load(u32, base)\n'
+        (errors / 'main.dyn').write_text(f'#file(raw)\nfn main() {{\n  base: usize = {value}\n  x := #volatile_load(u32, base)\n'
                                          f'  #assert(#typeof(u32).size == 4)\n  _ = x\n}}\n')
         for mode in ([], ['--release']):
             run(DYN, 'build', errors, '--quiet', '--no-cache', '--output', errors / 'out', *mode)

@@ -1,23 +1,25 @@
-#raw
-#target(arch: aarch64)
+#file(raw, target(arch: aarch64), no_race_check)
 // AArch64: ldar/stlr for ordered loads and stores, exclusive-pair loops
 // (ldxr/stxr, with the acquire and release forms the ordering names) for
 // read-modify-writes. A case on the ordering folds once a release build
 // inlines the call; a debug build tests it at run time.
 
-#no_race_check
 pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   value: u32 = 0
   case order.kind {
     0 => { #asm("ldr {}, [{}]", value, cell) }
     _ => { #asm("ldar {}, [{}]", value, cell) }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return value
 }
 
 pub fn store_u32(cell: *const AtomicU32, desired: u32, order: Ordering) {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   case order.kind {
     0 => { #asm("str {}, [{}]", desired, cell) }
     _ => { #asm("stlr {}, [{}]", desired, cell) }
@@ -25,7 +27,9 @@ pub fn store_u32(cell: *const AtomicU32, desired: u32, order: Ordering) {
 }
 
 pub fn exchange_u32(cell: *const AtomicU32, desired: u32, order: Ordering) u32 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u32 = 0
   status: u32 = 0
   case order.kind {
@@ -58,12 +62,16 @@ pub fn exchange_u32(cell: *const AtomicU32, desired: u32, order: Ordering) u32 {
       }, old, cell, status, desired, cell, status)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return old
 }
 
 pub fn compare_exchange_u32(cell: *const AtomicU32, expected: u32, desired: u32, order: Ordering) bool {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u32 = 0
   status: u32 = 0
   stored := false
@@ -113,12 +121,16 @@ pub fn compare_exchange_u32(cell: *const AtomicU32, expected: u32, desired: u32,
       }, old, cell, old, expected, status, desired, cell, status, stored)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return stored
 }
 
 pub fn fetch_add_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u32 = 0
   sum: u32 = 0
   status: u32 = 0
@@ -156,7 +168,9 @@ pub fn fetch_add_u32(cell: *const AtomicU32, amount: u32, order: Ordering) u32 {
       }, old, cell, sum, old, amount, status, sum, cell, status)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return old
 }
 
@@ -166,12 +180,16 @@ pub fn load_u64(cell: *const AtomicU64, order: Ordering) u64 {
     0 => { #asm("ldr {}, [{}]", value, cell) }
     _ => { #asm("ldar {}, [{}]", value, cell) }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return value
 }
 
 pub fn store_u64(cell: *const AtomicU64, desired: u64, order: Ordering) {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   case order.kind {
     0 => { #asm("str {}, [{}]", desired, cell) }
     _ => { #asm("stlr {}, [{}]", desired, cell) }
@@ -179,7 +197,9 @@ pub fn store_u64(cell: *const AtomicU64, desired: u64, order: Ordering) {
 }
 
 pub fn exchange_u64(cell: *const AtomicU64, desired: u64, order: Ordering) u64 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u64 = 0
   status: u32 = 0
   case order.kind {
@@ -212,12 +232,16 @@ pub fn exchange_u64(cell: *const AtomicU64, desired: u64, order: Ordering) u64 {
       }, old, cell, status, desired, cell, status)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return old
 }
 
 pub fn compare_exchange_u64(cell: *const AtomicU64, expected: u64, desired: u64, order: Ordering) bool {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u64 = 0
   status: u32 = 0
   stored := false
@@ -267,12 +291,16 @@ pub fn compare_exchange_u64(cell: *const AtomicU64, expected: u64, desired: u64,
       }, old, cell, old, expected, status, desired, cell, status, stored)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return stored
 }
 
 pub fn fetch_add_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u64 = 0
   sum: u64 = 0
   status: u32 = 0
@@ -310,7 +338,9 @@ pub fn fetch_add_u64(cell: *const AtomicU64, amount: u64, order: Ordering) u64 {
       }, old, cell, sum, old, amount, status, sum, cell, status)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return old
 }
 
@@ -320,12 +350,16 @@ pub fn load_u8(cell: *const AtomicU8, order: Ordering) u8 {
     0 => { #asm("ldrb {}, [{}]", value, cell) }
     _ => { #asm("ldarb {}, [{}]", value, cell) }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return value
 }
 
 pub fn store_u8(cell: *const AtomicU8, desired: u8, order: Ordering) {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   case order.kind {
     0 => { #asm("strb {}, [{}]", desired, cell) }
     _ => { #asm("stlrb {}, [{}]", desired, cell) }
@@ -333,7 +367,9 @@ pub fn store_u8(cell: *const AtomicU8, desired: u8, order: Ordering) {
 }
 
 pub fn exchange_u8(cell: *const AtomicU8, desired: u8, order: Ordering) u8 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u8 = 0
   status: u32 = 0
   case order.kind {
@@ -366,12 +402,16 @@ pub fn exchange_u8(cell: *const AtomicU8, desired: u8, order: Ordering) u8 {
       }, old, cell, status, desired, cell, status)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return old
 }
 
 pub fn compare_exchange_u8(cell: *const AtomicU8, expected: u8, desired: u8, order: Ordering) bool {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u8 = 0
   status: u32 = 0
   stored := false
@@ -421,12 +461,16 @@ pub fn compare_exchange_u8(cell: *const AtomicU8, expected: u8, desired: u8, ord
       }, old, cell, old, expected, status, desired, cell, status, stored)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return stored
 }
 
 pub fn fetch_add_u8(cell: *const AtomicU8, amount: u8, order: Ordering) u8 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   for {
     old := load_u8(cell, Relaxed)
     if compare_exchange_u8(cell, old, #wrapping(old + amount), order) { return old }
@@ -439,12 +483,16 @@ pub fn load_u16(cell: *const AtomicU16, order: Ordering) u16 {
     0 => { #asm("ldrh {}, [{}]", value, cell) }
     _ => { #asm("ldarh {}, [{}]", value, cell) }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return value
 }
 
 pub fn store_u16(cell: *const AtomicU16, desired: u16, order: Ordering) {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   case order.kind {
     0 => { #asm("strh {}, [{}]", desired, cell) }
     _ => { #asm("stlrh {}, [{}]", desired, cell) }
@@ -452,7 +500,9 @@ pub fn store_u16(cell: *const AtomicU16, desired: u16, order: Ordering) {
 }
 
 pub fn exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u16 = 0
   status: u32 = 0
   case order.kind {
@@ -485,12 +535,16 @@ pub fn exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16 {
       }, old, cell, status, desired, cell, status)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return old
 }
 
 pub fn compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16, order: Ordering) bool {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   old: u16 = 0
   status: u32 = 0
   stored := false
@@ -540,12 +594,16 @@ pub fn compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16,
       }, old, cell, old, expected, status, desired, cell, status, stored)
     }
   }
-  if order.kind == 1 || order.kind >= 3 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind == 1 || order.kind >= 3 { race_sync() }
+  }
   return stored
 }
 
 pub fn fetch_add_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16 {
-  if order.kind >= 2 { #race_sync() }
+  #if #target(race: yes) {
+    if order.kind >= 2 { race_sync() }
+  }
   for {
     old := load_u16(cell, Relaxed)
     if compare_exchange_u16(cell, old, #wrapping(old + amount), order) { return old }

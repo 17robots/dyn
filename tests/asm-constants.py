@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
 DYN = BUILD / 'dyn'
 
-SOURCE = '''#raw
+SOURCE = '''#file(raw)
 use "core/reflect"
 use "std/console"
 

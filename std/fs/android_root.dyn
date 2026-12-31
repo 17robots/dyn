@@ -1,4 +1,4 @@
-#target(os: android)
+#file(target(os: android))
 use io "core/io"
 
 // Android's bionic app seccomp filter blocks openat2; use root.dyn's portable

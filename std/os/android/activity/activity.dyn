@@ -1,7 +1,4 @@
-#raw
-#target(os: android)
-#link("android")
-#link("log")
+#file(raw, target(os: android), link("android"), link("log"), no_race_check)
 // NativeActivity from a Dyn shared library: an app whose activity is
 // android.app.NativeActivity (AndroidManifest.xml names the library in
 // android.app.lib_name) loads libNAME.so and calls its
@@ -23,7 +20,6 @@
 // library's DT_NEEDED names both. Layouts are the NDK headers'
 // (android/native_activity.h, native_window.h, input.h, looper.h, log.h).
 
-#no_race_check
 pub struct Activity {
   callbacks: *Callbacks,
   vm: rawptr,

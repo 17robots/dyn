@@ -1,5 +1,4 @@
-#raw
-#target(kernel: wasi)
+#file(raw, target(kernel: wasi))
 use "core/io"
 
 // The runtime's read and write, as std/os/wasi read_raw and write_raw: std/os/wasi

@@ -87,7 +87,7 @@ fn main() {
 with tempfile.TemporaryDirectory(prefix='dyn-event-results-') as directory:
     work = Path(directory)
     (work / 'main.dyn').write_text(SOURCE.replace('    // The queue never closes registered descriptors.', '    fault()\n    // The queue never closes registered descriptors.'))
-    (work / 'posix.dyn').write_text('''#target(kernel: linux)
+    (work / 'posix.dyn').write_text('''#file(target(kernel: linux))
 fn fault() in region {
   queue := event.open(1) catch { #panic("event.open") }
   failed := false
@@ -99,7 +99,7 @@ fn fault() in region {
 }
 ''')
     (work / 'macos.dyn').write_text((work / 'posix.dyn').read_text().replace('kernel: linux', 'kernel: darwin'))
-    (work / 'windows.dyn').write_text('''#target(kernel: windows)
+    (work / 'windows.dyn').write_text('''#file(target(kernel: windows))
 fn fault() in region {
 }
 ''')

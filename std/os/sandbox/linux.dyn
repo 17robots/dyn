@@ -1,7 +1,4 @@
-#raw
-#target(kernel: linux)
-#no_race_check
-
+#file(raw, target(kernel: linux), no_race_check)
 use "std/os/linux/sys"
 
 const SysLandlockCreateRuleset: u64 = 444

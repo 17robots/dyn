@@ -1,4 +1,4 @@
-#target(family: unix)
+#file(target(family: unix))
 use io "core/io"
 use unix "std/os/unix"
 

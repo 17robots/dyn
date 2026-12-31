@@ -1,5 +1,4 @@
-#target(family: unix)
-
+#file(target(family: unix))
 use io "core/io"
 
 fn load_platform_roots() []const []const u8!io.IoErr in region {

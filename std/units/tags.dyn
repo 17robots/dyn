@@ -1,0 +1,15 @@
+// Compile-time SI dimensional analysis tags (0 runtime overhead; erased before codegen).
+// Uses #meta struct payloads: exponents (m, s, kg) are read by `units_checker.dyn`.
+
+pub struct Unit {
+  m: i64,
+  s: i64,
+  kg: i64,
+}
+
+pub type Meters       = f64 #meta(Unit{ m: 1, s: 0, kg: 0 })
+pub type Seconds      = f64 #meta(Unit{ m: 0, s: 1, kg: 0 })
+pub type Kilograms    = f64 #meta(Unit{ m: 0, s: 0, kg: 1 })
+pub type SquareMeters = f64 #meta(Unit{ m: 2, s: 0, kg: 0 })
+pub type MetersPerSec = f64 #meta(Unit{ m: 1, s: -1, kg: 0 })
+pub type Newtons      = f64 #meta(Unit{ m: 1, s: -2, kg: 1 })

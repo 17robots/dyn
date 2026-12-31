@@ -734,6 +734,28 @@ static unsigned binary(WG *g, DynOperator o, DynType t, DynType rt, unsigned l,
       if (o == DYN_OP_NE) { wasm_cg_get(g, acc); wasm_cg_op(g, 0x45); acc = wasm_cg_save(g, 0x7f); }
       return acc;
     }
+    if (o == DYN_OP_SHL || o == DYN_OP_SHR) {
+      unsigned dst = wasm_cg_slot(g, bytes, dyn_simd_align(t));
+      if (bytes == 16 || bytes == 32) {
+        unsigned base = esize == 1 ? 107u : esize == 2 ? 139u : esize == 4 ? 171u : 203u;
+        unsigned sub = o == DYN_OP_SHL ? base : (dyn_simd_is_signed(t) ? base + 1u : base + 2u);
+        for (unsigned off = 0; off < bytes; off += 16) {
+          wasm_cg_get(g, dst);
+          wsimd_load(g, l, off);
+          wasm_cg_get(g, r);
+          if (wasm_cg_wvt(g, rt) == 0x7e) wasm_cg_op(g, 0xa7); /* i32.wrap_i64 */
+          wsimd_op(g, sub);
+          wsimd_store_suffix(g, off);
+        }
+        return dst;
+      }
+      for (unsigned i = 0; i < lanes; i++) {
+        unsigned lv = wasm_cg_load(g, wasm_cg_offset(g, l, i * esize), elem);
+        unsigned res = binary(g, o, elem, rt, lv, r, true, false);
+        wasm_cg_store(g, wasm_cg_offset(g, dst, i * esize), res, elem);
+      }
+      return dst;
+    }
     unsigned dst = wasm_cg_slot(g, bytes, dyn_simd_align(t));
     unsigned simd_op = wsimd_bin_opcode(o, elem);
     if (simd_op && (bytes == 16 || bytes == 32)) {

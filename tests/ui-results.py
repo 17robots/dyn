@@ -9,7 +9,7 @@ import private_display  # hides the desktop display; see tests/private_display.p
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use io "core/io"
 use ui "core/ui"
 use software "core/ui/software"

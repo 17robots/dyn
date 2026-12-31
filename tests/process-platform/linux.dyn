@@ -1,2 +1,2 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 fn executable() str { return "./build/process-platform" }

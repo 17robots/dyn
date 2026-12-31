@@ -275,6 +275,7 @@ int32_t ssa_value(Ssa *s, uint32_t block, SsaOp op, uint8_t cls, int32_t a, int3
     if (ex) { ex->aux = aux; ex->aux2 = aux2; }
   }
   if (op == SO_COPY) ssa_note_copy(s, id);
+  else if (op == SO_ZEROMEM || op == SO_FILLMEM) s->has_zeromem = true;
   if (s->check_origin) ssa_set_check_origin(s, id, s->check_origin);
   if (s->pos) ssa_set_value_pos(s, id, s->pos);
   v->block = block; v->scale = 1;
@@ -693,6 +694,19 @@ static int32_t ssa_address_value(Ssa *s, DynExprId id, unsigned depth) {
     } else base = ssa_expr(s, e->left, &length, depth + 1);
     /* A proven index (IR range proofs, text case dispatch) needs no check. */
     if (!e->boolean) ssa_check(s, index, length, CC_B, GUARD_INDEX);
+    if (!s->failed && base >= 0 && length >= 0 && size > 0) {
+      bool dup = false;
+      for (uint32_t bi = 0; bi < s->slice_bound_count; ++bi) {
+        if (s->slice_bounds[bi].base == base && s->slice_bounds[bi].length == length &&
+            s->slice_bounds[bi].stride == size) { dup = true; break; }
+      }
+      if (!dup && s->slice_bound_count < 32) {
+        s->slice_bounds[s->slice_bound_count].base = base;
+        s->slice_bounds[s->slice_bound_count].length = length;
+        s->slice_bounds[s->slice_bound_count].stride = size;
+        ++s->slice_bound_count;
+      }
+    }
     return ssa_element(s, base, index, size);
   }
   /* Aggregate rvalues (calls, literals) already evaluate to an address. */

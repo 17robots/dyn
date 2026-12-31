@@ -1,0 +1,9 @@
+// Compile-time effect-checking tags (0 runtime overhead; erased before codegen).
+// Importing any tag here automatically activates `effects_checker.dyn`.
+
+pub struct NoPanic {}
+pub struct NoAlloc {}
+pub struct NoIO {}
+pub struct MayPanic {}
+pub struct MayAlloc {}
+pub struct MayIO {}

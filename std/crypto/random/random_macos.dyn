@@ -1,6 +1,4 @@
-#raw
-#target(kernel: darwin)
-#link("System")
+#file(raw, target(kernel: darwin), link("System"))
 extern fn entropy "getentropy"(destination: *u8, size: usize) i32
 // getentropy accepts at most 256 bytes per call. Never use a weak fallback.
 fn native_fill(destination: []u8) ! {

@@ -1,6 +1,5 @@
-#raw
+#file(raw, link("dyn_stb"))
 use io "core/io"
-#link("dyn_stb")
 // Integer skyline packing, no rotation. Caller owns rectangles; temporary work
 // storage lives in an internal scratch region released before return.
 use "core/math"

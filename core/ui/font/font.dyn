@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use font "core/font"
 use software "core/ui/software"
 use math "core/math"

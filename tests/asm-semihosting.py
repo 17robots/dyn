@@ -56,7 +56,7 @@ WRITES = [
     ('thumbv7em', 'none', 'svc 0', 0x1),
 ]
 
-PROGRAM = '''#raw
+PROGRAM = '''#file(raw)
 use "std/console"
 
 // Through a pointer, so kept is not inlined: a arrives in the first

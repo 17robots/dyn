@@ -45,8 +45,16 @@ static const char manifest_schema[] =
     "  /// The subdirectory of the repository or archive that is the package.\n"
     "  /// Default: all of it.\n"
     "  dir?: string\n"
-    "  /// Optional capability allowlist: fs, net, process, env, ffi, raw.\n"
+    "  /// Optional capability allowlist: fs, net, process, env, ffi, raw, check,\n"
+    "  /// or namespaced custom capabilities (\"ns:cap\") read by pluggable checkers.\n"
     "  /// Omit to leave unrestricted; [] enforces pure compute only.\n"
+    "  allow?: [string]\n"
+    "} }\n"
+    "/// Optional project-wide pluggable checkers (module directories or SDK checker paths)\n"
+    "/// that run automatically even on files without #meta(...) annotations.\n"
+    "checkers?: [string]\n"
+    "/// Optional per-module capability allowlists (e.g. \"services/billing\") read by checkers.\n"
+    "modules?: map { {\n"
     "  allow?: [string]\n"
     "} }\n";
 
@@ -736,24 +744,61 @@ static bool parse_cap_name(const char *s, size_t len, uint32_t *bit) {
   if (len == 3 && !memcmp(s, "env", 3)) { *bit = DYN_CAP_ENV; return true; }
   if (len == 3 && !memcmp(s, "ffi", 3)) { *bit = DYN_CAP_FFI; return true; }
   if (len == 3 && !memcmp(s, "raw", 3)) { *bit = DYN_CAP_RAW; return true; }
+  if (len == 5 && !memcmp(s, "check", 5)) { *bit = DYN_CAP_CHECK; return true; }
   return false;
 }
 
+static bool is_custom_cap_name(const char *s, size_t len) {
+  const char *colon = memchr(s, ':', len);
+  if (!colon) return false;
+  size_t left = (size_t)(colon - s);
+  size_t right = len - left - 1;
+  if (left == 0 || right == 0) return false;
+  for (size_t i = 0; i < len; ++i) {
+    char c = s[i];
+    if (c == ':' && i == left) continue;
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
+      return false;
+  }
+  return true;
+}
+
 static bool parse_allow_list(const char *path, const char *dep_name, const dcf_value *member,
-                             bool *has_allow, uint32_t *allow_mask) {
+                             bool *has_allow, uint32_t *allow_mask,
+                             char ***custom_out, size_t *custom_count_out) {
   *has_allow = false;
   *allow_mask = 0;
+  if (custom_out) *custom_out = NULL;
+  if (custom_count_out) *custom_count_out = 0;
   const dcf_value *al = dcf_get(member, "allow");
   if (!al) return true;
   *has_allow = true;
+  size_t custom_cap = 0;
   for (const dcf_value *item = al->first; item; item = item->next) {
     size_t slen = 0;
     const char *stext = item->kind == DCF_STRING ? dcf_string(item, &slen) : NULL;
     uint32_t bit = 0;
-    if (!stext || !parse_cap_name(stext, slen, &bit))
-      return report("%s:%u: %s: unknown capability '%.*s' in allow (expected fs, net, process, env, ffi, or raw)",
-                    path, item->line, dep_name, (int)slen, stext ? stext : "");
-    *allow_mask |= bit;
+    if (stext && parse_cap_name(stext, slen, &bit)) {
+      *allow_mask |= bit;
+      continue;
+    }
+    if (stext && is_custom_cap_name(stext, slen)) {
+      if (custom_out && custom_count_out) {
+        if (*custom_count_out == custom_cap) {
+          size_t nc = custom_cap ? custom_cap * 2 : 4;
+          char **grown = realloc(*custom_out, nc * sizeof(char *));
+          if (!grown) return report("out of memory");
+          *custom_out = grown;
+          custom_cap = nc;
+        }
+        char *copy = strndup(stext, slen);
+        if (!copy) return report("out of memory");
+        (*custom_out)[(*custom_count_out)++] = copy;
+      }
+      continue;
+    }
+    return report("%s:%u: %s: unknown capability '%.*s' in allow (expected fs, net, process, env, ffi, raw, check, or a namespaced \"ns:cap\")",
+                  path, item->line, dep_name, (int)slen, stext ? stext : "");
   }
   return true;
 }
@@ -816,13 +861,46 @@ bool dyn_package_find_binary_blob(const char *dir, char *found_rel, size_t cap) 
 
 void dyn_package_free_allows(DynDepAllow *items, size_t count) {
   if (!items) return;
-  for (size_t i = 0; i < count; ++i) free(items[i].name);
+  for (size_t i = 0; i < count; ++i) {
+    free(items[i].name);
+    for (size_t j = 0; j < items[i].custom_allow_count; ++j)
+      free(items[i].custom_allows[j]);
+    free(items[i].custom_allows);
+  }
   free(items);
 }
 
-bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t *out_count) {
+void dyn_package_free_policy(DynManifestPolicy *policy) {
+  if (!policy) return;
+  dyn_package_free_allows(policy->deps, policy->dep_count);
+  dyn_package_free_allows(policy->modules, policy->module_count);
+  for (size_t i = 0; i < policy->checker_count; ++i)
+    free(policy->checkers[i]);
+  free(policy->checkers);
+  memset(policy, 0, sizeof(*policy));
+}
+
+static bool read_allow_table(const char *manifest, const dcf_value *members,
+                             DynDepAllow **out, size_t *out_count) {
   *out = NULL;
   *out_count = 0;
+  size_t count = members ? dcf_length(members) : 0;
+  if (!count) return true;
+  *out = calloc(count, sizeof(DynDepAllow));
+  if (!*out) return report("out of memory");
+  for (const dcf_value *m = members->first; m; m = m->next) {
+    DynDepAllow *a = &(*out)[(*out_count)++];
+    a->name = strndup(m->key, m->key_length);
+    if (!a->name) return report("out of memory");
+    if (!parse_allow_list(manifest, a->name, m, &a->has_allow, &a->allow_mask,
+                          &a->custom_allows, &a->custom_allow_count))
+      return false;
+  }
+  return true;
+}
+
+bool dyn_package_read_policy(const char *project_dir, DynManifestPolicy *out) {
+  memset(out, 0, sizeof(*out));
   if (!project_dir || !*project_dir) return true;
   char *manifest = joined(project_dir, "dyn.dcf");
   if (!manifest) return false;
@@ -840,28 +918,45 @@ bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t 
   else if (dcf_resolve(doc, schema, &problem) != DCF_OK)
     ok = report("%s:%u:%u: %s%s%s", manifest, problem.line, problem.column, problem.path,
                 problem.path[0] ? ": " : "", problem.message);
-  const dcf_value *members = ok ? dcf_get(dcf_root(doc), "dependencies") : NULL;
-  size_t count = members ? dcf_length(members) : 0;
-  if (ok && count) {
-    *out = calloc(count, sizeof(DynDepAllow));
-    if (!*out) ok = report("out of memory");
-  }
-  for (const dcf_value *m = members && ok ? members->first : NULL; m && ok; m = m->next) {
-    DynDepAllow *a = &(*out)[(*out_count)++];
-    a->name = strndup(m->key, m->key_length);
-    if (!a->name) { ok = report("out of memory"); break; }
-    ok = parse_allow_list(manifest, a->name, m, &a->has_allow, &a->allow_mask);
+  if (ok) {
+    const dcf_value *root = dcf_root(doc);
+    ok = read_allow_table(manifest, dcf_get(root, "dependencies"), &out->deps, &out->dep_count);
+    if (ok)
+      ok = read_allow_table(manifest, dcf_get(root, "modules"), &out->modules, &out->module_count);
+    const dcf_value *chks = ok ? dcf_get(root, "checkers") : NULL;
+    size_t ccnt = chks ? dcf_length(chks) : 0;
+    if (ok && ccnt) {
+      out->checkers = calloc(ccnt, sizeof(char *));
+      if (!out->checkers) ok = report("out of memory");
+      for (const dcf_value *it = chks->first; it && ok; it = it->next) {
+        size_t slen = 0;
+        const char *stext = it->kind == DCF_STRING ? dcf_string(it, &slen) : NULL;
+        if (!stext || !slen) continue;
+        out->checkers[out->checker_count] = strndup(stext, slen);
+        if (!out->checkers[out->checker_count]) { ok = report("out of memory"); break; }
+        out->checker_count++;
+      }
+    }
   }
   dcf_free(doc);
   dcf_schema_free(schema);
   free(text);
   free(manifest);
-  if (!ok) {
-    dyn_package_free_allows(*out, *out_count);
-    *out = NULL;
-    *out_count = 0;
-  }
+  if (!ok) dyn_package_free_policy(out);
   return ok;
+}
+
+bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t *out_count) {
+  *out = NULL;
+  *out_count = 0;
+  DynManifestPolicy pol;
+  if (!dyn_package_read_policy(project_dir, &pol)) return false;
+  *out = pol.deps;
+  *out_count = pol.dep_count;
+  pol.deps = NULL;
+  pol.dep_count = 0;
+  dyn_package_free_policy(&pol);
+  return true;
 }
 
 /* Reads a DCF file against a schema into packages: the members of the
@@ -921,7 +1016,7 @@ static bool read_packages(const char *path, const char *schema_text, const char 
     else if (!lock) {
       bool has_al = false;
       uint32_t al_mask = 0;
-      ok = parse_allow_list(path, p->name, m, &has_al, &al_mask);
+      ok = parse_allow_list(path, p->name, m, &has_al, &al_mask, NULL, NULL);
     }
   }
   dcf_free(document);
@@ -1496,7 +1591,7 @@ static bool read_manifest_entries(const char *path, bool optional,
       ok = report("%s:%u: dependency name %s must be lowercase letters, digits and _", path, m->line,
                   e->name ? e->name : "");
     else
-      ok = parse_allow_list(path, e->name, m, &e->has_allow, &e->allow_mask);
+      ok = parse_allow_list(path, e->name, m, &e->has_allow, &e->allow_mask, NULL, NULL);
   }
   dcf_free(document);
   dcf_schema_free(schema);
@@ -1515,7 +1610,7 @@ static void put_allow_list(FILE *out, bool has_allow, uint32_t mask) {
   if (!has_allow) return;
   static const struct { uint32_t bit; const char *name; } caps[] = {
       {DYN_CAP_FS, "fs"}, {DYN_CAP_NET, "net"}, {DYN_CAP_PROCESS, "process"},
-      {DYN_CAP_ENV, "env"}, {DYN_CAP_FFI, "ffi"}, {DYN_CAP_RAW, "raw"},
+      {DYN_CAP_ENV, "env"}, {DYN_CAP_FFI, "ffi"}, {DYN_CAP_RAW, "raw"}, {DYN_CAP_CHECK, "check"},
   };
   fputs("    allow = [", out);
   bool first = true;

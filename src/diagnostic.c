@@ -364,9 +364,7 @@ static size_t file_use_insert_offset(const char *text, size_t length, unsigned *
       at = next;
       continue;
     }
-    if ((trim + 7 <= nl && !memcmp(text + trim, "#target", 7)) ||
-        (trim + 4 <= nl && !memcmp(text + trim, "#raw", 4)) ||
-        (trim + 14 <= nl && !memcmp(text + trim, "#no_race_check", 14))) {
+    if (trim + 5 <= nl && !memcmp(text + trim, "#file", 5)) {
       after_header = next;
       at = next;
       continue;

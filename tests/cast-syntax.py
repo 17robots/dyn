@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''#raw
+SOURCE = '''#file(raw)
 calls: i32
 fn next() i32 { calls += 1
 return 7 }

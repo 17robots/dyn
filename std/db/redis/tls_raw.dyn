@@ -1,7 +1,7 @@
-#raw
-// Typed generic constructors for custom TLS transports and dialers without requiring #raw at call sites.
+#file(raw)
+// Typed generic constructors for custom TLS transports and dialers without requiring #file(raw) at call sites.
 
-// Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
+// Wraps a typed TLS handle and close callback into a TlsTransport without #file(raw).
 pub fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport {
   return TlsTransport{
     handle: handle,
@@ -11,7 +11,7 @@ pub fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close:
   }
 }
 
-// Connects over TCP with a typed custom TLS dialer without requiring #raw at the call site.
+// Connects over TCP with a typed custom TLS dialer without requiring #file(raw) at the call site.
 pub fn connect_with_tls_ctx<C>(
   address: str,
   hostname: str,
@@ -21,7 +21,7 @@ pub fn connect_with_tls_ctx<C>(
   return try connect_with_tls(address, hostname, #cast(TlsDialFn, dial), user)
 }
 
-// Connects using a Redis URL and a typed custom TLS dialer without requiring #raw at the call site.
+// Connects using a Redis URL and a typed custom TLS dialer without requiring #file(raw) at the call site.
 pub fn connect_url_with_tls_ctx<C>(
   url_text: str,
   dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region,

@@ -1,10 +1,11 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 // Stream connections as values: a Listener accepts Connections, and a
 // Connection reads and writes. They are TCP over IPv4 or IPv6, or a Unix
 // stream socket. Addresses and the descriptor level live in std/net/socket.
 
 use io "core/io"
 use socket "std/net/socket"
+use "std/vet"
 
 // `active` makes zeroed storage a closed handle; descriptor 0 is a valid descriptor.
 // Connections and listeners are plain values, like files: copy them freely
@@ -60,29 +61,29 @@ pub fn listen_tcp(address: str, backlog: usize) Listener!io.IoErr {
 pub fn listen_tcp_ipv4_shared(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr {
   return try stream_listen(socket.AddressFamilyIpv4, address.bytes[..], backlog, true)
 }
-pub fn connect_tcp_ipv4(address: *const socket.Ipv4Address) Connection!io.IoErr {
+pub fn connect_tcp_ipv4(address: *const socket.Ipv4Address) Connection!io.IoErr #meta(vet.BlockingIO) {
   return try stream_connect(socket.AddressFamilyIpv4, address.bytes[..])
 }
 // Parses "a.b.c.d:port" or "localhost:port" and connects over TCP.
-pub fn connect_tcp(address: str) Connection!io.IoErr {
+pub fn connect_tcp(address: str) Connection!io.IoErr #meta(vet.BlockingIO) {
   parsed := try socket.parse_ipv4(address)
   return try connect_tcp_ipv4(&parsed)
 }
 pub fn listen_tcp_ipv6(address: *const socket.Ipv6Address, backlog: usize) Listener!io.IoErr {
   return try stream_listen(socket.AddressFamilyIpv6, address.bytes[..], backlog, false)
 }
-pub fn connect_tcp_ipv6(address: *const socket.Ipv6Address) Connection!io.IoErr {
+pub fn connect_tcp_ipv6(address: *const socket.Ipv6Address) Connection!io.IoErr #meta(vet.BlockingIO) {
   return try stream_connect(socket.AddressFamilyIpv6, address.bytes[..])
 }
 // The caller removes the filesystem socket path after closing the listener.
 pub fn listen_unix(address: *const socket.UnixAddress, backlog: usize) Listener!io.IoErr {
   return try stream_listen(socket.AddressFamilyUnix, try socket.unix_bytes(address), backlog, false)
 }
-pub fn connect_unix(address: *const socket.UnixAddress) Connection!io.IoErr {
+pub fn connect_unix(address: *const socket.UnixAddress) Connection!io.IoErr #meta(vet.BlockingIO) {
   return try stream_connect(socket.AddressFamilyUnix, try socket.unix_bytes(address))
 }
 
-pub fn listener_accept(listener: *Listener) Connection!io.IoErr {
+pub fn listener_accept(listener: *Listener) Connection!io.IoErr #meta(vet.BlockingIO) {
   if !listener.active { fail .InvalidInput }
   return connection_from_descriptor(try socket.accept(listener.descriptor))
 }
@@ -104,14 +105,14 @@ pub fn connection_close(connection: *Connection) {
 }
 
 // Reads what is available, up to destination; 0 at the end of the stream.
-pub fn connection_read(connection: *Connection, destination: []u8) usize!io.IoErr {
+pub fn connection_read(connection: *Connection, destination: []u8) usize!io.IoErr #meta(vet.BlockingIO) {
   if !connection.active { fail .InvalidInput }
   return try socket.receive(connection.descriptor, destination, 0)
 }
 
 // Writes all of source. A connection that takes no more bytes fails with
 // System(-32), EPIPE.
-pub fn connection_write(connection: *Connection, source: []const u8) !io.IoErr {
+pub fn connection_write(connection: *Connection, source: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   if !connection.active { fail .InvalidInput }
   total: usize = 0
   for total < source.len {

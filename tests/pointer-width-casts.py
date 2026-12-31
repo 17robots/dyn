@@ -5,7 +5,7 @@ DYN_QEMU_ARM / DYN_QEMU_RISCV32 accept command wrappers (as in bare-ssa.py).
 Run with DYN pointing to an unfixed compiler for a failing negative baseline.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import re

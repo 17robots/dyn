@@ -4,14 +4,15 @@ use bytes "core/bytes"
 use fmt "core/fmt"
 use fs "std/fs"
 use process "std/process"
+use "std/vet"
 
-pub fn expect(condition: bool, message: str) {
+pub fn expect(condition: bool, message: str) #meta(vet.TestAssert) {
   if !condition {
     #panic(message)
   }
 }
 
-pub fn expect_false(condition: bool, message: str) {
+pub fn expect_false(condition: bool, message: str) #meta(vet.TestAssert) {
   if condition {
     #panic(message)
   }
@@ -20,7 +21,7 @@ pub fn expect_false(condition: bool, message: str) {
 // Panics unless actual equals expected, with message and both values, as
 // console.println prints them (text quoted). Text ([]u8, str) compares by
 // content; other values with ==.
-pub fn expect_equal<T>(actual, expected: T, message: str) {
+pub fn expect_equal<T>(actual, expected: T, message: str) #meta(vet.TestAssert) {
   #case T {
     str => {
       if actual != expected { text_not_equal(message, #cast([]const u8, actual), #cast([]const u8, expected)) }
@@ -59,7 +60,7 @@ fn text_not_equal(message: str, actual: []const u8, expected: []const u8) {
 
 // Panics if actual equals unexpected. Text compares by content; other values
 // with ==.
-pub fn expect_not_equal<T>(actual, unexpected: T, message: str) {
+pub fn expect_not_equal<T>(actual, unexpected: T, message: str) #meta(vet.TestAssert) {
   #case T {
     str => {
       if actual == unexpected { text_equal_fail(message, #cast([]const u8, actual)) }
@@ -92,7 +93,7 @@ fn text_equal_fail(message: str, actual: []const u8) {
 }
 
 // Panics unless haystack contains needle.
-pub fn expect_contains(haystack: str, needle: str, message: str) {
+pub fn expect_contains(haystack: str, needle: str, message: str) #meta(vet.TestAssert) {
   if bytes.contains(haystack, needle) { return }
   storage: [2048]u8
   buf := fmt.buffer(storage[..])
@@ -105,7 +106,7 @@ pub fn expect_contains(haystack: str, needle: str, message: str) {
 }
 
 // Panics unless raw haystack contains raw needle.
-pub fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str) {
+pub fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str) #meta(vet.TestAssert) {
   if bytes.contains(haystack, needle) { return }
   storage: [2048]u8
   buf := fmt.buffer(storage[..])
@@ -118,7 +119,7 @@ pub fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: 
 }
 
 // Panics unless text is empty.
-pub fn expect_empty(text: str, message: str) {
+pub fn expect_empty(text: str, message: str) #meta(vet.TestAssert) {
   if text.len == 0 { return }
   text_not_equal(message, text, "")
 }
@@ -155,7 +156,7 @@ pub fn alloc_count(mark: AllocMark) u64 in region out {
 }
 
 // Panics if more than max_bytes were allocated in the active region since mark.
-pub fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out {
+pub fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out #meta(vet.TestAssert) {
   delta := alloc_used(mark)
   if delta > max_bytes {
     storage: [512]u8
@@ -166,7 +167,7 @@ pub fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in 
 }
 
 // Panics if more than max_allocs allocations occurred in the active region since mark.
-pub fn expect_alloc_count_at_most(mark: AllocMark, max_allocs: u64, message: str) in region out {
+pub fn expect_alloc_count_at_most(mark: AllocMark, max_allocs: u64, message: str) in region out #meta(vet.TestAssert) {
   delta := alloc_count(mark)
   if delta > max_allocs {
     storage: [512]u8
@@ -177,7 +178,7 @@ pub fn expect_alloc_count_at_most(mark: AllocMark, max_allocs: u64, message: str
 }
 
 // Panics if any bytes or allocations occurred in the active region since mark.
-pub fn expect_no_alloc(mark: AllocMark, message: str) in region out {
+pub fn expect_no_alloc(mark: AllocMark, message: str) in region out #meta(vet.TestAssert) {
   expect_alloc_at_most(mark, 0, message)
   expect_alloc_count_at_most(mark, 0, message)
 }
@@ -200,7 +201,7 @@ fn snapshot_parent(path: str) str {
 // Compares actual against the snapshot file at path. When DYN_UPDATE_SNAPSHOTS
 // is set (for example via `dyn test --update`), writes actual to path instead
 // (creating parent directories as needed).
-pub fn expect_snapshot(path: str, actual: str) {
+pub fn expect_snapshot(path: str, actual: str) #meta(vet.TestAssert) {
   region {
     if snapshot_updating() {
       parent := snapshot_parent(path)
@@ -239,7 +240,7 @@ pub fn expect_snapshot(path: str, actual: str) {
 }
 
 // Like expect_snapshot, storing the snapshot under "snapshots/<name>.snap".
-pub fn expect_snapshot_named(name: str, actual: str) {
+pub fn expect_snapshot_named(name: str, actual: str) #meta(vet.TestAssert) {
   storage: [512]u8
   buf := fmt.buffer(storage[..])
   fmt.print(&buf, "snapshots/{}.snap", name)

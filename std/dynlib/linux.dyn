@@ -1,6 +1,4 @@
-#raw
-#target(kernel: linux)
-#link("c")
+#file(raw, target(kernel: linux), link("c"))
 // Shared-library filename suffix on Linux.
 pub const Extension: str = ".so"
 

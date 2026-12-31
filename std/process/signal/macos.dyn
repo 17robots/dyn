@@ -1,9 +1,8 @@
-#raw
+#file(raw, target(kernel: darwin))
 use io "core/io"
 use "std/os/macos/sys"
 use os "std/os/macos"
 use atomic "core/sync/atomic"
-#target(kernel: darwin)
 
 // Watched signals are ignored and read from a kqueue with EVFILT_SIGNAL, which
 // still records ignored signals. Numbers: SIGHUP 1, SIGINT 2, SIGTERM 15,

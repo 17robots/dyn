@@ -1,0 +1,27 @@
+// Safe typed parallel-for bridge over the compiler host thread pool.
+// 100% pure safe Dyn (no `#raw` needed anywhere in `std/checker` or any checker!).
+
+struct ParallelTrampoline<T> {
+  state: *const T,
+  worker: fn(*const Context, *const T, u32, u32),
+}
+
+fn parallel_trampoline<T>(ctx: *const Context, raw_box: *const any, start: u32, end: u32) {
+  case raw_box.* {
+    *const ParallelTrampoline<T>(tramp) => {
+      tramp.worker(ctx, tramp.state, start, end)
+    }
+    _ => {}
+  }
+}
+
+// Run `worker(ctx, state, start, end)` across disjoint index ranges covering `0..count`.
+// Diagnostics emitted from workers are mutex-protected and deterministically sorted by span.
+pub fn parallel_for<T>(ctx: *const Context, count: u32, state: *const T,
+  worker: fn(*const Context, *const T, u32, u32)) {
+  if count == 0 { return }
+  tramp := ParallelTrampoline<T>{ state: state, worker: worker }
+  tp: *const ParallelTrampoline<T> = &tramp
+  box: any = tp
+  ctx.host.parallel_for(ctx.raw, count, &box, parallel_trampoline<T>)
+}

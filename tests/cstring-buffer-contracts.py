@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use c "core/c"
 use io "core/io"
 use "core/slice"
@@ -101,7 +101,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-cstring-buffers-') as temporary:
     names = re.findall(r'symbol\(loader, "([^"]+)"\)',
                        (ROOT / 'vendor/opengl/opengl.dyn').read_text())
     assert names and len(set(names)) == len(names)
-    gl = '''#raw
+    gl = '''#file(raw)
 use gl "vendor/opengl"
 use c "core/c"
 use "core/slice"

@@ -108,6 +108,9 @@ typedef struct {
   uint32_t comptime_var_count;
   uint32_t comptime_expanded_stmts;
   bool comptime_budget_exceeded;
+  bool has_user_take;
+  bool has_user_nocopy_local;
+  bool has_regions_or_ties;
   DynSpan comptime_first_unroll_span;
   struct {
     DynSpan name;
@@ -234,8 +237,6 @@ bool sema_discard_name(DynSpan n, const DynSource *s);
 DynAstStruct *sema_dyn_array_info(DynAstProgram *a, DynType t);
 void sema_error_span(DynSpan span, const DynSource *s, unsigned *e, const char *m);
 void sema_error_format(DynSpan span, const DynSource *s, unsigned *e, const char *format, ...);
-bool sema_expr_captures_thread_local(const DynAstProgram *a, DynExprId id, unsigned guard);
-void sema_expr_region_info(const Sema *sema, DynAstProgram *a, DynExprId id, uint32_t *out_depth, uint32_t *out_owner, unsigned guard);
 bool sema_global_storage(DynAstProgram *a, DynExprId id);
 bool sema_integer(Sema *sema, DynType t);
 bool sema_lvalue_const(DynAstProgram *a, DynExprId id);
@@ -276,9 +277,6 @@ bool sema_vet_path_skipped(const char *path);
 void sema_vet_note(const DynSource *s, DynSpan span, bool raw_note, const char *message);
 void sema_display_type_name(DynAstProgram *a, DynType t, const DynSource *s, char *out, size_t capacity);
 bool sema_type_is_nocopy(DynAstProgram *a, DynType t, unsigned depth);
-bool sema_type_is_send(DynAstProgram *a, const DynSource *s, DynType t, unsigned depth);
-bool sema_type_is_sync(DynAstProgram *a, const DynSource *s, DynType t, unsigned depth);
-bool sema_struct_is_trusted_sync(DynAstProgram *a, const DynSource *s, uint32_t sid, unsigned depth);
 DynAstSlice *sema_slice_info(DynAstProgram *a, DynType t);
 
 /* sema_errors.c exports */
@@ -338,16 +336,13 @@ void sema_work_abort(void);
 void sema_work_created(unsigned kind, uint32_t index);
 void sema_work_out_of_memory(void);
 
-/* sema_ties.c exports */
-void sema_infer_and_check_ties(Sema *sema, DynAstProgram *a, const DynSource *s, unsigned *errors);
+/* sema_ties.c exports (tie inference & region escapes now live in std/region_check/region_check_checker.dyn) */
 void sema_check_call_exclusivity(DynAstProgram *a, const DynSource *s, unsigned *errors);
 
-/* sema_vet.c exports */
+/* sema_comptime.c / sema.c vet helpers (post-sema passes now live in std/vet/vet_checker.dyn) */
 void sema_correctness_warn(const DynSource *s, DynSpan span, const char *message);
 bool sema_vet_span_no_race_check(const DynSource *s, DynSpan span);
-void sema_vet_concurrency(DynAstProgram *a, const DynSource *s, unsigned *errors);
-void sema_run_correctness_passes(DynAstProgram *a, const DynSource *s);
-void sema_run_vet_passes(Sema *sema, DynAstProgram *a, const DynSource *s);
+void sema_comptime_emit_vets(const DynAstProgram *a, const DynSource *s);
 
 /* sema_borrow.c exports */
 void sema_invalidate_borrows(Sema *sema, uint32_t source_local);
@@ -360,8 +355,6 @@ bool sema_type_invalidates_borrows(DynAstProgram *a, DynType t, unsigned depth);
 void sema_record_expr_borrows(Sema *sema, DynAstProgram *a, uint32_t borrow_local, DynExprId id, unsigned depth);
 bool sema_expr_borrows_local(const Sema *sema, DynAstProgram *a, DynExprId id, uint32_t source_local, unsigned depth);
 void sema_check_call_borrows(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t fn, uint32_t count, const DynSource *s, unsigned *errors);
-bool sema_region_is_active_local(const Sema *sema, const DynAstProgram *a, DynExprId id, bool *is_fixed);
-void sema_check_thread_spawn_escape(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t fn, const DynSource *s, unsigned *errors);
 void sema_check_region_options(Sema *sema, DynAstProgram *a, DynExprId cfg_id, const DynSource *s, unsigned *errors);
 bool sema_returns_local_address(Sema *sema, DynAstProgram *a, DynExprId id);
 bool sema_yields_inner_local_address(Sema *sema, DynAstProgram *a, DynExprId id, uint32_t outer_depth);

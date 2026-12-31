@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`dyn fix` and `dyn check` over every target's files in one run.
 
-A module keeps one file per kernel with #target(kernel: ...). Plain
+A module keeps one file per kernel with #file(target(kernel: ...)). Plain
 `dyn fix` checks the host target, so it rewrites only the files that target
 keeps; the Windows and macOS files still use the removed name. `dyn fix
 --targets ...` and `--all-targets` check each target in every pass and
@@ -27,7 +27,7 @@ fn main() {
 '''
 # math.pi was renamed math.Pi before the freeze: check names the new
 # spelling and dyn fix writes it (src/removed_api.inc).
-KERNEL = '''#target(kernel: KERNEL)
+KERNEL = '''#file(target(kernel: KERNEL))
 use "core/math"
 
 fn turn() f64 {

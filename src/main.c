@@ -186,13 +186,25 @@ static uint32_t source_file_direct_caps(const DynSource *s) {
   if (tree && tree->root != UINT32_MAX) {
     for (uint32_t id = tree->nodes[tree->root].first; id != UINT32_MAX; id = tree->nodes[id].next) {
       uint16_t k = tree->nodes[id].kind;
-      if (k == SRC_LINK) caps |= DYN_CAP_FFI;
-      else if (k == SRC_DECLARATION) {
+      if (k == SRC_FILE_DIRECTIVE) {
+        for (uint32_t item = tree->nodes[id].first; item != UINT32_MAX; item = tree->nodes[item].next) {
+          if (tree->nodes[item].kind == SRC_LINK) caps |= DYN_CAP_FFI;
+          else if (tree->nodes[item].kind == SRC_RAW) caps |= DYN_CAP_RAW;
+        }
+      } else if (k == SRC_LINK) {
+        caps |= DYN_CAP_FFI;
+      } else if (k == SRC_DECLARATION) {
         uint32_t first = tree->nodes[id].first;
         if (first != UINT32_MAX) {
           uint16_t fk = tree->nodes[first].kind;
           if (fk == SRC_EXTERN_FN || fk == SRC_EXTERN_VARIABLE) caps |= DYN_CAP_FFI;
         }
+      }
+    }
+    for (uint32_t n = 0; n < tree->count; ++n) {
+      if (tree->nodes[n].kind == EXP_ASM) {
+        caps |= DYN_CAP_RAW;
+        break;
       }
     }
   }
@@ -206,6 +218,9 @@ static uint32_t path_std_caps(const char *path) {
   if (strstr(path, "/std/process/") || strstr(path, "\\std\\process\\")) return DYN_CAP_PROCESS;
   if (strstr(path, "/std/os/") || strstr(path, "\\std\\os\\")) return DYN_CAP_ENV;
   if (strstr(path, "/std/dynlib/") || strstr(path, "\\std\\dynlib\\")) return DYN_CAP_FFI;
+  if (strstr(path, "/core/c/") || strstr(path, "\\core\\c\\")) return DYN_CAP_FFI;
+  if (strstr(path, "/core/arch/") || strstr(path, "\\core\\arch\\")) return DYN_CAP_RAW;
+  if (strstr(path, "/core/embedded/") || strstr(path, "\\core\\embedded\\")) return DYN_CAP_RAW;
   if (strstr(path, "/vendor/") || strstr(path, "\\vendor\\")) return DYN_CAP_FFI;
   return 0;
 }
@@ -214,7 +229,7 @@ static void format_caps(uint32_t mask, char *buf, size_t cap) {
   if (mask == 0) { snprintf(buf, cap, "pure"); return; }
   static const struct { uint32_t bit; const char *name; } table[] = {
       {DYN_CAP_FS, "fs"}, {DYN_CAP_NET, "net"}, {DYN_CAP_PROCESS, "process"},
-      {DYN_CAP_ENV, "env"}, {DYN_CAP_FFI, "ffi"}, {DYN_CAP_RAW, "raw"},
+      {DYN_CAP_ENV, "env"}, {DYN_CAP_FFI, "ffi"}, {DYN_CAP_RAW, "raw"}, {DYN_CAP_CHECK, "check"},
   };
   size_t pos = 0;
   buf[0] = 0;
@@ -368,35 +383,38 @@ static int add_source_native_links(const DynContext *context, const DynSources *
     if (!compact) return 2;
     for (uint32_t id = compact->nodes[compact->root].first; id != UINT32_MAX; id = compact->nodes[id].next) {
       if (!dyn_work_step(&sources->items[i].context, 1)) return 2;
-      if (compact->nodes[id].kind != SRC_LINK) continue;
-      uint32_t value = dyn_compact_field(compact, id, EXP_ROLE_LIBRARY);
-      if (value == UINT32_MAX) return 2;
-      uint32_t start = compact->nodes[value].start, end = compact->nodes[value].end;
-      if (end <= start + 2 || end - start - 2 >= sizeof(names[0])) {
-        fprintf(stderr, "error: invalid #link library in %s\n", sources->items[i].path);
-        return 1;
-      }
-      char name[128];
-      size_t length = (size_t)(end - start - 2);
-      memcpy(name, sources->items[i].text + start + 1, length);
-      name[length] = 0;
-      for (size_t byte = 0; byte < length; ++byte)
-        if (!(name[byte] == '_' || name[byte] == '-' || name[byte] == '.' || (name[byte] >= '0' && name[byte] <= '9') || (name[byte] >= 'A' && name[byte] <= 'Z') || (name[byte] >= 'a' && name[byte] <= 'z'))) {
-          fprintf(stderr, "error: invalid #link library '%s' in %s\n", name, sources->items[i].path);
+      if (compact->nodes[id].kind != SRC_FILE_DIRECTIVE) continue;
+      for (uint32_t item = compact->nodes[id].first; item != UINT32_MAX; item = compact->nodes[item].next) {
+        if (compact->nodes[item].kind != SRC_LINK) continue;
+        uint32_t value = dyn_compact_field(compact, item, EXP_ROLE_LIBRARY);
+        if (value == UINT32_MAX) return 2;
+        uint32_t start = compact->nodes[value].start, end = compact->nodes[value].end;
+        if (end <= start + 2 || end - start - 2 >= sizeof(names[0])) {
+          fprintf(stderr, "error: invalid #file(link(...)) library in %s\n", sources->items[i].path);
           return 1;
         }
-      bool duplicate = false;
-      for (size_t j = 0; j < name_count; ++j)
-        if (!strcmp(names[j], name)) {
-          duplicate = true;
-          break;
+        char name[128];
+        size_t length = (size_t)(end - start - 2);
+        memcpy(name, sources->items[i].text + start + 1, length);
+        name[length] = 0;
+        for (size_t byte = 0; byte < length; ++byte)
+          if (!(name[byte] == '_' || name[byte] == '-' || name[byte] == '.' || (name[byte] >= '0' && name[byte] <= '9') || (name[byte] >= 'A' && name[byte] <= 'Z') || (name[byte] >= 'a' && name[byte] <= 'z'))) {
+            fprintf(stderr, "error: invalid #file(link(...)) library '%s' in %s\n", name, sources->items[i].path);
+            return 1;
+          }
+        bool duplicate = false;
+        for (size_t j = 0; j < name_count; ++j)
+          if (!strcmp(names[j], name)) {
+            duplicate = true;
+            break;
+          }
+        if (!duplicate) {
+          if (name_count == 32) {
+            fprintf(stderr, "error: too many native libraries\n");
+            return 2;
+          }
+          strcpy(names[name_count++], name);
         }
-      if (!duplicate) {
-        if (name_count == 32) {
-          fprintf(stderr, "error: too many native libraries\n");
-          return 2;
-        }
-        strcpy(names[name_count++], name);
       }
     }
   }
@@ -2371,10 +2389,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
             selected_target->name);
     return 2;
   }
-  if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor))) {
+  if (selected_target && (options->optimization.no_float || (options->optimization.board && board.supervisor) ||
+                          options->optimization.race)) {
     no_float_target = *selected_target;
     no_float_target.no_float = options->optimization.no_float;
     no_float_target.supervisor = options->optimization.board && board.supervisor;
+    no_float_target.race = options->optimization.race;
     selected_target = &no_float_target;
   }
   if (is_command(options, "fuzz"))

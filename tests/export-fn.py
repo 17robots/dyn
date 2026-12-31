@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-MAIN = '''#raw
+MAIN = '''#file(raw)
 use "std/console"
 use "handlers"
 
@@ -33,7 +33,7 @@ fn main() {
   console.println("{}", call_from_c(10))
 }
 '''
-HANDLERS = '''#raw
+HANDLERS = '''#file(raw)
 export fn double "test_double"(value: u64) u64 {
   return value * 2
 }
@@ -100,9 +100,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-export-') as temporary:
     cases = [
         ('export fn a "same"() {\n}\n\nexport fn b "same"() {\n}\n',
          ['export symbol is already exported in this build', 'note: first exported here']),
-        ('#raw\nextern fn ext "c_thing"() u32\n\nexport fn c "c_thing"() u32 {\n  return 1\n}\n',
+        ('#file(raw)\nextern fn ext "c_thing"() u32\n\nexport fn c "c_thing"() u32 {\n  return 1\n}\n',
          ['export symbol is also declared by an extern fn in this build', 'note: the extern fn is declared here']),
-        ('#raw\nextern data "c_data": u32\n\nexport fn d "c_data"() {\n}\n',
+        ('#file(raw)\nextern data "c_data": u32\n\nexport fn d "c_data"() {\n}\n',
          ['export symbol is also declared as extern data in this build', 'note: the extern data is declared here']),
         ('export fn e "dyn_mine"() {\n}\n', ['export symbols starting with dyn_ are reserved']),
         ('export fn f "_start"() {\n}\n', ['export symbol is reserved for the program entry']),
@@ -144,7 +144,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-export-') as temporary:
         shlib = work / 'libshlib.so'
         run('cc', '-shared', '-fPIC', work / 'shlib.c', '-o', shlib)
         (interpose / 'main.dyn').write_text(
-            '#raw\n'
+            '#file(raw)\n'
             'use "std/console"\n'
             'extern fn shlib_open_close() i32\n'
             'pub errno: i64 = 123\n'

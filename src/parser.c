@@ -348,7 +348,7 @@ void parser_append(Parser *p, uint32_t *first, uint32_t *last, uint32_t child) {
 uint32_t parser_name(Parser *p) {
   Token token = p->token;
   if (token.kind != NAME) { parser_fail(p, token.start, "expected identifier"); return NONE; }
-  if (is(p, "packed") || is(p, "union")) { parser_fail(p, token.start, "reserved keyword cannot be a name"); return NONE; }
+  if (is(p, "packed") || is(p, "union") || is(p, "yield")) { parser_fail(p, token.start, "reserved keyword cannot be a name"); return NONE; }
   parser_lex(p);
   return parser_node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
 }
@@ -1225,16 +1225,34 @@ static uint32_t parse(Parser *p, int minimum) {
     left = mark(p, parser_node(p, EXP_CALL, token.start, end, generic, (Token){0}), EXP_PRIMARY);
     primary = true;
   } else if (is(p, "#sqrt") || is(p, "#floor") || is(p, "#ceil") || is(p, "#trunc") || is(p, "#round") ||
-             is(p, "#fma") || is(p, "#clz") || is(p, "#ctz") || is(p, "#popcnt") ||
-             is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_shuffle") || is(p, "#simd_lookup") ||
-             is(p, "#simd_eq") || is(p, "#simd_lt") ||
-             is(p, "#simd_movemask")) {
-    /* A math builtin names a function of the compiler's prelude, so
-       #sqrt(x) parses as a call. */
+             is(p, "#fma") || is(p, "#clz") || is(p, "#ctz") || is(p, "#popcnt") || is(p, "#simd")) {
+    /* A math/SIMD builtin names a function of the compiler's prelude, so
+       #sqrt(x) and #simd(.min, a, b) parse as calls. */
     parser_lex(p);
-    if (!is(p, "(")) { parser_fail(p, p->token.start, "expected '(' after a math builtin, as in #sqrt(x)"); return NONE; }
+    if (!is(p, "(")) { parser_fail(p, p->token.start, "expected '(' after a math/SIMD builtin, as in #sqrt(x) or #simd(.min, a, b)"); return NONE; }
     left = parser_node(p, EXP_NAME, token.start, token.end, NONE, (Token){0});
     primary = true;
+  } else if (is(p, "#simd_min")) {
+    parser_fail(p, token.start, "#simd_min was replaced by #simd(.min, a, b)");
+    return NONE;
+  } else if (is(p, "#simd_max")) {
+    parser_fail(p, token.start, "#simd_max was replaced by #simd(.max, a, b)");
+    return NONE;
+  } else if (is(p, "#simd_shuffle")) {
+    parser_fail(p, token.start, "#simd_shuffle was replaced by #simd(.shuffle, a, b, i0, i1, i2, i3)");
+    return NONE;
+  } else if (is(p, "#simd_lookup")) {
+    parser_fail(p, token.start, "#simd_lookup was replaced by #simd(.lookup, table, idx)");
+    return NONE;
+  } else if (is(p, "#simd_movemask")) {
+    parser_fail(p, token.start, "#simd_movemask was replaced by #simd(.movemask, mask)");
+    return NONE;
+  } else if (is(p, "#simd_eq")) {
+    parser_fail(p, token.start, "#simd_eq was replaced by #simd(.eq, a, b)");
+    return NONE;
+  } else if (is(p, "#simd_lt")) {
+    parser_fail(p, token.start, "#simd_lt was replaced by #simd(.lt, a, b)");
+    return NONE;
   } else if (is(p, "#simd_abs")) {
     parser_fail(p, token.start, "#simd_abs was removed: use core/simd (simd.abs_f32x4 / abs_f64x2 / abs_i32x4) instead");
     return NONE;
@@ -1257,16 +1275,16 @@ static uint32_t parse(Parser *p, int minimum) {
     parser_fail(p, token.start, "#soa was removed: use explicit parallel arrays in a struct instead");
     return NONE;
   } else if (is(p, "#simd_le")) {
-    parser_fail(p, token.start, "#simd_le was removed: use #simd_lt(a, b) | #simd_eq(a, b) instead");
+    parser_fail(p, token.start, "#simd_le was removed: use #simd(.lt, a, b) | #simd(.eq, a, b) instead");
     return NONE;
   } else if (is(p, "#simd_gt")) {
-    parser_fail(p, token.start, "#simd_gt was removed: use #simd_lt(b, a) instead");
+    parser_fail(p, token.start, "#simd_gt was removed: use #simd(.lt, b, a) instead");
     return NONE;
   } else if (is(p, "#simd_ge")) {
-    parser_fail(p, token.start, "#simd_ge was removed: use #simd_lt(b, a) | #simd_eq(b, a) instead");
+    parser_fail(p, token.start, "#simd_ge was removed: use #simd(.lt, b, a) | #simd(.eq, b, a) instead");
     return NONE;
   } else if (is(p, "#simd_shuffle_bytes")) {
-    parser_fail(p, token.start, "#simd_shuffle_bytes was removed: use #simd_lookup(table, idx) instead");
+    parser_fail(p, token.start, "#simd_shuffle_bytes was removed: use #simd(.lookup, table, idx) instead");
     return NONE;
   } else if (is(p, "#len")) {
     parser_fail(p, token.start, "#len was removed: use xs.len instead");
@@ -1319,31 +1337,11 @@ static uint32_t parse(Parser *p, int minimum) {
     left = parser_node(p, is_try ? EXP_TRY_ALLOC_MANY : EXP_ALLOC_MANY, token.start, end, elem, (Token){0});
     primary = true;
   } else if (is(p, "#tie")) {
-    parser_lex(p); expect(p, "(");
-    bool prev_no_struct = p->no_struct_literal; p->no_struct_literal = false;
-    ++p->bracket_depth;
-    Token ret_tok = (Token){0};
-    uint32_t first = NONE;
-    if (is(p, "return")) {
-      ret_tok = p->token;
-      parser_lex(p);
-      expect(p, ",");
-      first = parser_expression(p, 0);
-    } else {
-      first = parser_expression(p, 0);
-      if (!p->tree->error && take(p, ",")) {
-        uint32_t second = parser_expression(p, 0);
-        if (first != NONE && !p->tree->error) p->tree->nodes[first].next = second;
-      }
-    }
-    --p->bracket_depth;
-    p->no_struct_literal = prev_no_struct;
-    uint32_t end = p->token.end;
-    expect(p, ")"); left = parser_node(p, EXP_TIE, token.start, end, first, ret_tok);
+    parser_fail(p, token.start, "#tie was removed: use #meta(mem.TieReturn), #meta(mem.TieTo{ owner: \"...\" }), or #meta(mem.TieGlobal) from core/mem on parameters instead");
+    return NONE;
   } else if (is(p, "#race_sync")) {
-    parser_lex(p); expect(p, "(");
-    uint32_t end = p->token.end;
-    expect(p, ")"); left = parser_node(p, EXP_RACE_SYNC, token.start, end, NONE, (Token){0});
+    parser_fail(p, token.start, "#race_sync was removed: use atomic.race_sync() from core/sync/atomic instead");
+    return NONE;
   } else if (is(p, "#clone")) {
     parser_fail(p, token.start, "#clone was removed: use mem.clone(val) (or mem.clone_array(&xs) / mem.clone_map(&m)) from core/mem instead");
     return NONE;

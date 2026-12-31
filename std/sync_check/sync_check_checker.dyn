@@ -1,0 +1,799 @@
+// Pluggable structural concurrency-safety checker (`std/sync_check`).
+// Enforces:
+// 1. `#meta(sync_check.Send)` / `#meta(sync_check.Sync)` on generic type parameters
+//    (both functions and structs/enums) and direct function parameters.
+// 2. Multi-threaded unsynchronized mutable global access enforcement (replaces C `sema_vet_concurrency`).
+use "std/checker"
+
+struct SyncTags {
+  send_tag: u32,
+  sync_tag: u32,
+  trusted_sync: u32,
+  trusted_container: u32,
+}
+
+struct ParamCallWalk {
+  tags: *const SyncTags,
+  fn_checked: []const u8,
+  n_fns: u32,
+}
+
+struct SpawnCallScan {
+  can_spawn: []const u8,
+  entry_arg: []const u32,
+  n_fns: u32,
+  reach: []u8,
+  any_spawn: bool,
+  any_entry: bool,
+}
+
+struct SafeMtWalk {
+  unsafe_global: []const u8,
+  n_globals: u32,
+  warned: [16]u32,
+  warned_count: usize,
+  fallback_span: checker.Span,
+}
+
+struct RawReachWalk {
+  reach: []u8,
+  n_fns: u32,
+  changed: bool,
+}
+
+pub fn triggers() u32 {
+  return checker.TRIG_META | checker.TRIG_OS_THREAD
+}
+
+pub fn check(ctx: *const checker.Context) {
+  tags := SyncTags{
+    send_tag: checker.tag(ctx, "Send"),
+    sync_tag: checker.tag(ctx, "Sync"),
+    trusted_sync: checker.tag(ctx, "TrustedSync"),
+    trusted_container: checker.tag(ctx, "TrustedSyncContainer"),
+  }
+
+  // 1. Check `#meta(sync_check.Send)` / `#meta(sync_check.Sync)` on concrete generic struct & enum instances.
+  if tags.send_tag != checker.NO_TYPE || tags.sync_tag != checker.NO_TYPE {
+    si_cnt := checker.struct_instance_count(ctx)
+    for i in 0..si_cnt {
+      tid := checker.struct_instance_type(ctx, i)
+      check_type_instance_constraints(ctx, &tags, tid)
+    }
+    ei_cnt := checker.enum_instance_count(ctx)
+    for i in 0..ei_cnt {
+      tid := checker.enum_instance_type(ctx, i)
+      check_type_instance_constraints(ctx, &tags, tid)
+    }
+  }
+
+  // 2. Check generic function instances carrying `#meta(Send)` / `#meta(Sync)` on type parameters.
+  if tags.send_tag != checker.NO_TYPE || tags.sync_tag != checker.NO_TYPE {
+    fi_cnt := checker.fn_instance_count(ctx)
+    for idx in 0..fi_cnt {
+      fid := checker.fn_instance(ctx, idx)
+      tpc := checker.fn_type_arg_count(ctx, fid)
+      if tpc == 0 { continue }
+      call_span := checker.fn_instance_call_span(ctx, fid)
+      for k in 0..tpc {
+        s_span: checker.Span
+        y_span: checker.Span
+        need_send := tags.send_tag != checker.NO_TYPE &&
+          checker.fn_type_param_has_meta(ctx, fid, k, tags.send_tag, &s_span)
+        need_sync := tags.sync_tag != checker.NO_TYPE &&
+          checker.fn_type_param_has_meta(ctx, fid, k, tags.sync_tag, &y_span)
+        if !need_send && !need_sync { continue }
+        targ := checker.fn_type_arg(ctx, fid, k)
+        if need_send && !is_send(ctx, &tags, targ, 0) {
+          report_not_send(ctx, &tags, targ, call_span, s_span)
+        }
+        if need_sync && !is_sync(ctx, &tags, targ, 0) {
+          report_not_sync(ctx, &tags, targ, call_span, y_span)
+        }
+      }
+    }
+  }
+
+  // 3. Check non-generic function parameters directly tagged `#meta(sync_check.Send)` or `#meta(sync_check.Sync)`.
+  check_tagged_params(ctx, &tags)
+
+  // 4. Multi-threaded unsynchronized mutable global safety enforcement.
+  check_mt_globals(ctx, &tags)
+}
+
+fn check_tagged_params(ctx: *const checker.Context, tags: *const SyncTags) {
+  if tags.send_tag == checker.NO_TYPE && tags.sync_tag == checker.NO_TYPE { return }
+  s_cnt := checker.tagged_fn_count(ctx, tags.send_tag)
+  y_cnt := checker.tagged_fn_count(ctx, tags.sync_tag)
+  if s_cnt == 0 && y_cnt == 0 { return }
+
+  s_touch := checker.touching_fn_count(ctx, tags.send_tag)
+  y_touch := checker.touching_fn_count(ctx, tags.sync_tag)
+  if s_touch == 0 && y_touch == 0 { return }
+
+  n_fns := checker.fn_count(ctx)
+  region scratch {
+    fn_checked := #alloc_many(u8, #cast(usize, n_fns + 1))
+    visited := #alloc_many(u8, #cast(usize, n_fns + 1))
+    for i in 0..s_cnt {
+      fid := checker.tagged_fn(ctx, tags.send_tag, i)
+      if fid < n_fns { fn_checked[fid] = 1 }
+    }
+    for i in 0..y_cnt {
+      fid := checker.tagged_fn(ctx, tags.sync_tag, i)
+      if fid < n_fns { fn_checked[fid] = 1 }
+    }
+    walk := ParamCallWalk{ tags: tags, fn_checked: fn_checked, n_fns: n_fns }
+    for i in 0..s_touch {
+      fid := checker.touching_fn(ctx, tags.send_tag, i)
+      if fid < n_fns && visited[fid] == 0 {
+        visited[fid] = 1
+        checker.walk_fn(ctx, fid, &walk, on_stmt_noop, on_expr_param_call)
+      }
+    }
+    for i in 0..y_touch {
+      fid := checker.touching_fn(ctx, tags.sync_tag, i)
+      if fid < n_fns && visited[fid] == 0 {
+        visited[fid] = 1
+        checker.walk_fn(ctx, fid, &walk, on_stmt_noop, on_expr_param_call)
+      }
+    }
+  }
+}
+
+fn check_type_instance_constraints(ctx: *const checker.Context, tags: *const SyncTags, tid: u32) {
+  tpc := checker.type_arg_count(ctx, tid)
+  if tpc == 0 { return }
+  tspan := checker.type_span(ctx, tid)
+  for k in 0..tpc {
+    s_span: checker.Span
+    y_span: checker.Span
+    need_send := tags.send_tag != checker.NO_TYPE &&
+      checker.type_param_has_meta(ctx, tid, k, tags.send_tag, &s_span)
+    need_sync := tags.sync_tag != checker.NO_TYPE &&
+      checker.type_param_has_meta(ctx, tid, k, tags.sync_tag, &y_span)
+    if !need_send && !need_sync { continue }
+    targ := checker.type_arg(ctx, tid, k)
+    if need_send && !is_send(ctx, tags, targ, 0) {
+      report_not_send(ctx, tags, targ, tspan, s_span)
+    }
+    if need_sync && !is_sync(ctx, tags, targ, 0) {
+      report_not_sync(ctx, tags, targ, tspan, y_span)
+    }
+  }
+}
+
+fn on_stmt_noop(st: *ParamCallWalk, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = st
+  _ = ctx
+  _ = sid
+  _ = info
+  return true
+}
+
+fn on_expr_param_call(st: *ParamCallWalk, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  if checker.expr_kind(e.kind) == checker.ExprKind.Call {
+    callee := checker.call_callee(e)
+    if callee < st.n_fns && st.fn_checked[callee] != 0 {
+      for i in 0..checker.call_arg_count(e) {
+        arg_eid := checker.expr_item(ctx, eid, i)
+        arg_info := checker.expr_info(ctx, arg_eid)
+        pinfo := checker.param_info(ctx, callee, i)
+        if st.tags.send_tag != checker.NO_TYPE && checker.param_has_meta(ctx, callee, i, st.tags.send_tag) {
+          if !is_send(ctx, st.tags, arg_info.type_id, 0) {
+            report_not_send(ctx, st.tags, arg_info.type_id, arg_info.span, pinfo.name)
+          }
+        }
+        if st.tags.sync_tag != checker.NO_TYPE && checker.param_has_meta(ctx, callee, i, st.tags.sync_tag) {
+          if !is_sync(ctx, st.tags, arg_info.type_id, 0) {
+            report_not_sync(ctx, st.tags, arg_info.type_id, arg_info.span, pinfo.name)
+          }
+        }
+      }
+    }
+  }
+  return true
+}
+
+// ============================================================================
+// Multi-threaded unsynchronized mutable global enforcement (formerly C sema_vet_concurrency)
+// ============================================================================
+
+fn first_fn_param_index(ctx: *const checker.Context, fid: u32, fi: *const checker.FnInfo) u32 {
+  for p in 0..fi.param_count {
+    pi := checker.param_info(ctx, fid, p)
+    td := checker.type_info(ctx, pi.type_id)
+    k := checker.type_kind(td.kind)
+    if k == checker.AstTypeKind.Fn { return p }
+    if k == checker.AstTypeKind.Ptr {
+      etd := checker.type_info(ctx, td.elem)
+      if checker.type_kind(etd.kind) == checker.AstTypeKind.Fn { return p }
+    }
+  }
+  return 0xFFFF_FFFF
+}
+
+fn is_os_thread_creator(ctx: *const checker.Context, fid: u32, fi: *const checker.FnInfo, out_entry: *u32) bool {
+  ln: checker.Span
+  if !checker.fn_link_name(ctx, fid, &ln) { return false }
+  if checker.span_eq(ctx, ln, "pthread_create") {
+    if fi.param_count >= 3 { out_entry.* = 2 }
+    return true
+  }
+  if checker.span_eq(ctx, ln, "thrd_create") {
+    if fi.param_count >= 2 { out_entry.* = 1 }
+    return true
+  }
+  return checker.span_eq(ctx, ln, "CreateThread") ||
+    checker.span_eq(ctx, ln, "_beginthreadex") ||
+    checker.span_eq(ctx, ln, "bsdthread_create") ||
+    checker.span_eq(ctx, ln, "dyn_thread_spawn") ||
+    checker.span_eq(ctx, ln, "dyn_win_thread_spawn")
+}
+
+fn is_send_sync_spawner(ctx: *const checker.Context, tags: *const SyncTags, fid: u32,
+  fi: *const checker.FnInfo, out_entry: *u32) bool {
+  tpc := checker.fn_type_arg_count(ctx, fid)
+  if tpc == 0 { return false }
+  has_ss := false
+  dummy: checker.Span
+  for k in 0..tpc {
+    if (tags.send_tag != checker.NO_TYPE && checker.fn_type_param_has_meta(ctx, fid, k, tags.send_tag, &dummy)) ||
+      (tags.sync_tag != checker.NO_TYPE && checker.fn_type_param_has_meta(ctx, fid, k, tags.sync_tag, &dummy)) {
+      has_ss = true
+      break
+    }
+  }
+  if !has_ss { return false }
+  fp := first_fn_param_index(ctx, fid, fi)
+  if fp == 0xFFFF_FFFF { return false }
+  out_entry.* = fp
+  return true
+}
+
+fn type_is_sync_primitive(ctx: *const checker.Context, tags: *const SyncTags, tid: u32) bool {
+  t := tid
+  td := checker.type_info(ctx, t)
+  if checker.type_kind(td.kind) == checker.AstTypeKind.Ptr {
+    t = td.elem
+  }
+  return is_sync(ctx, tags, t, 0)
+}
+
+fn resolve_fn_target(ctx: *const checker.Context, eid: u32, depth: u32) u32 {
+  if eid == checker.NO_EXPR || depth > 16 { return 0xFFFF_FFFF }
+  e := checker.expr_info(ctx, eid)
+  k := checker.expr_kind(e.kind)
+  if k == checker.ExprKind.FnRef { return checker.fn_ref_id(&e) }
+  if k == checker.ExprKind.Cast || k == checker.ExprKind.Convert {
+    return resolve_fn_target(ctx, e.left, depth + 1)
+  }
+  return 0xFFFF_FFFF
+}
+
+fn check_mt_globals(ctx: *const checker.Context, tags: *const SyncTags) {
+  n_fns := checker.fn_count(ctx)
+  n_globals := checker.global_count(ctx)
+  if n_fns == 0 || n_globals == 0 { return }
+
+  region mt_scratch {
+    can_spawn := #alloc_many(u8, #cast(usize, n_fns))
+    entry_arg := #alloc_many(u32, #cast(usize, n_fns))
+    queue := #alloc_many(u32, #cast(usize, n_fns))
+    q_head: u32 = 0
+    q_tail: u32 = 0
+
+    for f in 0..n_fns {
+      entry_arg[f] = 0xFFFF_FFFF
+      fi := checker.fn_info(ctx, f)
+      earg: u32 = 0xFFFF_FFFF
+      if (fi.flags & checker.FN_FOREIGN) != 0 && is_os_thread_creator(ctx, f, &fi, &earg) {
+        can_spawn[f] = 1
+        entry_arg[f] = earg
+        queue[q_tail] = f
+        q_tail += 1
+      } else if (fi.flags & checker.FN_INSTANCE) != 0 && is_send_sync_spawner(ctx, tags, f, &fi, &earg) {
+        can_spawn[f] = 1
+        entry_arg[f] = earg
+        queue[q_tail] = f
+        q_tail += 1
+      }
+    }
+    if q_tail == 0 { return }
+
+    unsafe_global := #alloc_many(u8, #cast(usize, n_globals))
+    any_unsafe := false
+    for g in 0..n_globals {
+      gi := checker.global_info(ctx, g)
+      if (gi.flags & (checker.GLOBAL_CONST | checker.GLOBAL_THREAD_LOCAL | checker.GLOBAL_FOREIGN)) != 0 {
+        continue
+      }
+      if (checker.span_flags(ctx, gi.name) & checker.SPAN_IS_PRELUDE_GLOBAL) != 0 { continue }
+      if !type_is_sync_primitive(ctx, tags, gi.type_id) {
+        unsafe_global[g] = 1
+        any_unsafe = true
+      }
+    }
+    if !any_unsafe { return }
+
+    // Propagate can_spawn via BFS on CSR reverse call graph (callee -> callers).
+    for q_head < q_tail {
+      callee := queue[q_head]
+      q_head += 1
+      ccnt := checker.fn_caller_count(ctx, callee)
+      for ci in 0..ccnt {
+        caller := checker.fn_caller(ctx, callee, ci)
+        if caller >= n_fns || can_spawn[caller] != 0 { continue }
+        can_spawn[caller] = 1
+        cfi := checker.fn_info(ctx, caller)
+        if (checker.span_flags(ctx, cfi.name) & checker.SPAN_IS_NO_RACE_CHECK) != 0 {
+          entry_arg[caller] = first_fn_param_index(ctx, caller, &cfi)
+        }
+        queue[q_tail] = caller
+        q_tail += 1
+      }
+    }
+
+    // Check callers of spawners to see if user code actually spawns threads (and collect thread entry fns).
+    reach := #alloc_many(u8, #cast(usize, n_fns))
+    checked_caller := #alloc_many(u8, #cast(usize, n_fns))
+    scan := SpawnCallScan{
+      can_spawn: can_spawn,
+      entry_arg: entry_arg,
+      n_fns: n_fns,
+      reach: reach,
+      any_spawn: false,
+      any_entry: false,
+    }
+    for qi in 0..q_tail {
+      sp := queue[qi]
+      ccnt := checker.fn_caller_count(ctx, sp)
+      for ci in 0..ccnt {
+        caller := checker.fn_caller(ctx, sp, ci)
+        if caller < n_fns && checked_caller[caller] == 0 {
+          checked_caller[caller] = 1
+          checker.walk_fn(ctx, caller, &scan, on_stmt_noop_sc, on_expr_spawn_call)
+        }
+      }
+    }
+    if !scan.any_spawn && !scan.any_entry { return }
+
+    // 1. Safe code in a multi-threaded program: forbid unsynchronized mutable global accesses.
+    if scan.any_spawn {
+      for f in 0..n_fns {
+        if !checker.fn_uses_global(ctx, f) { continue }
+        fi := checker.fn_info(ctx, f)
+        if (fi.flags & (checker.FN_FOREIGN | checker.FN_INTERFACE_ONLY | checker.FN_GENERIC | checker.FN_INSTANCE)) != 0 {
+          continue
+        }
+        if fi.body_count == 0 { continue }
+        nf := checker.span_flags(ctx, fi.name)
+        if (nf & (checker.SPAN_IS_NO_RACE_CHECK | checker.SPAN_IS_RAW)) != 0 { continue }
+        sw := SafeMtWalk{
+          unsafe_global: unsafe_global,
+          n_globals: n_globals,
+          warned_count: 0,
+          fallback_span: fi.span,
+        }
+        checker.walk_fn(ctx, f, &sw, on_stmt_safe_mt, on_expr_safe_mt)
+      }
+    }
+
+    // 2. #raw thread-entry reachable functions: warn in vet mode on unprotected mutable globals.
+    if scan.any_entry && checker.is_vet_mode(ctx) {
+      for _ in 0..8 {
+        rw := RawReachWalk{ reach: reach, n_fns: n_fns, changed: false }
+        for f in 0..n_fns {
+          if (reach[f] & 1) == 0 { continue }
+          fi := checker.fn_info(ctx, f)
+          if (fi.flags & (checker.FN_FOREIGN | checker.FN_INTERFACE_ONLY | checker.FN_GENERIC)) != 0 || fi.body_count == 0 {
+            continue
+          }
+          checker.walk_fn(ctx, f, &rw, on_stmt_noop_rw, on_expr_raw_reach)
+        }
+        if !rw.changed { break }
+      }
+      for f in 0..n_fns {
+        if (reach[f] & 1) == 0 || !checker.fn_uses_global(ctx, f) { continue }
+        fi := checker.fn_info(ctx, f)
+        if (fi.flags & (checker.FN_FOREIGN | checker.FN_INTERFACE_ONLY | checker.FN_GENERIC | checker.FN_INSTANCE)) != 0 {
+          continue
+        }
+        if fi.body_count == 0 { continue }
+        nf := checker.span_flags(ctx, fi.name)
+        if (nf & checker.SPAN_IS_NO_RACE_CHECK) != 0 || (nf & checker.SPAN_IS_RAW) == 0 { continue }
+        sw := SafeMtWalk{
+          unsafe_global: unsafe_global,
+          n_globals: n_globals,
+          warned_count: 0,
+          fallback_span: fi.span,
+        }
+        checker.walk_fn(ctx, f, &sw, on_stmt_safe_mt, on_expr_raw_mt_warn)
+      }
+    }
+  }
+}
+
+fn on_stmt_noop_sc(st: *SpawnCallScan, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = st
+  _ = ctx
+  _ = sid
+  _ = info
+  return true
+}
+
+fn on_expr_spawn_call(st: *SpawnCallScan, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  if checker.expr_kind(e.kind) != checker.ExprKind.Call { return true }
+  callee := checker.call_callee(e)
+  if callee >= st.n_fns || st.can_spawn[callee] == 0 { return true }
+  if (checker.span_flags(ctx, e.span) & checker.SPAN_IN_LIBRARY) == 0 {
+    st.any_spawn = true
+  }
+  earg := st.entry_arg[callee]
+  if earg < checker.call_arg_count(e) {
+    target := resolve_fn_target(ctx, checker.expr_item(ctx, eid, earg), 0)
+    if target < st.n_fns && (st.reach[target] & 1) == 0 {
+      st.reach[target] |= 1
+      st.any_entry = true
+    }
+  }
+  return true
+}
+
+fn on_stmt_safe_mt(st: *SafeMtWalk, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = ctx
+  _ = sid
+  st.fallback_span = info.span
+  return true
+}
+
+fn on_expr_safe_mt(st: *SafeMtWalk, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  _ = eid
+  if checker.expr_kind(e.kind) != checker.ExprKind.Global { return true }
+  gid := checker.global_ref_id(e)
+  if gid >= st.n_globals || st.unsafe_global[gid] == 0 { return true }
+  for w in 0..st.warned_count {
+    if st.warned[w] == gid { return true }
+  }
+  if st.warned_count < 16 {
+    st.warned[st.warned_count] = gid
+    st.warned_count += 1
+  }
+  gi := checker.global_info(ctx, gid)
+  rep := e.span
+  if rep.end <= rep.start { rep = st.fallback_span }
+  if rep.end <= rep.start { rep = gi.name }
+  if (checker.span_flags(ctx, rep) & checker.SPAN_IS_RAW) != 0 { return true }
+
+  nbuf: [64]u8
+  nlen := checker.span_strip_name_to(ctx, gi.name, nbuf[0..64])
+  mbuf: [320]u8
+  mb := checker.msg_buf(mbuf[0..320])
+  checker.msg_push(&mb, "unsynchronized access to mutable global '")
+  checker.msg_push_bytes(&mb, nbuf[0..nlen])
+  checker.msg_push(&mb, "' in a multi-threaded program; wrap in 'sync.Locked<T>', use 'core/sync/atomic', mark 'thread_local', or opt into '#raw'")
+  checker.error(ctx, rep, checker.msg_str(&mb))
+  return true
+}
+
+fn on_stmt_noop_rw(st: *RawReachWalk, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = st
+  _ = ctx
+  _ = sid
+  _ = info
+  return true
+}
+
+fn on_expr_raw_reach(st: *RawReachWalk, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  _ = ctx
+  _ = eid
+  if checker.expr_kind(e.kind) != checker.ExprKind.Call { return true }
+  callee := checker.call_callee(e)
+  if callee < st.n_fns && (st.reach[callee] & 1) == 0 {
+    st.reach[callee] |= 1
+    st.changed = true
+  }
+  return true
+}
+
+fn on_expr_raw_mt_warn(st: *SafeMtWalk, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  _ = eid
+  if checker.expr_kind(e.kind) != checker.ExprKind.Global { return true }
+  gid := checker.global_ref_id(e)
+  if gid >= st.n_globals || st.unsafe_global[gid] == 0 { return true }
+  for w in 0..st.warned_count {
+    if st.warned[w] == gid { return true }
+  }
+  if st.warned_count < 16 {
+    st.warned[st.warned_count] = gid
+    st.warned_count += 1
+  }
+  gi := checker.global_info(ctx, gid)
+  rep := e.span
+  if rep.end <= rep.start { rep = st.fallback_span }
+  if rep.end <= rep.start { rep = gi.name }
+  if (checker.span_flags(ctx, rep) & checker.SPAN_IN_LIBRARY) != 0 { return true }
+
+  nbuf: [64]u8
+  nlen := checker.span_strip_name_to(ctx, gi.name, nbuf[0..64])
+  mbuf: [320]u8
+  mb := checker.msg_buf(mbuf[0..320])
+  checker.msg_push(&mb, "unsynchronized access to mutable global '")
+  checker.msg_push_bytes(&mb, nbuf[0..nlen])
+  checker.msg_push(&mb, "' from a spawned thread; protect with 'sync.Locked<T>' or 'sync.Mutex', use 'core/sync/atomic', or mark 'thread_local'")
+  checker.warn(ctx, rep, checker.msg_str(&mb))
+  return true
+}
+
+// ============================================================================
+// Detailed Send/Sync diagnostics with attached constraint-site notes
+// ============================================================================
+
+fn report_not_send(ctx: *const checker.Context, tags: *const SyncTags, actual: u32,
+  err_span: checker.Span, note_span: checker.Span) {
+  storage: [512]u8
+  mb := checker.msg_buf(storage[0..512])
+  td := checker.type_info(ctx, actual)
+  detailed := false
+
+  if checker.type_kind(td.kind) == checker.AstTypeKind.Struct {
+    for fi in 0..td.count {
+      fld := checker.struct_field(ctx, actual, fi)
+      if !is_send(ctx, tags, fld.type_id, 0) {
+        checker.msg_push(&mb, "type '")
+        checker.msg_push_type(&mb, ctx, actual)
+        checker.msg_push(&mb, "' is not Send: field '")
+        checker.msg_push_span(&mb, ctx, fld.name)
+        checker.msg_push(&mb, "' (")
+        checker.msg_push_type(&mb, ctx, fld.type_id)
+        checker.msg_push(&mb, ") cannot safely move across threads")
+        detailed = true
+        break
+      }
+    }
+  } else if checker.type_kind(td.kind) == checker.AstTypeKind.Enum {
+    for vi in 0..td.count {
+      vr := checker.enum_variant(ctx, actual, vi)
+      if vr.has_payload != 0 && !is_send(ctx, tags, vr.payload_type, 0) {
+        checker.msg_push(&mb, "type '")
+        checker.msg_push_type(&mb, ctx, actual)
+        checker.msg_push(&mb, "' is not Send: variant '")
+        checker.msg_push_span(&mb, ctx, vr.name)
+        checker.msg_push(&mb, "' (")
+        checker.msg_push_type(&mb, ctx, vr.payload_type)
+        checker.msg_push(&mb, ") cannot safely move across threads")
+        detailed = true
+        break
+      }
+    }
+  }
+  if !detailed {
+    checker.msg_push(&mb, "type '")
+    checker.msg_push_type(&mb, ctx, actual)
+    checker.msg_push(&mb, "' is not Send (cannot safely move across threads)")
+  }
+  d := checker.error_at(ctx, err_span, checker.msg_str(&mb))
+  if note_span.end > note_span.start {
+    checker.diag_note(ctx, d, note_span, "generic constraint declared here")
+  }
+}
+
+fn report_not_sync(ctx: *const checker.Context, tags: *const SyncTags, actual: u32,
+  err_span: checker.Span, note_span: checker.Span) {
+  storage: [512]u8
+  mb := checker.msg_buf(storage[0..512])
+  td := checker.type_info(ctx, actual)
+  detailed := false
+
+  if checker.type_kind(td.kind) == checker.AstTypeKind.Struct {
+    for fi in 0..td.count {
+      fld := checker.struct_field(ctx, actual, fi)
+      if !is_sync(ctx, tags, fld.type_id, 0) {
+        checker.msg_push(&mb, "type '")
+        checker.msg_push_type(&mb, ctx, actual)
+        checker.msg_push(&mb, "' is not Sync: field '")
+        checker.msg_push_span(&mb, ctx, fld.name)
+        checker.msg_push(&mb, "' (")
+        checker.msg_push_type(&mb, ctx, fld.type_id)
+        checker.msg_push(&mb, ") is unsynchronized; wrap in atomic or sync.Locked")
+        detailed = true
+        break
+      }
+    }
+  }
+  if !detailed {
+    checker.msg_push(&mb, "type '")
+    checker.msg_push_type(&mb, ctx, actual)
+    checker.msg_push(&mb, "' is not Sync (cannot safely share across threads)")
+  }
+  d := checker.error_at(ctx, err_span, checker.msg_str(&mb))
+  if note_span.end > note_span.start {
+    checker.diag_note(ctx, d, note_span, "generic constraint declared here")
+  }
+}
+
+// ============================================================================
+// Structural Send / Sync predicates
+// ============================================================================
+
+fn type_has_pointers(ctx: *const checker.Context, tid: u32, depth: u32) bool {
+  if depth > 32 { return true }
+  td := checker.type_info(ctx, tid)
+  case checker.type_kind(td.kind) {
+    checker.AstTypeKind.Ptr, checker.AstTypeKind.Slice, checker.AstTypeKind.Str,
+    checker.AstTypeKind.CStr, checker.AstTypeKind.RawPtr, checker.AstTypeKind.Any => { return true }
+    checker.AstTypeKind.Array => { return type_has_pointers(ctx, td.elem, depth + 1) }
+    checker.AstTypeKind.Struct => {
+      if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 { return true }
+      for i in 0..td.count {
+        f := checker.struct_field(ctx, tid, i)
+        if type_has_pointers(ctx, f.type_id, depth + 1) { return true }
+      }
+      return false
+    }
+    checker.AstTypeKind.Enum => {
+      for i in 0..td.count {
+        v := checker.enum_variant(ctx, tid, i)
+        if v.has_payload != 0 && type_has_pointers(ctx, v.payload_type, depth + 1) { return true }
+      }
+      return false
+    }
+    _ => { return false }
+  }
+}
+
+fn type_has_region_ptr(ctx: *const checker.Context, tid: u32, depth: u32) bool {
+  if depth > 32 { return true }
+  td := checker.type_info(ctx, tid)
+  case checker.type_kind(td.kind) {
+    checker.AstTypeKind.Ptr => {
+      pt := checker.type_info(ctx, td.elem)
+      if checker.type_kind(pt.kind) == checker.AstTypeKind.Region { return true }
+      return false
+    }
+    checker.AstTypeKind.Array => { return type_has_region_ptr(ctx, td.elem, depth + 1) }
+    checker.AstTypeKind.Struct => {
+      for i in 0..td.count {
+        f := checker.struct_field(ctx, tid, i)
+        if type_has_region_ptr(ctx, f.type_id, depth + 1) { return true }
+      }
+      return false
+    }
+    checker.AstTypeKind.Enum => {
+      for i in 0..td.count {
+        v := checker.enum_variant(ctx, tid, i)
+        if v.has_payload != 0 && type_has_region_ptr(ctx, v.payload_type, depth + 1) { return true }
+      }
+      return false
+    }
+    _ => { return false }
+  }
+}
+
+fn struct_is_trusted_sync(ctx: *const checker.Context, tags: *const SyncTags, tid: u32, depth: u32) bool {
+  if depth > 32 { return false }
+  td := checker.type_info(ctx, tid)
+  if checker.type_kind(td.kind) != checker.AstTypeKind.Struct { return false }
+  if tags.trusted_sync != checker.NO_TYPE && checker.type_has_meta(ctx, tid, tags.trusted_sync) { return true }
+  if tags.trusted_container != checker.NO_TYPE && checker.type_has_meta(ctx, tid, tags.trusted_container) { return true }
+  if (td.flags & checker.TYPE_FLAG_NOCOPY) == 0 { return false }
+  if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) != 0 { return false }
+  if !checker.type_is_no_race_check(ctx, tid) { return false }
+  if !type_has_pointers(ctx, tid, 0) { return true }
+  for i in 0..td.count {
+    f := checker.struct_field(ctx, tid, i)
+    ft := checker.type_info(ctx, f.type_id)
+    if checker.type_kind(ft.kind) == checker.AstTypeKind.Struct && f.type_id != tid {
+      if struct_is_trusted_sync(ctx, tags, f.type_id, depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn is_send(ctx: *const checker.Context, tags: *const SyncTags, tid: u32, depth: u32) bool {
+  if depth > 48 { return false }
+  td := checker.type_info(ctx, tid)
+  case checker.type_kind(td.kind) {
+    checker.AstTypeKind.Error, checker.AstTypeKind.Void, checker.AstTypeKind.Bool,
+    checker.AstTypeKind.Int, checker.AstTypeKind.Float, checker.AstTypeKind.Simd,
+    checker.AstTypeKind.Fn, checker.AstTypeKind.Region => {
+      return true
+    }
+    checker.AstTypeKind.RawPtr, checker.AstTypeKind.Any, checker.AstTypeKind.Str,
+    checker.AstTypeKind.CStr, checker.AstTypeKind.Slice => {
+      return false
+    }
+    checker.AstTypeKind.Ptr => {
+      pointee := checker.type_info(ctx, td.elem)
+      if checker.type_kind(pointee.kind) == checker.AstTypeKind.Fn { return true }
+      return (td.flags & checker.TYPE_FLAG_CONST) != 0 && is_sync(ctx, tags, td.elem, depth + 1)
+    }
+    checker.AstTypeKind.Array => {
+      return is_send(ctx, tags, td.elem, depth + 1)
+    }
+    checker.AstTypeKind.Enum => {
+      for i in 0..td.count {
+        v := checker.enum_variant(ctx, tid, i)
+        if v.has_payload != 0 && !is_send(ctx, tags, v.payload_type, depth + 1) { return false }
+      }
+      return true
+    }
+    checker.AstTypeKind.Struct => {
+      if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) != 0 {
+        return false
+      }
+      if tags.trusted_container != checker.NO_TYPE && checker.type_has_meta(ctx, tid, tags.trusted_container) {
+        argc := checker.type_arg_count(ctx, tid)
+        for k in 0..argc {
+          if !is_send(ctx, tags, checker.type_arg(ctx, tid, k), depth + 1) { return false }
+        }
+        return true
+      }
+      if struct_is_trusted_sync(ctx, tags, tid, 0) {
+        if (td.flags & checker.TYPE_FLAG_INSTANCE) != 0 && type_has_pointers(ctx, tid, 0) {
+          argc := checker.type_arg_count(ctx, tid)
+          for k in 0..argc {
+            if !is_send(ctx, tags, checker.type_arg(ctx, tid, k), depth + 1) { return false }
+          }
+        }
+        return true
+      }
+      owns_region := false
+      for i in 0..td.count {
+        f := checker.struct_field(ctx, tid, i)
+        ft := checker.type_info(ctx, f.type_id)
+        if checker.type_kind(ft.kind) == checker.AstTypeKind.Region { owns_region = true }
+      }
+      if owns_region && !type_has_region_ptr(ctx, tid, 0) { return true }
+      for i in 0..td.count {
+        f := checker.struct_field(ctx, tid, i)
+        if !is_send(ctx, tags, f.type_id, depth + 1) { return false }
+      }
+      return true
+    }
+    _ => { return false }
+  }
+}
+
+fn is_sync(ctx: *const checker.Context, tags: *const SyncTags, tid: u32, depth: u32) bool {
+  if depth > 48 { return false }
+  td := checker.type_info(ctx, tid)
+  case checker.type_kind(td.kind) {
+    checker.AstTypeKind.Fn => { return true }
+    checker.AstTypeKind.Ptr => {
+      pointee := checker.type_info(ctx, td.elem)
+      if checker.type_kind(pointee.kind) == checker.AstTypeKind.Fn { return true }
+      return (td.flags & checker.TYPE_FLAG_CONST) != 0 && is_sync(ctx, tags, td.elem, depth + 1)
+    }
+    checker.AstTypeKind.Array => {
+      return is_sync(ctx, tags, td.elem, depth + 1)
+    }
+    checker.AstTypeKind.Struct => {
+      if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) != 0 {
+        return false
+      }
+      if tags.trusted_container != checker.NO_TYPE && checker.type_has_meta(ctx, tid, tags.trusted_container) {
+        argc := checker.type_arg_count(ctx, tid)
+        for k in 0..argc {
+          if !is_send(ctx, tags, checker.type_arg(ctx, tid, k), depth + 1) { return false }
+        }
+        return true
+      }
+      if struct_is_trusted_sync(ctx, tags, tid, 0) {
+        if (td.flags & checker.TYPE_FLAG_INSTANCE) != 0 && checker.type_template_uses_param(ctx, tid) {
+          argc := checker.type_arg_count(ctx, tid)
+          for k in 0..argc {
+            if !is_send(ctx, tags, checker.type_arg(ctx, tid, k), depth + 1) { return false }
+          }
+        }
+        return true
+      }
+      for i in 0..td.count {
+        f := checker.struct_field(ctx, tid, i)
+        if !is_sync(ctx, tags, f.type_id, depth + 1) { return false }
+      }
+      return true
+    }
+    _ => { return false }
+  }
+}

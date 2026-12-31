@@ -1,5 +1,5 @@
+#file(target(kernel: wasi))
 use io "core/io"
-#target(kernel: wasi)
 
 // WASI Preview 1 has no terminal control. Descriptors are never terminals;
 // key_decode still works on bytes read from standard input.

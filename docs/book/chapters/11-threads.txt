@@ -3,7 +3,7 @@ Chapter 11: Threads, channels, pools and atomics
 Built on `examples/09-primes`, a prime counter that splits work across CPU cores without a mutex. This chapter introduces Dyn's explicit concurrency model: splitting work, moving `mem: region` owners across `sync.Channel<T>`, guarding what is left with `sync.Locked<T>`, scoped OS threads, bounded thread pools, and atomic memory orderings.
 
 # How Dyn threads work (and why)
-Dyn intentionally has no closures. Starting a thread takes a plain function pointer and either a `Send` job moved by value (`fn(C)`) or a `Sync` shared context pointer (`fn(*const S)`). Defining that small struct takes a few lines, and in return **every single byte moved or shared across threads is visible right in the type definition** — nothing is captured implicitly behind your back. Low-level `#raw` code can also call `spawn_raw` / `scope_spawn_raw` / `pool.submit_raw` with `fn(rawptr)` and `rawptr` when writing custom lock-free structures or engine schedulers.
+Dyn intentionally has no closures. Starting a thread takes a plain function pointer and either a `Send` job moved by value (`fn(C)`) or a `Sync` shared context pointer (`fn(*const S)`). Defining that small struct takes a few lines, and in return **every single byte moved or shared across threads is visible right in the type definition** — nothing is captured implicitly behind your back. Low-level `#file(raw)` code can also call `spawn_raw` / `scope_spawn_raw` / `pool.submit_raw` with `fn(rawptr)` and `rawptr` when writing custom lock-free structures or engine schedulers.
 
 Choose the level of control that matches your workload:
 
@@ -15,7 +15,7 @@ Choose the level of control that matches your workload:
 | `std/thread/pool` (`pool.open` / `pool.submit`) | Many small jobs sharing a fixed set of reusable worker threads with zero allocation |
 | `std/fiber` (Chapter 12) | Hundreds or thousands of cooperative tasks that yield or spawn children |
 | `thread.spawn` / `thread.spawn_shared` | Long-lived daemon threads, or a custom stack size or buffer through `thread.SpawnOptions` |
-| `thread.spawn_raw` / `pool.submit_raw` (`#raw`) | Manual lock-free engines, custom sync invariants, or C-interop workers |
+| `thread.spawn_raw` / `pool.submit_raw` (`#file(raw)`) | Manual lock-free engines, custom sync invariants, or C-interop workers |
 
 # Five rules for threads
 Most thread bugs come from two threads reaching the same memory. These rules keep that rare, and std is built so following them is the short path:
@@ -116,7 +116,7 @@ fn main() {
 | `atomic.Release` / `atomic.Acquire` | Synchronizes writes before `Release` with reads after `Acquire` | Publishing data structures, producer/consumer flags |
 | `atomic.SeqCst` | Single global total order across all threads | Default whenever you are unsure |
 
-> Pitfall: Regions are **thread-confined** — never allocate from the same `region` concurrently on two threads. Give each worker thread its own `region`; in multi-threaded programs non-`#raw` code requires mutable globals to be `Sync` or `thread_local`, `--check-memory` checks region safety, and `dyn test --race` catches shared-memory data races in `#raw` code too. If you build custom thread pools, locks, or DMA wrappers outside `std`, `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` enforces the same compile-time lifetime contracts as `std/thread`, `#race_sync()` publishes a synchronization edge to `--race` (no-op when `--race` is off), and a file-level `#no_race_check` directive exempts low-level sync/syscall implementation files from race instrumentation.
+> Pitfall: Regions are **thread-confined** — never allocate from the same `region` concurrently on two threads. Give each worker thread its own `region`; in multi-threaded programs non-`#file(raw)` code requires mutable globals to be `Sync` or `thread_local`, `--check-memory` checks region safety, and `dyn test --race` catches shared-memory data races in `#file(raw)` code too. If you build custom thread pools, locks, or DMA wrappers outside `std`, `#meta(mem.TieTo{ owner: "..." })` / `#meta(mem.TieReturn)` / `#meta(mem.TieGlobal)` from `core/mem` enforce the same compile-time lifetime contracts as `std/thread`, `atomic.race_sync()` from `core/sync/atomic` publishes a synchronization edge to `--race` (no-op when `--race` is off), and a file-level `#file(no_race_check)` directive exempts low-level sync/syscall implementation files from race instrumentation.
 
 # Moving owned regions across channels
 When a background thread produces variable-sized data (a parsed page, a decoded asset, a database result), avoid sharing a region or locking a shared container on every allocation. Instead, build the result in a `nocopy` struct owning a `mem: region` and move the entire owner across a `sync.Channel<T>` with `#take`:
@@ -245,7 +245,7 @@ fn main() {
 }
 ```
 
-`pool.submit` never allocates and checks `S: Sync`: if the bounded queue is full it returns `false` so you can apply backpressure explicitly. `pool.wait` blocks until all queued jobs complete, and `pool.stop` joins the workers cleanly. For custom lock-free or manual `#raw` jobs, use `pool.submit_raw`.
+`pool.submit` never allocates and checks `S #meta(sync_check.Sync)`: if the bounded queue is full it returns `false` so you can apply backpressure explicitly. `pool.wait` blocks until all queued jobs complete, and `pool.stop` joins the workers cleanly. For custom lock-free or manual `#file(raw)` jobs, use `pool.submit_raw`.
 
 # Read the code
 `examples/09-primes` divides an integer range into dynamic chunks claimed via `atomic.fetch_add_u64` across CPU cores so faster threads automatically pick up extra work without locking.

@@ -1,0 +1,3176 @@
+// Core region-safety, active-region guard, and interprocedural tie checker in pure safe Dyn.
+// Replaces:
+//   - intraprocedural region escape & active-region `#clear`/`#take` checks in `src/sema.c`
+//   - explicit `#meta(mem.Tie*)` escape checks in `src/sema_borrow.c`
+//   - interprocedural tie inference & cross-region escape verification in `src/sema_ties.c`
+use "std/checker"
+
+const NONE_U32: u32 = 0xFFFF_FFFF
+
+const TIE_FLAG_INFERRED: u8           = 1
+const TIE_FLAG_OWNER_REGION: u8       = 2
+const TIE_FLAG_ADDR_ESCAPE: u8        = 4
+const TIE_FLAG_OWNER_FIELD_REGION: u8 = 8
+
+const TIE_MAX_FIELDS: u32  = 48
+const MAX_TIES_PER_FN: u32 = 16
+
+struct TieEntry {
+  kind: u8,
+  owner_param: u8,
+  dep_param: u8,
+  flags: u8,
+}
+
+struct FnTies {
+  count: u8,
+  ties: [16]TieEntry,
+}
+
+struct TieVal {
+  content: u32,
+  addr: u32,
+  in_region: bool,
+  elem_in_region: bool,
+}
+
+struct TieRetSummary {
+  field_off: u32,
+  field_count: u8,
+  track_fields: bool,
+  has_elem_info: bool,
+  ret_elem_in_region: bool,
+}
+
+struct TieLocal {
+  whole: TieVal,
+  alias_params: u32,
+  struct_tid: u32,
+  field_off: u32,
+  field_count: u8,
+  track_fields: bool,
+}
+
+struct TypeCache {
+  prim_ptrs: [64]u8,
+  prim_rptr: [64]u8,
+  has_ptrs: map[u32]u8,
+  has_rptr: map[u32]u8,
+  reg_field: map[u32]u32,
+  any_reg_field: map[u32]u8,
+  tie_struct_fc: map[u32]u8,
+}
+
+struct TieCtx {
+  tc: *TypeCache,
+  fn_ties: []const FnTies,
+  ret_summaries: []const TieRetSummary,
+  ret_field_pool: []const TieVal,
+  fn_id: u32,
+  fi: checker.FnInfo,
+  local_start: u32,
+  local_count: u32,
+  locals: []TieLocal,
+  local_fields: []TieVal,
+  local_field_used: u32,
+  if_scratch: []TieLocal,
+  if_field_scratch: []TieVal,
+  if_scratch_cap: u32,
+  if_field_cap: u32,
+  ret_taint: TieVal,
+  ret_has_fields: bool,
+  ret_field_count: u8,
+  ret_fields: [48]TieVal,
+  global_taint: TieVal,
+  g_ids: [16]u32,
+  g_vals: [16]TieVal,
+  g_count: u8,
+  defer_stmts: [16]u32,
+  defer_count: u8,
+  owner_taint: [32]TieVal,
+  owner_container_reg_mask: u32,
+  region_depth: u32,
+  loop_depth: u32,
+  taint_seq: u32,
+}
+
+struct RegFrame {
+  local_id: u32,
+  in_target_local: u32,
+  depth: u32,
+  owner_local: u32,
+  is_caller_param: bool,
+}
+
+struct PostLocal {
+  depth: u32,
+  owner: u32,
+  stack: bool,
+  reassigned: bool,
+  dangling_region: bool,
+  init_call: u32,
+  init_depth: u32,
+  init_owner: u32,
+  overwritten_fields: u64,
+  written_depth: u32,
+  written_owner: u32,
+  written_stack: bool,
+}
+
+struct VerifyCtx {
+  tc: *TypeCache,
+  fn_ties: []const FnTies,
+  ret_summaries: []const TieRetSummary,
+  ret_field_pool: []const TieVal,
+  fn_id: u32,
+  fi: checker.FnInfo,
+  param_locals: [32]u32,
+  param_count: u32,
+  local_start: u32,
+  local_count: u32,
+  locals: []PostLocal,
+  reg_stack: [64]RegFrame,
+  reg_depth: u32,
+  block_depth: u32,
+  yield_reg_stack: [16]u32,
+  yield_depth: u32,
+  in_branch: bool,
+}
+
+struct LifeInfo {
+  depth: u32,
+  owner: u32,
+  stack: bool,
+}
+
+pub fn triggers() u32 {
+  return checker.TRIG_REGION | checker.TRIG_CORE
+}
+
+pub fn check(ctx: *const checker.Context) {
+  n_fns := checker.fn_count(ctx)
+  if n_fns == 0 { return }
+
+  region work {
+    tc: TypeCache
+    fn_ties := #alloc_many(FnTies, #cast(usize, n_fns))
+    ret_summaries := #alloc_many(TieRetSummary, #cast(usize, n_fns))
+
+    // Check whether the program has any mutable pointer-bearing global (for kind 0 tie inference).
+    prog_has_global_sink := false
+    n_globs := checker.global_count(ctx)
+    for g in 0..n_globs {
+      gi := checker.global_info(ctx, g)
+      if (gi.flags & checker.GLOBAL_CONST) == 0 && type_has_ptrs(ctx, &tc, gi.type_id, 0) {
+        prog_has_global_sink = true
+        break
+      }
+    }
+
+    // Seed explicit `#meta(mem.Tie*)` parameter contracts using the tag index (O(tagged fns)
+    // instead of scanning every function's parameters).
+    tag_tie_ret := checker.tag_in(ctx, "core/mem", "TieReturn")
+    tag_tie_to := checker.tag_in(ctx, "core/mem", "TieTo")
+    tag_tie_glob := checker.tag_in(ctx, "core/mem", "TieGlobal")
+    for f in 0..n_fns {
+      ret_summaries[f].field_off = NONE_U32
+    }
+    if tag_tie_glob != checker.NO_TYPE {
+      gc := checker.tagged_fn_count(ctx, tag_tie_glob)
+      for gi in 0..gc {
+        f := checker.tagged_fn(ctx, tag_tie_glob, gi)
+        if f >= n_fns { continue }
+        fi := checker.fn_info(ctx, f)
+        pcount := fi.param_count
+        if pcount > 32 { pcount = 32 }
+        for pi in 0..pcount {
+          if checker.param_has_meta(ctx, f, pi, tag_tie_glob) {
+            prog_has_global_sink = true
+            _ = fn_add_tie(&fn_ties[f], 0, 0, #cast(u8, pi), 0)
+          }
+        }
+      }
+    }
+    if tag_tie_ret != checker.NO_TYPE {
+      rc := checker.tagged_fn_count(ctx, tag_tie_ret)
+      for ri in 0..rc {
+        f := checker.tagged_fn(ctx, tag_tie_ret, ri)
+        if f >= n_fns { continue }
+        fi := checker.fn_info(ctx, f)
+        pcount := fi.param_count
+        if pcount > 32 { pcount = 32 }
+        for pi in 0..pcount {
+          if checker.param_has_meta(ctx, f, pi, tag_tie_ret) {
+            _ = fn_add_tie(&fn_ties[f], 1, 0, #cast(u8, pi), 0)
+          }
+        }
+      }
+    }
+    if tag_tie_to != checker.NO_TYPE {
+      tc_n := checker.tagged_fn_count(ctx, tag_tie_to)
+      for ti in 0..tc_n {
+        f := checker.tagged_fn(ctx, tag_tie_to, ti)
+        if f >= n_fns { continue }
+        fi := checker.fn_info(ctx, f)
+        pcount := fi.param_count
+        if pcount > 32 { pcount = 32 }
+        for pi in 0..pcount {
+          cnt := checker.meta_count_of(ctx, checker.META_PARAM, f, pi, tag_tie_to)
+          for nth in 0..cnt {
+            own_buf: [128]u8
+            olen := checker.meta_str_field_nth_to(ctx, checker.META_PARAM, f, pi, tag_tie_to, nth, 0, own_buf[0..128])
+            if olen == checker.NO_EXPR { continue }
+            clamped := olen
+            if clamped > 128 { clamped = 128 }
+            own_str := #cast(str, own_buf[0..#cast(usize, clamped)])
+            found_owner := false
+            for k in 0..pcount {
+              pinfo := checker.param_info(ctx, f, k)
+              if checker.span_eq(ctx, pinfo.name, own_str) {
+                _ = fn_add_tie(&fn_ties[f], 2, #cast(u8, k), #cast(u8, pi), 0)
+                found_owner = true
+                break
+              }
+            }
+            if !found_owner {
+              dp := checker.param_info(ctx, f, pi)
+              ebuf: [256]u8
+              eb := checker.msg_buf(ebuf[0..256])
+              checker.msg_push(&eb, "mem.TieTo owner '")
+              checker.msg_push(&eb, own_str)
+              checker.msg_push(&eb, "' does not match any parameter")
+              _ = checker.error(ctx, dp.name, checker.msg_str(&eb))
+            }
+          }
+        }
+      }
+    }
+
+    // Filter functions that can possibly infer ties or need region verification in one pass;
+    // compute scratch high-water marks.
+    can_infer := #alloc_many(u8, #cast(usize, n_fns))
+    needs_verify := #alloc_many(u8, #cast(usize, n_fns))
+    any_infer := false
+    any_verify := false
+    total_ret_fields: u32 = 0
+    max_locals: u32 = 0
+    max_local_fields: u32 = 0
+
+    for f in 0..n_fns {
+      fi := checker.fn_info(ctx, f)
+      if !fn_is_analyzable(&fi) { continue }
+      if fi.local_count > max_locals { max_locals = fi.local_count }
+      if (fi.flags & (checker.FN_IN_REGION | checker.FN_HAS_REGION)) != 0 {
+        needs_verify[f] = 1
+        any_verify = true
+      }
+
+      can_inf := false
+      ret_rptr := type_has_region_ptrs(ctx, &tc, fi.return_type, 0)
+      if ret_rptr && (fi.flags & checker.FN_IN_REGION) != 0 {
+        can_inf = true
+      } else {
+        pcount := fi.param_count
+        if pcount > 32 { pcount = 32 }
+        for k in 0..pcount {
+          pt := checker.param_info(ctx, f, k).type_id
+          if pt < 64 && tc.prim_ptrs[pt] == 1 { continue }
+          ptd := checker.type_info(ctx, pt)
+          if ptd.kind == checker.TYPE_PTR {
+            if prog_has_global_sink || ret_rptr || type_has_ptrs(ctx, &tc, ptd.elem, 0) {
+              can_inf = true
+              break
+            }
+          } else if (prog_has_global_sink || ret_rptr) && type_has_region_ptrs(ctx, &tc, pt, 0) {
+            can_inf = true
+            break
+          }
+        }
+      }
+      if !can_inf { continue }
+
+      can_infer[f] = 1
+      any_infer = true
+      if ret_rptr {
+        ret_fc := tie_struct_field_count(ctx, &tc, fi.return_type)
+        if ret_fc > 0 {
+          ret_summaries[f].field_off = total_ret_fields
+          total_ret_fields += #cast(u32, ret_fc)
+        }
+      }
+
+      f_fields: u32 = 0
+      for li in 0..fi.local_count {
+        lt := checker.local_type(ctx, fi.local_start + li)
+        if lt < 64 { continue }
+        lfc := tie_struct_field_count(ctx, &tc, lt)
+        f_fields += #cast(u32, lfc)
+      }
+      if f_fields > max_local_fields { max_local_fields = f_fields }
+    }
+
+    pool_sz: usize = 1
+    if total_ret_fields > 0 { pool_sz = #cast(usize, total_ret_fields) }
+    ret_field_pool := #alloc_many(TieVal, pool_sz)
+
+    loc_cap: usize = 1
+    if max_locals > 0 { loc_cap = #cast(usize, max_locals) }
+    lf_cap: usize = 1
+    if max_local_fields > 0 { lf_cap = #cast(usize, max_local_fields) }
+
+    if any_infer {
+      locals_buf := #alloc_many(TieLocal, loc_cap)
+      local_fields := #alloc_many(TieVal, lf_cap)
+      if_scratch := #alloc_many(TieLocal, loc_cap * 2)
+      if_field_scratch := #alloc_many(TieVal, lf_cap * 2)
+
+      cur_dirty := #alloc_many(u8, #cast(usize, n_fns))
+      next_dirty := #alloc_many(u8, #cast(usize, n_fns))
+      any_dirty := false
+
+      // Pass 1a: initial inference sweep over candidate functions.
+      for f in 0..n_fns {
+        if can_infer[f] == 0 { continue }
+        fi := checker.fn_info(ctx, f)
+        changed := infer_fn_ties(ctx, &tc, fn_ties, ret_summaries, ret_field_pool,
+          f, &fi, locals_buf, local_fields, if_scratch, if_field_scratch,
+          max_locals, max_local_fields)
+        if changed {
+          cc := checker.fn_caller_count(ctx, f)
+          for ci in 0..cc {
+            caller := checker.fn_caller(ctx, f, ci)
+            if caller < n_fns && can_infer[caller] != 0 && cur_dirty[caller] == 0 {
+              cur_dirty[caller] = 1
+              any_dirty = true
+            }
+          }
+        }
+      }
+
+      // Pass 1b: worklist fixed-point propagation along reverse call graph.
+      iter: u32 = 0
+      for any_dirty && iter < 64 {
+        iter += 1
+        any_dirty = false
+        for f in 0..n_fns { next_dirty[f] = 0 }
+        for f in 0..n_fns {
+          if cur_dirty[f] == 0 { continue }
+          fi := checker.fn_info(ctx, f)
+          changed := infer_fn_ties(ctx, &tc, fn_ties, ret_summaries, ret_field_pool,
+            f, &fi, locals_buf, local_fields, if_scratch, if_field_scratch,
+            max_locals, max_local_fields)
+          if changed {
+            cc := checker.fn_caller_count(ctx, f)
+            for ci in 0..cc {
+              caller := checker.fn_caller(ctx, f, ci)
+              if caller < n_fns && can_infer[caller] != 0 && next_dirty[caller] == 0 {
+                next_dirty[caller] = 1
+                any_dirty = true
+              }
+            }
+          }
+        }
+        for f in 0..n_fns { cur_dirty[f] = next_dirty[f] }
+      }
+    }
+
+    // Pass 2: mark callers of tied/summary callees and verify only marked functions.
+    for f in 0..n_fns {
+      if fn_ties[f].count > 0 || ret_summaries[f].track_fields || ret_summaries[f].has_elem_info {
+        cc := checker.fn_caller_count(ctx, f)
+        for ci in 0..cc {
+          caller := checker.fn_caller(ctx, f, ci)
+          if caller < n_fns {
+            needs_verify[caller] = 1
+            any_verify = true
+          }
+        }
+      }
+    }
+    if any_verify {
+      verify_ids: [..]u32
+      for f in 0..n_fns {
+        if needs_verify[f] == 0 { continue }
+        fi := checker.fn_info(ctx, f)
+        if !fn_is_analyzable(&fi) { continue }
+        #push(&verify_ids, f)
+      }
+      if verify_ids.len >= 64 {
+        vctx := VerifyParCtx{
+          verify_ids: verify_ids[..],
+          fn_ties: fn_ties,
+          ret_summaries: ret_summaries,
+          ret_field_pool: ret_field_pool,
+          loc_cap: loc_cap,
+        }
+        checker.parallel_for(ctx, #cast(u32, verify_ids.len), &vctx, verify_fn_range)
+      } else if verify_ids.len > 0 {
+        post_locals := #alloc_many(PostLocal, loc_cap)
+        for vi in 0..verify_ids.len {
+          f := verify_ids[vi]
+          fi := checker.fn_info(ctx, f)
+          verify_function(ctx, &tc, fn_ties, ret_summaries, ret_field_pool, f, &fi, post_locals)
+        }
+      }
+    }
+  }
+}
+
+struct VerifyParCtx {
+  verify_ids: []const u32,
+  fn_ties: []const FnTies,
+  ret_summaries: []const TieRetSummary,
+  ret_field_pool: []const TieVal,
+  loc_cap: usize,
+}
+
+fn verify_fn_range(ctx: *const checker.Context, state: *const VerifyParCtx, start: u32, end: u32) {
+  region w {
+    wtc := #alloc(TypeCache)
+    post_locals := #alloc_many(PostLocal, state.loc_cap)
+    for idx in start..end {
+      f := state.verify_ids[#cast(usize, idx)]
+      fi := checker.fn_info(ctx, f)
+      verify_function(ctx, wtc, state.fn_ties, state.ret_summaries, state.ret_field_pool, f, &fi, post_locals)
+    }
+  }
+}
+
+// ============================================================================
+// Common helpers & cached type queries
+// ============================================================================
+
+fn fn_is_analyzable(fi: *const checker.FnInfo) bool {
+  if (fi.flags & (checker.FN_FOREIGN | checker.FN_INTERFACE_ONLY | checker.FN_GENERIC | checker.FN_ASM_ONLY)) != 0 {
+    return false
+  }
+  return fi.body_count > 0
+}
+
+fn tie_val_zero() TieVal {
+  return TieVal{ content: 0, addr: 0, in_region: false, elem_in_region: false }
+}
+
+fn tie_val_or(a: TieVal, b: TieVal) TieVal {
+  return TieVal{
+    content: a.content | b.content,
+    addr: a.addr | b.addr,
+    in_region: a.in_region || b.in_region,
+    elem_in_region: a.elem_in_region || b.elem_in_region,
+  }
+}
+
+fn tie_val_eq(a: TieVal, b: TieVal) bool {
+  return a.content == b.content && a.addr == b.addr &&
+    a.in_region == b.in_region && a.elem_in_region == b.elem_in_region
+}
+
+fn tie_val_drop_param(v: TieVal, k: u32) TieVal {
+  m: u32 = ~(#cast(u32, 1) << k)
+  return TieVal{
+    content: v.content & m,
+    addr: v.addr & m,
+    in_region: v.in_region,
+    elem_in_region: v.elem_in_region,
+  }
+}
+
+fn fn_add_tie(ft: *FnTies, kind: u8, own: u8, dep: u8, flags: u8) bool {
+  cnt := #cast(u32, ft.count)
+  for i in 0..cnt {
+    e := &ft.ties[i]
+    if e.kind == kind &&
+      (kind == 0 || kind == 1 || e.owner_param == own) &&
+      (kind == 3 || e.dep_param == dep) {
+      prev := e.flags
+      add := flags & (~TIE_FLAG_INFERRED)
+      e.flags = e.flags | add
+      return e.flags != prev
+    }
+  }
+  if cnt >= MAX_TIES_PER_FN { return false }
+  ft.ties[cnt] = TieEntry{ kind: kind, owner_param: own, dep_param: dep, flags: flags }
+  ft.count = #cast(u8, cnt + 1)
+  return true
+}
+
+fn type_has_ptrs(ctx: *const checker.Context, tc: *TypeCache, tid: u32, depth: u32) bool in region {
+  if depth > 64 || tid == checker.NO_TYPE { return false }
+  if tid < 64 {
+    pc := tc.prim_ptrs[tid]
+    if pc != 0 { return pc == 2 }
+  }
+  td := checker.type_info(ctx, tid)
+  if td.kind == checker.TYPE_ERROR || td.kind == checker.TYPE_VOID ||
+    td.kind == checker.TYPE_BOOL || td.kind == checker.TYPE_INT ||
+    td.kind == checker.TYPE_FLOAT || td.kind == checker.TYPE_SIMD ||
+    td.kind == checker.TYPE_PARAM {
+    if tid < 64 { tc.prim_ptrs[tid] = 1 }
+    return false
+  }
+  if td.kind == checker.TYPE_PTR || td.kind == checker.TYPE_SLICE ||
+    td.kind == checker.TYPE_FN || td.kind == checker.TYPE_STR ||
+    td.kind == checker.TYPE_CSTR || td.kind == checker.TYPE_RAWPTR ||
+    td.kind == checker.TYPE_ANY || td.kind == checker.TYPE_REGION {
+    if tid < 64 { tc.prim_ptrs[tid] = 2 }
+    return true
+  }
+  if td.kind == checker.TYPE_ARRAY { return type_has_ptrs(ctx, tc, td.elem, depth + 1) }
+  cached := #get(&tc.has_ptrs, tid) catch nil
+  if cached != nil { return cached.* == 2 }
+  res := false
+  if td.kind == checker.TYPE_STRUCT {
+    if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 {
+      res = true
+    } else {
+      for i in 0..td.count {
+        fi := checker.struct_field(ctx, tid, i)
+        if type_has_ptrs(ctx, tc, fi.type_id, depth + 1) {
+          res = true
+          break
+        }
+      }
+    }
+  } else if td.kind == checker.TYPE_ENUM {
+    if (td.flags & checker.TYPE_FLAG_FALLIBLE) != 0 &&
+      type_has_ptrs(ctx, tc, td.elem, depth + 1) {
+      res = true
+    } else {
+      for i in 0..td.count {
+        vi := checker.enum_variant(ctx, tid, i)
+        if vi.has_payload != 0 && type_has_ptrs(ctx, tc, vi.payload_type, depth + 1) {
+          res = true
+          break
+        }
+      }
+    }
+  }
+  if depth == 0 {
+    v: u8 = 1
+    if res { v = 2 }
+    _ = #set(&tc.has_ptrs, tid, v)
+  }
+  return res
+}
+
+// Excludes bare FFI `rawptr` handles (matching `tie_type_has_region_ptrs_cached`).
+fn type_has_region_ptrs(ctx: *const checker.Context, tc: *TypeCache, tid: u32, depth: u32) bool in region {
+  if depth > 64 || tid == checker.NO_TYPE { return false }
+  if tid < 64 {
+    pc := tc.prim_rptr[tid]
+    if pc != 0 { return pc == 2 }
+  }
+  td := checker.type_info(ctx, tid)
+  if td.kind == checker.TYPE_ERROR || td.kind == checker.TYPE_VOID ||
+    td.kind == checker.TYPE_BOOL || td.kind == checker.TYPE_INT ||
+    td.kind == checker.TYPE_FLOAT || td.kind == checker.TYPE_SIMD ||
+    td.kind == checker.TYPE_FN || td.kind == checker.TYPE_PARAM ||
+    td.kind == checker.TYPE_RAWPTR {
+    if tid < 64 { tc.prim_rptr[tid] = 1 }
+    return false
+  }
+  if td.kind == checker.TYPE_PTR || td.kind == checker.TYPE_SLICE ||
+    td.kind == checker.TYPE_STR || td.kind == checker.TYPE_CSTR ||
+    td.kind == checker.TYPE_ANY || td.kind == checker.TYPE_REGION {
+    if tid < 64 { tc.prim_rptr[tid] = 2 }
+    return true
+  }
+  if td.kind == checker.TYPE_ARRAY { return type_has_region_ptrs(ctx, tc, td.elem, depth + 1) }
+  cached := #get(&tc.has_rptr, tid) catch nil
+  if cached != nil { return cached.* == 2 }
+  res := false
+  if td.kind == checker.TYPE_STRUCT {
+    if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 {
+      res = true
+    } else {
+      for i in 0..td.count {
+        fi := checker.struct_field(ctx, tid, i)
+        if type_has_region_ptrs(ctx, tc, fi.type_id, depth + 1) {
+          res = true
+          break
+        }
+      }
+    }
+  } else if td.kind == checker.TYPE_ENUM {
+    if (td.flags & checker.TYPE_FLAG_FALLIBLE) != 0 &&
+      type_has_region_ptrs(ctx, tc, td.elem, depth + 1) {
+      res = true
+    } else {
+      for i in 0..td.count {
+        vi := checker.enum_variant(ctx, tid, i)
+        if vi.has_payload != 0 && type_has_region_ptrs(ctx, tc, vi.payload_type, depth + 1) {
+          res = true
+          break
+        }
+      }
+    }
+  }
+  if depth == 0 {
+    v: u8 = 1
+    if res { v = 2 }
+    _ = #set(&tc.has_rptr, tid, v)
+  }
+  return res
+}
+
+fn struct_region_field(ctx: *const checker.Context, tc: *TypeCache, tid: u32) u32 in region {
+  t := tid
+  td := checker.type_info(ctx, t)
+  if td.kind == checker.TYPE_PTR {
+    t = td.elem
+    td = checker.type_info(ctx, t)
+  }
+  if td.kind != checker.TYPE_STRUCT { return NONE_U32 }
+  cached := #get(&tc.reg_field, t) catch nil
+  if cached != nil {
+    if cached.* == 1 { return NONE_U32 }
+    return cached.* - 2
+  }
+  found := NONE_U32
+  for i in 0..td.count {
+    fi := checker.struct_field(ctx, t, i)
+    if checker.type_info(ctx, fi.type_id).kind == checker.TYPE_REGION {
+      found = i
+      break
+    }
+  }
+  val: u32 = 1
+  if found != NONE_U32 { val = found + 2 }
+  _ = #set(&tc.reg_field, t, val)
+  return found
+}
+
+fn struct_has_any_region_field(ctx: *const checker.Context, tc: *TypeCache, tid: u32) bool in region {
+  t := tid
+  td := checker.type_info(ctx, t)
+  if td.kind == checker.TYPE_PTR {
+    t = td.elem
+    td = checker.type_info(ctx, t)
+  }
+  if td.kind != checker.TYPE_STRUCT { return false }
+  cached := #get(&tc.any_reg_field, t) catch nil
+  if cached != nil { return cached.* == 2 }
+  res := false
+  for i in 0..td.count {
+    fi := checker.struct_field(ctx, t, i)
+    ftd := checker.type_info(ctx, fi.type_id)
+    if ftd.kind == checker.TYPE_REGION {
+      res = true
+      break
+    }
+    if ftd.kind == checker.TYPE_PTR && checker.type_info(ctx, ftd.elem).kind == checker.TYPE_REGION {
+      res = true
+      break
+    }
+  }
+  v: u8 = 1
+  if res { v = 2 }
+  _ = #set(&tc.any_reg_field, t, v)
+  return res
+}
+
+fn unwrap_ok_type(ctx: *const checker.Context, tid: u32) u32 {
+  td := checker.type_info(ctx, tid)
+  if td.kind == checker.TYPE_ENUM && (td.flags & checker.TYPE_FLAG_FALLIBLE) != 0 &&
+    td.elem != checker.NO_TYPE && checker.type_info(ctx, td.elem).kind != checker.TYPE_VOID {
+    return td.elem
+  }
+  return tid
+}
+
+fn tie_struct_type_and_count(ctx: *const checker.Context, tc: *TypeCache, tid: u32, out_tid: *u32) u8 in region {
+  out_tid.* = checker.NO_TYPE
+  t := unwrap_ok_type(ctx, tid)
+  td := checker.type_info(ctx, t)
+  if td.kind == checker.TYPE_PTR {
+    t = td.elem
+    td = checker.type_info(ctx, t)
+  }
+  if td.kind != checker.TYPE_STRUCT { return 0 }
+  cached := #get(&tc.tie_struct_fc, t) catch nil
+  if cached != nil {
+    if cached.* <= 1 { return 0 }
+    out_tid.* = t
+    return cached.* - 2
+  }
+  res: u8 = 0
+  if (td.flags & (checker.TYPE_FLAG_UNION | checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) == 0 &&
+    td.count > 0 && td.count <= TIE_MAX_FIELDS &&
+    type_has_region_ptrs(ctx, tc, t, 0) {
+    res = #cast(u8, td.count)
+  }
+  cv: u8 = 1
+  if res > 0 {
+    cv = res + 2
+    out_tid.* = t
+  }
+  _ = #set(&tc.tie_struct_fc, t, cv)
+  return res
+}
+
+fn tie_struct_field_count(ctx: *const checker.Context, tc: *TypeCache, tid: u32) u8 in region {
+  dummy: u32 = 0
+  return tie_struct_type_and_count(ctx, tc, tid, &dummy)
+}
+
+fn expr_root_local(ctx: *const checker.Context, eid: u32) u32 {
+  cur := eid
+  for _ in 0..32 {
+    if cur == checker.NO_EXPR { return NONE_U32 }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_LOCAL { return e.extra }
+    if e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX ||
+      e.kind == checker.EXPR_SLICE || e.kind == checker.EXPR_CONVERT ||
+      e.kind == checker.EXPR_CAST ||
+      (e.kind == checker.EXPR_UNARY && (e.op == checker.OP_ADDR || e.op == checker.OP_DEREF)) {
+      cur = e.left
+      continue
+    }
+    return NONE_U32
+  }
+  return NONE_U32
+}
+
+fn expr_is_global_storage(ctx: *const checker.Context, eid: u32, depth: u32) bool {
+  if eid == checker.NO_EXPR || depth > 32 { return false }
+  e := checker.expr_info(ctx, eid)
+  if e.kind == checker.EXPR_GLOBAL { return true }
+  if e.kind == checker.EXPR_FIELD && e.left != checker.NO_EXPR {
+    bt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+    if bt.kind != checker.TYPE_PTR { return expr_is_global_storage(ctx, e.left, depth + 1) }
+  }
+  if e.kind == checker.EXPR_INDEX && e.left != checker.NO_EXPR {
+    bt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+    if bt.kind == checker.TYPE_ARRAY { return expr_is_global_storage(ctx, e.left, depth + 1) }
+  }
+  return false
+}
+
+fn tie_is_global_container(ctx: *const checker.Context, eid: u32) bool {
+  if eid == checker.NO_EXPR { return false }
+  e := checker.expr_info(ctx, eid)
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR && e.left != checker.NO_EXPR {
+    return expr_is_global_storage(ctx, e.left, 0)
+  }
+  return expr_is_global_storage(ctx, eid, 0)
+}
+
+fn tie_non_tls_global_id(ctx: *const checker.Context, eid: u32) u32 {
+  cur := eid
+  for _ in 0..16 {
+    if cur == checker.NO_EXPR { return NONE_U32 }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_GLOBAL {
+      gi := checker.global_info(ctx, e.extra)
+      if (gi.flags & checker.GLOBAL_THREAD_LOCAL) != 0 { return NONE_U32 }
+      return e.extra
+    }
+    if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR {
+      cur = e.left
+      continue
+    }
+    if e.kind == checker.EXPR_FIELD && e.left != checker.NO_EXPR {
+      bt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+      if bt.kind != checker.TYPE_PTR {
+        cur = e.left
+        continue
+      }
+    }
+    if e.kind == checker.EXPR_INDEX && e.left != checker.NO_EXPR {
+      bt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+      if bt.kind == checker.TYPE_ARRAY {
+        cur = e.left
+        continue
+      }
+    }
+    return NONE_U32
+  }
+  return NONE_U32
+}
+
+fn unwrap_value_expr(ctx: *const checker.Context, eid: u32) u32 {
+  cur := eid
+  for _ in 0..8 {
+    if cur == checker.NO_EXPR { return cur }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_TRY || e.kind == checker.EXPR_CONVERT {
+      cur = e.left
+      continue
+    }
+    if e.kind == checker.EXPR_CATCH && checker.expr_catch_body_count(ctx, cur) == 0 && e.right == checker.NO_EXPR {
+      cur = e.left
+      continue
+    }
+    break
+  }
+  return cur
+}
+
+// ============================================================================
+// Pass 1: Interprocedural `#tie` Inference
+// ============================================================================
+
+fn tie_local_idx(tctx: *const TieCtx, lid: u32, out_idx: *u32) bool {
+  if lid < tctx.local_start || lid >= tctx.local_start + tctx.local_count { return false }
+  out_idx.* = lid - tctx.local_start
+  return true
+}
+
+fn tie_local_total_taint(tctx: *const TieCtx, tl: *const TieLocal) TieVal {
+  t := tl.whole
+  if tl.track_fields {
+    fc := #cast(u32, tl.field_count)
+    for i in 0..fc {
+      t = tie_val_or(t, tctx.local_fields[tl.field_off + i])
+    }
+  }
+  return t
+}
+
+fn tie_record_global_write(tctx: *TieCtx, gid: u32, v: TieVal, strong: bool) {
+  if gid == NONE_U32 { return }
+  gc := #cast(u32, tctx.g_count)
+  for i in 0..gc {
+    if tctx.g_ids[i] == gid {
+      if strong { tctx.g_vals[i] = v } else { tctx.g_vals[i] = tie_val_or(tctx.g_vals[i], v) }
+      return
+    }
+  }
+  if gc < 16 {
+    tctx.g_ids[gc] = gid
+    tctx.g_vals[gc] = v
+    tctx.g_count = #cast(u8, gc + 1)
+  } else {
+    tctx.global_taint = tie_val_or(tctx.global_taint, v)
+  }
+}
+
+fn tie_taint_local_whole(tctx: *TieCtx, lid: u32, t: TieVal, strong: bool) {
+  idx: u32 = 0
+  if !tie_local_idx(tctx, lid, &idx) { return }
+  tl := &tctx.locals[idx]
+  if strong {
+    if !tie_val_eq(tl.whole, t) { tctx.taint_seq += 1 }
+    tl.whole = t
+    if tl.track_fields {
+      fc := #cast(u32, tl.field_count)
+      for i in 0..fc {
+        tctx.local_fields[tl.field_off + i] = tie_val_zero()
+      }
+      tctx.taint_seq += 1
+    }
+  } else {
+    m := tie_val_or(tl.whole, t)
+    if !tie_val_eq(tl.whole, m) {
+      tl.whole = m
+      tctx.taint_seq += 1
+    }
+  }
+}
+
+fn tie_taint_struct_copy(ctx: *const checker.Context, tctx: *TieCtx, lid: u32, rhs_t: TieVal, strong: bool) in region {
+  idx: u32 = 0
+  if !tie_local_idx(tctx, lid, &idx) { return }
+  tl := &tctx.locals[idx]
+  if tl.track_fields && tl.struct_tid != checker.NO_TYPE {
+    field_v := TieVal{ content: rhs_t.content, addr: rhs_t.addr, in_region: false, elem_in_region: false }
+    if strong {
+      tl.whole = TieVal{
+        content: 0, addr: 0,
+        in_region: tl.whole.in_region || rhs_t.in_region,
+        elem_in_region: tl.whole.elem_in_region || rhs_t.elem_in_region,
+      }
+    } else {
+      tl.whole.in_region = tl.whole.in_region || rhs_t.in_region
+      tl.whole.elem_in_region = tl.whole.elem_in_region || rhs_t.elem_in_region
+    }
+    fc := #cast(u32, tl.field_count)
+    for i in 0..fc {
+      fi := checker.struct_field(ctx, tl.struct_tid, i)
+      if type_has_region_ptrs(ctx, tctx.tc, fi.type_id, 0) {
+        nv := field_v
+        if !strong { nv = tie_val_or(tctx.local_fields[tl.field_off + i], field_v) }
+        if !tie_val_eq(tctx.local_fields[tl.field_off + i], nv) {
+          tctx.local_fields[tl.field_off + i] = nv
+          tctx.taint_seq += 1
+        }
+      } else if strong {
+        tctx.local_fields[tl.field_off + i] = tie_val_zero()
+      }
+    }
+  } else {
+    tie_taint_local_whole(tctx, lid, rhs_t, strong)
+  }
+}
+
+fn tie_taint_field(tctx: *TieCtx, lid: u32, field_idx: u32, rhs_t: TieVal, strong: bool) {
+  idx: u32 = 0
+  if !tie_local_idx(tctx, lid, &idx) { return }
+  tl := &tctx.locals[idx]
+  if tl.track_fields && field_idx < #cast(u32, tl.field_count) {
+    off := tl.field_off + field_idx
+    nv := rhs_t
+    if !strong { nv = tie_val_or(tctx.local_fields[off], rhs_t) }
+    if !tie_val_eq(tctx.local_fields[off], nv) {
+      tctx.local_fields[off] = nv
+      tctx.taint_seq += 1
+    }
+  } else {
+    nv := tie_val_or(tl.whole, rhs_t)
+    if !tie_val_eq(tl.whole, nv) {
+      tl.whole = nv
+      tctx.taint_seq += 1
+    }
+  }
+}
+
+fn tie_expr_alias_params(ctx: *const checker.Context, tctx: *const TieCtx, eid: u32, guard: u32) u32 {
+  if eid == checker.NO_EXPR || guard > 32 { return 0 }
+  e := checker.expr_info(ctx, eid)
+  if e.kind == checker.EXPR_LOCAL {
+    idx: u32 = 0
+    if tie_local_idx(tctx, e.extra, &idx) { return tctx.locals[idx].alias_params }
+    return 0
+  }
+  if (e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR) ||
+    e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX ||
+    e.kind == checker.EXPR_SLICE || e.kind == checker.EXPR_CONVERT ||
+    e.kind == checker.EXPR_CAST || e.kind == checker.EXPR_TRY || e.kind == checker.EXPR_CATCH {
+    return tie_expr_alias_params(ctx, tctx, e.left, guard + 1)
+  }
+  return 0
+}
+
+fn tie_map_summary_val(sv: *const TieVal, arg_t: []const TieVal, argc: u32,
+  callee_in_region: bool, caller_in_region_at_1: bool) TieVal {
+  out := TieVal{
+    content: 0,
+    addr: 0,
+    in_region: sv.in_region && callee_in_region && caller_in_region_at_1,
+    elem_in_region: sv.elem_in_region && callee_in_region && caller_in_region_at_1,
+  }
+  all := sv.content | sv.addr
+  for p in 0..argc {
+    if p >= 32 { break }
+    if (all & (1 << p)) == 0 { continue }
+    v := arg_t[p]
+    if (sv.addr & (1 << p)) == 0 { v.addr = 0 }
+    out = tie_val_or(out, v)
+  }
+  return out
+}
+
+fn tie_eval_struct_fields(ctx: *const checker.Context, tctx: *TieCtx, eid: u32,
+  in_branch: bool, out_fields: []TieVal, fcount: u32, depth: u32) bool in region {
+  raw := unwrap_value_expr(ctx, eid)
+  if raw == checker.NO_EXPR { return false }
+  e := checker.expr_info(ctx, raw)
+  if e.kind == checker.EXPR_STRUCT {
+    for fi in 0..fcount { out_fields[fi] = tie_val_zero() }
+    for fi in 0..e.extra2 {
+      fidx := checker.expr_item_field_index(ctx, raw, fi)
+      if fidx < fcount {
+        out_fields[fidx] = tie_eval_expr(ctx, tctx, checker.expr_item(ctx, raw, fi), in_branch, depth + 1)
+      }
+    }
+    return true
+  }
+  if e.kind == checker.EXPR_LOCAL {
+    idx: u32 = 0
+    if tie_local_idx(tctx, e.extra, &idx) && tctx.locals[idx].track_fields &&
+      #cast(u32, tctx.locals[idx].field_count) == fcount {
+      off := tctx.locals[idx].field_off
+      for fi in 0..fcount {
+        out_fields[fi] = tie_val_or(tctx.locals[idx].whole, tctx.local_fields[off + fi])
+      }
+      return true
+    }
+    return false
+  }
+  if e.kind == checker.EXPR_CALL && e.extra < #cast(u32, tctx.ret_summaries.len) {
+    rs := &tctx.ret_summaries[e.extra]
+    if !rs.track_fields || #cast(u32, rs.field_count) != fcount { return false }
+    callee_fi := checker.fn_info(ctx, e.extra)
+    arg_t: [32]TieVal
+    argc := e.extra2
+    if argc > 32 { argc = 32 }
+    for i in 0..e.extra2 {
+      at := tie_eval_expr(ctx, tctx, checker.expr_item(ctx, raw, i), in_branch, depth + 1)
+      if i < 32 { arg_t[i] = at }
+    }
+    at1 := (tctx.fi.flags & checker.FN_IN_REGION) != 0 && tctx.region_depth == 1
+    callee_in_reg := (callee_fi.flags & checker.FN_IN_REGION) != 0
+    for fi in 0..fcount {
+      out_fields[fi] = tie_map_summary_val(&tctx.ret_field_pool[rs.field_off + fi],
+        arg_t[0..argc], argc, callee_in_reg, at1)
+    }
+    return true
+  }
+  if e.kind == checker.EXPR_CATCH && e.left != checker.NO_EXPR {
+    if !tie_eval_struct_fields(ctx, tctx, e.left, in_branch, out_fields, fcount, depth + 1) {
+      return false
+    }
+    fb := tie_val_zero()
+    cb_cnt := checker.expr_catch_body_count(ctx, raw)
+    if cb_cnt > 0 {
+      for i in 0..cb_cnt {
+        tie_walk_stmt(ctx, tctx, checker.expr_catch_body_child(ctx, raw, i), true, &fb, depth + 1)
+      }
+    } else if e.right != checker.NO_EXPR {
+      fb = tie_eval_expr(ctx, tctx, e.right, true, depth + 1)
+    }
+    if fb.content != 0 || fb.addr != 0 || fb.in_region {
+      for fi in 0..fcount {
+        out_fields[fi] = tie_val_or(out_fields[fi], fb)
+      }
+    }
+    return true
+  }
+  return false
+}
+
+fn tie_eval_expr(ctx: *const checker.Context, tctx: *TieCtx, eid: u32,
+  in_branch: bool, depth: u32) TieVal in region {
+  if eid == checker.NO_EXPR || depth > 48 { return tie_val_zero() }
+  e := checker.expr_info(ctx, eid)
+
+  if e.kind == checker.EXPR_ALLOC {
+    at1 := (tctx.fi.flags & checker.FN_IN_REGION) != 0 && tctx.region_depth == 1
+    if e.right != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, e.right, in_branch, depth + 1)
+    }
+    return TieVal{ content: 0, addr: 0, in_region: at1, elem_in_region: false }
+  }
+
+  if e.kind == checker.EXPR_PUSH {
+    val_t := tie_eval_expr(ctx, tctx, e.right, in_branch, depth + 1)
+    at_caller_reg := (tctx.fi.flags & checker.FN_IN_REGION) != 0 && tctx.region_depth == 1
+    elem_t := val_t
+    elem_t.elem_in_region = val_t.in_region || val_t.elem_in_region
+    if at_caller_reg { elem_t.in_region = true }
+    tloc := expr_root_local(ctx, e.left)
+    gid := tie_non_tls_global_id(ctx, e.left)
+    if gid != NONE_U32 {
+      tie_record_global_write(tctx, gid, elem_t, false)
+    } else if tloc != NONE_U32 {
+      tie_taint_local_whole(tctx, tloc, elem_t, false)
+      aliases := tie_expr_alias_params(ctx, tctx, e.left, 0)
+      if at_caller_reg { tctx.owner_container_reg_mask |= aliases }
+      for k in 0..32 {
+        if (aliases & (#cast(u32, 1) << #cast(u32, k))) != 0 {
+          tctx.owner_taint[k] = tie_val_or(tctx.owner_taint[k], tie_val_drop_param(elem_t, #cast(u32, k)))
+        }
+      }
+    }
+    return tie_val_zero()
+  }
+
+  if e.kind == checker.EXPR_GET {
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    if e.right != checker.NO_EXPR { _ = tie_eval_expr(ctx, tctx, e.right, in_branch, depth + 1) }
+    t.addr = 0
+    t.in_region = t.in_region || t.elem_in_region
+    return t
+  }
+
+  if e.kind == checker.EXPR_SET {
+    key_t := tie_eval_expr(ctx, tctx, e.right, in_branch, depth + 1)
+    val_t := tie_val_zero()
+    if e.extra2 > 0 {
+      val_t = tie_eval_expr(ctx, tctx, checker.expr_item(ctx, eid, 0), in_branch, depth + 1)
+    }
+    add_t := tie_val_or(key_t, val_t)
+    add_t.elem_in_region = add_t.in_region || add_t.elem_in_region
+    at_caller_reg := (tctx.fi.flags & checker.FN_IN_REGION) != 0 && tctx.region_depth == 1
+    if at_caller_reg { add_t.in_region = true }
+    tloc := expr_root_local(ctx, e.left)
+    gid := tie_non_tls_global_id(ctx, e.left)
+    if gid != NONE_U32 {
+      tie_record_global_write(tctx, gid, add_t, false)
+    } else if tloc != NONE_U32 {
+      tie_taint_local_whole(tctx, tloc, add_t, false)
+      aliases := tie_expr_alias_params(ctx, tctx, e.left, 0)
+      if at_caller_reg { tctx.owner_container_reg_mask |= aliases }
+      for k in 0..32 {
+        if (aliases & (#cast(u32, 1) << #cast(u32, k))) != 0 {
+          tctx.owner_taint[k] = tie_val_or(tctx.owner_taint[k], tie_val_drop_param(add_t, #cast(u32, k)))
+        }
+      }
+    }
+    return tie_val_zero()
+  }
+
+  if e.kind == checker.EXPR_CALL {
+    arg_t: [32]TieVal
+    argc := e.extra2
+    if argc > 32 { argc = 32 }
+    for i in 0..e.extra2 {
+      at := tie_eval_expr(ctx, tctx, checker.expr_item(ctx, eid, i), in_branch, depth + 1)
+      if i < 32 { arg_t[i] = at }
+    }
+    ret := tie_val_zero()
+    if e.extra < #cast(u32, tctx.fn_ties.len) {
+      at_caller_reg := (tctx.fi.flags & checker.FN_IN_REGION) != 0 && tctx.region_depth == 1
+      if (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 && at_caller_reg {
+        ret.in_region = true
+        rs := &tctx.ret_summaries[e.extra]
+        if !rs.has_elem_info || rs.ret_elem_in_region {
+          ret.elem_in_region = true
+        }
+      }
+      cft := &tctx.fn_ties[e.extra]
+      tcnt := #cast(u32, cft.count)
+      for ti in 0..tcnt {
+        te := cft.ties[ti]
+        kind := te.kind
+        own := #cast(u32, te.owner_param)
+        dep := #cast(u32, te.dep_param)
+        flags := te.flags
+        preserves_addr := (flags & TIE_FLAG_INFERRED) == 0 || (flags & TIE_FLAG_ADDR_ESCAPE) != 0
+        if kind == 0 && dep < argc {
+          v := arg_t[dep]
+          if !preserves_addr { v.addr = 0 }
+          tctx.global_taint = tie_val_or(tctx.global_taint, v)
+        } else if kind == 1 && dep < argc {
+          v := arg_t[dep]
+          if !preserves_addr { v.addr = 0 }
+          ret = tie_val_or(ret, v)
+        } else if kind == 2 && own < argc && dep < argc {
+          own_e := checker.expr_item(ctx, eid, own)
+          add := arg_t[dep]
+          if !preserves_addr { add.addr = 0 }
+          own_reg := (flags & TIE_FLAG_OWNER_REGION) != 0 && at_caller_reg
+          own_field_reg := (flags & TIE_FLAG_OWNER_FIELD_REGION) != 0 && at_caller_reg
+          if own_reg || own_field_reg { add.in_region = true }
+          oloc := expr_root_local(ctx, own_e)
+          if oloc != NONE_U32 { tie_taint_local_whole(tctx, oloc, add, false) }
+          aliases := tie_expr_alias_params(ctx, tctx, own_e, 0)
+          if own_reg { tctx.owner_container_reg_mask |= aliases }
+          for k in 0..32 {
+            if (aliases & (#cast(u32, 1) << #cast(u32, k))) != 0 {
+              tctx.owner_taint[k] = tie_val_or(tctx.owner_taint[k], tie_val_drop_param(add, #cast(u32, k)))
+            }
+          }
+        } else if kind == 3 && own < argc {
+          if at_caller_reg {
+            reg_only := TieVal{ content: 0, addr: 0, in_region: true, elem_in_region: true }
+            own_e := checker.expr_item(ctx, eid, own)
+            oloc := expr_root_local(ctx, own_e)
+            if oloc != NONE_U32 { tie_taint_local_whole(tctx, oloc, reg_only, false) }
+            aliases := tie_expr_alias_params(ctx, tctx, own_e, 0)
+            if (flags & TIE_FLAG_OWNER_REGION) != 0 { tctx.owner_container_reg_mask |= aliases }
+            for k in 0..32 {
+              if (aliases & (1 << k)) != 0 {
+                tctx.owner_taint[k] = tie_val_or(tctx.owner_taint[k], reg_only)
+              }
+            }
+          }
+        }
+      }
+    }
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    return ret
+  }
+
+  if e.kind == checker.EXPR_CALL_PTR {
+    _ = tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    for i in 0..e.extra2 {
+      _ = tie_eval_expr(ctx, tctx, checker.expr_item(ctx, eid, i), in_branch, depth + 1)
+    }
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    if (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 &&
+      (tctx.fi.flags & checker.FN_IN_REGION) != 0 && tctx.region_depth == 1 {
+      return TieVal{ content: 0, addr: 0, in_region: true, elem_in_region: true }
+    }
+    return tie_val_zero()
+  }
+
+  if e.kind == checker.EXPR_CATCH {
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    cb_cnt := checker.expr_catch_body_count(ctx, eid)
+    if cb_cnt > 0 {
+      yielded := tie_val_zero()
+      for i in 0..cb_cnt {
+        tie_walk_stmt(ctx, tctx, checker.expr_catch_body_child(ctx, eid, i), true, &yielded, depth + 1)
+      }
+      t = tie_val_or(t, yielded)
+    } else if e.right != checker.NO_EXPR {
+      t = tie_val_or(t, tie_eval_expr(ctx, tctx, e.right, true, depth + 1))
+    }
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    return t
+  }
+
+  if e.kind == checker.EXPR_IF || e.kind == checker.EXPR_CASE {
+    yielded := tie_val_zero()
+    cb_cnt := checker.expr_catch_body_count(ctx, eid)
+    for i in 0..cb_cnt {
+      tie_walk_stmt(ctx, tctx, checker.expr_catch_body_child(ctx, eid, i), true, &yielded, depth + 1)
+    }
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    return yielded
+  }
+
+  if e.kind == checker.EXPR_LOCAL {
+    if !type_has_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    idx: u32 = 0
+    if tie_local_idx(tctx, e.extra, &idx) { return tie_local_total_taint(tctx, &tctx.locals[idx]) }
+    return tie_val_zero()
+  }
+
+  if e.kind == checker.EXPR_FIELD && e.left != checker.NO_EXPR {
+    base := checker.expr_info(ctx, e.left)
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    base_is_ptr := checker.type_info(ctx, base.type_id).kind == checker.TYPE_PTR
+    if base_is_ptr { t.addr = 0 }
+    if base.kind == checker.EXPR_LOCAL {
+      idx: u32 = 0
+      if tie_local_idx(tctx, base.extra, &idx) {
+        tl := &tctx.locals[idx]
+        if tl.track_fields && e.extra < #cast(u32, tl.field_count) {
+          fv := tie_val_or(tl.whole, tctx.local_fields[tl.field_off + e.extra])
+          if base_is_ptr { fv.addr = 0 }
+          return fv
+        }
+      }
+    }
+    return t
+  }
+
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_DEREF && e.left != checker.NO_EXPR {
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    t.addr = 0
+    return t
+  }
+
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR && e.left != checker.NO_EXPR {
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    aliases := tie_expr_alias_params(ctx, tctx, e.left, 0)
+    t.addr |= aliases
+    t.content |= aliases
+    return t
+  }
+
+  if e.kind == checker.EXPR_STRUCT || e.kind == checker.EXPR_ARRAY {
+    t := tie_val_zero()
+    for i in 0..e.extra2 {
+      t = tie_val_or(t, tie_eval_expr(ctx, tctx, checker.expr_item(ctx, eid, i), in_branch, depth + 1))
+    }
+    if !type_has_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    return t
+  }
+
+  if e.kind == checker.EXPR_INDEX || e.kind == checker.EXPR_SLICE {
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    if e.right != checker.NO_EXPR { _ = tie_eval_expr(ctx, tctx, e.right, in_branch, depth + 1) }
+    if e.kind == checker.EXPR_SLICE && e.extra != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, e.extra, in_branch, depth + 1)
+    }
+    if !type_has_region_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    if e.kind == checker.EXPR_INDEX {
+      t.addr = 0
+      t.in_region = t.elem_in_region
+    }
+    return t
+  }
+
+  if e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_CAST || e.kind == checker.EXPR_TRY {
+    t := tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+    if !type_has_ptrs(ctx, tctx.tc, e.type_id, 0) { return tie_val_zero() }
+    return t
+  }
+
+  _ = tie_eval_expr(ctx, tctx, e.left, in_branch, depth + 1)
+  _ = tie_eval_expr(ctx, tctx, e.right, in_branch, depth + 1)
+  if checker.expr_catch_body_count(ctx, eid) == 0 {
+    for i in 0..e.extra2 {
+      _ = tie_eval_expr(ctx, tctx, checker.expr_item(ctx, eid, i), in_branch, depth + 1)
+    }
+  }
+  return tie_val_zero()
+}
+
+fn tie_flush_globals(ctx: *const checker.Context, tctx: *TieCtx) in region {
+  saved_ids: [16]u32
+  saved_vals: [16]TieVal
+  sc := #cast(u32, tctx.g_count)
+  for i in 0..sc {
+    saved_ids[i] = tctx.g_ids[i]
+    saved_vals[i] = tctx.g_vals[i]
+  }
+  dc := #cast(u32, tctx.defer_count)
+  tctx.defer_count = 0
+  idx := dc
+  for idx > 0 {
+    idx -= 1
+    dsid := tctx.defer_stmts[idx]
+    dst := checker.stmt_info(ctx, dsid)
+    for j in 0..dst.body_count {
+      tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, dsid, j), false, nil, 1)
+    }
+  }
+  gc := #cast(u32, tctx.g_count)
+  for i in 0..gc {
+    tctx.global_taint = tie_val_or(tctx.global_taint, tctx.g_vals[i])
+  }
+  tctx.defer_count = #cast(u8, dc)
+  tctx.g_count = #cast(u8, sc)
+  for i in 0..sc {
+    tctx.g_ids[i] = saved_ids[i]
+    tctx.g_vals[i] = saved_vals[i]
+  }
+}
+
+fn tie_record_owners(ctx: *const checker.Context, tctx: *TieCtx) in region {
+  tie_flush_globals(ctx, tctx)
+  pcount := tctx.fi.param_count
+  if pcount > 32 { pcount = 32 }
+  for k in 0..pcount {
+    pi := checker.param_info(ctx, tctx.fn_id, k)
+    idx: u32 = 0
+    if !tie_local_idx(tctx, pi.local_id, &idx) { continue }
+    t := tie_val_drop_param(tie_local_total_taint(tctx, &tctx.locals[idx]), k)
+    tctx.owner_taint[k] = tie_val_or(tctx.owner_taint[k], t)
+  }
+}
+
+fn tie_walk_stmt(ctx: *const checker.Context, tctx: *TieCtx, sid: u32, in_branch: bool,
+  yield_taint: *TieVal, depth: u32) in region {
+  if depth > 96 { return }
+  st := checker.stmt_info(ctx, sid)
+
+  if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER {
+    if st.kind == checker.STMT_DEFER && !in_branch && #cast(u32, tctx.defer_count) < 16 {
+      tctx.defer_stmts[tctx.defer_count] = sid
+      tctx.defer_count += 1
+    } else {
+      for j in 0..st.body_count {
+        tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, sid, j), true, nil, depth + 1)
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_REGION || st.kind == checker.STMT_IN {
+    if st.expr != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+    }
+    saved_rd := tctx.region_depth
+    if st.kind == checker.STMT_REGION {
+      tctx.region_depth = saved_rd + 1
+    } else {
+      is_caller_ambient := false
+      if (tctx.fi.flags & checker.FN_IN_REGION) != 0 && st.expr != checker.NO_EXPR {
+        ie := checker.expr_info(ctx, st.expr)
+        if ie.kind == checker.EXPR_LOCAL {
+          li := checker.local_info(ctx, ie.extra)
+          if li.region_depth == 1 && li.region_owner == NONE_U32 {
+            is_caller_ambient = true
+          }
+        }
+      }
+      if is_caller_ambient { tctx.region_depth = 1 } else { tctx.region_depth = saved_rd + 1 }
+    }
+    for j in 0..st.body_count {
+      tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, sid, j), in_branch, yield_taint, depth + 1)
+    }
+    tctx.region_depth = saved_rd
+    return
+  }
+
+  if st.kind == checker.STMT_LOCAL {
+    if st.expr != checker.NO_EXPR {
+      idx: u32 = 0
+      has_idx := tie_local_idx(tctx, st.local_id, &idx)
+      tracked := has_idx && tctx.locals[idx].track_fields
+      fbuf: [48]TieVal
+      if tracked && tie_eval_struct_fields(ctx, tctx, st.expr, in_branch,
+        fbuf[0..#cast(u32, tctx.locals[idx].field_count)], #cast(u32, tctx.locals[idx].field_count), depth + 1) {
+        tl := &tctx.locals[idx]
+        fc := #cast(u32, tl.field_count)
+        if !in_branch {
+          tl.whole = tie_val_zero()
+          for fi in 0..fc { tctx.local_fields[tl.field_off + fi] = fbuf[fi] }
+        } else {
+          for fi in 0..fc {
+            tctx.local_fields[tl.field_off + fi] = tie_val_or(tctx.local_fields[tl.field_off + fi], fbuf[fi])
+          }
+        }
+        tctx.taint_seq += 1
+        if checker.type_info(ctx, checker.local_type(ctx, st.local_id)).kind == checker.TYPE_PTR {
+          tl.alias_params = tie_expr_alias_params(ctx, tctx, st.expr, 0)
+        }
+      } else {
+        rhs_t := tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+        if has_idx {
+          tie_taint_local_whole(tctx, st.local_id, rhs_t, !in_branch)
+          if checker.type_info(ctx, checker.local_type(ctx, st.local_id)).kind == checker.TYPE_PTR {
+            tctx.locals[idx].alias_params = tie_expr_alias_params(ctx, tctx, st.expr, 0)
+          }
+        }
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_ASSIGN {
+    if st.target == checker.NO_EXPR {
+      idx: u32 = 0
+      if st.local_id != NONE_U32 && tie_local_idx(tctx, st.local_id, &idx) {
+        tl := &tctx.locals[idx]
+        fbuf: [48]TieVal
+        if tl.track_fields && tie_eval_struct_fields(ctx, tctx, st.expr, in_branch,
+          fbuf[0..#cast(u32, tl.field_count)], #cast(u32, tl.field_count), depth + 1) {
+          fc := #cast(u32, tl.field_count)
+          if !in_branch {
+            tl.whole = tie_val_zero()
+            for fi in 0..fc { tctx.local_fields[tl.field_off + fi] = fbuf[fi] }
+          } else {
+            for fi in 0..fc {
+              tctx.local_fields[tl.field_off + fi] = tie_val_or(tctx.local_fields[tl.field_off + fi], fbuf[fi])
+            }
+          }
+          tctx.taint_seq += 1
+        } else {
+          rhs_t := tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+          tie_taint_local_whole(tctx, st.local_id, rhs_t, !in_branch)
+        }
+        if checker.type_info(ctx, checker.local_type(ctx, st.local_id)).kind == checker.TYPE_PTR {
+          ap := tie_expr_alias_params(ctx, tctx, st.expr, 0)
+          if !in_branch { tctx.locals[idx].alias_params = ap } else { tctx.locals[idx].alias_params |= ap }
+        }
+      } else {
+        _ = tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+      }
+      return
+    }
+
+    rhs_t := tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+    if expr_is_global_storage(ctx, st.target, 0) {
+      gid := tie_non_tls_global_id(ctx, st.target)
+      direct_global := checker.expr_info(ctx, st.target).kind == checker.EXPR_GLOBAL
+      if gid != NONE_U32 {
+        tie_record_global_write(tctx, gid, rhs_t, !in_branch && direct_global)
+      }
+      return
+    }
+
+    te := checker.expr_info(ctx, st.target)
+    handled := false
+    if te.kind == checker.EXPR_UNARY && te.op == checker.OP_DEREF && te.left != checker.NO_EXPR {
+      le := checker.expr_info(ctx, te.left)
+      if le.kind == checker.EXPR_LOCAL {
+        tloc := le.extra
+        idx: u32 = 0
+        fbuf: [48]TieVal
+        if tie_local_idx(tctx, tloc, &idx) && tctx.locals[idx].track_fields &&
+          tie_eval_struct_fields(ctx, tctx, st.expr, in_branch,
+          fbuf[0..#cast(u32, tctx.locals[idx].field_count)], #cast(u32, tctx.locals[idx].field_count), depth + 1) {
+          tl := &tctx.locals[idx]
+          fc := #cast(u32, tl.field_count)
+          if !in_branch {
+            tl.whole = TieVal{
+              content: 0, addr: 0,
+              in_region: tl.whole.in_region || rhs_t.in_region,
+              elem_in_region: tl.whole.elem_in_region || rhs_t.elem_in_region,
+            }
+            for fi in 0..fc { tctx.local_fields[tl.field_off + fi] = fbuf[fi] }
+          } else {
+            tl.whole.in_region = tl.whole.in_region || rhs_t.in_region
+            tl.whole.elem_in_region = tl.whole.elem_in_region || rhs_t.elem_in_region
+            for fi in 0..fc {
+              tctx.local_fields[tl.field_off + fi] = tie_val_or(tctx.local_fields[tl.field_off + fi], fbuf[fi])
+            }
+          }
+          tctx.taint_seq += 1
+          handled = true
+        } else {
+          tie_taint_struct_copy(ctx, tctx, tloc, rhs_t, !in_branch)
+          handled = true
+        }
+      }
+    } else if te.kind == checker.EXPR_FIELD && te.left != checker.NO_EXPR {
+      le := checker.expr_info(ctx, te.left)
+      if le.kind == checker.EXPR_LOCAL {
+        tie_taint_field(tctx, le.extra, te.extra, rhs_t, !in_branch)
+        handled = true
+      }
+    }
+    if !handled {
+      tloc := expr_root_local(ctx, st.target)
+      if tloc != NONE_U32 { tie_taint_local_whole(tctx, tloc, rhs_t, false) }
+    }
+    root := expr_root_local(ctx, st.target)
+    aliases := tie_expr_alias_params(ctx, tctx, st.target, 0)
+    pcount := tctx.fi.param_count
+    if pcount > 32 { pcount = 32 }
+    for k in 0..pcount {
+      if (aliases & (1 << k)) == 0 { continue }
+      if checker.param_info(ctx, tctx.fn_id, k).local_id == root { continue }
+      tctx.owner_taint[k] = tie_val_or(tctx.owner_taint[k], tie_val_drop_param(rhs_t, k))
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_RETURN || st.kind == checker.STMT_FAIL {
+    if st.expr != checker.NO_EXPR {
+      fbuf: [48]TieVal
+      rfc := #cast(u32, tctx.ret_field_count)
+      if st.kind == checker.STMT_RETURN && tctx.ret_has_fields &&
+        tie_eval_struct_fields(ctx, tctx, st.expr, in_branch, fbuf[0..rfc], rfc, depth + 1) {
+        for fi in 0..rfc {
+          tctx.ret_fields[fi] = tie_val_or(tctx.ret_fields[fi], fbuf[fi])
+          tctx.ret_taint = tie_val_or(tctx.ret_taint, fbuf[fi])
+        }
+      } else {
+        rt := tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+        tctx.ret_taint = tie_val_or(tctx.ret_taint, rt)
+        if st.kind == checker.STMT_RETURN && tctx.ret_has_fields {
+          for fi in 0..rfc {
+            tctx.ret_fields[fi] = tie_val_or(tctx.ret_fields[fi], rt)
+          }
+        }
+      }
+    }
+    tie_record_owners(ctx, tctx)
+    return
+  }
+
+  if st.kind == checker.STMT_BREAK || st.kind == checker.STMT_YIELD {
+    if st.expr != checker.NO_EXPR {
+      bt := tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+      if yield_taint != nil { yield_taint.* = tie_val_or(yield_taint.*, bt) }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_EXPR || st.kind == checker.STMT_PANIC {
+    if st.expr != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_IF {
+    if st.expr != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+    }
+    if st.else_count > 0 && !in_branch && depth == 0 &&
+      tctx.local_count <= tctx.if_scratch_cap && tctx.local_field_used <= tctx.if_field_cap {
+      fcnt := tctx.local_field_used
+      scap := tctx.if_scratch_cap
+      fcap := tctx.if_field_cap
+      for li in 0..tctx.local_count { tctx.if_scratch[li] = tctx.locals[li] }
+      for fi in 0..fcnt { tctx.if_field_scratch[fi] = tctx.local_fields[fi] }
+      for j in 0..st.body_count {
+        tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, sid, j), false, yield_taint, depth + 1)
+      }
+      for li in 0..tctx.local_count { tctx.if_scratch[scap + li] = tctx.locals[li] }
+      for fi in 0..fcnt { tctx.if_field_scratch[fcap + fi] = tctx.local_fields[fi] }
+      for li in 0..tctx.local_count { tctx.locals[li] = tctx.if_scratch[li] }
+      for fi in 0..fcnt { tctx.local_fields[fi] = tctx.if_field_scratch[fi] }
+      for j in 0..st.else_count {
+        tie_walk_stmt(ctx, tctx, checker.stmt_else_child(ctx, sid, j), false, yield_taint, depth + 1)
+      }
+      for li in 0..tctx.local_count {
+        tctx.locals[li].whole = tie_val_or(tctx.locals[li].whole, tctx.if_scratch[scap + li].whole)
+        tctx.locals[li].alias_params |= tctx.if_scratch[scap + li].alias_params
+      }
+      for fi in 0..fcnt {
+        tctx.local_fields[fi] = tie_val_or(tctx.local_fields[fi], tctx.if_field_scratch[fcap + fi])
+      }
+      return
+    }
+    for j in 0..st.body_count {
+      tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, sid, j), true, yield_taint, depth + 1)
+    }
+    for j in 0..st.else_count {
+      tie_walk_stmt(ctx, tctx, checker.stmt_else_child(ctx, sid, j), true, yield_taint, depth + 1)
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_FOR {
+    if st.expr != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+    }
+    seq_before := tctx.taint_seq
+    tctx.loop_depth += 1
+    for j in 0..st.body_count {
+      tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, sid, j), true, yield_taint, depth + 1)
+    }
+    if tctx.loop_depth <= 2 && tctx.taint_seq != seq_before {
+      for j in 0..st.body_count {
+        tie_walk_stmt(ctx, tctx, checker.stmt_body_child(ctx, sid, j), true, yield_taint, depth + 1)
+      }
+    }
+    tctx.loop_depth -= 1
+    return
+  }
+
+  if st.kind == checker.STMT_CASE {
+    if st.expr != checker.NO_EXPR {
+      _ = tie_eval_expr(ctx, tctx, st.expr, in_branch, depth + 1)
+    }
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for j in 0..ac {
+        tie_walk_stmt(ctx, tctx, checker.stmt_case_arm_body_child(ctx, sid, a, j), true, yield_taint, depth + 1)
+      }
+    }
+    return
+  }
+}
+
+fn infer_fn_ties(ctx: *const checker.Context, tc: *TypeCache,
+  fn_ties: []FnTies, ret_summaries: []TieRetSummary, ret_field_pool: []TieVal,
+  fn_id: u32, fi: *const checker.FnInfo,
+  locals_buf: []TieLocal, local_fields: []TieVal,
+  if_scratch: []TieLocal, if_field_scratch: []TieVal,
+  if_cap: u32, if_fcap: u32) bool in region {
+  if fi.local_count == 0 { return false }
+
+  pcount := fi.param_count
+  if pcount > 32 { pcount = 32 }
+  any_ptr_param := (fi.flags & checker.FN_IN_REGION) != 0
+  for k in 0..pcount {
+    if any_ptr_param { break }
+    pi := checker.param_info(ctx, fn_id, k)
+    if type_has_region_ptrs(ctx, tc, pi.type_id, 0) ||
+      checker.type_info(ctx, pi.type_id).kind == checker.TYPE_PTR {
+      any_ptr_param = true
+    }
+  }
+  if !any_ptr_param { return false }
+
+  field_used: u32 = 0
+  for i in 0..fi.local_count {
+    lid := fi.local_start + i
+    lt := checker.local_type(ctx, lid)
+    stid: u32 = checker.NO_TYPE
+    fc := tie_struct_type_and_count(ctx, tc, lt, &stid)
+    if fc > 0 {
+      locals_buf[i] = TieLocal{
+        whole: tie_val_zero(),
+        alias_params: 0,
+        struct_tid: stid,
+        field_off: field_used,
+        field_count: fc,
+        track_fields: true,
+      }
+      for fi_idx in 0..#cast(u32, fc) {
+        local_fields[field_used + fi_idx] = tie_val_zero()
+      }
+      field_used += #cast(u32, fc)
+    } else {
+      locals_buf[i] = TieLocal{
+        whole: tie_val_zero(),
+        alias_params: 0,
+        struct_tid: checker.NO_TYPE,
+        field_off: NONE_U32,
+        field_count: 0,
+        track_fields: false,
+      }
+    }
+  }
+
+  for k in 0..pcount {
+    pi := checker.param_info(ctx, fn_id, k)
+    if pi.local_id < fi.local_start || pi.local_id >= fi.local_start + fi.local_count { continue }
+    idx := pi.local_id - fi.local_start
+    if type_has_region_ptrs(ctx, tc, pi.type_id, 0) {
+      locals_buf[idx].whole.content = 1 << k
+      locals_buf[idx].whole.addr = 1 << k
+    }
+    if checker.type_info(ctx, pi.type_id).kind == checker.TYPE_PTR {
+      locals_buf[idx].alias_params = 1 << k
+    }
+  }
+
+  ret_fc: u8 = 0
+  has_explicit_ret_tie := false
+  et_cnt := #cast(u32, fn_ties[fn_id].count)
+  for ti in 0..et_cnt {
+    te := fn_ties[fn_id].ties[ti]
+    if te.kind == 1 && (te.flags & TIE_FLAG_INFERRED) == 0 {
+      has_explicit_ret_tie = true
+      break
+    }
+  }
+  if !has_explicit_ret_tie && ret_summaries[fn_id].field_off != NONE_U32 {
+    ret_fc = tie_struct_field_count(ctx, tc, fi.return_type)
+  }
+  init_rd: u32 = 0
+  if (fi.flags & checker.FN_IN_REGION) != 0 { init_rd = 1 }
+
+  tctx := TieCtx{
+    tc: tc,
+    fn_ties: fn_ties,
+    ret_summaries: ret_summaries,
+    ret_field_pool: ret_field_pool,
+    fn_id: fn_id,
+    fi: fi.*,
+    local_start: fi.local_start,
+    local_count: fi.local_count,
+    locals: locals_buf,
+    local_fields: local_fields,
+    local_field_used: field_used,
+    if_scratch: if_scratch,
+    if_field_scratch: if_field_scratch,
+    if_scratch_cap: if_cap,
+    if_field_cap: if_fcap,
+    ret_has_fields: ret_fc > 0,
+    ret_field_count: ret_fc,
+    region_depth: init_rd,
+  }
+
+  for b in 0..fi.body_count {
+    tie_walk_stmt(ctx, &tctx, checker.fn_body_stmt(ctx, fn_id, b), false, nil, 0)
+  }
+  tie_record_owners(ctx, &tctx)
+
+  changed := false
+  rs := &ret_summaries[fn_id]
+  rt_ok := unwrap_ok_type(ctx, fi.return_type)
+  rt_td := checker.type_info(ctx, rt_ok)
+  if (fi.flags & checker.FN_IN_REGION) != 0 &&
+    (rt_td.kind == checker.TYPE_SLICE || (rt_td.flags & checker.TYPE_FLAG_DYN_ARRAY) != 0) {
+    if !rs.has_elem_info {
+      rs.has_elem_info = true
+      rs.ret_elem_in_region = tctx.ret_taint.elem_in_region
+      changed = true
+    } else if tctx.ret_taint.elem_in_region && !rs.ret_elem_in_region {
+      rs.ret_elem_in_region = true
+      changed = true
+    }
+  }
+  if tctx.ret_has_fields && rs.field_off != NONE_U32 {
+    if !rs.track_fields {
+      rs.track_fields = true
+      rs.field_count = tctx.ret_field_count
+      changed = true
+    }
+    for fi_idx in 0..#cast(u32, tctx.ret_field_count) {
+      off := rs.field_off + fi_idx
+      merged := tie_val_or(ret_field_pool[off], tctx.ret_fields[fi_idx])
+      if !tie_val_eq(merged, ret_field_pool[off]) {
+        ret_field_pool[off] = merged
+        changed = true
+      }
+    }
+  }
+
+  dst := &fn_ties[fn_id]
+  for k in 0..pcount {
+    bit: u32 = #cast(u32, 1) << k
+    if ((tctx.global_taint.content | tctx.global_taint.addr) & bit) != 0 {
+      fl := TIE_FLAG_INFERRED
+      if (tctx.global_taint.addr & bit) != 0 { fl = fl | TIE_FLAG_ADDR_ESCAPE }
+      if fn_add_tie(dst, 0, 0, #cast(u8, k), fl) { changed = true }
+    }
+    if ((tctx.ret_taint.content | tctx.ret_taint.addr) & bit) != 0 {
+      fl := TIE_FLAG_INFERRED
+      if (tctx.ret_taint.addr & bit) != 0 { fl = fl | TIE_FLAG_ADDR_ESCAPE }
+      if fn_add_tie(dst, 1, 0, #cast(u8, k), fl) { changed = true }
+    }
+  }
+  for own in 0..pcount {
+    pi := checker.param_info(ctx, fn_id, own)
+    ptd := checker.type_info(ctx, pi.type_id)
+    if ptd.kind != checker.TYPE_PTR || (ptd.flags & checker.TYPE_FLAG_CONST) != 0 { continue }
+    ot := tctx.owner_taint[own]
+    grows_container := (tctx.owner_container_reg_mask & (#cast(u32, 1) << own)) != 0
+    writes_field_reg := ot.in_region && !grows_container
+    reg_fl: u8 = 0
+    if grows_container { reg_fl = reg_fl | TIE_FLAG_OWNER_REGION }
+    if writes_field_reg { reg_fl = reg_fl | TIE_FLAG_OWNER_FIELD_REGION }
+    added_dep := false
+    deps := ot.content | ot.addr
+    for dep in 0..pcount {
+      if dep == own { continue }
+      dbit: u32 = #cast(u32, 1) << dep
+      if (deps & dbit) != 0 {
+        addr_fl: u8 = 0
+        if (ot.addr & dbit) != 0 { addr_fl = TIE_FLAG_ADDR_ESCAPE }
+        if fn_add_tie(dst, 2, #cast(u8, own), #cast(u8, dep), TIE_FLAG_INFERRED | reg_fl | addr_fl) {
+          changed = true
+        }
+        added_dep = true
+      }
+    }
+    if (grows_container || writes_field_reg) && !added_dep {
+      if fn_add_tie(dst, 3, #cast(u8, own), 0, TIE_FLAG_INFERRED | reg_fl) {
+        changed = true
+      }
+    }
+  }
+
+  return changed
+}
+
+// ============================================================================
+// Pass 2: Unified Region Safety, Active-Region & Tie Escape Verification
+// ============================================================================
+
+fn verify_local_is_param(vctx: *const VerifyCtx, lid: u32) bool {
+  if lid == NONE_U32 { return false }
+  for k in 0..vctx.param_count {
+    if vctx.param_locals[k] == lid { return true }
+  }
+  return false
+}
+
+fn verify_region_is_active_local(ctx: *const checker.Context, vctx: *const VerifyCtx, eid: u32) bool {
+  cur := eid
+  if cur == checker.NO_EXPR { return false }
+  e := checker.expr_info(ctx, cur)
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR {
+    cur = e.left
+    if cur == checker.NO_EXPR { return false }
+    e = checker.expr_info(ctx, cur)
+  }
+  if e.kind == checker.EXPR_LOCAL {
+    lid := e.extra
+    for i in 0..vctx.reg_depth {
+      if vctx.reg_stack[i].local_id == lid || vctx.reg_stack[i].in_target_local == lid {
+        return true
+      }
+    }
+  } else if e.kind == checker.EXPR_FIELD && e.left != checker.NO_EXPR {
+    owner := expr_root_local(ctx, e.left)
+    if owner != NONE_U32 {
+      for i in 0..vctx.reg_depth {
+        if vctx.reg_stack[i].owner_local == owner { return true }
+      }
+    }
+  }
+  return false
+}
+
+fn verify_expr_is_dangling(ctx: *const checker.Context, vctx: *const VerifyCtx, eid: u32) bool {
+  lid := expr_root_local(ctx, eid)
+  if lid == NONE_U32 || lid < vctx.local_start || lid >= vctx.local_start + vctx.local_count {
+    return false
+  }
+  return vctx.locals[lid - vctx.local_start].dangling_region
+}
+
+fn verify_thread_arg_lifetime(ctx: *const checker.Context, vctx: *const VerifyCtx,
+  eid: u32, guard: u32) LifeInfo in region {
+  out := LifeInfo{ depth: 0, owner: NONE_U32, stack: false }
+  if eid == checker.NO_EXPR || guard > 48 { return out }
+  e := checker.expr_info(ctx, eid)
+
+  // First check direct address/slice-of-local-array stack lifetimes.
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR && e.left != checker.NO_EXPR {
+    cur := e.left
+    through_ptr := false
+    for _ in 0..48 {
+      if cur == checker.NO_EXPR { break }
+      ce := checker.expr_info(ctx, cur)
+      if ce.kind == checker.EXPR_FIELD {
+        bt := checker.type_info(ctx, checker.expr_info(ctx, ce.left).type_id)
+        if bt.kind == checker.TYPE_PTR {
+          through_ptr = true
+          cur = ce.left
+          break
+        }
+        cur = ce.left
+      } else if ce.kind == checker.EXPR_INDEX {
+        bt := checker.type_info(ctx, checker.expr_info(ctx, ce.left).type_id)
+        if bt.kind == checker.TYPE_PTR || bt.kind == checker.TYPE_SLICE ||
+          (bt.flags & checker.TYPE_FLAG_DYN_ARRAY) != 0 {
+          through_ptr = true
+          cur = ce.left
+          break
+        }
+        cur = ce.left
+      } else if ce.kind == checker.EXPR_UNARY && ce.op == checker.OP_DEREF {
+        through_ptr = true
+        cur = ce.left
+        break
+      } else {
+        break
+      }
+    }
+    if through_ptr {
+      sub := verify_thread_arg_lifetime(ctx, vctx, cur, guard + 1)
+      return sub
+    }
+    if cur != checker.NO_EXPR {
+      ce := checker.expr_info(ctx, cur)
+      if ce.kind == checker.EXPR_LOCAL {
+        lid := ce.extra
+        is_p := verify_local_is_param(vctx, lid)
+        li := checker.local_info(ctx, lid)
+        sd: u32 = 0
+        if !is_p {
+          sd = li.depth + 1
+          out.stack = true
+        }
+        out.depth = sd
+        if lid >= vctx.local_start && lid < vctx.local_start + vctx.local_count {
+          pl := &vctx.locals[lid - vctx.local_start]
+          if pl.depth > out.depth {
+            out.depth = pl.depth
+            out.owner = pl.owner
+          } else if pl.depth > 0 && out.owner == NONE_U32 && pl.owner != NONE_U32 {
+            out.owner = pl.owner
+          }
+        }
+        return out
+      }
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_SLICE && e.left != checker.NO_EXPR {
+    bt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+    if bt.kind == checker.TYPE_ARRAY {
+      cur := e.left
+      for _ in 0..48 {
+        if cur == checker.NO_EXPR { break }
+        ce := checker.expr_info(ctx, cur)
+        if ce.kind == checker.EXPR_FIELD || ce.kind == checker.EXPR_INDEX {
+          pbt := checker.type_info(ctx, checker.expr_info(ctx, ce.left).type_id)
+          if pbt.kind == checker.TYPE_PTR || pbt.kind == checker.TYPE_SLICE ||
+            (pbt.flags & checker.TYPE_FLAG_DYN_ARRAY) != 0 {
+            return verify_thread_arg_lifetime(ctx, vctx, ce.left, guard + 1)
+          }
+          cur = ce.left
+        } else {
+          break
+        }
+      }
+      if cur != checker.NO_EXPR {
+        ce := checker.expr_info(ctx, cur)
+        if ce.kind == checker.EXPR_LOCAL {
+          lid := ce.extra
+          if !verify_local_is_param(vctx, lid) {
+            li := checker.local_info(ctx, lid)
+            out.depth = li.depth + 1
+            out.stack = true
+          }
+        }
+      }
+      return out
+    }
+    return verify_thread_arg_lifetime(ctx, vctx, e.left, guard + 1)
+  }
+
+  if e.kind == checker.EXPR_STRUCT || e.kind == checker.EXPR_ARRAY {
+    for i in 0..e.extra2 {
+      sub := verify_thread_arg_lifetime(ctx, vctx, checker.expr_item(ctx, eid, i), guard + 1)
+      if sub.depth > out.depth {
+        out.depth = sub.depth
+        out.owner = sub.owner
+      } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+        out.owner = sub.owner
+      }
+      if sub.stack { out.stack = true }
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_CAST ||
+    e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX ||
+    e.kind == checker.EXPR_TRY || e.kind == checker.EXPR_CATCH ||
+    (e.kind == checker.EXPR_UNARY && e.op == checker.OP_DEREF && type_has_ptrs(ctx, vctx.tc, e.type_id, 0)) {
+    if e.kind == checker.EXPR_CONVERT && checker.type_info(ctx, e.type_id).kind == checker.TYPE_ANY {
+      out.stack = true
+      if vctx.block_depth + 1 > out.depth { out.depth = vctx.block_depth + 1 }
+    }
+    sub := verify_thread_arg_lifetime(ctx, vctx, e.left, guard + 1)
+    if sub.depth > out.depth {
+      out.depth = sub.depth
+      out.owner = sub.owner
+    } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+      out.owner = sub.owner
+    }
+    if sub.stack { out.stack = true }
+  }
+  return out
+}
+
+fn verify_expr_region_info(ctx: *const checker.Context, vctx: *const VerifyCtx,
+  eid: u32, track_stack: bool, guard: u32) LifeInfo in region {
+  out := LifeInfo{ depth: 0, owner: NONE_U32, stack: false }
+  if eid == checker.NO_EXPR || guard > 48 { return out }
+  e := checker.expr_info(ctx, eid)
+  if !type_has_ptrs(ctx, vctx.tc, e.type_id, 0) { return out }
+
+  if e.kind == checker.EXPR_ALLOC {
+    if vctx.reg_depth > 0 {
+      out.depth = vctx.reg_stack[vctx.reg_depth - 1].depth
+      out.owner = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_CALL && e.extra < #cast(u32, vctx.fn_ties.len) {
+    if (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 && vctx.reg_depth > 0 {
+      out.depth = vctx.reg_stack[vctx.reg_depth - 1].depth
+      out.owner = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+    }
+    cft := &vctx.fn_ties[e.extra]
+    tcnt := #cast(u32, cft.count)
+    for ti in 0..tcnt {
+      te := cft.ties[ti]
+      if te.kind != 1 { continue }
+      dep := #cast(u32, te.dep_param)
+      if dep >= e.extra2 { continue }
+      addr_esc := (te.flags & TIE_FLAG_INFERRED) == 0 || (te.flags & TIE_FLAG_ADDR_ESCAPE) != 0
+      dep_e := checker.expr_item(ctx, eid, dep)
+      sub := verify_expr_region_info(ctx, vctx, dep_e, addr_esc, guard + 1)
+      if sub.owner == NONE_U32 {
+        dl := expr_root_local(ctx, dep_e)
+        if dl != NONE_U32 && struct_has_any_region_field(ctx, vctx.tc, checker.local_type(ctx, dl)) {
+          sub.owner = dl
+        }
+      }
+      if sub.depth > out.depth {
+        out.depth = sub.depth
+        out.owner = sub.owner
+      } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+        out.owner = sub.owner
+      }
+      if sub.stack && addr_esc { out.stack = true }
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_CALL_PTR {
+    if (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 && vctx.reg_depth > 0 {
+      out.depth = vctx.reg_stack[vctx.reg_depth - 1].depth
+      out.owner = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_LOCAL {
+    lid := e.extra
+    if lid >= vctx.local_start && lid < vctx.local_start + vctx.local_count {
+      pl := &vctx.locals[lid - vctx.local_start]
+      if pl.reassigned {
+        out.depth = pl.depth
+        out.owner = pl.owner
+        out.stack = pl.stack
+        return out
+      }
+      if pl.overwritten_fields != 0 && pl.init_call != checker.NO_EXPR {
+        ce := checker.expr_info(ctx, pl.init_call)
+        if ce.kind == checker.EXPR_CALL && ce.extra < #cast(u32, vctx.ret_summaries.len) {
+          rs := &vctx.ret_summaries[ce.extra]
+          if rs.track_fields && rs.field_off != NONE_U32 {
+            d := pl.written_depth
+            o := pl.written_owner
+            stk := pl.written_stack
+            fc := #cast(u32, rs.field_count)
+            for fi_idx in 0..fc {
+              if fi_idx >= 64 { break }
+              if (pl.overwritten_fields & (#cast(u64, 1) << #cast(u64, fi_idx))) != 0 { continue }
+              fv := vctx.ret_field_pool[rs.field_off + fi_idx]
+              if fv.in_region && pl.init_depth > d {
+                d = pl.init_depth
+                o = pl.init_owner
+              }
+              all := fv.content | fv.addr
+              for p in 0..ce.extra2 {
+                if p >= 32 { break }
+                if (all & (1 << p)) == 0 { continue }
+                addr_esc := (fv.addr & (1 << p)) != 0
+                sub := verify_expr_region_info(ctx, vctx, checker.expr_item(ctx, pl.init_call, p), addr_esc, guard + 1)
+                if sub.depth > d {
+                  d = sub.depth
+                  o = sub.owner
+                } else if o == NONE_U32 && sub.owner != NONE_U32 {
+                  o = sub.owner
+                }
+                if sub.stack && addr_esc { stk = true }
+              }
+            }
+            out.depth = d
+            out.owner = o
+            out.stack = stk
+            return out
+          }
+        }
+      }
+      out.depth = pl.depth
+      out.owner = pl.owner
+      out.stack = pl.stack
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_FIELD && e.left != checker.NO_EXPR {
+    if !type_has_region_ptrs(ctx, vctx.tc, e.type_id, 0) { return out }
+    base := checker.expr_info(ctx, e.left)
+    rf := struct_region_field(ctx, vctx.tc, base.type_id)
+    if rf != NONE_U32 && e.extra != rf {
+      if expr_is_global_storage(ctx, e.left, 0) { return out }
+      owner := expr_root_local(ctx, e.left)
+      idx := vctx.reg_depth
+      for idx > 0 {
+        idx -= 1
+        if owner != NONE_U32 && vctx.reg_stack[idx].owner_local == owner {
+          out.depth = vctx.reg_stack[idx].depth
+          out.owner = owner
+          return out
+        }
+      }
+      if owner != NONE_U32 && verify_local_is_param(vctx, owner) {
+        out.depth = 0
+        out.owner = owner
+        return out
+      }
+      if owner != NONE_U32 {
+        out.depth = checker.local_info(ctx, owner).depth + 2
+        out.owner = owner
+        return out
+      }
+      out.depth = vctx.block_depth + 1000
+      out.owner = owner
+      return out
+    }
+
+    if base.kind == checker.EXPR_LOCAL {
+      lid := base.extra
+      if lid >= vctx.local_start && lid < vctx.local_start + vctx.local_count {
+        pl := &vctx.locals[lid - vctx.local_start]
+        cid := pl.init_call
+        if cid != checker.NO_EXPR {
+          ce := checker.expr_info(ctx, cid)
+          if ce.kind == checker.EXPR_CALL && ce.extra < #cast(u32, vctx.ret_summaries.len) {
+            rs := &vctx.ret_summaries[ce.extra]
+            if rs.track_fields && rs.field_off != NONE_U32 && e.extra < #cast(u32, rs.field_count) {
+              fv := vctx.ret_field_pool[rs.field_off + e.extra]
+              if fv.in_region {
+                out.depth = pl.init_depth
+                out.owner = pl.init_owner
+              }
+              all := fv.content | fv.addr
+              for p in 0..ce.extra2 {
+                if p >= 32 { break }
+                if (all & (1 << p)) == 0 { continue }
+                addr_esc := (fv.addr & (1 << p)) != 0
+                sub := verify_expr_region_info(ctx, vctx, checker.expr_item(ctx, cid, p), track_stack && addr_esc, guard + 1)
+                if sub.depth > out.depth {
+                  out.depth = sub.depth
+                  out.owner = sub.owner
+                } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+                  out.owner = sub.owner
+                }
+                if sub.stack && addr_esc { out.stack = true }
+              }
+              return out
+            }
+          }
+        }
+      }
+    }
+
+    child_track := track_stack && checker.type_info(ctx, base.type_id).kind != checker.TYPE_PTR
+    return verify_expr_region_info(ctx, vctx, e.left, child_track, guard + 1)
+  }
+
+  if e.kind == checker.EXPR_GET || e.kind == checker.EXPR_SET {
+    if e.left != checker.NO_EXPR {
+      root := expr_root_local(ctx, e.left)
+      if root != NONE_U32 && root >= vctx.local_start && root < vctx.local_start + vctx.local_count {
+        pl := &vctx.locals[root - vctx.local_start]
+        out.depth = pl.depth
+        if pl.depth > 0 { out.owner = pl.owner }
+        return out
+      }
+      if e.kind == checker.EXPR_SET && vctx.reg_depth > 0 {
+        out.depth = vctx.reg_stack[vctx.reg_depth - 1].depth
+        out.owner = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+        return out
+      }
+      return verify_expr_region_info(ctx, vctx, e.left, track_stack, guard + 1)
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_INDEX || e.kind == checker.EXPR_SLICE ||
+    e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_CAST ||
+    e.kind == checker.EXPR_TRY || e.kind == checker.EXPR_CATCH ||
+    (e.kind == checker.EXPR_UNARY && e.op == checker.OP_DEREF) {
+    if (e.kind == checker.EXPR_INDEX || (e.kind == checker.EXPR_UNARY && e.op == checker.OP_DEREF)) &&
+      !type_has_region_ptrs(ctx, vctx.tc, e.type_id, 0) {
+      return out
+    }
+    if e.kind == checker.EXPR_INDEX && e.left != checker.NO_EXPR {
+      le := checker.expr_info(ctx, e.left)
+      if le.kind == checker.EXPR_LOCAL {
+        lid := le.extra
+        if lid >= vctx.local_start && lid < vctx.local_start + vctx.local_count {
+          pl := &vctx.locals[lid - vctx.local_start]
+          cid := pl.init_call
+          if !pl.reassigned && cid != checker.NO_EXPR {
+            ce := checker.expr_info(ctx, cid)
+            if ce.kind == checker.EXPR_CALL && ce.extra < #cast(u32, vctx.ret_summaries.len) {
+              rs := &vctx.ret_summaries[ce.extra]
+              if rs.has_elem_info && !rs.ret_elem_in_region {
+                cft := &vctx.fn_ties[ce.extra]
+                tcnt := #cast(u32, cft.count)
+                for ti in 0..tcnt {
+                  te := cft.ties[ti]
+                  if te.kind != 1 { continue }
+                  dep := #cast(u32, te.dep_param)
+                  if dep >= ce.extra2 { continue }
+                  addr_esc := (te.flags & TIE_FLAG_INFERRED) == 0 || (te.flags & TIE_FLAG_ADDR_ESCAPE) != 0
+                  sub := verify_expr_region_info(ctx, vctx, checker.expr_item(ctx, cid, dep), track_stack && addr_esc, guard + 1)
+                  if sub.depth > out.depth {
+                    out.depth = sub.depth
+                    out.owner = sub.owner
+                  } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+                    out.owner = sub.owner
+                  }
+                  if sub.stack && addr_esc { out.stack = true }
+                }
+                return out
+              }
+            }
+          }
+        }
+      }
+    }
+    child_track := track_stack && !(e.kind == checker.EXPR_UNARY && e.op == checker.OP_DEREF)
+    out = verify_expr_region_info(ctx, vctx, e.left, child_track, guard + 1)
+    if e.kind == checker.EXPR_CATCH && (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 && e.right != checker.NO_EXPR {
+      sub := verify_expr_region_info(ctx, vctx, e.right, child_track, guard + 1)
+      if sub.depth > out.depth {
+        out.depth = sub.depth
+        out.owner = sub.owner
+      } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+        out.owner = sub.owner
+      }
+      if sub.stack { out.stack = true }
+    }
+    return out
+  }
+
+  if (e.kind == checker.EXPR_IF || e.kind == checker.EXPR_CASE) && checker.expr_catch_body_count(ctx, eid) > 0 {
+    sid := checker.expr_catch_body_child(ctx, eid, 0)
+    st := checker.stmt_info(ctx, sid)
+    if st.kind == checker.STMT_IF {
+      for i in 0..st.body_count {
+        cs := checker.stmt_info(ctx, checker.stmt_body_child(ctx, sid, i))
+        if cs.kind == checker.STMT_YIELD && cs.expr != checker.NO_EXPR {
+          sub := verify_expr_region_info(ctx, vctx, cs.expr, track_stack, guard + 1)
+          if sub.depth > out.depth {
+            out.depth = sub.depth
+            out.owner = sub.owner
+          } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+            out.owner = sub.owner
+          }
+          if sub.stack { out.stack = true }
+        }
+      }
+      for i in 0..st.else_count {
+        cs := checker.stmt_info(ctx, checker.stmt_else_child(ctx, sid, i))
+        if cs.kind == checker.STMT_YIELD && cs.expr != checker.NO_EXPR {
+          sub := verify_expr_region_info(ctx, vctx, cs.expr, track_stack, guard + 1)
+          if sub.depth > out.depth {
+            out.depth = sub.depth
+            out.owner = sub.owner
+          } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+            out.owner = sub.owner
+          }
+          if sub.stack { out.stack = true }
+        }
+      }
+    } else if st.kind == checker.STMT_CASE {
+      for a in 0..st.case_arm_count {
+        ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+        for i in 0..ac {
+          cs := checker.stmt_info(ctx, checker.stmt_case_arm_body_child(ctx, sid, a, i))
+          if cs.kind == checker.STMT_YIELD && cs.expr != checker.NO_EXPR {
+            sub := verify_expr_region_info(ctx, vctx, cs.expr, track_stack, guard + 1)
+            if sub.depth > out.depth {
+              out.depth = sub.depth
+              out.owner = sub.owner
+            } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+              out.owner = sub.owner
+            }
+            if sub.stack { out.stack = true }
+          }
+        }
+      }
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_STRUCT || e.kind == checker.EXPR_ARRAY {
+    for i in 0..e.extra2 {
+      sub := verify_expr_region_info(ctx, vctx, checker.expr_item(ctx, eid, i), track_stack, guard + 1)
+      if sub.depth > out.depth {
+        out.depth = sub.depth
+        out.owner = sub.owner
+      } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+        out.owner = sub.owner
+      }
+      if sub.stack { out.stack = true }
+    }
+    return out
+  }
+
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR && e.left != checker.NO_EXPR {
+    out = verify_expr_region_info(ctx, vctx, e.left, false, guard + 1)
+    if track_stack {
+      sub := verify_thread_arg_lifetime(ctx, vctx, eid, 0)
+      if sub.stack { out.stack = true }
+    }
+    return out
+  }
+  return out
+}
+
+fn verify_dep_lifetime(ctx: *const checker.Context, vctx: *const VerifyCtx,
+  dep_e: u32, addr_esc: bool, guard: u32) LifeInfo in region {
+  out := LifeInfo{ depth: 0, owner: NONE_U32, stack: false }
+  if addr_esc {
+    out = verify_thread_arg_lifetime(ctx, vctx, dep_e, guard)
+  }
+  sub := verify_expr_region_info(ctx, vctx, dep_e, addr_esc, guard)
+  if sub.depth > out.depth {
+    out.depth = sub.depth
+    out.owner = sub.owner
+  } else if out.owner == NONE_U32 && sub.owner != NONE_U32 {
+    out.owner = sub.owner
+  }
+  if sub.stack && addr_esc { out.stack = true }
+  return out
+}
+
+fn emit_tie_notes(ctx: *const checker.Context, diag_id: u32, callee_id: u32,
+  kind: u8, own_idx: u32, dep_idx: u32, inferred: bool, dep_e: u32) {
+  if diag_id == checker.NO_DIAG { return }
+  cfi := checker.fn_info(ctx, callee_id)
+  mb_buf: [320]u8
+  mb := checker.msg_buf(mb_buf[0..320])
+  fname_buf: [128]u8
+  fn_len := checker.span_strip_name_to(ctx, cfi.name, fname_buf[0..128])
+
+  if kind == 0 && dep_idx < cfi.param_count {
+    dp := checker.param_info(ctx, callee_id, dep_idx).name
+    checker.msg_push(&mb, "'")
+    checker.msg_push_bytes(&mb, fname_buf[0..fn_len])
+    checker.msg_push(&mb, "' retains parameter '")
+    checker.msg_push_span(&mb, ctx, dp)
+    checker.msg_push(&mb, "' (")
+    if inferred {
+      checker.msg_push(&mb, "inferred global tie)")
+    } else {
+      checker.msg_push(&mb, "#meta(mem.TieGlobal))")
+    }
+    checker.diag_note(ctx, diag_id, cfi.name, checker.msg_str(&mb))
+  } else if kind == 1 && dep_idx < cfi.param_count {
+    dp := checker.param_info(ctx, callee_id, dep_idx).name
+    checker.msg_push(&mb, "'")
+    checker.msg_push_bytes(&mb, fname_buf[0..fn_len])
+    checker.msg_push(&mb, "' ties its return value to parameter '")
+    checker.msg_push_span(&mb, ctx, dp)
+    checker.msg_push(&mb, "' (")
+    if inferred {
+      checker.msg_push(&mb, "inferred return tie)")
+    } else {
+      checker.msg_push(&mb, "#meta(mem.TieReturn))")
+    }
+    checker.diag_note(ctx, diag_id, cfi.name, checker.msg_str(&mb))
+  } else if kind == 2 && own_idx < cfi.param_count && dep_idx < cfi.param_count {
+    op := checker.param_info(ctx, callee_id, own_idx).name
+    dp := checker.param_info(ctx, callee_id, dep_idx).name
+    checker.msg_push(&mb, "'")
+    checker.msg_push_bytes(&mb, fname_buf[0..fn_len])
+    checker.msg_push(&mb, "' retains parameter '")
+    checker.msg_push_span(&mb, ctx, dp)
+    checker.msg_push(&mb, "' into '")
+    checker.msg_push_span(&mb, ctx, op)
+    checker.msg_push(&mb, "' (")
+    if inferred {
+      checker.msg_push(&mb, "inferred tie)")
+    } else {
+      checker.msg_push(&mb, "#meta(mem.TieTo{ owner: \"")
+      checker.msg_push_span(&mb, ctx, op)
+      checker.msg_push(&mb, "\" }))")
+    }
+    checker.diag_note(ctx, diag_id, cfi.name, checker.msg_str(&mb))
+  } else if kind == 3 && own_idx < cfi.param_count {
+    op := checker.param_info(ctx, callee_id, own_idx).name
+    checker.msg_push(&mb, "'")
+    checker.msg_push_bytes(&mb, fname_buf[0..fn_len])
+    checker.msg_push(&mb, "' allocates from the active region into '")
+    checker.msg_push_span(&mb, ctx, op)
+    checker.msg_push(&mb, "'")
+    checker.diag_note(ctx, diag_id, cfi.name, checker.msg_str(&mb))
+  }
+
+  if dep_e != checker.NO_EXPR {
+    loc := expr_root_local(ctx, dep_e)
+    if loc != NONE_U32 {
+      lspan := checker.local_info(ctx, loc).name
+      if lspan.end > lspan.start {
+        mb2_buf: [256]u8
+        mb2 := checker.msg_buf(mb2_buf[0..256])
+        checker.msg_push(&mb2, "escaping value originates from '")
+        checker.msg_push_span(&mb2, ctx, lspan)
+        checker.msg_push(&mb2, "' declared here")
+        checker.diag_note(ctx, diag_id, lspan, checker.msg_str(&mb2))
+      }
+    }
+  }
+}
+
+fn verify_call_ties(ctx: *const checker.Context, vctx: *VerifyCtx, eid: u32) in region {
+  ce := checker.expr_info(ctx, eid)
+  if ce.kind != checker.EXPR_CALL || ce.extra >= #cast(u32, vctx.fn_ties.len) { return }
+  cft := &vctx.fn_ties[ce.extra]
+  tcnt := #cast(u32, cft.count)
+  if tcnt == 0 { return }
+
+  call_span := ce.span
+  in_reg := vctx.reg_depth > 0
+  active_d: u32 = 0
+  active_o := NONE_U32
+  if in_reg {
+    active_d = vctx.reg_stack[vctx.reg_depth - 1].depth
+    active_o = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+  }
+  callee_in_reg := (ce.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0
+
+  checked_owners: [16]u32
+  checked_owner_count: u32 = 0
+
+  for ti in 0..tcnt {
+    te := cft.ties[ti]
+    kind := te.kind
+    own_idx := #cast(u32, te.owner_param)
+    dep_idx := #cast(u32, te.dep_param)
+    flags := te.flags
+    inferred := (flags & TIE_FLAG_INFERRED) != 0
+    addr_esc := !inferred || (flags & TIE_FLAG_ADDR_ESCAPE) != 0
+
+    if kind == 0 {
+      if dep_idx >= ce.extra2 { continue }
+      dep_e := checker.expr_item(ctx, eid, dep_idx)
+      dl := verify_dep_lifetime(ctx, vctx, dep_e, addr_esc, 0)
+      did := checker.NO_DIAG
+      if dl.stack {
+        did = checker.error_at(ctx, call_span,
+          "retained argument references local stack storage that does not outlive the call")
+      } else if dl.depth > 0 && dl.owner != NONE_U32 {
+        did = checker.error_at(ctx, call_span,
+          "retained argument borrows from a struct-owned region that may not outlive the call")
+      } else if dl.depth > 0 {
+        did = checker.error_at(ctx, call_span,
+          "retained argument escapes its enclosing region")
+      }
+      if did != checker.NO_DIAG {
+        emit_tie_notes(ctx, did, ce.extra, kind, own_idx, dep_idx, inferred, dep_e)
+      }
+    } else if kind == 1 {
+      if dep_idx >= ce.extra2 { continue }
+      dep_e := checker.expr_item(ctx, eid, dep_idx)
+      if !inferred {
+        if in_reg {
+          dl := verify_dep_lifetime(ctx, vctx, dep_e, true, 0)
+          did := checker.NO_DIAG
+          if dl.depth > 0 && dl.owner != NONE_U32 && dl.owner != active_o {
+            did = checker.error_at(ctx, call_span,
+              "retained argument borrows from a struct-owned region that may not outlive the returned value")
+          } else if dl.depth > active_d {
+            did = checker.error_at(ctx, call_span,
+              "retained argument escapes its enclosing region or block")
+          }
+          if did != checker.NO_DIAG {
+            emit_tie_notes(ctx, did, ce.extra, kind, own_idx, dep_idx, false, dep_e)
+          }
+        }
+      } else {
+        if verify_expr_is_dangling(ctx, vctx, dep_e) {
+          did := checker.error_at(ctx, call_span,
+            "retained argument references an inner-region allocation whose region has already ended")
+          emit_tie_notes(ctx, did, ce.extra, kind, own_idx, dep_idx, true, dep_e)
+        }
+      }
+    } else if (kind == 2 || kind == 3) && own_idx < ce.extra2 {
+      own_e := checker.expr_item(ctx, eid, own_idx)
+      scope_loc := expr_root_local(ctx, own_e)
+      scope_d: u32 = 0
+      scope_owner := NONE_U32
+      scope_is_param := false
+      own_is_global := tie_is_global_container(ctx, own_e)
+
+      if scope_loc != NONE_U32 {
+        sli := checker.local_info(ctx, scope_loc)
+        scope_d = sli.depth + 1
+        scope_is_param = verify_local_is_param(vctx, scope_loc)
+        if scope_is_param {
+          if (vctx.fi.flags & checker.FN_IN_REGION) != 0 { scope_d = 1 } else { scope_d = 0 }
+        } else if scope_loc >= vctx.local_start && scope_loc < vctx.local_start + vctx.local_count {
+          pl := &vctx.locals[scope_loc - vctx.local_start]
+          if checker.type_info(ctx, sli.type_id).kind == checker.TYPE_PTR &&
+            pl.depth > 0 && pl.depth < scope_d {
+            scope_d = pl.depth
+          }
+          if pl.depth > 0 { scope_owner = pl.owner }
+          if scope_owner == NONE_U32 { scope_owner = pl.owner }
+        }
+      }
+
+      local_in_active := !scope_is_param && scope_loc != NONE_U32 && scope_d >= active_d
+
+      // Check active-region retention into owner (`#tie(owner, dep)` on `in region` or inferred OWNER_REGION).
+      owner_reg_check := (!inferred && kind == 2 && callee_in_reg) ||
+        (inferred && (flags & TIE_FLAG_OWNER_REGION) != 0)
+      owner_field_reg_check := inferred && !owner_reg_check && (flags & TIE_FLAG_OWNER_FIELD_REGION) != 0
+
+      if owner_reg_check && in_reg {
+        owner_seen := false
+        for oi in 0..checked_owner_count {
+          if checked_owners[oi] == own_idx {
+            owner_seen = true
+            break
+          }
+        }
+        if !owner_seen && checked_owner_count < 16 {
+          checked_owners[checked_owner_count] = own_idx
+          checked_owner_count += 1
+          if own_is_global {
+            checker.error(ctx, call_span, "cannot store region-allocated value into a global")
+          } else if active_o != NONE_U32 && scope_loc != active_o && scope_owner != active_o {
+            if !local_in_active {
+              did := checker.error_at(ctx, call_span,
+                "cannot retain into an outer owner from inside 'in x.mem'")
+              if !inferred && dep_idx < ce.extra2 {
+                emit_tie_notes(ctx, did, ce.extra, kind, own_idx, dep_idx, false, checker.expr_item(ctx, eid, dep_idx))
+              }
+            } else if scope_loc >= vctx.local_start && scope_loc < vctx.local_start + vctx.local_count {
+              pl := &vctx.locals[scope_loc - vctx.local_start]
+              pl.init_call = checker.NO_EXPR
+              pl.overwritten_fields = 0
+              if active_d > pl.depth || (active_d == pl.depth && pl.owner == NONE_U32) {
+                pl.depth = active_d
+                pl.owner = active_o
+              }
+            }
+          } else if active_o == NONE_U32 && scope_d > 0 && active_d > scope_d {
+            did := checker.error_at(ctx, call_span,
+              "cannot call retaining function inside a shorter-lived inner region than its owner")
+            if !inferred && dep_idx < ce.extra2 {
+              emit_tie_notes(ctx, did, ce.extra, kind, own_idx, dep_idx, false, checker.expr_item(ctx, eid, dep_idx))
+            }
+          }
+        }
+      } else if owner_field_reg_check && in_reg {
+        if own_is_global {
+          checker.error(ctx, call_span, "cannot store region-allocated value into a global")
+        } else if active_o != NONE_U32 && scope_loc != active_o && scope_owner != active_o {
+          if !local_in_active {
+            checker.error(ctx, call_span, "cannot retain into an outer owner from inside 'in x.mem'")
+          } else if scope_loc >= vctx.local_start && scope_loc < vctx.local_start + vctx.local_count {
+            pl := &vctx.locals[scope_loc - vctx.local_start]
+            pl.init_call = checker.NO_EXPR
+            pl.overwritten_fields = 0
+            if active_d > pl.depth || (active_d == pl.depth && pl.owner == NONE_U32) {
+              pl.depth = active_d
+              pl.owner = active_o
+            }
+          }
+        } else if active_o == NONE_U32 && scope_is_param && active_d > scope_d {
+          checker.error(ctx, call_span, "cannot store inner-region allocation into a caller's parameter")
+        } else if active_o == NONE_U32 && scope_d > 0 && active_d > scope_d &&
+          scope_loc != NONE_U32 && scope_loc >= vctx.local_start && scope_loc < vctx.local_start + vctx.local_count {
+          pl := &vctx.locals[scope_loc - vctx.local_start]
+          pl.init_call = checker.NO_EXPR
+          pl.overwritten_fields = 0
+          if active_d > pl.depth {
+            pl.depth = active_d
+            pl.owner = active_o
+          }
+        }
+      }
+
+      if kind == 2 && dep_idx < ce.extra2 {
+        dep_e := checker.expr_item(ctx, eid, dep_idx)
+        dl := verify_dep_lifetime(ctx, vctx, dep_e, addr_esc, 0)
+        did := checker.NO_DIAG
+        if own_is_global {
+          if dl.stack {
+            did = checker.error_at(ctx, call_span,
+              "retained argument references local stack storage that does not outlive the call")
+          } else if dl.depth > 0 {
+            did = checker.error_at(ctx, call_span,
+              "cannot store region-allocated value into a global")
+          }
+        } else if dl.depth > 0 && dl.owner != NONE_U32 && dl.owner != active_o &&
+          dl.owner != scope_loc && dl.owner != scope_owner {
+          did = checker.error_at(ctx, call_span,
+            "retained argument borrows from a struct-owned region that may not outlive its owner")
+        } else if scope_is_param && dl.stack {
+          did = checker.error_at(ctx, call_span,
+            "retained argument references function-local storage passed into a caller's owner")
+        } else if (!inferred && in_reg && dl.depth > active_d) ||
+          (scope_d > 0 && dl.depth > scope_d &&
+            (dl.owner == NONE_U32 || (dl.owner != scope_loc && dl.owner != scope_owner))) {
+          did = checker.error_at(ctx, call_span,
+            "retained argument escapes its enclosing region or block into an outer owner")
+        }
+        if did != checker.NO_DIAG {
+          emit_tie_notes(ctx, did, ce.extra, kind, own_idx, dep_idx, inferred, dep_e)
+        }
+      }
+    }
+  }
+}
+
+fn verify_container_insert(ctx: *const checker.Context, vctx: *VerifyCtx,
+  container_e: u32, val_e: u32, span: checker.Span,
+  is_push: bool, is_key: bool, check_active_reg: bool) in region {
+  src_loc := expr_root_local(ctx, container_e)
+  td: u32 = 0
+  src_is_param := false
+  if src_loc != NONE_U32 {
+    td = checker.local_info(ctx, src_loc).depth + 1
+    src_is_param = verify_local_is_param(vctx, src_loc)
+    if src_is_param {
+      if (vctx.fi.flags & checker.FN_IN_REGION) != 0 { td = 1 } else { td = 0 }
+    }
+  }
+
+  active_d: u32 = 0
+  active_o := NONE_U32
+  if vctx.reg_depth > 0 {
+    active_d = vctx.reg_stack[vctx.reg_depth - 1].depth
+    active_o = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+  }
+  local_in_active := !src_is_param && src_loc != NONE_U32 && td >= active_d
+
+  if check_active_reg && vctx.reg_depth > 0 {
+    if active_o != NONE_U32 {
+      if src_loc != active_o && !local_in_active {
+        if is_push {
+          checker.error(ctx, span, "cannot #push into a container owned by another scope from inside 'in x.mem'")
+        } else {
+          checker.error(ctx, span, "cannot #set into a map owned by another scope from inside 'in x.mem'")
+        }
+      }
+    } else if active_d > td && td > 0 {
+      if is_push {
+        checker.error(ctx, span, "cannot #push into an outer dynamic array from a shorter-lived inner region")
+      } else {
+        checker.error(ctx, span, "cannot #set into an outer map from a shorter-lived inner region")
+      }
+    }
+    if local_in_active && src_loc >= vctx.local_start && src_loc < vctx.local_start + vctx.local_count {
+      pl := &vctx.locals[src_loc - vctx.local_start]
+      if pl.depth < active_d {
+        pl.depth = active_d
+        pl.owner = active_o
+      }
+    }
+  }
+
+  vl := verify_expr_region_info(ctx, vctx, val_e, false, 0)
+  if vl.depth > 0 {
+    if vl.owner != NONE_U32 && src_loc != vl.owner && !(vl.owner == active_o && local_in_active) {
+      if is_push {
+        checker.error(ctx, span, "cannot #push value allocated in one entity's region into another container")
+      } else if is_key {
+        checker.error(ctx, span, "cannot store key allocated in one entity's region into another map")
+      } else {
+        checker.error(ctx, span, "cannot store value allocated in one entity's region into another map")
+      }
+    } else if vl.owner == NONE_U32 && vl.depth > td && td > 0 {
+      if is_push {
+        checker.error(ctx, span, "#push value escapes its enclosing region into an outer dynamic array")
+      } else if is_key {
+        checker.error(ctx, span, "#set key escapes its enclosing region into an outer map")
+      } else {
+        checker.error(ctx, span, "#set value escapes its enclosing region into an outer map")
+      }
+    }
+  }
+}
+
+fn verify_expr(ctx: *const checker.Context, vctx: *VerifyCtx, eid: u32,
+  depth: u32, as_lvalue: bool) in region {
+  if eid == checker.NO_EXPR || depth > 64 { return }
+  e := checker.expr_info(ctx, eid)
+
+  if e.kind == checker.EXPR_TAKE && e.left != checker.NO_EXPR {
+    lt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+    is_reg := lt.kind == checker.TYPE_REGION ||
+      (lt.kind == checker.TYPE_PTR && checker.type_info(ctx, lt.elem).kind == checker.TYPE_REGION)
+    if is_reg && verify_region_is_active_local(ctx, vctx, e.left) {
+      checker.error(ctx, e.span, "cannot #take an active lexical or 'in region' handle")
+    }
+    verify_expr(ctx, vctx, e.left, depth + 1, false)
+    return
+  }
+
+  if e.kind == checker.EXPR_CLEAR && e.left != checker.NO_EXPR {
+    lt := checker.type_info(ctx, checker.expr_info(ctx, e.left).type_id)
+    is_reg := lt.kind == checker.TYPE_PTR && (lt.flags & checker.TYPE_FLAG_CONST) == 0 &&
+      checker.type_info(ctx, lt.elem).kind == checker.TYPE_REGION
+    if is_reg && verify_region_is_active_local(ctx, vctx, e.left) {
+      checker.error(ctx, e.span, "cannot #clear a region while it is active in this scope")
+    }
+    verify_expr(ctx, vctx, e.left, depth + 1, false)
+    return
+  }
+
+  if e.kind == checker.EXPR_CALL {
+    for i in 0..e.extra2 {
+      verify_expr(ctx, vctx, checker.expr_item(ctx, eid, i), depth + 1, false)
+    }
+    verify_call_ties(ctx, vctx, eid)
+    return
+  }
+
+  if e.kind == checker.EXPR_PUSH {
+    verify_expr(ctx, vctx, e.left, depth + 1, false)
+    verify_expr(ctx, vctx, e.right, depth + 1, false)
+    verify_container_insert(ctx, vctx, e.left, e.right, e.span, true, false, true)
+    return
+  }
+
+  if e.kind == checker.EXPR_SET {
+    verify_expr(ctx, vctx, e.left, depth + 1, false)
+    verify_expr(ctx, vctx, e.right, depth + 1, false)
+    verify_container_insert(ctx, vctx, e.left, e.right, e.span, false, true, true)
+    if e.extra2 > 0 {
+      val_e := checker.expr_item(ctx, eid, 0)
+      verify_expr(ctx, vctx, val_e, depth + 1, false)
+      verify_container_insert(ctx, vctx, e.left, val_e, e.span, false, false, false)
+    }
+    return
+  }
+
+  if !as_lvalue && e.kind == checker.EXPR_FIELD && e.left != checker.NO_EXPR {
+    if type_has_region_ptrs(ctx, vctx.tc, e.type_id, 0) && verify_expr_is_dangling(ctx, vctx, e.left) {
+      checker.error(ctx, e.span,
+        "field references an inner-region allocation whose region has already ended")
+    }
+  }
+
+  if !as_lvalue && e.kind == checker.EXPR_UNARY && e.op == checker.OP_DEREF && e.left != checker.NO_EXPR {
+    if type_has_region_ptrs(ctx, vctx.tc, e.type_id, 0) && verify_expr_is_dangling(ctx, vctx, e.left) {
+      checker.error(ctx, e.span,
+        "dereference reads an inner-region allocation whose region has already ended")
+    }
+  }
+
+  cb_cnt := checker.expr_catch_body_count(ctx, eid)
+  if cb_cnt > 0 {
+    verify_expr(ctx, vctx, e.left, depth + 1, false)
+    pushed_y := false
+    if vctx.yield_depth < 16 {
+      yd: u32 = 0
+      if vctx.reg_depth > 0 { yd = vctx.reg_stack[vctx.reg_depth - 1].depth }
+      vctx.yield_reg_stack[vctx.yield_depth] = yd
+      vctx.yield_depth += 1
+      pushed_y = true
+    }
+    for i in 0..cb_cnt {
+      verify_stmt(ctx, vctx, checker.expr_catch_body_child(ctx, eid, i), depth + 1)
+    }
+    if pushed_y { vctx.yield_depth -= 1 }
+    return
+  }
+
+  verify_expr(ctx, vctx, e.left, depth + 1, as_lvalue && e.kind == checker.EXPR_FIELD)
+  verify_expr(ctx, vctx, e.right, depth + 1, false)
+  if e.kind == checker.EXPR_SLICE && e.extra != checker.NO_EXPR {
+    verify_expr(ctx, vctx, e.extra, depth + 1, false)
+  }
+  for i in 0..e.extra2 {
+    verify_expr(ctx, vctx, checker.expr_item(ctx, eid, i), depth + 1, false)
+  }
+}
+
+fn verify_stmt(ctx: *const checker.Context, vctx: *VerifyCtx, sid: u32, depth: u32) in region {
+  if depth > 96 { return }
+  st := checker.stmt_info(ctx, sid)
+
+  if st.kind == checker.STMT_REGION || st.kind == checker.STMT_IN {
+    verify_expr(ctx, vctx, st.expr, depth + 1, false)
+    rlid := st.local_id
+    pushed := false
+    if rlid != NONE_U32 && vctx.reg_depth < 64 {
+      rli := checker.local_info(ctx, rlid)
+      frame_d := rli.region_depth
+      frame_o := rli.region_owner
+      in_tgt := NONE_U32
+      if st.kind == checker.STMT_IN && st.expr != checker.NO_EXPR {
+        ie := checker.expr_info(ctx, st.expr)
+        if ie.kind == checker.EXPR_LOCAL {
+          in_tgt = ie.extra
+          tgt_ty := checker.type_info(ctx, checker.local_info(ctx, in_tgt).type_id)
+          if tgt_ty.kind == checker.TYPE_PTR {
+            if in_tgt >= vctx.local_start && in_tgt < vctx.local_start + vctx.local_count {
+              tpl := &vctx.locals[in_tgt - vctx.local_start]
+              frame_d = tpl.depth
+              frame_o = tpl.owner
+            } else {
+              frame_d = 0
+              frame_o = NONE_U32
+            }
+          }
+        } else if ie.kind == checker.EXPR_UNARY && ie.op == checker.OP_ADDR && ie.left != checker.NO_EXPR {
+          le := checker.expr_info(ctx, ie.left)
+          if le.kind == checker.EXPR_LOCAL { in_tgt = le.extra }
+        }
+      }
+      vctx.reg_stack[vctx.reg_depth] = RegFrame{
+        local_id: rlid,
+        in_target_local: in_tgt,
+        depth: frame_d,
+        owner_local: frame_o,
+        is_caller_param: false,
+      }
+      vctx.reg_depth += 1
+      pushed = true
+    }
+    vctx.block_depth += 1
+    for j in 0..st.body_count {
+      verify_stmt(ctx, vctx, checker.stmt_body_child(ctx, sid, j), depth + 1)
+    }
+    vctx.block_depth -= 1
+    if pushed {
+      exited_d := vctx.reg_stack[vctx.reg_depth - 1].depth
+      exited_o := vctx.reg_stack[vctx.reg_depth - 1].owner_local
+      vctx.reg_depth -= 1
+      if st.kind == checker.STMT_REGION && exited_o == NONE_U32 {
+        for li in 0..vctx.local_count {
+          if vctx.locals[li].owner == NONE_U32 && vctx.locals[li].depth >= exited_d {
+            vctx.locals[li].dangling_region = true
+          }
+        }
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_LOCAL {
+    if st.expr != checker.NO_EXPR {
+      verify_expr(ctx, vctx, st.expr, depth + 1, false)
+      et := checker.expr_info(ctx, st.expr).type_id
+      if type_has_ptrs(ctx, vctx.tc, et, 0) {
+        vl := verify_expr_region_info(ctx, vctx, st.expr, false, 0)
+        if vl.depth >= 1000 {
+          checker.error(ctx, st.span,
+            "cannot store borrowed reference from a temporary region-owning struct in a local; bind the struct to a local first or use 'mem.clone(...)'")
+          vl.depth = 0
+        }
+        if st.local_id >= vctx.local_start && st.local_id < vctx.local_start + vctx.local_count {
+          pl := &vctx.locals[st.local_id - vctx.local_start]
+          if vl.depth > pl.depth {
+            pl.depth = vl.depth
+            pl.owner = vl.owner
+          } else if pl.owner == NONE_U32 && vl.owner != NONE_U32 {
+            pl.owner = vl.owner
+          }
+          if vl.stack { pl.stack = true }
+          raw := unwrap_value_expr(ctx, st.expr)
+          if raw != checker.NO_EXPR {
+            re := checker.expr_info(ctx, raw)
+            if re.kind == checker.EXPR_CALL && re.extra < #cast(u32, vctx.ret_summaries.len) {
+              rs := &vctx.ret_summaries[re.extra]
+              if rs.track_fields || rs.has_elem_info {
+                pl.init_call = raw
+                if vctx.reg_depth > 0 {
+                  pl.init_depth = vctx.reg_stack[vctx.reg_depth - 1].depth
+                  pl.init_owner = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+                } else {
+                  pl.init_depth = 0
+                  pl.init_owner = NONE_U32
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_ASSIGN {
+    verify_expr(ctx, vctx, st.target, depth + 1, st.op == checker.OP_NONE)
+    verify_expr(ctx, vctx, st.expr, depth + 1, false)
+    if st.target == checker.NO_EXPR {
+      if st.local_id == NONE_U32 { return }
+      ln := checker.local_info(ctx, st.local_id).name
+      if ln.end - ln.start == 1 && checker.span_eq(ctx, ln, "_") { return }
+    }
+    if st.expr == checker.NO_EXPR { return }
+    et := checker.expr_info(ctx, st.expr).type_id
+    if !type_has_ptrs(ctx, vctx.tc, et, 0) { return }
+
+    vl := verify_expr_region_info(ctx, vctx, st.expr, false, 0)
+
+    if st.target == checker.NO_EXPR &&
+      st.local_id >= vctx.local_start && st.local_id < vctx.local_start + vctx.local_count {
+      pl := &vctx.locals[st.local_id - vctx.local_start]
+      pl.init_call = checker.NO_EXPR
+      pl.overwritten_fields = 0
+      if !vctx.in_branch {
+        pl.reassigned = true
+        pl.dangling_region = false
+        pl.depth = vl.depth
+        pl.owner = vl.owner
+        pl.stack = vl.stack
+      } else {
+        if vl.depth > pl.depth {
+          pl.depth = vl.depth
+          pl.owner = vl.owner
+        } else if pl.owner == NONE_U32 && vl.owner != NONE_U32 {
+          pl.owner = vl.owner
+        }
+        if vl.stack { pl.stack = true }
+      }
+    }
+
+    if st.target != checker.NO_EXPR {
+      te := checker.expr_info(ctx, st.target)
+      if te.kind == checker.EXPR_FIELD && te.left != checker.NO_EXPR {
+        le := checker.expr_info(ctx, te.left)
+        if le.kind == checker.EXPR_LOCAL && te.extra < 64 {
+          flid := le.extra
+          if flid >= vctx.local_start && flid < vctx.local_start + vctx.local_count {
+            pl := &vctx.locals[flid - vctx.local_start]
+            if !vctx.in_branch {
+              pl.overwritten_fields = pl.overwritten_fields | (#cast(u64, 1) << #cast(u64, te.extra))
+            }
+            if vl.depth > pl.written_depth {
+              pl.written_depth = vl.depth
+              pl.written_owner = vl.owner
+            }
+            if vl.stack { pl.written_stack = true }
+          }
+        }
+      }
+    }
+
+    if st.target != checker.NO_EXPR && expr_is_global_storage(ctx, st.target, 0) {
+      if vl.stack {
+        checker.error(ctx, st.span, "cannot store a thread handle capturing function-local storage in a global")
+      } else if vl.depth > 0 {
+        checker.error(ctx, st.span, "cannot store region-allocated value into a global")
+      }
+      return
+    }
+
+    if vl.depth > 0 {
+      t_local := st.local_id
+      if st.target != checker.NO_EXPR { t_local = expr_root_local(ctx, st.target) }
+      active_d: u32 = 0
+      active_o := NONE_U32
+      if vctx.reg_depth > 0 {
+        active_d = vctx.reg_stack[vctx.reg_depth - 1].depth
+        active_o = vctx.reg_stack[vctx.reg_depth - 1].owner_local
+      }
+      td: u32 = 0
+      is_param := false
+      t_depth: u32 = 0
+      if t_local != NONE_U32 {
+        tli := checker.local_info(ctx, t_local)
+        t_depth = tli.depth
+        td = tli.depth + 1
+        is_param = verify_local_is_param(vctx, t_local)
+        if is_param {
+          if (vctx.fi.flags & checker.FN_IN_REGION) != 0 { td = 1 } else { td = 0 }
+        }
+      }
+
+      if st.target == checker.NO_EXPR {
+        // Direct assignment to local `x = expr`.
+        if vl.depth > td || (vl.owner != NONE_U32 && t_local != NONE_U32 && !is_param &&
+            t_depth < vctx.block_depth &&
+            !(vl.owner != NONE_U32 &&
+            !struct_has_any_region_field(ctx, vctx.tc, checker.local_type(ctx, t_local)) &&
+            (verify_local_is_param(vctx, vl.owner) || t_depth >= checker.local_info(ctx, vl.owner).depth))) {
+          checker.error(ctx, st.span, "value escapes its enclosing region into an outer target")
+        }
+      } else {
+        local_in_active := t_local != NONE_U32 && !is_param && td >= active_d
+        if vl.owner != NONE_U32 && t_local != vl.owner && !(vl.owner == active_o && local_in_active) {
+          checker.error(ctx, st.span,
+            "cannot store value allocated in one entity's region into another target")
+        } else if vl.owner == NONE_U32 && vl.depth > td {
+          checker.error(ctx, st.span, "value escapes its enclosing region into an outer target")
+        }
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_RETURN || st.kind == checker.STMT_FAIL {
+    if st.expr != checker.NO_EXPR {
+      verify_expr(ctx, vctx, st.expr, depth + 1, false)
+      et := checker.expr_info(ctx, st.expr).type_id
+      if type_has_ptrs(ctx, vctx.tc, et, 0) {
+        vl := verify_expr_region_info(ctx, vctx, st.expr, false, 0)
+        max_ret: u32 = 0
+        if (vctx.fi.flags & checker.FN_IN_REGION) != 0 { max_ret = 1 }
+        if vl.stack {
+          checker.error(ctx, st.span,
+            "returned value escapes its enclosing region (captures function-local stack storage)")
+        } else if vl.depth > max_ret {
+          msg := "returned value escapes its enclosing region"
+          if st.kind == checker.STMT_FAIL { msg = "error value escapes its enclosing region" }
+          did := checker.error_at(ctx, st.span, msg)
+          loc := expr_root_local(ctx, st.expr)
+          if loc != NONE_U32 {
+            lspan := checker.local_info(ctx, loc).name
+            if lspan.end > lspan.start {
+              mb_buf: [256]u8
+              mb := checker.msg_buf(mb_buf[0..256])
+              checker.msg_push(&mb, "escaping value originates from '")
+              checker.msg_push_span(&mb, ctx, lspan)
+              checker.msg_push(&mb, "' declared here")
+              checker.diag_note(ctx, did, lspan, checker.msg_str(&mb))
+            }
+          }
+        }
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_YIELD {
+    if st.expr != checker.NO_EXPR {
+      verify_expr(ctx, vctx, st.expr, depth + 1, false)
+      et := checker.expr_info(ctx, st.expr).type_id
+      if type_has_ptrs(ctx, vctx.tc, et, 0) && vctx.yield_depth > 0 {
+        vl := verify_expr_region_info(ctx, vctx, st.expr, false, 0)
+        max_yd := vctx.yield_reg_stack[vctx.yield_depth - 1]
+        if vl.depth > max_yd {
+          checker.error(ctx, st.span, "yielded value escapes its enclosing region")
+        }
+      }
+    }
+    return
+  }
+
+  if st.kind == checker.STMT_EXPR || st.kind == checker.STMT_BREAK || st.kind == checker.STMT_PANIC {
+    verify_expr(ctx, vctx, st.expr, depth + 1, false)
+    return
+  }
+
+  if st.kind == checker.STMT_IF {
+    verify_expr(ctx, vctx, st.expr, depth + 1, false)
+    prev_br := vctx.in_branch
+    vctx.in_branch = true
+    vctx.block_depth += 1
+    for j in 0..st.body_count {
+      verify_stmt(ctx, vctx, checker.stmt_body_child(ctx, sid, j), depth + 1)
+    }
+    for j in 0..st.else_count {
+      verify_stmt(ctx, vctx, checker.stmt_else_child(ctx, sid, j), depth + 1)
+    }
+    vctx.block_depth -= 1
+    vctx.in_branch = prev_br
+    return
+  }
+
+  if st.kind == checker.STMT_FOR {
+    verify_expr(ctx, vctx, st.expr, depth + 1, false)
+    prev_br := vctx.in_branch
+    vctx.in_branch = true
+    vctx.block_depth += 1
+    for j in 0..st.body_count {
+      verify_stmt(ctx, vctx, checker.stmt_body_child(ctx, sid, j), depth + 1)
+    }
+    vctx.block_depth -= 1
+    vctx.in_branch = prev_br
+    return
+  }
+
+  if st.kind == checker.STMT_CASE {
+    verify_expr(ctx, vctx, st.expr, depth + 1, false)
+    prev_br := vctx.in_branch
+    vctx.in_branch = true
+    vctx.block_depth += 1
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for j in 0..ac {
+        verify_stmt(ctx, vctx, checker.stmt_case_arm_body_child(ctx, sid, a, j), depth + 1)
+      }
+    }
+    vctx.block_depth -= 1
+    vctx.in_branch = prev_br
+    return
+  }
+
+  if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER {
+    for j in 0..st.body_count {
+      verify_stmt(ctx, vctx, checker.stmt_body_child(ctx, sid, j), depth + 1)
+    }
+    return
+  }
+}
+
+fn verify_function(ctx: *const checker.Context, tc: *TypeCache,
+  fn_ties: []const FnTies, ret_summaries: []const TieRetSummary, ret_field_pool: []const TieVal,
+  fn_id: u32, fi: *const checker.FnInfo, post_locals: []PostLocal) in region {
+  for i in 0..fi.local_count {
+    post_locals[i] = PostLocal{
+      depth: 0,
+      owner: NONE_U32,
+      stack: false,
+      reassigned: false,
+      dangling_region: false,
+      init_call: checker.NO_EXPR,
+      init_depth: 0,
+      init_owner: NONE_U32,
+      overwritten_fields: 0,
+      written_depth: 0,
+      written_owner: NONE_U32,
+      written_stack: false,
+    }
+  }
+
+  vctx := VerifyCtx{
+    tc: tc,
+    fn_ties: fn_ties,
+    ret_summaries: ret_summaries,
+    ret_field_pool: ret_field_pool,
+    fn_id: fn_id,
+    fi: fi.*,
+    param_count: 0,
+    local_start: fi.local_start,
+    local_count: fi.local_count,
+    locals: post_locals,
+    reg_depth: 0,
+    block_depth: 0,
+    in_branch: false,
+  }
+
+  pcount := fi.param_count
+  if pcount > 32 { pcount = 32 }
+  vctx.param_count = pcount
+  for k in 0..pcount {
+    vctx.param_locals[k] = checker.param_info(ctx, fn_id, k).local_id
+  }
+
+  if (fi.flags & checker.FN_IN_REGION) != 0 {
+    vctx.reg_stack[0] = RegFrame{
+      local_id: fi.region_local_id,
+      in_target_local: fi.region_local_id,
+      depth: 1,
+      owner_local: NONE_U32,
+      is_caller_param: true,
+    }
+    vctx.reg_depth = 1
+  }
+
+  for b in 0..fi.body_count {
+    verify_stmt(ctx, &vctx, checker.fn_body_stmt(ctx, fn_id, b), 0)
+  }
+}

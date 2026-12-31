@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 use io "core/io"
 use "std/os/linux/sys"
 

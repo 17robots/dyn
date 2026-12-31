@@ -441,6 +441,86 @@ static DynType compact_instance(CompactNode path, CompactNode argument, const Dy
     return ast_compact_fill_template_defaults(a, id, enumeration, s, args);
   return enumeration ? dyn_ast_enum_instance(a, id, args) : dyn_ast_struct_instance(a, id, args);
 }
+static void record_type_arg_alias(DynAstProgram *a, uint8_t target_kind, uint32_t target_id,
+                                  uint8_t arg_idx, uint32_t alias_id_plus1) {
+  for (size_t i = a->type_arg_alias_count; i > 0; --i) {
+    const struct DynAstTypeArgAlias *e = &a->type_arg_aliases[i - 1];
+    if (e->target_kind != target_kind || e->target_id != target_id) break;
+    if (e->arg_idx == arg_idx && e->alias_id == alias_id_plus1) return;
+  }
+  if (a->type_arg_alias_count == a->type_arg_alias_capacity) {
+    size_t ncap = a->type_arg_alias_capacity ? a->type_arg_alias_capacity * 2 : 16;
+    struct DynAstTypeArgAlias *grown = realloc(a->type_arg_aliases, ncap * sizeof(*grown));
+    if (!grown) return;
+    a->type_arg_aliases = grown;
+    a->type_arg_alias_capacity = ncap;
+  }
+  a->type_arg_aliases[a->type_arg_alias_count++] = (struct DynAstTypeArgAlias){
+      .target_kind = target_kind,
+      .arg_idx = arg_idx,
+      .target_id = target_id,
+      .alias_id = alias_id_plus1,
+  };
+  if (target_kind == 4) a->has_local_type_arg_alias = true;
+}
+static uint32_t compact_node_meta_alias(CompactNode n, const DynSource *s, DynAstProgram *a) {
+  if (compact_null(n)) return 0;
+  n = compact_unwrap(n);
+  while (compact_kind(n) == EXP_TYPE || compact_kind(n) == EXP_TYPE_ARGUMENT)
+    n = compact_first(n);
+  uint16_t k = compact_kind(n);
+  if (k == EXP_NAME || k == EXP_FIELD || k == EXP_FIELD_TYPE) {
+    uint32_t aid = ast_find_alias(a, compact_span(n), s);
+    if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0)
+      return aid + 1;
+  }
+  return 0;
+}
+static void record_nested_meta_aliases(CompactNode n, const DynSource *s, DynAstProgram *a,
+                                       uint8_t target_kind, uint32_t target_id,
+                                       uint8_t slot_idx, unsigned depth) {
+  if (compact_null(n) || depth > 16) return;
+  n = compact_unwrap(n);
+  while (compact_kind(n) == EXP_TYPE || compact_kind(n) == EXP_TYPE_ARGUMENT)
+    n = compact_first(n);
+  if (depth > 0) {
+    uint32_t aid = compact_node_meta_alias(n, s, a);
+    if (aid) record_type_arg_alias(a, target_kind, target_id, slot_idx, aid);
+  }
+  uint16_t k = compact_kind(n);
+  if (k == EXP_POINTER_TYPE) {
+    record_nested_meta_aliases(compact_first(n), s, a, target_kind, target_id,
+                               depth == 0 ? 0 : slot_idx, depth + 1);
+  } else if (k == EXP_ARRAY_TYPE) {
+    record_nested_meta_aliases(compact_last(n), s, a, target_kind, target_id,
+                               depth == 0 ? 0 : slot_idx, depth + 1);
+  } else if (k == EXP_MAP_TYPE) {
+    record_nested_meta_aliases(compact_first(n), s, a, target_kind, target_id,
+                               depth == 0 ? 0 : slot_idx, depth + 1);
+    record_nested_meta_aliases(compact_last(n), s, a, target_kind, target_id,
+                               depth == 0 ? 1 : slot_idx, depth + 1);
+  } else if (k == EXP_GENERIC_TYPE) {
+    CompactNode path = compact_first(n);
+    uint8_t idx = 0;
+    for (CompactNode arg = compact_next(path); !compact_null(arg) && idx < DYN_MAX_TYPE_PARAMS;
+         arg = compact_next(arg), ++idx) {
+      record_nested_meta_aliases(arg, s, a, target_kind, target_id,
+                                 depth == 0 ? idx : slot_idx, depth + 1);
+    }
+  } else if (k == EXP_FALLIBLE_TYPE) {
+    record_nested_meta_aliases(compact_first(n), s, a, target_kind, target_id,
+                               depth == 0 ? 0 : slot_idx, depth + 1);
+    if (compact_count(n) > 1) {
+      record_nested_meta_aliases(compact_last(n), s, a, target_kind, target_id,
+                                 depth == 0 ? 1 : slot_idx, depth + 1);
+    }
+  }
+}
+void ast_compact_record_type_arg_aliases(CompactNode n, const DynSource *s, DynAstProgram *a,
+                                         uint8_t target_kind, uint32_t target_id) {
+  if (!a || !a->has_meta_alias || compact_null(n)) return;
+  record_nested_meta_aliases(n, s, a, target_kind, target_id, 0, 0);
+}
 DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a) {
   if (!dyn_work_step(&s->context, 1)) return DYN_TYPE_ERROR;
   n = compact_unwrap(n);
@@ -866,6 +946,27 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       e.left = compact_enum_owner(compact_child(node, 0), s, a, errors);
       e.span = compact_span(compact_child(node, 1));
     }
+  } else if (k == EXP_FIELD_TYPE) {
+    /* Dotted value path parsed speculatively as a type (e.g. `#typeof(x.val)`, `#has_meta(x.val, Tag)`). */
+    CompactNode c = compact_first(node);
+    if (compact_null(c)) return DYN_NO_EXPR;
+    DynExprId cur = ast_compact_expr(c, s, a, errors);
+    for (c = compact_next(c); !compact_null(c); c = compact_next(c)) {
+      if (!ast_reserve_expr(a)) {
+        compact_diagnostic(node, s, errors, "out of memory");
+        return DYN_NO_EXPR;
+      }
+      DynExprId fid = (DynExprId)a->expression_count++;
+      a->expressions[fid] = (DynAstExpr){
+          .kind = DYN_EXPR_FIELD,
+          .type = DYN_TYPE_INFER,
+          .left = cur,
+          .right = DYN_NO_EXPR,
+          .span = compact_span(c),
+      };
+      cur = fid;
+    }
+    return cur;
   } else if (k == EXP_GENERIC_TYPE) {
     /* Standalone `key_hash<u32>` or `mem.push<Node>`: names a generic function value. */
     CompactNode target = compact_first(node);
@@ -936,10 +1037,10 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
       e.left = ast_compact_expr(callee, s, a, errors);
       e.span = compact_span(callee);
     }
-    e.item_start = (uint32_t)a->item_count;
     uint32_t operand_count = compact_count(node);
     uint32_t argument_count = operand_count ? operand_count - 1 : 0;
     uint32_t total_items = type_arg_count + argument_count;
+    e.item_start = total_items ? (uint32_t)a->item_count : 0;
     if (!ast_reserve_items(a, total_items)) {
       compact_diagnostic(node, s, errors, "out of memory");
       return DYN_NO_EXPR;
@@ -1319,18 +1420,6 @@ static DynExprId compact_expr_node(CompactNode node, const DynSource *s, DynAstP
     e.boolean = true;
     e.integer = parsed;
     e.right = ast_compact_expr(count, s, a, errors);
-  } else if (k == EXP_TIE) {
-    e.kind = DYN_EXPR_TIE;
-    e.type = DYN_TYPE_VOID;
-    const ExpNode *en = &node.tree->nodes[node.id];
-    e.boolean = en->operator_length > 0; /* true for #tie(return, dep) */
-    CompactNode c0 = compact_child(node, 0);
-    CompactNode c1 = compact_child(node, 1);
-    e.left = ast_compact_expr(c0, s, a, errors);
-    if (!compact_null(c1)) e.right = ast_compact_expr(c1, s, a, errors);
-  } else if (k == EXP_RACE_SYNC) {
-    e.kind = DYN_EXPR_RACE_SYNC;
-    e.type = DYN_TYPE_VOID;
   } else if (k == EXP_REGION_CONFIG) {
     e.kind = DYN_EXPR_REGION_CONFIG;
     e.type = DYN_TYPE_REGION;
@@ -1756,6 +1845,24 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     bool reported = false;
     if (has_type) {
+      if (a->has_meta_alias) {
+        CompactNode inner_lt = written;
+        while (compact_kind(inner_lt) == EXP_TYPE) inner_lt = compact_first(inner_lt);
+        uint16_t ilk = compact_kind(inner_lt);
+        if (ilk == EXP_NAME || ilk == EXP_FIELD || ilk == EXP_FIELD_TYPE) {
+          uint32_t aid = ast_find_alias(a, compact_span(inner_lt), s);
+          if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0) {
+            if (a->stmt_alias_count == a->stmt_alias_capacity) {
+              size_t ncap = a->stmt_alias_capacity ? a->stmt_alias_capacity * 2 : 16;
+              struct DynAstStmtAlias *grown = realloc(a->stmt_aliases, ncap * sizeof(*grown));
+              if (grown) { a->stmt_aliases = grown; a->stmt_alias_capacity = ncap; }
+            }
+            if (a->stmt_alias_count < a->stmt_alias_capacity)
+              a->stmt_aliases[a->stmt_alias_count++] = (struct DynAstStmtAlias){id, aid + 1};
+          }
+        }
+        ast_compact_record_type_arg_aliases(written, s, a, 4, id);
+      }
       a->type_param_error = NULL;
       st.declared_type = ast_compact_type_for_init(written, init_node, has_init, s, a, errors, &reported);
     }
@@ -2017,8 +2124,7 @@ static uint32_t compact_stmt(CompactNode n, const DynSource *s, DynAstProgram *a
     }
     st.body_count = count;
   } else if (!(k != EXP_CALL) || k == EXP_LEN || k == EXP_TRY || k == EXP_CATCH ||
-             k == EXP_CLEAR || k == EXP_PUSH || k == EXP_DELETE || k == EXP_REMOVE || k == EXP_RESERVE || k == EXP_TRY_RESERVE || k == EXP_SET ||
-             k == EXP_TIE || k == EXP_RACE_SYNC) {
+             k == EXP_CLEAR || k == EXP_PUSH || k == EXP_DELETE || k == EXP_REMOVE || k == EXP_RESERVE || k == EXP_TRY_RESERVE || k == EXP_SET) {
     /* A call or try/catch expression, which the parser admits as a statement. */
     st.kind = DYN_STMT_EXPR;
     st.expression = ast_compact_expr(n, s, a, errors);
@@ -2313,15 +2419,17 @@ static void collect_constraint_node(CompactNode n, const DynSource *s, DynAstPro
     return;
   }
   if (k == EXP_META) {
-    CompactNode tn = compact_first(n);
-    a->type_param_error = NULL;
-    DynType mt = ast_compact_type(tn, s, a);
-    if (mt == DYN_TYPE_ERROR) {
-      if (errors) compact_diagnostic(n, s, errors, a->type_param_error ? a->type_param_error : "unknown metadata type in generic constraint");
-      return;
+    for (CompactNode tn = compact_first(n); !compact_null(tn); tn = compact_next(tn)) {
+      a->type_param_error = NULL;
+      DynType mt = ast_compact_type(tn, s, a);
+      if (mt == DYN_TYPE_ERROR) {
+        if (errors) compact_diagnostic(tn, s, errors, a->type_param_error ? a->type_param_error : "unknown metadata type in generic constraint");
+        continue;
+      }
+      bool dup = false;
+      for (uint32_t i = 0; i < *mcount; ++i) if (metas[i] == mt) { dup = true; break; }
+      if (!dup && *mcount < 16) metas[(*mcount)++] = mt;
     }
-    for (uint32_t i = 0; i < *mcount; ++i) if (metas[i] == mt) return;
-    if (*mcount < 16) metas[(*mcount)++] = mt;
     return;
   }
   CompactNode inner = n;
@@ -2331,8 +2439,6 @@ static void collect_constraint_node(CompactNode n, const DynSource *s, DynAstPro
     DynSpan sp = compact_span(inner);
     if (span_eq_lit(sp, s, "struct")) { *kind_mask |= DYN_CONSTRAINT_STRUCT; return; }
     if (span_eq_lit(sp, s, "enum"))   { *kind_mask |= DYN_CONSTRAINT_ENUM; return; }
-    if (span_eq_lit(sp, s, "Send"))   { *kind_mask |= DYN_CONSTRAINT_SEND; return; }
-    if (span_eq_lit(sp, s, "Sync"))   { *kind_mask |= DYN_CONSTRAINT_SYNC; return; }
   }
   if (ik == EXP_NAME || ik == EXP_FIELD || ik == EXP_FIELD_TYPE) {
     uint32_t aid = ast_find_alias(a, compact_span(inner), s);

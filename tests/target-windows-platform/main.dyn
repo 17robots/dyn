@@ -1,6 +1,6 @@
+#file(target(arch: x86_64, kernel: windows, abi: win64))
 use platform "std/os/windows"
 
-#target(arch: x86_64, kernel: windows, abi: win64)
 
 fn main() {
   region {

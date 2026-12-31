@@ -7,7 +7,7 @@ tests/core-arch/riscv64 runs core/arch/riscv64 in machine mode under QEMU;
 tests/core-arch/sbi runs the supervisor trap entry, HSM and the timer under
 OpenSBI. The functions are ordinary: their address can be taken."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import re

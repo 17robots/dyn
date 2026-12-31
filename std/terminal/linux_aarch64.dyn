@@ -1,5 +1,4 @@
-#target(kernel: linux, arch: aarch64)
-
+#file(target(kernel: linux, arch: aarch64))
 // The kernel's struct sigaction. Without SA_RESTORER the kernel returns
 // through the vDSO's rt_sigreturn.
 struct Action { handler: usize, flags: u64, restorer: usize, mask: u64 }

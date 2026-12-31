@@ -1,5 +1,5 @@
+#file(target(kernel: darwin))
 use io "core/io"
-#target(kernel: darwin)
 use native "vendor/window/native"
 use box "core/ui/box"
 pub type Window = native.Window

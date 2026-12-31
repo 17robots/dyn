@@ -18,7 +18,7 @@ def run(name,s):
    subprocess.run([str(p/'probe')],check=True,timeout=10)
    print('PASS',name,mode)
 shared=(root/'std/fs/watch/watch.dyn').read_text()
-s=(root/'std/fs/watch/windows.dyn').read_text().replace('#target(kernel: windows)','')+shared
+s=re.sub(r'\btarget\(kernel: windows\),?\s*', '', (root/'std/fs/watch/windows.dyn').read_text()).replace('#file()', '')+shared
 # std/os/windows is windows-only: its CloseHandle and GetLastError become mocks.
 s=s.replace('use win "std/os/windows"\n','').replace('win.close_handle_raw(','native_close(').replace('win.last_error_raw()','native_error()')
 s+='extern fn native_close "dyn_watch_close"(handle: rawptr) i32\nextern fn native_error "dyn_watch_error"() u32\n'
@@ -80,7 +80,7 @@ fn add_failure(state: *Watcher, path: []const u8, mask: u32) isize {
 }
 '''
 run('windows',s)
-s=(root/'std/fs/watch/macos.dyn').read_text().replace('#target(kernel: darwin)','')+shared
+s=re.sub(r'\btarget\(kernel: darwin\),?\s*', '', (root/'std/fs/watch/macos.dyn').read_text()).replace('#file()', '')+shared
 # std/os/macos is darwin-only: errno becomes a mock.
 s=s.replace('use os "std/os/macos"\n','').replace('os.errno()','native_errno().*')
 s+='extern fn native_errno "__error"() *i32\n'

@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT.parent / 'build/dyn-release')).resolve())
 
 
-GAME_SIM_APP = r'''#raw
+GAME_SIM_APP = r'''#file(raw)
 use "core/container/bitset"
 use "core/container/ring"
 use "core/encoding/json"

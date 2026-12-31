@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Freestanding built-in region allocator compiled into dynrt_*_support.o.
 // No std imports, defer, or heap/mem dependencies.
 

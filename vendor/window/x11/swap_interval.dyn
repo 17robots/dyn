@@ -1,5 +1,4 @@
-#raw
-#target(kernel: linux)
+#file(raw, target(kernel: linux))
 // Khronos GLX EXT/MESA/SGI swap-control contracts:
 // https://registry.khronos.org/OpenGL/extensions/EXT/EXT_swap_control.txt
 // https://registry.khronos.org/OpenGL/extensions/MESA/GLX_MESA_swap_control.txt

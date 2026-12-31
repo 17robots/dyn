@@ -508,6 +508,8 @@ static bool src_expression_start(Parser *p) {
       is(p, "#offsetof") || is(p, "#min") || is(p, "#max") || is(p, "#variants") ||
       is(p, "#instance") || is(p, "#offset") || is(p, "#syscall") || is(p, "#upsert") ||
       is(p, "#clone") ||
+      is(p, "#simd_min") || is(p, "#simd_max") || is(p, "#simd_shuffle") || is(p, "#simd_lookup") ||
+      is(p, "#simd_movemask") || is(p, "#simd_eq") || is(p, "#simd_lt") ||
       is(p, "#simd_dot") || is(p, "#simd_le") || is(p, "#simd_gt") || is(p, "#simd_ge") || is(p, "#simd_shuffle_bytes");
 }
 static uint32_t src_assert(Parser *p);
@@ -631,8 +633,7 @@ static uint32_t src_statement_body(Parser *p) {
       if (kind != SRC_BLOCK && kind != EXP_CALL && kind != EXP_CATCH && kind != SRC_ASSIGNMENT &&
           kind != SRC_IF && kind != SRC_CASE && kind != SRC_FOR &&
           kind != SRC_PANIC && kind != EXP_ASM && kind != EXP_CLEAR &&
-          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_REMOVE && kind != EXP_RESERVE && kind != EXP_SET &&
-          kind != EXP_TIE && kind != EXP_RACE_SYNC)
+          kind != EXP_PUSH && kind != EXP_DELETE && kind != EXP_REMOVE && kind != EXP_RESERVE && kind != EXP_SET)
         parser_fail(p, start, "invalid deferred statement");
     }
     return src_node(p, is_errdefer ? SRC_ERRDEFER : SRC_DEFER, start, src_end(p, child, start), child);
@@ -683,6 +684,10 @@ static uint32_t src_statement_body(Parser *p) {
   }
   if (is(p, "yield")) {
     uint32_t end = p->token.end; parser_lex(p);
+    if (is(p, ":=") || is(p, ":")) {
+      parser_fail(p, start, "reserved keyword cannot be a name");
+      return NONE;
+    }
     if (p->token.newline || is(p, "}") || p->token.kind == END || !src_expression_start(p)) {
       parser_fail(p, p->token.start, "`yield` requires a value");
       return NONE;
@@ -715,9 +720,7 @@ static uint32_t src_statement_body(Parser *p) {
       p->tree->nodes[value].kind != EXP_PUSH && p->tree->nodes[value].kind != EXP_DELETE &&
       p->tree->nodes[value].kind != EXP_REMOVE && p->tree->nodes[value].kind != EXP_RESERVE &&
       p->tree->nodes[value].kind != EXP_TRY_RESERVE &&
-      p->tree->nodes[value].kind != EXP_SET &&
-      p->tree->nodes[value].kind != EXP_TIE &&
-      p->tree->nodes[value].kind != EXP_RACE_SYNC) {
+      p->tree->nodes[value].kind != EXP_SET) {
     parser_fail(p, start, "expression is not a statement"); return NONE;
   }
   p->tree->nodes[value].flags &= ~EXP_PRIMARY;
@@ -890,6 +893,7 @@ static uint32_t src_param(Parser *p, bool variadic_allowed) {
   }
   uint32_t target = parser_type(p);
   parser_append(p, &first, &last, src_node(p, SRC_QUALIFIER, colon, src_end(p, target, colon), target));
+  if (is(p, "#meta")) parser_append(p, &first, &last, src_meta_list(p));
   return src_node(p, SRC_FN_PARAM, start, src_end(p, last, start), first);
 }
 /* `export fn local "symbol"(...)` is an SRC_FN with a link-name string and
@@ -931,19 +935,22 @@ static uint32_t src_function(Parser *p, bool external, bool exported) {
     if (parser_optional_type_start(p)) {
       parser_append(p, &first, &last, parser_type(p)); end = src_end(p, last, end);
     }
+    if (!p->token.newline && is(p, "#meta")) {
+      parser_append(p, &first, &last, src_meta_list(p)); end = src_end(p, last, end);
+    }
     if (!p->token.newline && is(p, "in")) {
       parser_fail(p, p->token.start, "extern fn cannot use 'in region'");
       return NONE;
     }
   } else {
-    if (!is(p, "{") && !is(p, "in")) parser_append(p, &first, &last, parser_return_type(p, true));
+    if (!is(p, "{") && !is(p, "in") && !is(p, "#meta")) parser_append(p, &first, &last, parser_return_type(p, true));
     if (is(p, "in")) {
       uint32_t cstart = p->token.start;
       parser_lex(p);
       uint32_t cend = p->token.end;
       expect(p, "region");
       uint32_t rname = NONE;
-      if (p->token.kind == NAME && !is(p, "{")) {
+      if (p->token.kind == NAME && !is(p, "{") && !is(p, "#meta")) {
         rname = parser_name(p);
         if (rname != NONE) {
           p->tree->nodes[rname].field = EXP_ROLE_NAME;
@@ -956,6 +963,7 @@ static uint32_t src_function(Parser *p, bool external, bool exported) {
       }
       parser_append(p, &first, &last, src_node(p, SRC_REGION_CLAUSE, cstart, cend, rname));
     }
+    if (is(p, "#meta")) parser_append(p, &first, &last, src_meta_list(p));
     parser_append(p, &first, &last, parser_src_block(p)); end = src_end(p, last, end);
   }
   uint32_t fn = src_node(p, external ? SRC_EXTERN_FN : SRC_FN, start, end, first);
@@ -998,26 +1006,33 @@ uint32_t parser_src_fn_literal(Parser *p) {
   p->no_struct_literal = prev_no_struct;
   return parser_node(p, EXP_FN_LITERAL, start, end, first, (Token){0});
 }
-static bool src_constraint_ident(const Parser *p, const char *word) {
-  size_t len = strlen(word);
-  return p->token.kind == NAME && p->token.end - p->token.start == len &&
-         memcmp(p->text + p->token.start, word, len) == 0;
-}
 static uint32_t src_constraint_atom(Parser *p) {
   if (p->tree->error) return NONE;
-  if (is(p, "struct") || is(p, "enum") || src_constraint_ident(p, "Send") || src_constraint_ident(p, "Sync")) {
+  if (is(p, "struct") || is(p, "enum")) {
     Token tok = p->token;
     parser_lex(p);
     return parser_node(p, EXP_NAME, tok.start, tok.end, NONE, (Token){0});
   }
-  if (is(p, "#meta")) {
+  if (is(p, "#has_meta")) {
     uint32_t start = p->token.start;
     parser_lex(p);
     expect(p, "(");
     uint32_t ty = parser_type(p);
+    if (ty != NONE && is(p, ",")) {
+      parser_fail(p, p->token.start,
+                  "#has_meta(...) in type constraints takes one metadata type; "
+                  "combine multiple with `&` (e.g. `#has_meta(A) & #has_meta(B)`)");
+      return NONE;
+    }
     uint32_t end = p->token.end;
     expect(p, ")");
     return src_node(p, EXP_META, start, end, ty);
+  }
+  if (is(p, "#meta")) {
+    parser_fail(p, p->token.start,
+                "#meta(...) in type constraints was replaced by #has_meta(...); "
+                "to attach checker metadata, omit ':' (e.g. <T #meta(Tag)>)");
+    return NONE;
   }
   uint32_t body = parser_type_body(p);
   if (body == NONE) return NONE;
@@ -1067,6 +1082,14 @@ static void src_type_parameters(Parser *p, uint32_t *first, uint32_t *last) {
         break;
       }
       parser_append(p, first, last, src_type_constraint(p));
+    }
+    if (is(p, "#meta")) {
+      uint32_t mstart = p->token.start;
+      parser_append(p, first, last, mark(p, src_meta_list(p), EXP_PRIMARY));
+      if (is(p, ":")) {
+        parser_fail(p, mstart, "put type constraints before `#meta(...)`, as in `<T: struct #meta(Tag)>`");
+        break;
+      }
     }
     if (is(p, "=")) {
       uint32_t eq_start = p->token.start;
@@ -1173,32 +1196,87 @@ static uint32_t src_assert(Parser *p) {
   uint32_t end = p->token.end; expect(p, ")");
   return src_node(p, SRC_ASSERT, start, end, first);
 }
-static uint32_t src_directive(Parser *p) {
-  bool target = is(p, "#target");
+static uint32_t src_file_directive(Parser *p) {
   uint32_t start = p->token.start, first = NONE, last = NONE;
-  parser_lex(p); expect(p, "(");
-  if (target) {
-    do {
-      uint32_t begin = p->token.start, cf = NONE, cl = NONE;
-      parser_append(p, &cf, &cl, parser_name(p)); expect(p, ":");
-      parser_append(p, &cf, &cl, p->token.kind == NUMBER ? src_literal(p, NUMBER, EXP_NUMBER) : parser_name(p));
-      parser_append(p, &first, &last, src_node(p, SRC_TARGET_CONDITION, begin, src_end(p, cl, begin), cf));
-    } while (take(p, ",") && !p->tree->error);
-  } else parser_append(p, &first, &last, src_literal(p, STRING, EXP_STRING));
-  uint32_t end = p->token.end; expect(p, ")");
-  return src_node(p, target ? SRC_TARGET : SRC_LINK, start, end, first);
+  parser_lex(p);
+  expect(p, "(");
+  bool prev_no_struct = p->no_struct_literal;
+  p->no_struct_literal = false;
+  ++p->bracket_depth;
+  bool any = false;
+  while (!is(p, ")") && p->token.kind != END && !p->tree->error) {
+    any = true;
+    uint32_t item_start = p->token.start;
+    if (is(p, "raw")) {
+      uint32_t item_end = p->token.end;
+      parser_lex(p);
+      parser_append(p, &first, &last, src_node(p, SRC_RAW, item_start, item_end, NONE));
+    } else if (is(p, "no_race_check")) {
+      uint32_t item_end = p->token.end;
+      parser_lex(p);
+      parser_append(p, &first, &last, src_node(p, SRC_NO_RACE_CHECK, item_start, item_end, NONE));
+    } else if (is(p, "link")) {
+      uint32_t lf = NONE, ll = NONE;
+      parser_lex(p);
+      expect(p, "(");
+      parser_append(p, &lf, &ll, src_literal(p, STRING, EXP_STRING));
+      uint32_t item_end = p->token.end;
+      expect(p, ")");
+      parser_append(p, &first, &last, src_node(p, SRC_LINK, item_start, item_end, lf));
+    } else if (is(p, "target")) {
+      uint32_t tf = NONE, tl = NONE;
+      parser_lex(p);
+      expect(p, "(");
+      do {
+        uint32_t begin = p->token.start, cf = NONE, cl = NONE;
+        parser_append(p, &cf, &cl, parser_name(p));
+        expect(p, ":");
+        parser_append(p, &cf, &cl, p->token.kind == NUMBER ? src_literal(p, NUMBER, EXP_NUMBER) : parser_name(p));
+        parser_append(p, &tf, &tl, src_node(p, SRC_TARGET_CONDITION, begin, src_end(p, cl, begin), cf));
+      } while (take(p, ",") && !is(p, ")") && !p->tree->error);
+      uint32_t item_end = p->token.end;
+      expect(p, ")");
+      parser_append(p, &first, &last, src_node(p, SRC_TARGET, item_start, item_end, tf));
+    } else {
+      parser_fail(p, item_start, "unknown #file option (expected raw, no_race_check, link(\"...\"), or target(...))");
+      break;
+    }
+    if (!take(p, ",")) break;
+  }
+  --p->bracket_depth;
+  p->no_struct_literal = prev_no_struct;
+  if (!any && !p->tree->error)
+    parser_fail(p, p->token.start, "#file(...) requires at least one option (raw, no_race_check, link(\"...\"), or target(...))");
+  uint32_t end = p->token.end;
+  expect(p, ")");
+  return src_node(p, SRC_FILE_DIRECTIVE, start, end, first);
 }
-static uint32_t src_declaration(Parser *p) {
-  if (is(p, "#target") || is(p, "#link")) return src_directive(p);
+static uint32_t src_declaration(Parser *p, bool allow_file_meta) {
+  if (is(p, "#file")) return src_file_directive(p);
+  if (is(p, "#meta")) {
+    if (!allow_file_meta) {
+      parser_fail(p, p->token.start,
+                  "file-level #meta(...) must appear at the top of the file before any declarations; "
+                  "to annotate a single declaration, put #meta(...) in its header (e.g. fn f() #meta(...) or struct S #meta(...))");
+      return NONE;
+    }
+    return src_meta_list(p);
+  }
+  if (is(p, "#target")) {
+    parser_fail(p, p->token.start, "file-level #target(...) was replaced by #file(target(...))");
+    return NONE;
+  }
+  if (is(p, "#link")) {
+    parser_fail(p, p->token.start, "#link(...) was replaced by #file(link(...))");
+    return NONE;
+  }
   if (is(p, "#no_race_check")) {
-    uint32_t start = p->token.start, end = p->token.end;
-    parser_lex(p);
-    return src_node(p, SRC_NO_RACE_CHECK, start, end, NONE);
+    parser_fail(p, p->token.start, "#no_race_check was replaced by #file(no_race_check)");
+    return NONE;
   }
   if (is(p, "#raw")) {
-    uint32_t start = p->token.start, end = p->token.end;
-    parser_lex(p);
-    return src_node(p, SRC_RAW, start, end, NONE);
+    parser_fail(p, p->token.start, "#raw was replaced by #file(raw)");
+    return NONE;
   }
   uint32_t start = p->token.start, child;
   bool public = take(p, "pub");
@@ -1272,11 +1350,19 @@ bool exp_parse_source_with_options(const char *source, size_t length, ExpTree *t
     uint32_t end = 0;
     src_resume(&p, &end, NULL);
   }
+  bool saw_body_decl = false;
   while (p.token.kind != END && !tree->error) {
     uint32_t offset = p.token.start;
     Parser saved = p; uint32_t count = tree->count;
-    uint32_t declaration = src_declaration(&p);
+    uint32_t declaration = src_declaration(&p, !saw_body_decl);
     if (tree->error) declaration = src_recover(&p, saved, count, true);
+    if (!tree->error && declaration != NONE) {
+      ExpNode *dn = &tree->nodes[declaration];
+      if (dn->kind != SRC_FILE_DIRECTIVE && dn->kind != EXP_META && dn->kind != SRC_ERROR &&
+          !(dn->kind == SRC_DECLARATION && dn->first != NONE && tree->nodes[dn->first].kind == SRC_USE)) {
+        saw_body_decl = true;
+      }
+    }
     parser_append(&p, &first, &last, declaration);
     if (!tree->error && p.token.start == offset) parser_fail(&p, offset, "source parser made no progress");
   }

@@ -1,0 +1,576 @@
+// Pluggable format-template checker for `core/fmt` (replaces hardcoded C `vet_format_templates`).
+// Validates calls to any `#meta(fmt.TemplateWalker)` function or any wrapper forwarding
+// `(template: str|[]const u8, values: ...any|[]const any)` across any module.
+use "std/checker"
+
+const SPEC_TEXT: u8  = 0
+const SPEC_HOLE: u8  = 1
+const SPEC_HEX: u8   = 2
+const SPEC_BAD: u8   = 3
+const SPEC_STRAY: u8 = 4
+const SPEC_CHAR: u8  = 5
+
+struct SpecPiece {
+  kind: u8,
+  end: usize,
+  precision: bool,
+  zero: bool,
+}
+
+struct WrapperScan {
+  target_g: u32,
+  target_is_base: bool,
+  target_template_at: u32,
+  target_values_at: i32,
+  target_param_count: u32,
+  caller_f: u32,
+  caller_param_count: u32,
+  caller_values_at: i32,
+  caller_param_locals: [32]u32,
+  caller_variadic_local: u32,
+  matched_template_at: i32,
+}
+
+struct CallCheckState {
+  found_tmpl: []const i32,
+  found_vals: []const i32,
+  n_fns: u32,
+  seen_starts: []u32,
+  seen_count: usize,
+}
+
+pub fn check(ctx: *const checker.Context) {
+  walker_tag := checker.tag(ctx, "TemplateWalker")
+  if walker_tag == checker.NO_TYPE { return }
+  w_cnt := checker.tagged_fn_count(ctx, walker_tag)
+  if w_cnt == 0 { return }
+
+  n_fns := checker.fn_count(ctx)
+  n_locals := checker.local_count(ctx)
+  if n_fns == 0 || n_locals == 0 { return }
+
+  region scratch {
+    found_tmpl := #alloc_many(i32, #cast(usize, n_fns))
+    found_vals := #alloc_many(i32, #cast(usize, n_fns))
+    is_base := #alloc_many(u8, #cast(usize, n_fns))
+    in_queue := #alloc_many(u8, #cast(usize, n_fns))
+    queue := #alloc_many(u32, #cast(usize, n_fns))
+    q_head: u32 = 0
+    q_tail: u32 = 0
+
+    for f in 0..n_fns {
+      found_tmpl[f] = -1
+      found_vals[f] = -1
+    }
+
+    for i in 0..w_cnt {
+      wf := checker.tagged_fn(ctx, walker_tag, i)
+      if wf < n_fns {
+        fi := checker.fn_info(ctx, wf)
+        if (fi.flags & checker.FN_GENERIC) == 0 && (fi.flags & checker.FN_FOREIGN) == 0 {
+          is_base[wf] = 1
+          if in_queue[wf] == 0 {
+            in_queue[wf] = 1
+            queue[q_tail] = wf
+            q_tail += 1
+          }
+        }
+      }
+    }
+    if q_tail == 0 { return }
+
+    // BFS over CSR reverse call graph: discover every wrapper forwarding (template, values).
+    for q_head < q_tail {
+      g := queue[q_head]
+      q_head += 1
+      g_info := checker.fn_info(ctx, g)
+      g_is_base := is_base[g] != 0
+      g_tmpl_at: u32 = 0
+      if !g_is_base { g_tmpl_at = #cast(u32, found_tmpl[g]) }
+
+      ccnt := checker.fn_caller_count(ctx, g)
+      for ci in 0..ccnt {
+        f := checker.fn_caller(ctx, g, ci)
+        if f >= n_fns || found_tmpl[f] >= 0 || is_base[f] != 0 { continue }
+        f_info := checker.fn_info(ctx, f)
+        if (f_info.flags & checker.FN_GENERIC) != 0 || (f_info.flags & checker.FN_FOREIGN) != 0 { continue }
+        v_at := values_param_index(ctx, f, &f_info)
+        if v_at < 0 { continue }
+
+        ws := WrapperScan{
+          target_g: g,
+          target_is_base: g_is_base,
+          target_template_at: g_tmpl_at,
+          target_values_at: found_vals[g],
+          target_param_count: g_info.param_count,
+          caller_f: f,
+          caller_param_count: f_info.param_count,
+          caller_values_at: v_at,
+          caller_variadic_local: 0xFFFF_FFFF,
+          matched_template_at: -1,
+        }
+        p_cap := f_info.param_count
+        if p_cap > 32 { p_cap = 32 }
+        for p in 0..p_cap {
+          ws.caller_param_locals[p] = checker.param_info(ctx, f, p).local_id
+        }
+        v_type: u32 = 0
+        v_loc: u32 = 0
+        if checker.fn_variadic_info(ctx, f, &v_type, &v_loc) {
+          ws.caller_variadic_local = v_loc
+        }
+        checker.walk_fn(ctx, f, &ws, on_stmt_noop_ws, on_expr_wrapper_scan)
+        if ws.matched_template_at >= 0 {
+          found_tmpl[f] = ws.matched_template_at
+          found_vals[f] = v_at
+          if in_queue[f] == 0 {
+            in_queue[f] = 1
+            queue[q_tail] = f
+            q_tail += 1
+          }
+        }
+      }
+    }
+
+    // Check every call site to discovered variadic template functions (using CSR reverse callers).
+    checked_caller := #alloc_many(u8, #cast(usize, n_fns))
+    callers: [..]u32
+    for qi in 0..q_tail {
+      g := queue[qi]
+      if found_tmpl[g] < 0 { continue }
+      g_info := checker.fn_info(ctx, g)
+      if found_vals[g] != #cast(i32, g_info.param_count) { continue }
+      ccnt := checker.fn_caller_count(ctx, g)
+      for ci in 0..ccnt {
+        caller := checker.fn_caller(ctx, g, ci)
+        if caller < n_fns && checked_caller[caller] == 0 {
+          checked_caller[caller] = 1
+          #push(&callers, caller)
+        }
+      }
+    }
+    if callers.len >= 64 {
+      pctx := FmtParCtx{
+        callers: callers[..],
+        found_tmpl: found_tmpl,
+        found_vals: found_vals,
+        n_fns: n_fns,
+      }
+      checker.parallel_for(ctx, #cast(u32, callers.len), &pctx, check_fmt_caller_range)
+    } else if callers.len > 0 {
+      seen_starts := #alloc_many(u32, 4096)
+      cs := CallCheckState{
+        found_tmpl: found_tmpl,
+        found_vals: found_vals,
+        n_fns: n_fns,
+        seen_starts: seen_starts,
+        seen_count: 0,
+      }
+      for ci in 0..callers.len {
+        checker.walk_fn(ctx, callers[ci], &cs, on_stmt_noop_cs, on_expr_check_call)
+      }
+    }
+  }
+}
+
+struct FmtParCtx {
+  callers: []const u32,
+  found_tmpl: []const i32,
+  found_vals: []const i32,
+  n_fns: u32,
+}
+
+fn check_fmt_caller_range(ctx: *const checker.Context, state: *const FmtParCtx, start: u32, end: u32) {
+  region w {
+    seen_starts := #alloc_many(u32, 512)
+    cs := CallCheckState{
+      found_tmpl: state.found_tmpl,
+      found_vals: state.found_vals,
+      n_fns: state.n_fns,
+      seen_starts: seen_starts,
+      seen_count: 0,
+    }
+    for idx in start..end {
+      cs.seen_count = 0
+      checker.walk_fn(ctx, state.callers[#cast(usize, idx)], &cs, on_stmt_noop_cs, on_expr_check_call)
+    }
+  }
+}
+
+fn is_text_type(ctx: *const checker.Context, tid: u32) bool {
+  td := checker.type_info(ctx, tid)
+  k := checker.type_kind(td.kind)
+  if k == checker.AstTypeKind.Str { return true }
+  if k == checker.AstTypeKind.Slice {
+    etd := checker.type_info(ctx, td.elem)
+    if checker.type_kind(etd.kind) == checker.AstTypeKind.Int {
+      buf: [16]u8
+      n := checker.type_name_to(ctx, td.elem, buf[0..16])
+      if n == 2 && buf[0] == 'u' && buf[1] == '8' { return true }
+    }
+  }
+  return false
+}
+
+fn is_any_slice(ctx: *const checker.Context, tid: u32) bool {
+  td := checker.type_info(ctx, tid)
+  if checker.type_kind(td.kind) != checker.AstTypeKind.Slice { return false }
+  etd := checker.type_info(ctx, td.elem)
+  return checker.type_kind(etd.kind) == checker.AstTypeKind.Any
+}
+
+fn values_param_index(ctx: *const checker.Context, fid: u32, fi: *const checker.FnInfo) i32 {
+  v_type: u32 = 0
+  v_loc: u32 = 0
+  if checker.fn_variadic_info(ctx, fid, &v_type, &v_loc) {
+    if v_type != checker.NO_TYPE && is_any_slice(ctx, v_type) { return #cast(i32, fi.param_count) }
+  }
+  for p in 0..fi.param_count {
+    pi := checker.param_info(ctx, fid, p)
+    if is_any_slice(ctx, pi.type_id) { return #cast(i32, p) }
+  }
+  return -1
+}
+
+fn unwrap_passed_local(ctx: *const checker.Context, eid: u32, out_local: *u32) bool {
+  cur := eid
+  for _ in 0..32 {
+    if cur == checker.NO_EXPR { return false }
+    e := checker.expr_info(ctx, cur)
+    k := checker.expr_kind(e.kind)
+    if k == checker.ExprKind.Convert {
+      cur = e.left
+      continue
+    }
+    if k == checker.ExprKind.Local {
+      out_local.* = checker.local_ref_id(&e)
+      return true
+    }
+    return false
+  }
+  return false
+}
+
+fn on_stmt_noop_ws(ws: *WrapperScan, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = ws
+  _ = ctx
+  _ = sid
+  _ = info
+  return ws.matched_template_at < 0
+}
+
+fn find_caller_param(ws: *const WrapperScan, loc: u32) i32 {
+  if loc == ws.caller_variadic_local { return #cast(i32, ws.caller_param_count) }
+  p_cap := ws.caller_param_count
+  if p_cap > 32 { p_cap = 32 }
+  for p in 0..p_cap {
+    if ws.caller_param_locals[p] == loc { return #cast(i32, p) }
+  }
+  return -1
+}
+
+fn on_expr_wrapper_scan(ws: *WrapperScan, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  if ws.matched_template_at >= 0 { return false }
+  if checker.expr_kind(e.kind) != checker.ExprKind.Call { return true }
+  if checker.call_callee(e) != ws.target_g { return true }
+  argc := checker.call_arg_count(e)
+  if ws.target_template_at >= argc { return true }
+
+  loc: u32 = 0
+  if !unwrap_passed_local(ctx, checker.expr_item(ctx, eid, ws.target_template_at), &loc) { return true }
+  pidx := find_caller_param(ws, loc)
+  if pidx < 0 || #cast(u32, pidx) >= ws.caller_param_count { return true }
+  pi := checker.param_info(ctx, ws.caller_f, #cast(u32, pidx))
+  if !is_text_type(ctx, pi.type_id) { return true }
+
+  if !ws.target_is_base {
+    if ws.target_values_at < 0 { return true }
+    vat := #cast(u32, ws.target_values_at)
+    if vat >= argc || vat >= ws.target_param_count { return true }
+    vloc: u32 = 0
+    if !unwrap_passed_local(ctx, checker.expr_item(ctx, eid, vat), &vloc) { return true }
+    if find_caller_param(ws, vloc) != ws.caller_values_at { return true }
+  }
+  ws.matched_template_at = pidx
+  return false
+}
+
+fn on_stmt_noop_cs(cs: *CallCheckState, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = cs
+  _ = ctx
+  _ = sid
+  _ = info
+  return true
+}
+
+fn on_expr_check_call(cs: *CallCheckState, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  if checker.expr_kind(e.kind) != checker.ExprKind.Call { return true }
+  callee := checker.call_callee(e)
+  if callee >= cs.n_fns { return true }
+  tmpl_at := cs.found_tmpl[callee]
+  if tmpl_at < 0 { return true }
+  cinfo := checker.fn_info(ctx, callee)
+  if cs.found_vals[callee] != #cast(i32, cinfo.param_count) { return true }
+
+  // Deduplicate generic instantiations sharing the same source call span.
+  for i in 0..cs.seen_count {
+    if cs.seen_starts[i] == e.span.start { return true }
+  }
+  if cs.seen_count < cs.seen_starts.len {
+    cs.seen_starts[cs.seen_count] = e.span.start
+    cs.seen_count += 1
+  }
+  check_template_call(ctx, eid, e, &cinfo, #cast(u32, tmpl_at))
+  return true
+}
+
+fn is_spec_byte(c: u8) bool {
+  return c > 32 && c != '{' && c != '}' && c != '"' && c < 127
+}
+
+fn is_spec_digit(c: u8) bool {
+  return c >= '0' && c <= '9'
+}
+
+fn parse_spec_kind(spec: []const u8, piece: *SpecPiece) u8 {
+  n := spec.len
+  if n == 0 { return SPEC_HOLE }
+  if n == 1 && (spec[0] == 'x' || spec[0] == 'X') { return SPEC_HEX }
+  if n == 1 && spec[0] == 'c' { return SPEC_CHAR }
+  if spec[0] != ':' { return SPEC_BAD }
+  i: usize = 1
+  align := false
+  if i < n && (spec[i] == '<' || spec[i] == '>') {
+    align = true
+    i += 1
+  }
+  if i < n && spec[i] == '0' && !align {
+    piece.zero = true
+    i += 1
+  }
+  width: u32 = 0
+  width_digits: u32 = 0
+  for i < n && is_spec_digit(spec[i]) {
+    width = width * 10 + #cast(u32, spec[i] - '0')
+    width_digits += 1
+    if width_digits > 5 || width > 65535 { return SPEC_BAD }
+    i += 1
+  }
+  if (align || piece.zero) && width == 0 { return SPEC_BAD }
+  if width_digits > 0 && width == 0 { return SPEC_BAD }
+  if i < n && spec[i] == '.' {
+    i += 1
+    precision: u32 = 0
+    precision_digits: u32 = 0
+    for i < n && is_spec_digit(spec[i]) {
+      precision = precision * 10 + #cast(u32, spec[i] - '0')
+      precision_digits += 1
+      if precision_digits > 2 || precision > 15 { return SPEC_BAD }
+      i += 1
+    }
+    if precision_digits == 0 { return SPEC_BAD }
+    piece.precision = true
+  }
+  kind: u8 = SPEC_HOLE
+  if i < n && (spec[i] == 'x' || spec[i] == 'X') && !piece.precision && width > 0 {
+    kind = SPEC_HEX
+    i += 1
+  } else if i < n && spec[i] == 'c' && !piece.precision && !piece.zero && width > 0 {
+    kind = SPEC_CHAR
+    i += 1
+  }
+  if i != n || (width == 0 && !piece.precision) { return SPEC_BAD }
+  return kind
+}
+
+fn next_spec_piece(t: []const u8, at: usize) SpecPiece {
+  n := t.len
+  piece := SpecPiece{ kind: SPEC_TEXT, end: at, precision: false, zero: false }
+  for piece.end < n && t[piece.end] != '{' && t[piece.end] != '}' {
+    piece.end += 1
+  }
+  if piece.end > at { return piece }
+  c := t[at]
+  if at + 1 < n && t[at + 1] == c {
+    piece.end = at + 2
+    return piece
+  }
+  close := at + 1
+  if c == '{' {
+    for close < n && close - at <= 33 && is_spec_byte(t[close]) {
+      close += 1
+    }
+  }
+  if c != '{' || close >= n || close - at > 33 || t[close] != '}' {
+    piece.kind = SPEC_STRAY
+    piece.end = at + 1
+    return piece
+  }
+  piece.kind = parse_spec_kind(t[at + 1..close], &piece)
+  piece.end = close + 1
+  return piece
+}
+
+fn emit_vet_warn(ctx: *const checker.Context, span: checker.Span, msg: str, note: str) {
+  if (checker.span_flags(ctx, span) & checker.SPAN_IN_LIBRARY) != 0 { return }
+  d := checker.warn_at(ctx, span, msg)
+  if note.len > 0 {
+    checker.diag_note(ctx, d, span, note)
+  }
+}
+
+fn bytes_equal(a: []const u8, b: []const u8) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+fn template_sub_span(ctx: *const checker.Context, lit_span: checker.Span,
+  text: []const u8, from: usize, to: usize) checker.Span {
+  if lit_span.end >= lit_span.start && #cast(usize, lit_span.end - lit_span.start) == text.len + 2 {
+    if text.len <= 2046 {
+      raw_buf: [2048]u8
+      rn := checker.span_text_to(ctx, lit_span, raw_buf[0..2048])
+      if rn == text.len + 2 && raw_buf[0] == '"' && bytes_equal(raw_buf[1..1 + text.len], text) {
+        return checker.Span{
+          start: lit_span.start + 1 + #cast(u32, from),
+          end: lit_span.start + 1 + #cast(u32, to),
+        }
+      }
+    }
+  }
+  return lit_span
+}
+
+fn check_template_call(ctx: *const checker.Context, call_eid: u32, call_e: *const checker.ExprInfo,
+  callee: *const checker.FnInfo, template_at: u32) {
+  argc := checker.call_arg_count(call_e)
+  if argc < callee.param_count || template_at >= callee.param_count { return }
+  if (checker.span_flags(ctx, call_e.span) & checker.SPAN_IN_LIBRARY) != 0 { return }
+
+  tmpl_eid := checker.expr_item(ctx, call_eid, template_at)
+  for _ in 0..32 {
+    if tmpl_eid == checker.NO_EXPR { return }
+    te := checker.expr_info(ctx, tmpl_eid)
+    if checker.expr_kind(te.kind) == checker.ExprKind.Convert {
+      tmpl_eid = te.left
+      continue
+    }
+    if checker.expr_kind(te.kind) != checker.ExprKind.String { return }
+
+    tbuf: [4096]u8
+    tlen := checker.expr_string_bytes_to(ctx, tmpl_eid, tbuf[0..4096])
+    if tlen > 4096 { return }
+    t := tbuf[0..tlen]
+    lit_span := te.span
+    values := argc - callee.param_count
+    holes: u32 = 0
+    wrong := false
+
+    at: usize = 0
+    for at < tlen {
+      piece := next_spec_piece(t, at)
+      sub := template_sub_span(ctx, lit_span, t, at, piece.end)
+      if piece.kind == SPEC_STRAY {
+        wrong = true
+        mbuf: [256]u8
+        mb := checker.msg_buf(mbuf[0..256])
+        checker.msg_push(&mb, "lone '")
+        checker.msg_push_byte(&mb, t[at])
+        checker.msg_push(&mb, "' in format template; write ")
+        if t[at] == '{' {
+          checker.msg_push(&mb, "{{")
+        } else {
+          checker.msg_push(&mb, "}}")
+        }
+        checker.msg_push(&mb, " for a brace")
+        emit_vet_warn(ctx, sub, checker.msg_str(&mb), "")
+      } else if piece.kind == SPEC_BAD {
+        wrong = true
+        mbuf: [256]u8
+        mb := checker.msg_buf(mbuf[0..256])
+        checker.msg_push(&mb, "unknown format spec '")
+        checker.msg_push_bytes(&mb, t[at..piece.end])
+        checker.msg_push(&mb, "'")
+        emit_vet_warn(ctx, sub, checker.msg_str(&mb),
+          "specs: {} {x} {X} {c} {:N} {:<N} {:>N} {:0N} {:.P} {:N.P} {:08x} {:3c}; {{ and }} write a brace")
+      } else if piece.kind == SPEC_HOLE || piece.kind == SPEC_HEX || piece.kind == SPEC_CHAR {
+        if holes < values {
+          val_eid := checker.expr_item(ctx, call_eid, callee.param_count + holes)
+          for _ in 0..32 {
+            if val_eid == checker.NO_EXPR { break }
+            ve := checker.expr_info(ctx, val_eid)
+            if checker.expr_kind(ve.kind) == checker.ExprKind.Convert && ve.left != checker.NO_EXPR {
+              val_eid = ve.left
+              continue
+            }
+            break
+          }
+          if val_eid != checker.NO_EXPR {
+            ve := checker.expr_info(ctx, val_eid)
+            vtd := checker.type_info(ctx, ve.type_id)
+            vk := checker.type_kind(vtd.kind)
+            is_int := vk == checker.AstTypeKind.Int
+            is_flt := vk == checker.AstTypeKind.Float
+            needs := ""
+            if vk == checker.AstTypeKind.Any || vk == checker.AstTypeKind.Error {
+              needs = ""
+            } else if (piece.kind == SPEC_HEX || piece.kind == SPEC_CHAR) && !is_int {
+              needs = "an integer"
+            } else if piece.precision && !is_flt {
+              needs = "an f32 or f64"
+            } else if piece.zero && !is_int && !is_flt {
+              needs = "a number"
+            }
+            if needs.len > 0 {
+              mbuf: [256]u8
+              mb := checker.msg_buf(mbuf[0..256])
+              checker.msg_push(&mb, "format spec '")
+              checker.msg_push_bytes(&mb, t[at..piece.end])
+              checker.msg_push(&mb, "' needs ")
+              checker.msg_push(&mb, needs)
+              checker.msg_push(&mb, ", but the value is ")
+              checker.msg_push_type(&mb, ctx, ve.type_id)
+              emit_vet_warn(ctx, ve.span, checker.msg_str(&mb), "")
+            } else if piece.kind == SPEC_HOLE &&
+              (vk == checker.AstTypeKind.Ptr || vk == checker.AstTypeKind.RawPtr) {
+              mbuf: [256]u8
+              mb := checker.msg_buf(mbuf[0..256])
+              checker.msg_push_type(&mb, ctx, ve.type_id)
+              checker.msg_push(&mb, " has no text form and prints {!no text: ")
+              checker.msg_push_type(&mb, ctx, ve.type_id)
+              checker.msg_push(&mb, "}")
+              emit_vet_warn(ctx, ve.span, checker.msg_str(&mb),
+                "print what it points at, such as p.*, or a field of it")
+            }
+          }
+        }
+        holes += 1
+      }
+      at = piece.end
+    }
+
+    if !wrong && holes != values {
+      mbuf: [256]u8
+      mb := checker.msg_buf(mbuf[0..256])
+      checker.msg_push(&mb, "format template has ")
+      checker.msg_push_u32(&mb, holes)
+      if holes == 1 {
+        checker.msg_push(&mb, " hole but the call passes ")
+      } else {
+        checker.msg_push(&mb, " holes but the call passes ")
+      }
+      checker.msg_push_u32(&mb, values)
+      if values == 1 {
+        checker.msg_push(&mb, " value")
+      } else {
+        checker.msg_push(&mb, " values")
+      }
+      emit_vet_warn(ctx, call_e.span, checker.msg_str(&mb),
+        "each {} or {:spec} takes the next value; {{ and }} write a brace")
+    }
+    return
+  }
+}

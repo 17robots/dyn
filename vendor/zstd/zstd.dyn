@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("zstd"))
 use bytes "core/bytes"
 use io "core/io"
 use parse "core/parse"
-#link("zstd")
 
 pub const ContentSizeUnknown: u64 = 18446744073709551615
 pub const ContentSizeError: u64 = 18446744073709551614

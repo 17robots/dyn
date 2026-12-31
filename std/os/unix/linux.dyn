@@ -1,6 +1,4 @@
-#raw
-#target(kernel: linux)
-#no_race_check
+#file(raw, target(kernel: linux), no_race_check)
 use io "core/io"
 use os "std/os/linux"
 use "std/os/linux/sys"

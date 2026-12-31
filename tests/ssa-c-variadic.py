@@ -54,7 +54,7 @@ long long sum(int count, ...) {
   return total;
 }
 '''
-SOURCE = '''#raw
+SOURCE = '''#file(raw)
 use "std/console"
 
 extern fn mix "mix"(kinds: *const u8, ...) f64

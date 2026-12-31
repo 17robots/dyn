@@ -1,5 +1,4 @@
-#target(kernel: windows)
-
+#file(target(kernel: windows))
 fn system_text(code: isize) str {
   return windows_text(code)
 }

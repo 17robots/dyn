@@ -211,7 +211,7 @@ void bind_json_escape(BindBuf *b, const char *s) {
 bool bind_is_keyword(const char *name) {
   static const char *const keywords[] = {
       "packed", "align", "is", "union", "use", "type", "struct", "enum", "pub", "fn",
-      "extern", "const", "if", "else", "for", "in", "return", "break", "continue",
+      "extern", "const", "if", "else", "for", "in", "return", "yield", "break", "continue",
       "defer", "errdefer", "case", "true", "false", "nil", "rawptr", "bool", "void",
       "any", "string", "str", "i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32",
       "u64", "u128", "f32", "f64", "usize", "isize", "try", "catch", "fail", "thread_local",

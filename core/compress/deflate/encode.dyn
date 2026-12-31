@@ -559,6 +559,12 @@ fn insert(encoder: *Encoder, source: []const u8, at: usize) usize {
 
 struct Match { length: usize, distance: usize }
 
+fn load_u64_at(s: []const u8, off: usize) u64 {
+  return #cast(u64, s[off]) | (#cast(u64, s[off + 1]) << 8) | (#cast(u64, s[off + 2]) << 16) |
+    (#cast(u64, s[off + 3]) << 24) | (#cast(u64, s[off + 4]) << 32) | (#cast(u64, s[off + 5]) << 40) |
+    (#cast(u64, s[off + 6]) << 48) | (#cast(u64, s[off + 7]) << 56)
+}
+
 // Longest match for at along the chain starting at candidate (position + 1).
 fn longest(encoder: *const Encoder, source: []const u8, at: usize, first: usize, previous_length: usize, level: Level) Match {
   best := Match{ length: previous_length }
@@ -570,19 +576,39 @@ fn longest(encoder: *const Encoder, source: []const u8, at: usize, first: usize,
   if limit > MaxMatch {
     limit = MaxMatch
   }
+  if limit < MinMatch || best.length >= limit {
+    if best.length < MinMatch || best.distance == 0 { return Match{} }
+    return best
+  }
+  cur := source[at..at + limit]
+  end_byte := cur[best.length]
   candidate := first
   for candidate != 0 && chain > 0 {
     position := candidate - 1
     distance := at - position
     if distance > WindowSize || distance == 0 { break }
-    if best.length < limit && source[position + best.length] == source[at + best.length] && source[position] == source[at] {
+    if source[position + best.length] == end_byte && source[position] == cur[0] {
+      cand := source[position..position + limit]
       length: usize = 0
-      for length < limit && source[position + length] == source[at + length] {
-        length += 1
+      matched_tail := true
+      for length + 8 <= limit {
+        diff := load_u64_at(cand, length) ^ load_u64_at(cur, length)
+        if diff != 0 {
+          length += #ctz(diff) >> 3
+          matched_tail = false
+          break
+        }
+        length += 8
+      }
+      if matched_tail {
+        for length < limit && cand[length] == cur[length] {
+          length += 1
+        }
       }
       if length > best.length {
         best = Match{ length: length, distance: distance }
         if length >= level.nice || length == limit { break }
+        end_byte = cur[length]
       }
     }
     next := #cast(usize, encoder.previous[position & WindowMask])

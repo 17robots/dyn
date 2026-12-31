@@ -1,7 +1,7 @@
+#file(target(kernel: darwin))
 use io "core/io"
 use "std/os/macos/sys"
 use platform "std/os/macos"
-#target(kernel: darwin)
 
 // Directory listing through getdirentries64. Entry kinds come from d_type,
 // translated by entry_kind.

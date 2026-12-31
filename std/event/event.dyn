@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 use io "core/io"
 use "core/bytes"
 use clock "std/time"

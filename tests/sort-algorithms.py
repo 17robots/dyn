@@ -68,7 +68,7 @@ void check_f64(double *out) {
   if(memcmp(actual_bits,original_bits,count*8)) exit(73);
 }
 '''
-SOURCE = '''#raw
+SOURCE = '''#file(raw)
 use "core/sort"
 extern fn next_case(kind: i32) isize
 extern fn fill_u32(out: *u32)

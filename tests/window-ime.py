@@ -8,7 +8,7 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve())
-ORACLE = r'''#raw
+ORACLE = r'''#file(raw)
 use oracle_bytes "core/bytes"
 use oracle_reflect "core/reflect"
 use oracle_slice "core/slice"

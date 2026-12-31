@@ -1,4 +1,4 @@
-#target(kernel: darwin)
+#file(target(kernel: darwin))
 use "std/os/macos/sys"
 pub const AddressFamilyIpv6: usize = 30
 const UnixPathLimit: usize = 103

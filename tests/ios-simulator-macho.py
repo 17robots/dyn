@@ -64,7 +64,7 @@ MH_ALLOW_STACK_EXECUTION, MH_NO_HEAP_EXECUTION = 0x20000, 0x1000000
 # dynamic libraries.
 PROGRAMS = {
     'fiber': ROOT / 'tests/phase5-fiber',
-    'std': '''#raw
+    'std': '''#file(raw)
 use "std/console"
 use fs "std/fs"
 use thread "std/thread"

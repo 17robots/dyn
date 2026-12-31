@@ -1,5 +1,4 @@
-#target(kernel: darwin)
-
+#file(target(kernel: darwin))
 fn system_text(code: isize) str {
   return darwin_text(code)
 }

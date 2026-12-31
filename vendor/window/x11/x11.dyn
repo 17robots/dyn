@@ -1,10 +1,8 @@
-#raw
-#target(kernel: linux)
+#file(raw, target(kernel: linux), link("X11"))
 use c "core/c"
 use io "core/io"
 use ui "core/ui"
 use pacing "vendor/window/pacing"
-#link("X11")
 // Load libGL.so.1 lazily on first GUI window open / gl_proc lookup so
 // terminal-only runs never pay GLX/driver startup time or memory.
 extern fn glx_dlopen "dlopen"(path: *const u8, flags: i32) rawptr

@@ -247,7 +247,7 @@ fn main() {
 ''', expect_runtime_fail='out of bounds', label='panic-oob-delete')
 print('PASS panic-oob-delete')
 
-run_dyn(r'''#raw
+run_dyn(r'''#file(raw)
 use "core/mem"
 struct Doc {
   title: str,
@@ -300,7 +300,7 @@ fn main() {
 print('PASS va-lanes')
 
 # 2c. Multi-threaded per-thread shard churn (lexical regions + struct-owned mem: region)
-run_dyn(r'''#raw
+run_dyn(r'''#file(raw)
 use "core/mem"
 use "std/thread"
 struct Item {

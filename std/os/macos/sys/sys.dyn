@@ -1,4 +1,4 @@
-#target(kernel: darwin)
+#file(target(kernel: darwin))
 // XNU BSD system call numbers, from bsd/kern/syscalls.master, for
 // syscall0 to syscall6 (call.dyn).
 pub const Exit: u64 = 1

@@ -1,4 +1,4 @@
-#raw
+#file(raw, no_race_check)
 // Per-worker copies of shared data. Writers call changed after changing the
 // data; each worker keeps a Copy stamped with the version it was built from
 // and rebuilds when stale says so. Nothing locks: a copy may lag a write by
@@ -9,7 +9,6 @@
 //     ... rebuild the worker's copy ...
 //     cache.rebuilt(&worker.posts, seen)
 //   }
-#no_race_check
 use atomic "core/sync/atomic"
 
 // The shared side: one per piece of shared data.

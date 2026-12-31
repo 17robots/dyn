@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Freestanding runtime compiled by Dyn's independent backend.
 use atomic "core/sync/atomic"
 // No std imports, allocations, defer, or tracing may be introduced here.

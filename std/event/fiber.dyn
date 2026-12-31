@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 use fiber "std/fiber"
 use atomic "core/sync/atomic"
 use "core/math"

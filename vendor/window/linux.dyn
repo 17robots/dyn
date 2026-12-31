@@ -1,6 +1,6 @@
+#file(target(kernel: linux))
 use io "core/io"
 use surrounding_edit "core/text/edit"
-#target(kernel: linux)
 use x11 "vendor/window/x11"
 use box "core/ui/box"
 // Linux default currently uses X11/GLX, including XWayland. Explicit native

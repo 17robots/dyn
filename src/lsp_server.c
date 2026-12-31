@@ -25,7 +25,7 @@ static bool lsp_is_keyword(const char *word, size_t length) {
   static const char *const keywords[] = {
       "fn",      "pub",    "struct",   "enum",    "union",    "type",
       "const",   "use",    "if",       "else",    "for",      "in",
-      "case",    "return", "break",    "continue","defer",    "errdefer",
+      "case",    "return", "yield",  "break",    "continue","defer",    "errdefer",
       "try",     "catch",  "fail",     "extern",  "export",   "packed",
       "nocopy",  "align",  "region",   "map",     "thread_local",
       "true",    "false",  "nil",      "any",     "void",     "bool",

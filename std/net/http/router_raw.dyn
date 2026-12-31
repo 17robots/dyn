@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Type-erased sub-router mounting and generic error-to-IoErr extraction for router.dyn.
 
 use reflect "core/reflect"

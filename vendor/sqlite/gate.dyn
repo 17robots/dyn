@@ -1,5 +1,4 @@
-#raw
-#no_race_check
+#file(raw, no_race_check)
 use sync "std/sync"
 
 // Exclusive checkout gate for a single-connection SQLite handle and its

@@ -4165,7 +4165,7 @@ static inline void ssa_gvn_canon(const SsaValue *v, int32_t *a_out, int32_t *b_o
   }
   *a_out = a; *b_out = b; *cond_out = cond;
 }
-static uint64_t ssa_cse_key(const Ssa *s, const SsaValue *v) {
+static inline uint64_t ssa_cse_key(const Ssa *s, const SsaValue *v) {
   if (v->op == SO_PHI) {
     uint32_t cnt = ssa_val_count(s, v);
     const uint32_t *list = s->lists + ssa_val_list(s, v);
@@ -4178,19 +4178,20 @@ static uint64_t ssa_cse_key(const Ssa *s, const SsaValue *v) {
   uint8_t op = v->op, cond;
   int32_t a, b;
   ssa_gvn_canon(v, &a, &b, &cond);
-  int64_t aux2 = ssa_aux2(s, v);
+  int64_t aux = v->has_extra ? s->extra[(uint32_t)v->aux32].aux : (int64_t)v->aux32;
+  int64_t aux2 = v->has_extra ? s->extra[(uint32_t)v->aux32].aux2 : (int64_t)v->aux2_32;
   if (op == SO_ADDO) { op = SO_ADD; aux2 = 0; }
   else if (op == SO_SUBO) { op = SO_SUB; aux2 = 0; }
   else if (op == SO_MULO) { op = SO_MUL; aux2 = 0; }
-  uint64_t h = op * UINT64_C(0x100000001b3) ^ v->cls;
-  h = (h ^ (uint64_t)(uint32_t)a) * UINT64_C(0x100000001b3);
-  h = (h ^ (uint64_t)(uint32_t)b) * UINT64_C(0x100000001b3);
-  h = (h ^ (uint64_t)(uint32_t)v->c) * UINT64_C(0x100000001b3);
-  h = (h ^ (uint64_t)ssa_aux(s, v)) * UINT64_C(0x100000001b3);
-  h = (h ^ (uint64_t)aux2 ^ (uint64_t)cond << 40 ^ (uint64_t)v->scale << 48) * UINT64_C(0x100000001b3);
+  uint64_t h = (uint64_t)op ^ ((uint64_t)v->cls << 8) ^ ((uint64_t)cond << 16) ^ ((uint64_t)v->scale << 24);
+  h ^= ((uint64_t)(uint32_t)a << 32) ^ (uint64_t)(uint32_t)b;
+  h *= UINT64_C(0x9e3779b97f4a7c15);
+  h ^= (uint64_t)(uint32_t)v->c ^ ((uint64_t)aux << 1) ^ ((uint64_t)aux2 * UINT64_C(0xbf58476d1ce4e5b9));
+  h ^= h >> 33;
+  h *= UINT64_C(0xff51afd7ed558ccd);
   return h;
 }
-static bool ssa_gvn_match(const Ssa *s, const SsaValue *other, const SsaValue *v) {
+static inline bool ssa_gvn_match(const Ssa *s, const SsaValue *other, const SsaValue *v) {
   uint8_t vop = v->op;
   if (vop == SO_PHI) {
     if (other->op != SO_PHI || other->block != v->block || other->cls != v->cls) return false;
@@ -4200,21 +4201,25 @@ static bool ssa_gvn_match(const Ssa *s, const SsaValue *other, const SsaValue *v
     const uint32_t *ly = s->lists + ssa_val_list(s, v);
     return !cnt || memcmp(lx, ly, cnt * sizeof(uint32_t)) == 0;
   }
+  if (other->cls != v->cls) return false;
   int32_t oa, ob, va, vb;
   uint8_t ocond, vcond;
   ssa_gvn_canon(other, &oa, &ob, &ocond);
   ssa_gvn_canon(v, &va, &vb, &vcond);
+  if (oa != va || ob != vb) return false;
   if (other->op == vop) {
-    return other->cls == v->cls && oa == va && ob == vb && other->c == v->c &&
-           ssa_aux(s, other) == ssa_aux(s, v) && ssa_aux2(s, other) == ssa_aux2(s, v) &&
-           ocond == vcond && other->scale == v->scale;
+    int64_t oaux = other->has_extra ? s->extra[(uint32_t)other->aux32].aux : (int64_t)other->aux32;
+    int64_t vaux = v->has_extra ? s->extra[(uint32_t)v->aux32].aux : (int64_t)v->aux32;
+    if (other->c != v->c || ocond != vcond || other->scale != v->scale || oaux != vaux) return false;
+    int64_t oaux2 = other->has_extra ? s->extra[(uint32_t)other->aux32].aux2 : (int64_t)other->aux2_32;
+    int64_t vaux2 = v->has_extra ? s->extra[(uint32_t)v->aux32].aux2 : (int64_t)v->aux2_32;
+    return oaux2 == vaux2;
   }
   /* Unchecked arithmetic can reuse a dominating checked version of the
      same operation (never the reverse). */
-  return ((vop == SO_ADD && other->op == SO_ADDO) ||
-          (vop == SO_SUB && other->op == SO_SUBO) ||
-          (vop == SO_MUL && other->op == SO_MULO)) &&
-         other->cls == v->cls && oa == va && ob == vb;
+  return (vop == SO_ADD && other->op == SO_ADDO) ||
+         (vop == SO_SUB && other->op == SO_SUBO) ||
+         (vop == SO_MUL && other->op == SO_MULO);
 }
 /* Dominator-tree scoped Global Value Numbering (GVN): walks the dominator
    tree in DFS preorder with a LIFO-scoped chained hash table so every lookup
@@ -4228,6 +4233,7 @@ bool ssa_cse(Ssa *s, const uint32_t *order, uint32_t n) {
   typedef struct { uint32_t block; uint32_t next_child; uint32_t mark; } GvnFrame;
   uint32_t live_values = 0;
   for (uint32_t i = 0; i < n; ++i) live_values += s->blocks[order[i]].val_count;
+  if (live_values <= 1) return false;
   uint32_t capacity = 64;
   while (capacity < 2 * live_values) capacity *= 2;
   SsaMark gvn_mark = ssa_mark(s);

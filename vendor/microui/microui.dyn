@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("dyn_microui"))
 use io "core/io"
 use "core/c"
 use "core/slice"
-#link("dyn_microui")
 // Fixed-capacity UI state lives entirely in caller region. No provider heap.
 // Keep region alive until finished. Single-threaded. Initial text
 // metrics are 8x16 monospace bytes; renderer must match (not Unicode shaping).

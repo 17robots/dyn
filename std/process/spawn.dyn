@@ -1,8 +1,9 @@
-#target(processes: yes)
+#file(target(processes: yes))
 use io "core/io"
 use "core/slice"
 use builder "core/strings"
 use time "std/time"
+use "std/vet"
 
 // Starting, waiting for and ending child processes, on every target that
 // has them (#target(processes: yes)): not iOS, whose app sandbox starts
@@ -91,7 +92,7 @@ pub fn check_spawn(path: str, arguments: []const str, environment: []const str, 
 
 // Starts path with arguments (argv[0] first). The Child lives in the active
 // region. Inputs check_spawn rejects fail with InvalidInput.
-pub fn spawn(path: str, arguments: []const str, configuration: Options) *Child!io.IoErr in region {
+pub fn spawn(path: str, arguments: []const str, configuration: Options) *Child!io.IoErr in region #meta(vet.BlockingIO) {
   try check_spawn(path, arguments, configuration.environment, configuration.directory)
   child := #alloc(Child)
   child.* = try spawn_native(path, arguments, configuration)
@@ -100,7 +101,7 @@ pub fn spawn(path: str, arguments: []const str, configuration: Options) *Child!i
 // Waits for child to end; nonblocking returns at once with finished false
 // while it runs. Waiting on a child that already ended fails with
 // InvalidInput.
-pub fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr {
+pub fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr #meta(vet.BlockingIO) {
   if !child.active { fail .InvalidInput }
   return try wait_native(child, nonblocking)
 }
@@ -378,7 +379,7 @@ pub fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoE
 
 // Runs arguments with default RunOptions (PATH lookup, inherited environment
 // and working directory) and returns captured stdout/stderr text and exit status.
-pub fn run(arguments: []const str) CapturedText!io.IoErr in region {
+pub fn run(arguments: []const str) CapturedText!io.IoErr in region #meta(vet.BlockingIO) {
   return try run_with(arguments, RunOptions{})
 }
 

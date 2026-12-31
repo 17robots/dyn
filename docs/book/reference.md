@@ -14,10 +14,10 @@ verified by `tests/book.py`.
 
 ## Language lexicon
 
-- **Keywords (33):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `map`, `nil`, `nocopy`, `packed`, `pub`, `region`, `return`, `struct`, `thread_local`, `true`, `try`, `type`, `union`, `use`, `yield`
+- **Keywords (37):** `align`, `break`, `case`, `catch`, `const`, `continue`, `defer`, `else`, `enum`, `errdefer`, `export`, `extern`, `fail`, `false`, `fn`, `for`, `if`, `in`, `link`, `map`, `nil`, `no_race_check`, `nocopy`, `packed`, `pub`, `raw`, `region`, `return`, `struct`, `target`, `thread_local`, `true`, `try`, `type`, `union`, `use`, `yield`
 - **Scalar & special types (20):** `any`, `bool`, `cstr`, `f32`, `f64`, `i128`, `i16`, `i32`, `i64`, `i8`, `isize`, `rawptr`, `region`, `str`, `u128`, `u16`, `u32`, `u64`, `u8`, `usize`
 - **SIMD vector types (10):** `f32x4`, `f64x2`, `i16x8`, `i32x4`, `i64x2`, `i8x16`, `u16x8`, `u32x4`, `u64x2`, `u8x16`
-- **Builtins (56):** `#alloc`, `#alloc_many`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clz`, `#ctz`, `#delete`, `#field`, `#floor`, `#fma`, `#for`, `#get`, `#has_meta`, `#if`, `#link`, `#load`, `#meta`, `#metaof`, `#no_race_check`, `#panic`, `#pop`, `#popcnt`, `#push`, `#race_sync`, `#raw`, `#remove`, `#reserve`, `#round`, `#set`, `#simd_eq`, `#simd_lookup`, `#simd_lt`, `#simd_max`, `#simd_min`, `#simd_movemask`, `#simd_shuffle`, `#slice`, `#sqrt`, `#take`, `#target`, `#tie`, `#trunc`, `#try_alloc`, `#try_alloc_many`, `#try_reserve`, `#type`, `#typeof`, `#variant`, `#volatile_load`, `#volatile_store`, `#wrapping`
+- **Builtins (46):** `#alloc`, `#alloc_many`, `#asm`, `#assert`, `#bitcast`, `#case`, `#cast`, `#ceil`, `#clear`, `#clz`, `#ctz`, `#delete`, `#field`, `#file`, `#floor`, `#fma`, `#for`, `#get`, `#has_meta`, `#if`, `#load`, `#meta`, `#metaof`, `#panic`, `#pop`, `#popcnt`, `#push`, `#remove`, `#reserve`, `#round`, `#set`, `#simd`, `#slice`, `#sqrt`, `#take`, `#target`, `#trunc`, `#try_alloc`, `#try_alloc_many`, `#try_reserve`, `#type`, `#typeof`, `#variant`, `#volatile_load`, `#volatile_store`, `#wrapping`
 
 See the [language reference](../guide/language.md) for exact rules.
 
@@ -63,15 +63,15 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **183 modules** (4,431 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **190 modules** (4,777 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |
 | `core/` | OS-free portable Dyn (works on bare metal and Wasm; allocating fns declare `in region`) | 132 |
-| `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 51 |
+| `std/` | OS-backed (files, console, threads, fibers, sockets, TLS, DBs) | 58 |
 
 - **`core/`:** `core/arch`, `core/archive`, `core/audio`, `core/bufio`, `core/bytes`, `core/c`, `core/compress`, `core/container`, `core/control`, `core/crypto`, `core/embedded`, `core/encoding`, `core/enums`, `core/flags`, `core/fmt`, `core/font`, `core/grid`, `core/hash`, `core/html`, `core/image`, `core/io`, `core/log`, `core/math`, `core/mem`, `core/net`, `core/observe`, `core/panic`, `core/parse`, `core/path`, `core/rand`, `core/reflect`, `core/semver`, `core/sim`, `core/simd`, `core/slice`, `core/sort`, `core/strings`, `core/sync`, `core/text`, `core/ui`, `core/unicode`
-- **`std/`:** `std/browser`, `std/console`, `std/crypto`, `std/db`, `std/dynlib`, `std/event`, `std/fiber`, `std/font`, `std/fs`, `std/net`, `std/os`, `std/process`, `std/profile`, `std/sync`, `std/terminal`, `std/testing`, `std/thread`, `std/time`
+- **`std/`:** `std/browser`, `std/checker`, `std/console`, `std/crypto`, `std/db`, `std/dynlib`, `std/effects`, `std/event`, `std/fiber`, `std/font`, `std/fs`, `std/net`, `std/os`, `std/process`, `std/profile`, `std/region_check`, `std/sync`, `std/sync_check`, `std/taint`, `std/terminal`, `std/testing`, `std/thread`, `std/time`, `std/units`, `std/vet`
 
 ## Verified Book sample outputs
 

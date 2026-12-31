@@ -46,6 +46,7 @@ const SrcIn: u16 = 1044
 const SrcRegionClause: u16 = 1045
 const SrcRaw: u16 = 1046
 const SrcYield: u16 = 1047
+const SrcFileDirective: u16 = 1048
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -649,7 +650,7 @@ fn src_expression_start(p: *Parser) bool {
   if token_is(p, "if") || token_is(p, "case") { return true }
   kind := p.token.kind
   if kind == .Name || kind == .Number || kind == .Text || kind == .Character { return true }
-  starts: [_][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#type", "#field", "#variant", "#meta", "#has_meta", "#metaof", "#target", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#alloc_many", "#try_alloc", "#try_alloc_many", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#remove", "#reserve", "#try_reserve", "#get", "#set", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#clz", "#ctz", "#popcnt", "#simd_min", "#simd_max", "#simd_shuffle", "#simd_lookup", "#simd_eq", "#simd_lt", "#simd_le", "#simd_movemask", "#volatile_load", "#volatile_store"]
+  starts: [_][]const u8 = ["(", "[", ".", "-", "&", "!", "~", "#cast", "#bitcast", "#wrapping", "#sizeof", "#alignof", "#offsetof", "#typeof", "#type", "#field", "#variant", "#meta", "#has_meta", "#metaof", "#target", "#variants", "#max", "#min", "#len", "#init", "#take", "#alloc", "#alloc_many", "#try_alloc", "#try_alloc_many", "#tie", "#race_sync", "#clear", "#clone", "#push", "#pop", "#delete", "#remove", "#reserve", "#try_reserve", "#get", "#set", "#upsert", "#instance", "#slice", "#offset", "#load", "#syscall", "#asm", "#sqrt", "#floor", "#ceil", "#trunc", "#round", "#fma", "#clz", "#ctz", "#popcnt", "#simd", "#simd_min", "#simd_max", "#simd_shuffle", "#simd_lookup", "#simd_eq", "#simd_lt", "#simd_le", "#simd_movemask", "#volatile_load", "#volatile_store"]
   for candidate in starts {
     if token_is(p, candidate) { return true }
   }
@@ -679,7 +680,7 @@ fn src_primary_kind(kind: u16) bool {
 }
 
 fn src_deferrable(kind: u16) bool {
-  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpRemove || kind == ExpReserve || kind == ExpSet || kind == ExpTie || kind == ExpRaceSync
+  return kind == SrcBlock || kind == ExpCall || kind == ExpCatch || kind == SrcAssignment || kind == SrcIf || kind == SrcCase || kind == SrcFor || kind == SrcPanic || kind == ExpAsm || kind == ExpClear || kind == ExpPush || kind == ExpDelete || kind == ExpRemove || kind == ExpReserve || kind == ExpSet
 }
 
 fn region_config_start(p: *Parser) bool {
@@ -907,6 +908,10 @@ fn src_statement_body(p: *Parser) u32 {
   if token_is(p, "yield") {
     end := p.token.end
     lex(p)
+    if token_is(p, ":=") || token_is(p, ":") {
+      fail(p, start, "reserved keyword cannot be a name")
+      return None
+    }
     if p.token.newline || token_is(p, "}") || p.token.kind == .End || !src_expression_start(p) {
       fail(p, p.token.start, "`yield` requires a value")
       return None
@@ -940,7 +945,7 @@ fn src_statement_body(p: *Parser) u32 {
     p.tree.nodes[value].next = right
     return add_node(p, SrcAssignment, start, node_end(p, right), value)
   }
-  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpRemove && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpTryReserve && p.tree.nodes[value].kind != ExpSet && p.tree.nodes[value].kind != ExpTie && p.tree.nodes[value].kind != ExpRaceSync {
+  if p.tree.nodes[value].kind != ExpCall && p.tree.nodes[value].kind != ExpAsm && p.tree.nodes[value].kind != ExpTry && p.tree.nodes[value].kind != ExpCatch && p.tree.nodes[value].kind != ExpClear && p.tree.nodes[value].kind != ExpPush && p.tree.nodes[value].kind != ExpDelete && p.tree.nodes[value].kind != ExpRemove && p.tree.nodes[value].kind != ExpReserve && p.tree.nodes[value].kind != ExpTryReserve && p.tree.nodes[value].kind != ExpSet {
     fail(p, start, "expression is not a statement")
     return None
   }
@@ -1072,6 +1077,9 @@ fn src_param(p: *Parser, variadic_allowed: bool) u32 {
   }
   target := parse_type(p)
   chain(p, &first, &last, add_node(p, SrcQualifier, colon, src_end(p, target, colon), target))
+  if token_is(p, "#meta") {
+    chain(p, &first, &last, src_meta_list(p))
+  }
   return add_node(p, SrcFnParam, start, src_end(p, last, start), first)
 }
 
@@ -1125,12 +1133,16 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
       chain(p, &first, &last, parse_type(p))
       end = src_end(p, last, end)
     }
+    if !p.token.newline && token_is(p, "#meta") {
+      chain(p, &first, &last, src_meta_list(p))
+      end = src_end(p, last, end)
+    }
     if !p.token.newline && token_is(p, "in") {
       fail(p, p.token.start, "extern fn cannot use 'in region'")
       return None
     }
   } else {
-    if !token_is(p, "{") && !token_is(p, "in") {
+    if !token_is(p, "{") && !token_is(p, "in") && !token_is(p, "#meta") {
       chain(p, &first, &last, parse_return_type(p, true))
     }
     if token_is(p, "in") {
@@ -1139,7 +1151,7 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
       cend := p.token.end
       expect(p, "region")
       rname := None
-      if p.token.kind == .Name && !token_is(p, "{") {
+      if p.token.kind == .Name && !token_is(p, "{") && !token_is(p, "#meta") {
         rname = parse_name(p)
         if rname != None {
           cend = node_end(p, rname)
@@ -1150,6 +1162,9 @@ fn src_function(p: *Parser, external: bool, exported: bool) u32 {
         return None
       }
       chain(p, &first, &last, add_node(p, SrcRegionClause, cstart, cend, rname))
+    }
+    if token_is(p, "#meta") {
+      chain(p, &first, &last, src_meta_list(p))
     }
     chain(p, &first, &last, src_block(p))
     end = src_end(p, last, end)
@@ -1204,19 +1219,27 @@ fn src_fn_literal(p: *Parser) u32 {
 
 fn src_constraint_atom(p: *Parser) u32 {
   if p.tree.failed { return None }
-  if token_is(p, "struct") || token_is(p, "enum") || token_is(p, "Send") || token_is(p, "Sync") {
+  if token_is(p, "struct") || token_is(p, "enum") {
     tok := p.token
     lex(p)
     return add_node(p, ExpName, tok.start, tok.end, None)
   }
-  if token_is(p, "#meta") {
+  if token_is(p, "#has_meta") {
     start := p.token.start
     lex(p)
     expect(p, "(")
     ty := parse_type(p)
+    if ty != None && token_is(p, ",") {
+      fail(p, p.token.start, "#has_meta(...) in type constraints takes one metadata type; combine multiple with `&` (e.g. `#has_meta(A) & #has_meta(B)`)")
+      return None
+    }
     end := p.token.end
     expect(p, ")")
     return add_node(p, ExpMeta, start, end, ty)
+  }
+  if token_is(p, "#meta") {
+    fail(p, p.token.start, "#meta(...) in type constraints was replaced by #has_meta(...); to attach checker metadata, omit ':' (e.g. <T #meta(Tag)>)")
+    return None
   }
   body := type_body(p)
   if body == None { return None }
@@ -1279,6 +1302,14 @@ fn src_type_parameters(p: *Parser, first: *u32, last: *u32) {
         break
       }
       chain(p, first, last, src_type_constraint(p))
+    }
+    if token_is(p, "#meta") {
+      mstart := p.token.start
+      chain(p, first, last, mark(p, src_meta_list(p), FlagPrimary))
+      if token_is(p, ":") {
+        fail(p, mstart, "put type constraints before `#meta(...)`, as in `<T: struct #meta(Tag)>`")
+        break
+      }
     }
     if token_is(p, "=") {
       eq_start := p.token.start
@@ -1450,54 +1481,93 @@ fn src_assert(p: *Parser) u32 {
   return add_node(p, SrcAssert, start, end, first)
 }
 
-fn src_directive(p: *Parser) u32 {
-  target := token_is(p, "#target")
+fn src_file_directive(p: *Parser) u32 {
   start := p.token.start
   first := None
   last := None
   lex(p)
   expect(p, "(")
-  if target {
-    for {
-      begin := p.token.start
-      condition_first := None
-      condition_last := None
-      chain(p, &condition_first, &condition_last, parse_name(p))
-      expect(p, ":")
-      if p.token.kind == .Number {
-        chain(p, &condition_first, &condition_last, src_literal(p, .Number, ExpNumber))
-      } else {
+  prev_no_struct := p.no_struct_literal
+  p.no_struct_literal = false
+  p.bracket_depth += 1
+  any := false
+  for !token_is(p, ")") && p.token.kind != .End && !p.tree.failed {
+    any = true
+    item_start := p.token.start
+    if token_is(p, "raw") {
+      item_end := p.token.end
+      lex(p)
+      chain(p, &first, &last, add_node(p, SrcRaw, item_start, item_end, None))
+    } else if token_is(p, "no_race_check") {
+      item_end := p.token.end
+      lex(p)
+      chain(p, &first, &last, add_node(p, SrcNoRaceCheck, item_start, item_end, None))
+    } else if token_is(p, "link") {
+      lf := None
+      ll := None
+      lex(p)
+      expect(p, "(")
+      chain(p, &lf, &ll, src_literal(p, .Text, ExpString))
+      item_end := p.token.end
+      expect(p, ")")
+      chain(p, &first, &last, add_node(p, SrcLink, item_start, item_end, lf))
+    } else if token_is(p, "target") {
+      tf := None
+      tl := None
+      lex(p)
+      expect(p, "(")
+      for {
+        begin := p.token.start
+        condition_first := None
+        condition_last := None
         chain(p, &condition_first, &condition_last, parse_name(p))
+        expect(p, ":")
+        if p.token.kind == .Number {
+          chain(p, &condition_first, &condition_last, src_literal(p, .Number, ExpNumber))
+        } else {
+          chain(p, &condition_first, &condition_last, parse_name(p))
+        }
+        chain(p, &tf, &tl, add_node(p, SrcTargetCondition, begin, src_end(p, condition_last, begin), condition_first))
+        if !take(p, ",") || token_is(p, ")") || p.tree.failed { break }
       }
-      chain(p, &first, &last, add_node(p, SrcTargetCondition, begin, src_end(p, condition_last, begin), condition_first))
-      if !take(p, ",") || p.tree.failed { break }
+      item_end := p.token.end
+      expect(p, ")")
+      chain(p, &first, &last, add_node(p, SrcTarget, item_start, item_end, tf))
+    } else {
+      fail(p, item_start, "unknown #file option (expected raw, no_race_check, link(\"...\"), or target(...))")
+      break
     }
-  } else {
-    chain(p, &first, &last, src_literal(p, .Text, ExpString))
+    if !take(p, ",") { break }
+  }
+  p.bracket_depth -= 1
+  p.no_struct_literal = prev_no_struct
+  if !any && !p.tree.failed {
+    fail(p, p.token.start, "#file(...) requires at least one option (raw, no_race_check, link(\"...\"), or target(...))")
   }
   end := p.token.end
   expect(p, ")")
-  kind := SrcLink
-  if target {
-    kind = SrcTarget
-  }
-  return add_node(p, kind, start, end, first)
+  return add_node(p, SrcFileDirective, start, end, first)
 }
 
 fn src_declaration(p: *Parser) u32 {
+  if token_is(p, "#file") { return src_file_directive(p) }
+  if token_is(p, "#meta") { return src_meta_list(p) }
+  if token_is(p, "#target") {
+    fail(p, p.token.start, "file-level #target(...) was replaced by #file(target(...))")
+    return None
+  }
+  if token_is(p, "#link") {
+    fail(p, p.token.start, "#link(...) was replaced by #file(link(...))")
+    return None
+  }
   if token_is(p, "#no_race_check") {
-    start := p.token.start
-    end := p.token.end
-    lex(p)
-    return add_node(p, SrcNoRaceCheck, start, end, None)
+    fail(p, p.token.start, "#no_race_check was replaced by #file(no_race_check)")
+    return None
   }
   if token_is(p, "#raw") {
-    start := p.token.start
-    end := p.token.end
-    lex(p)
-    return add_node(p, SrcRaw, start, end, None)
+    fail(p, p.token.start, "#raw was replaced by #file(raw)")
+    return None
   }
-  if token_is(p, "#target") || token_is(p, "#link") { return src_directive(p) }
   start := p.token.start
   child := None
   public := take(p, "pub")

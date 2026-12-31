@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("curl"))
 use io "core/io"
 use "core/c"
 use "core/slice"
-#link("curl")
 
 // The response bytes written to destination and the HTTP status.
 use "core/math"

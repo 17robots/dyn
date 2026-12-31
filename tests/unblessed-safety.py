@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for unblessed concurrency/lifetime primitives (#tie, #race_sync,
-#no_race_check) and region ergonomics (fallible #alloc/#alloc_many/#push/#reserve/#set, small_pages: true)."""
+#file(no_race_check)) and region ergonomics (fallible #alloc/#alloc_many/#push/#reserve/#set, small_pages: true)."""
 import os
 import subprocess
 import sys
@@ -40,11 +40,10 @@ def run_project(files, *, compiler=DYN_DEBUG, extra_build=(), expect_compile_fai
             assert run.stdout == expect_stdout, f'{label}: stdout mismatch:\nGOT:\n{run.stdout!r}\nEXP:\n{expect_stdout!r}'
 
 
-# 1. User-defined #tie outside std/thread (compile-time rejection for all 3 forms)
-run_project({'main.dyn': '''
+# 1. User-defined `#meta(mem.Tie*)` outside std/thread (compile-time rejection for all 3 forms)
+run_project({'main.dyn': '''use "core/mem"
 struct Task { ptr: rawptr }
-fn start_task(ctx: *i64) *Task in region {
-  #tie(return, ctx)
+fn start_task(ctx: *i64 #meta(mem.TieReturn)) *Task in region {
   t := #alloc(Task)
   t.ptr = ctx
   return t
@@ -58,10 +57,9 @@ fn main() {
 }
 '''}, expect_compile_fail='escapes its enclosing region', label='tie-return-local-escape')
 
-run_project({'main.dyn': '''
+run_project({'main.dyn': '''use "core/mem"
 struct Group { last: rawptr }
-fn submit(g: *Group, ctx: *i64) {
-  #tie(g, ctx)
+fn submit(g: *Group, ctx: *i64 #meta(mem.TieTo{ owner: "g" })) {
   g.last = ctx
 }
 fn main() {
@@ -73,9 +71,8 @@ fn main() {
 }
 '''}, expect_compile_fail='retained argument escapes its enclosing region or block into an outer owner', label='tie-owner-escape')
 
-run_project({'main.dyn': '''
-fn register_dma(buf: []u8) {
-  #tie(buf)
+run_project({'main.dyn': '''use "core/mem"
+fn register_dma(buf: []u8 #meta(mem.TieGlobal)) {
   _ = buf.len
 }
 fn main() {
@@ -84,9 +81,8 @@ fn main() {
 }
 '''}, expect_compile_fail='retained argument references local stack storage', label='tie-global-stack-escape')
 
-run_project({'main.dyn': '''
-fn register_dma(buf: []u8) {
-  #tie(buf)
+run_project({'main.dyn': '''use "core/mem"
+fn register_dma(buf: []u8 #meta(mem.TieGlobal)) {
   _ = buf.len
 }
 fn main() {
@@ -97,9 +93,8 @@ fn main() {
 }
 '''}, expect_compile_fail='retained argument escapes its enclosing region', label='tie-global-region-escape')
 
-# 2. User-defined SpinLock outside std/sync using #no_race_check + #race_sync() under --race
-SPINLOCK_MOD = '''#raw
-#no_race_check
+# 2. User-defined SpinLock outside std/sync using #file(no_race_check) + atomic.race_sync() under --race
+SPINLOCK_MOD = '''#file(raw, no_race_check)
 use atomic "core/sync/atomic"
 
 pub nocopy struct SpinLock {
@@ -108,16 +103,16 @@ pub nocopy struct SpinLock {
 
 pub fn lock(s: *SpinLock) {
   for !atomic.compare_exchange_u32(&s.flag, 0, 1, atomic.Acquire) {}
-  #race_sync()
+  atomic.race_sync()
 }
 
 pub fn unlock(s: *SpinLock) {
-  #race_sync()
+  atomic.race_sync()
   atomic.store_u32(&s.flag, 0, atomic.Release)
 }
 '''
 
-SPINLOCK_MAIN = '''#raw
+SPINLOCK_MAIN = '''#file(raw)
 use "std/console"
 use "std/thread"
 use spin "./spin"

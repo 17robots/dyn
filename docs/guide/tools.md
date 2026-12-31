@@ -186,7 +186,7 @@ expected, and it fixes the module's `*_test.dyn` files too. See
 [stability](stability.md#moving-std-modules).
 
 `check` and `fix` see the files the target keeps: a file that starts with
-`#target(kernel: windows)` is checked, and fixed, only for a Windows target.
+`#file(target(kernel: windows))` is checked, and fixed, only for a Windows target.
 `dyn fix app --targets x86_64-linux,aarch64-macos,x86_64-windows` checks each
 named target in every pass, so all three kernels' files are migrated in one
 run; `--all-targets` takes every target the compiler supports. Then
@@ -231,7 +231,7 @@ It also checks region usage and performance patterns:
 - An unconditional `#push` in a bounded loop on a fresh local `[..]T` without `#reserve(&xs, count)` before the loop.
 - A redundant map lookup: `if k in m { ... #get(&m, k) ... }` hashes twice; use `#get(&m, k) catch ...`.
 - Whole-struct shallow copies (`dst.* = src.*`) of pointer/slice/`str`-bearing structs in `in region` functions (prefer explicit struct literals with `mem.clone(...)`).
-- Unsynchronized reads or writes of mutable non-`thread_local` globals in multi-threaded programs (hard error in safe files; vet note in `#raw` files reachable from `thread.spawn*`, `thread.scope_spawn*`, `thread.parallel_for*`, `pool.submit*`, `posix.spawn*`).
+- Unsynchronized reads or writes of mutable non-`thread_local` globals in multi-threaded programs (hard error in safe files; vet note in `#file(raw)` files reachable from `thread.spawn*`, `thread.scope_spawn*`, `thread.parallel_for*`, `pool.submit*`, `posix.spawn*`).
 And it checks failure handling and handle ownership by shape:
 - A struct local declared without a value and only ever passed by pointer is
   never read, so what the calls record in it is lost. An example is a state

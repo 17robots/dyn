@@ -1,7 +1,4 @@
-#raw
-#target(kernel: linux)
-
-#no_race_check
+#file(raw, target(kernel: linux), no_race_check)
 use "std/os/linux/sys"
 use atomic "core/sync/atomic"
 use core_bytes "core/bytes"
@@ -203,7 +200,7 @@ fn read_environ_into_cache() !io.IoErr {
 
 fn load_environ() []const u8!io.IoErr {
   if atomic.load_u32(&environ_state, atomic.Acquire) == 2 {
-    #race_sync()
+    atomic.race_sync()
     return cached_environ()
   }
   for {
@@ -213,14 +210,14 @@ fn load_environ() []const u8!io.IoErr {
         _ = sys.syscall6(sys.Futex, &environ_state, FutexWakePrivate, 2147483647, 0, 0, 0)
         fail err
       }
-      #race_sync()
+      atomic.race_sync()
       atomic.store_u32(&environ_state, 2, atomic.Release)
       _ = sys.syscall6(sys.Futex, &environ_state, FutexWakePrivate, 2147483647, 0, 0, 0)
       return cached_environ()
     }
     state := atomic.load_u32(&environ_state, atomic.Acquire)
     if state == 2 {
-      #race_sync()
+      atomic.race_sync()
       return cached_environ()
     }
     if state == 1 {

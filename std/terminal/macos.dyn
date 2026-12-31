@@ -1,7 +1,6 @@
-#raw
+#file(raw, target(kernel: darwin))
 use io "core/io"
 use "std/os/macos/sys"
-#target(kernel: darwin)
 
 // TIOCGETA, TIOCSETA and TIOCGWINSZ.
 const GetState: usize = 1078490131

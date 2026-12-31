@@ -8,7 +8,7 @@ import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-ORACLE=r'''#raw
+ORACLE=r'''#file(raw)
 use io "core/io"
 fn surround_check(ok: bool, reason: []const u8) { if !ok { #panic(reason) } }
 // The kinds of failure these fixtures meet; Ok when a call worked.

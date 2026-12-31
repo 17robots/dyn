@@ -1,9 +1,6 @@
-#raw
+#file(raw, link("ggml"), link("ggml-base"), link("ggml-cpu"))
 use io "core/io"
 use c "core/c"
-#link("ggml")
-#link("ggml-base")
-#link("ggml-cpu")
 // Tensor inference on the CPU with ggml (github.com/ggml-org/ggml, pinned
 // in providers.json; `just vendor-libs ggml` builds it): models from GGUF
 // files, tensor contexts, the operations a small network needs, and graph

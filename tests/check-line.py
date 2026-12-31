@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-check-line-') as temporary:
     assert result.stderr.count('error:') == 1, result.stderr
     fault = Path(temporary) / 'fault'
     fault.mkdir()
-    (fault / 'main.dyn').write_text('#raw\nfn touch(address: usize) i32 {\n  return #cast(*i32, address).*\n}\nfn main() {\n  _ = touch(4096)\n}\n')
+    (fault / 'main.dyn').write_text('#file(raw)\nfn touch(address: usize) i32 {\n  return #cast(*i32, address).*\n}\nfn main() {\n  _ = touch(4096)\n}\n')
     program = Path(temporary) / 'fault-program'
     subprocess.run([DYN, 'build', str(fault), '--debug', '--quiet', '--no-cache', '--output', str(program)], check=True, timeout=120)
     result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)

@@ -1,11 +1,9 @@
-#raw
-#target(kernel: wasi)
+#file(raw, target(kernel: wasi), no_race_check)
 // WASI Preview 2 interface layer (wasi:clocks, wasi:random, wasi:io/streams,
 // wasi:io/poll, wasi:cli/environment, wasi:filesystem/preopens) built on top
 // of Dyn's WASI runtime so wasm32-wasi modules can target Preview 2 semantics
 // cleanly today and migrate seamlessly to component hosts.
 
-#no_race_check
 use io "core/io"
 
 // ---- wasi:clocks/monotonic-clock & wall-clock ----

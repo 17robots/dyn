@@ -131,8 +131,6 @@ typedef enum {
   DYN_EXPR_RESERVE,
   DYN_EXPR_GET,
   DYN_EXPR_SET,
-  DYN_EXPR_TIE,
-  DYN_EXPR_RACE_SYNC,
   /* #metaof(T, M): sema replaces with the const metadata literal on T. */
   DYN_EXPR_METAOF,
   /* #has_meta(subject, MetaType): compile-time bool querying metadata presence. */
@@ -226,7 +224,6 @@ typedef struct {
   bool enum_match : 1; /* x == .Variant / x == .Variant(v) on a payload enum */
   bool pointer_binding : 1; /* x == .Variant(*v) */
   bool catch_break : 1; /* a catch block that some `break value` leaves */
-  bool thread_local_capture : 1; /* thread.spawn call capturing function-local stack storage */
   bool fallible : 1; /* #try_alloc / #try_alloc_many / #try_reserve */
   DynType type;
   DynSpan span;
@@ -258,21 +255,19 @@ typedef struct {
 typedef enum {
   DYN_CONSTRAINT_ANY    = 0,
   DYN_CONSTRAINT_STRUCT = 1 << 0,
-  DYN_CONSTRAINT_ENUM   = 1 << 1,
-  DYN_CONSTRAINT_SEND   = 1 << 2,
-  DYN_CONSTRAINT_SYNC   = 1 << 3
+  DYN_CONSTRAINT_ENUM   = 1 << 1
 } DynConstraintKindMask;
 typedef struct {
   DynSpan span;
   uint16_t kind_mask;
   uint32_t type_start, type_count;
   uint32_t meta_start, meta_count;
+  uint32_t attach_meta_start, attach_meta_count;
 } DynAstTypeConstraint;
 typedef struct {
   DynSpan span;
   DynType type;
   DynExprId value;
-  uint32_t const_global; /* 0 until materialized for TypeInfo.meta, then gid + 1 */
   bool bare_tag;
 } DynAstMeta;
 typedef struct {
@@ -314,9 +309,6 @@ typedef struct {
   DynAstTypeConstraint type_constraints[DYN_MAX_TYPE_PARAMS];
   uint32_t meta_start, meta_count;
   bool metas_checked;
-  bool is_trusted_sync;
-  uint8_t send_state; /* 0=unknown, 1=yes, 2=no, 3=checking */
-  uint8_t sync_state; /* 0=unknown, 1=yes, 2=no, 3=checking */
 } DynAstStruct;
 typedef struct {
   DynSpan name;
@@ -353,13 +345,14 @@ typedef struct {
   DynAstTypeConstraint type_constraints[DYN_MAX_TYPE_PARAMS];
   uint32_t meta_start, meta_count;
   bool metas_checked;
-  uint8_t send_state;
-  uint8_t sync_state;
 } DynAstEnum;
 typedef struct {
   DynSpan name;
   DynType type;
   uint32_t local_id;
+  uint32_t meta_start, meta_count;
+  uint32_t source_alias; /* 0 unless declared via a transparent alias with #meta (1-based: alias_id + 1) */
+  bool metas_checked;
 } DynAstParam;
 typedef struct {
   DynSpan name, link_name;
@@ -417,17 +410,6 @@ typedef struct {
   DynType return_type;
   uint32_t param_start, param_count, body_start, body_count, local_start,
       local_count;
-  bool is_main, foreign, variadic, is_public, interface_only, in_region;
-  /* export fn: emitted under link_name, always kept, C-boundary types only. */
-  bool exported;
-  /* The body is only #asm statements: no prologue, frame or stack check;
-     asm_ends when its last instruction ends control flow, asm_kept when
-     it is never inlined: it ends control flow, has a result, moves the
-     stack pointer or names registers in its text, which then may be its
-     arguments' (sema). */
-  bool asm_only, asm_ends, asm_kept;
-  /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
-  bool is_generic, is_instance, body_pending, is_anon, sema_checked;
   uint32_t generic;
   union {
     uint32_t instance;
@@ -438,29 +420,34 @@ typedef struct {
   uint32_t variadic_local_id;
   uint32_t region_local_id;
   uint32_t explicit_align;
-  /* Compile-time #tie(...) contracts extracted from this function's body
-     or inferred interprocedurally:
-     kind 0 = global escape (#tie(dep)), 1 = tied to return (#tie(return, dep)),
-     2 = tied to owner_param (#tie(owner, dep)),
-     3 = inferred owner_param receives an `in region` allocation.
-     flags: bit 0 = inferred, bit 1 = owner_param receives an `in region` allocation. */
-  uint8_t tie_count;
-  struct {
-    uint8_t kind;
-    uint8_t owner_param;
-    uint8_t dep_param;
-    uint8_t flags;
-  } ties[16];
+  uint32_t meta_start, meta_count;
+  uint32_t return_alias; /* 0 unless return type is a transparent alias with #meta (1-based: alias_id + 1) */
+  bool is_main : 1, foreign : 1, variadic : 1, is_public : 1, interface_only : 1, in_region : 1, has_region_activity : 1;
+  /* export fn: emitted under link_name, always kept, C-boundary types only. */
+  bool exported : 1;
+  /* The body is only #asm statements: no prologue, frame or stack check;
+     asm_ends when its last instruction ends control flow, asm_kept when
+     it is never inlined: it ends control flow, has a result, moves the
+     stack pointer or names registers in its text, which then may be its
+     arguments' (sema). */
+  bool asm_only : 1, asm_ends : 1, asm_kept : 1;
+  /* A generic is a template: never checked or emitted. An instance is an ordinary function whose body is lowered on first use. */
+  bool is_generic : 1, is_instance : 1, body_pending : 1, is_anon : 1, sema_checked : 1;
+  bool metas_checked : 1;
 } DynAstFn;
 typedef struct {
   DynSpan name;
   DynType pattern;
   bool is_type;
+  uint32_t meta_start, meta_count;
+  uint32_t source_alias;
 } DynAstGenericParam;
 typedef struct {
   DynAstCompactRef compact_node;
   uint32_t function, param_start, param_count, type_param_count;
   DynType return_pattern;
+  uint32_t return_alias;
+  uint32_t meta_start, meta_count;
   DynSpan type_names[DYN_MAX_TYPE_PARAMS];
   DynType type_defaults[DYN_MAX_TYPE_PARAMS];
   DynAstTypeConstraint type_constraints[DYN_MAX_TYPE_PARAMS];
@@ -515,7 +502,13 @@ typedef struct {
   /* Lowered from a #for or #case unroll: caps inlining in native_opt.c. */
   bool from_unroll : 1;
   DynType declared_type;
-  DynSpan span, name, label, control_label, index_name;
+  DynSpan span, name;
+  /* `label` is used on FOR / ASSERT; `control_label` is used on BREAK / CONTINUE. */
+  union {
+    DynSpan label;
+    DynSpan control_label;
+  };
+  DynSpan index_name;
   DynExprId expression, target;
   uint32_t local_id;
   uint32_t body_start, body_count, else_start, else_count, loop_depth, loop_id,
@@ -530,27 +523,26 @@ enum { DYN_TEXT_CASE_CHAIN_PATTERNS = 4 };
 typedef struct {
   DynSpan name;
   DynType type;
-  bool active, is_const, used, has_untyped, loop_variable, from_literal;
-  bool has_const_init, has_const_typeof, from_static_typeof;
   DynExprId const_init;
   DynType const_typeof_type;
-  /* Declared from a call's pointer or slice, such as #alloc(T):
-     memory that outlives this function's frame (vet). */
-  bool from_call;
-  bool thread_local_capture;
-  bool no_payload_binding;
   uint32_t no_payload_variant;
   DynExprId untyped;
   /* x := 0: the integer literal that gave this local its default type, so an
      assignment of a wider value can suggest declaring x wider instead. */
   DynExprId literal;
-  /* Block nesting where the name lives; a nested block may shadow it. */
-  uint32_t depth;
-  /* Region escape depth (0 = global/static, 1 = stack frame, 2+ = nested region)
-     and owning struct local_id + 1 when scoped to `in x.mem`. */
-  uint32_t region_depth;
+  /* Region owning struct local_id + 1 when scoped to `in x.mem`. */
   uint32_t region_owner;
   uint32_t owner_function;
+  uint32_t source_alias; /* 0 unless declared via a transparent alias with #meta (1-based: alias_id + 1) */
+  /* Block nesting where the name lives; region escape depth (0 = global/static, 1 = stack, 2+ = nested region). */
+  uint16_t depth;
+  uint16_t region_depth;
+  bool active : 1, is_const : 1, used : 1, has_untyped : 1, loop_variable : 1, from_literal : 1;
+  bool has_const_init : 1, has_const_typeof : 1, from_static_typeof : 1;
+  /* Declared from a call's pointer or slice, such as #alloc(T):
+     memory that outlives this function's frame (vet). */
+  bool from_call : 1;
+  bool no_payload_binding : 1;
 } DynAstLocal;
 typedef struct {
   DynSpan span;
@@ -683,6 +675,26 @@ typedef struct {
   size_t type_set_member_count, type_set_member_capacity;
   DynAstMeta *metas;
   size_t meta_count, meta_capacity;
+  /* File-level `#meta(...)` blocks recorded per source map index (0 bytes when unused). */
+  struct DynAstFileMeta { size_t map_idx; uint32_t start, count; } *file_metas;
+  size_t file_meta_count, file_meta_capacity;
+  /* Flat side-table mapping DYN_STMT_LOCAL stmt_id -> alias_id + 1 when a local
+     is explicitly typed with a #meta-bearing transparent alias (0 bytes when unused). */
+  struct DynAstStmtAlias { uint32_t stmt_id, alias_id; } *stmt_aliases;
+  size_t stmt_alias_count, stmt_alias_capacity;
+  /* Flat side-table recording #meta-bearing transparent aliases inside generic
+     type args / slice / array / pointer element types on params, fields, returns,
+     and locals without breaking monomorphization deduplication (0 bytes when unused).
+     target_kind: 0=param (id=param_idx), 1=field (id=field_idx),
+                  2=fn_return (id=fn_id), 3=local (id=local_id),
+                  4=stmt_local (id=stmt_id, migrated to local_id in sema). */
+  struct DynAstTypeArgAlias {
+    uint8_t target_kind;
+    uint8_t arg_idx;
+    uint32_t target_id;
+    uint32_t alias_id; /* 1-based: alias_id + 1 */
+  } *type_arg_aliases;
+  size_t type_arg_alias_count, type_arg_alias_capacity;
   /* Deferred source nodes for #if / #for / #case bodies (0 bytes when unused). */
   DynAstCompactRef *comptime_nodes;
   size_t comptime_node_count, comptime_node_capacity;
@@ -724,6 +736,12 @@ typedef struct {
   size_t anon_fn_count, anon_fn_capacity;
   uint32_t current_lowering_fn_plus1;
   bool has_custom_maps;
+  bool has_meta_alias;
+  bool has_local_type_arg_alias;
+  bool has_os_thread_fn;
+  bool has_user_take;
+  bool has_user_nocopy_local;
+  bool has_regions_or_ties;
 } DynAstProgram;
 
 bool dyn_ast_lower_compact(const DynSource *, DynAstProgram *, unsigned *, const char *owner_key);

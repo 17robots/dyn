@@ -15,7 +15,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build' /
                           ('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
-IMPORTS = '''#raw
+IMPORTS = '''#file(raw)
 use thread "std/thread"
 use testing "std/testing"
 use io "core/io"

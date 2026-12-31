@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Stackful fibers: functions that can pause with yield_now and continue
 // later, each on a stack of its own. There is no async or await: the code
 // in a fiber is ordinary code. A fiber runs only inside resume, on the

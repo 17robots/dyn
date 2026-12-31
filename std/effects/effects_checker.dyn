@@ -1,0 +1,385 @@
+use "std/checker"
+
+const EFF_PANIC: u8 = 1 << 0
+const EFF_ALLOC: u8 = 1 << 1
+const EFF_IO: u8    = 1 << 2
+
+struct EffectTags {
+  no_panic: u32,
+  no_alloc: u32,
+  no_io: u32,
+  may_panic: u32,
+  may_alloc: u32,
+  may_io: u32,
+  vet_blocking_io: u32,
+}
+
+struct CallEdge {
+  caller: u32,
+  callee: u32,
+}
+
+struct ScanState {
+  tags: *const EffectTags,
+  fid: u32,
+  n_fns: u32,
+  eff: u8,
+  seen: []u8,
+  reach: *[..]u32,
+  edges: *[..]CallEdge,
+}
+
+struct ReportState {
+  tags: *const EffectTags,
+  forbid: u8,
+  trans: []const u8,
+  n_fns: u32,
+}
+
+fn mod_path_is_io(buf: []const u8) bool {
+  if buf.len == 6 && checker.bytes_eq_str(buf, "std/fs") { return true }
+  if buf.len >= 7 && checker.bytes_eq_str(buf[0..7], "std/fs/") { return true }
+  if buf.len == 7 && checker.bytes_eq_str(buf, "std/net") { return true }
+  if buf.len >= 8 && checker.bytes_eq_str(buf[0..8], "std/net/") { return true }
+  if buf.len == 11 && checker.bytes_eq_str(buf, "std/process") { return true }
+  if buf.len >= 12 && checker.bytes_eq_str(buf[0..12], "std/process/") { return true }
+  if buf.len == 11 && checker.bytes_eq_str(buf, "std/console") { return true }
+  if buf.len >= 12 && checker.bytes_eq_str(buf[0..12], "std/console/") { return true }
+  return false
+}
+
+pub fn check(ctx: *const checker.Context) {
+  tags := EffectTags{
+    no_panic: checker.tag(ctx, "NoPanic"),
+    no_alloc: checker.tag(ctx, "NoAlloc"),
+    no_io: checker.tag(ctx, "NoIO"),
+    may_panic: checker.tag(ctx, "MayPanic"),
+    may_alloc: checker.tag(ctx, "MayAlloc"),
+    may_io: checker.tag(ctx, "MayIO"),
+    vet_blocking_io: checker.tag_in(ctx, "std/vet", "BlockingIO"),
+  }
+  if tags.no_panic == checker.NO_TYPE && tags.no_alloc == checker.NO_TYPE && tags.no_io == checker.NO_TYPE { return }
+
+  n_fns := checker.fn_count(ctx)
+  if n_fns == 0 { return }
+
+  np_count := checker.tagged_fn_count(ctx, tags.no_panic)
+  na_count := checker.tagged_fn_count(ctx, tags.no_alloc)
+  nio_count := checker.tagged_fn_count(ctx, tags.no_io)
+  if np_count == 0 && na_count == 0 && nio_count == 0 { return }
+
+  region scratch {
+    // 1. Collect ONLY functions reachable from tag-indexed NoPanic/NoAlloc roots.
+    seen := #alloc_many(u8, #cast(usize, n_fns))
+    trans := #alloc_many(u8, #cast(usize, n_fns))
+    roots: [..]u32
+    reach: [..]u32
+    edges: [..]CallEdge
+
+    for idx in 0..np_count {
+      fid := checker.tagged_fn(ctx, tags.no_panic, idx)
+      if fid < n_fns && seen[fid] == 0 {
+        seen[fid] = 1
+        #push(&roots, fid)
+        #push(&reach, fid)
+      }
+    }
+    for idx in 0..na_count {
+      fid := checker.tagged_fn(ctx, tags.no_alloc, idx)
+      if fid < n_fns && seen[fid] == 0 {
+        seen[fid] = 1
+        #push(&roots, fid)
+        #push(&reach, fid)
+      }
+    }
+    for idx in 0..nio_count {
+      fid := checker.tagged_fn(ctx, tags.no_io, idx)
+      if fid < n_fns && seen[fid] == 0 {
+        seen[fid] = 1
+        #push(&roots, fid)
+        #push(&reach, fid)
+      }
+    }
+
+    ri: usize = 0
+    for ri < reach.len {
+      fid := reach[ri]
+      ri += 1
+      finfo := checker.fn_info(ctx, fid)
+      eff: u8 = 0
+      if (finfo.flags & checker.FN_IN_REGION) != 0 { eff = eff | EFF_ALLOC }
+      if checker.fn_has_meta(ctx, fid, tags.may_panic) { eff = eff | EFF_PANIC }
+      if checker.fn_has_meta(ctx, fid, tags.may_alloc) { eff = eff | EFF_ALLOC }
+      if checker.fn_has_meta(ctx, fid, tags.may_io) ||
+        (tags.vet_blocking_io != checker.NO_TYPE && checker.fn_has_meta(ctx, fid, tags.vet_blocking_io)) {
+        eff = eff | EFF_IO
+      } else if nio_count > 0 {
+        mp_buf: [64]u8
+        mp_len := checker.fn_module_path_to(ctx, fid, mp_buf[0..64])
+        if mp_len > 0 && mp_len <= 64 && mod_path_is_io(mp_buf[0..mp_len]) {
+          eff = eff | EFF_IO
+        }
+      }
+      if (finfo.flags & checker.FN_GENERIC) == 0 && finfo.body_count > 0 {
+        scan := ScanState{
+          tags: &tags,
+          fid: fid,
+          n_fns: n_fns,
+          eff: eff,
+          seen: seen,
+          reach: &reach,
+          edges: &edges,
+        }
+        for si in 0..finfo.body_count {
+          scan_stmt(&scan, ctx, checker.fn_body_stmt(ctx, fid, si))
+        }
+        eff = scan.eff
+      }
+      trans[fid] = eff
+    }
+
+    // 2. Monotonic fixed-point over reachable call edges (exact even under mutual recursion).
+    changed := true
+    for changed {
+      changed = false
+      for i in 0..edges.len {
+        edge := edges[i]
+        next := trans[edge.caller] | trans[edge.callee]
+        if next != trans[edge.caller] {
+          trans[edge.caller] = next
+          changed = true
+        }
+      }
+    }
+
+    // 3. Report violations on every tagged root function.
+    for i in 0..roots.len {
+      fid := roots[i]
+      forbid: u8 = 0
+      if checker.fn_has_meta(ctx, fid, tags.no_panic) { forbid = forbid | EFF_PANIC }
+      if checker.fn_has_meta(ctx, fid, tags.no_alloc) { forbid = forbid | EFF_ALLOC }
+      if checker.fn_has_meta(ctx, fid, tags.no_io) { forbid = forbid | EFF_IO }
+      if forbid == 0 { continue }
+
+      finfo := checker.fn_info(ctx, fid)
+      if (finfo.flags & checker.FN_GENERIC) != 0 { continue }
+
+      if (forbid & EFF_ALLOC) != 0 && (finfo.flags & checker.FN_IN_REGION) != 0 {
+        checker.error(ctx, finfo.span, "effects: #meta(NoAlloc) function cannot be declared `in region`")
+      }
+      rep := ReportState{
+        tags: &tags,
+        forbid: forbid,
+        trans: trans,
+        n_fns: n_fns,
+      }
+      checker.walk_fn(ctx, fid, &rep, report_on_stmt, report_on_expr)
+    }
+  }
+}
+
+fn callee_expr_has_meta(ctx: *const checker.Context, eid: u32, tag_id: u32) bool {
+  if eid == checker.NO_EXPR || tag_id == checker.NO_TYPE { return false }
+  e := checker.expr_info(ctx, eid)
+  case checker.expr_kind(e.kind) {
+    checker.ExprKind.Local => {
+      return checker.local_has_meta(ctx, checker.local_ref_id(&e), tag_id)
+    }
+    checker.ExprKind.Field => {
+      if e.left == checker.NO_EXPR { return false }
+      base := checker.expr_info(ctx, e.left)
+      return checker.field_has_meta(ctx, base.type_id, checker.field_index(&e), tag_id)
+    }
+    checker.ExprKind.Convert, checker.ExprKind.Cast => {
+      return callee_expr_has_meta(ctx, e.left, tag_id)
+    }
+    _ => { return false }
+  }
+}
+
+fn scan_stmt(st: *ScanState, ctx: *const checker.Context, sid: u32) in region {
+  info := checker.stmt_info(ctx, sid)
+  case checker.stmt_kind(info.kind) {
+    checker.StmtKind.Panic => { st.eff = st.eff | EFF_PANIC }
+    checker.StmtKind.Region => { st.eff = st.eff | EFF_ALLOC }
+    _ => {}
+  }
+  if info.expr != checker.NO_EXPR { scan_expr(st, ctx, info.expr) }
+  if info.target != checker.NO_EXPR { scan_expr(st, ctx, info.target) }
+  for i in 0..info.body_count {
+    scan_stmt(st, ctx, checker.stmt_body_child(ctx, sid, i))
+  }
+  for i in 0..info.else_count {
+    scan_stmt(st, ctx, checker.stmt_else_child(ctx, sid, i))
+  }
+  for a in 0..info.case_arm_count {
+    bc := checker.stmt_case_arm_body_count(ctx, sid, a)
+    for j in 0..bc {
+      scan_stmt(st, ctx, checker.stmt_case_arm_body_child(ctx, sid, a, j))
+    }
+  }
+}
+
+fn scan_expr(st: *ScanState, ctx: *const checker.Context, eid: u32) in region {
+  if eid == checker.NO_EXPR { return }
+  e := checker.expr_info(ctx, eid)
+  case checker.expr_kind(e.kind) {
+    checker.ExprKind.Index, checker.ExprKind.Slice => { st.eff = st.eff | EFF_PANIC }
+    checker.ExprKind.Binary => {
+      case checker.op_kind(e.op) {
+        checker.Op.Div, checker.Op.Mod => { st.eff = st.eff | EFF_PANIC }
+        _ => {}
+      }
+    }
+    checker.ExprKind.Alloc => { st.eff = st.eff | EFF_ALLOC }
+    checker.ExprKind.Call => {
+      if (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 { st.eff = st.eff | EFF_ALLOC }
+      callee := checker.call_callee(&e)
+      if callee < st.n_fns {
+        #push(st.edges, CallEdge{ caller: st.fid, callee: callee })
+        if st.seen[callee] == 0 {
+          st.seen[callee] = 1
+          #push(st.reach, callee)
+        }
+      }
+    }
+    checker.ExprKind.CallPtr => {
+      if (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 { st.eff = st.eff | EFF_ALLOC }
+      handled_fnref := false
+      if e.left != checker.NO_EXPR {
+        le := checker.expr_info(ctx, e.left)
+        if checker.expr_kind(le.kind) == checker.ExprKind.FnRef {
+          target := checker.fn_ref_id(&le)
+          if target < st.n_fns {
+            #push(st.edges, CallEdge{ caller: st.fid, callee: target })
+            if st.seen[target] == 0 {
+              st.seen[target] = 1
+              #push(st.reach, target)
+            }
+          }
+          handled_fnref = true
+        }
+      }
+      if !handled_fnref {
+        if !callee_expr_has_meta(ctx, e.left, st.tags.no_panic) { st.eff = st.eff | EFF_PANIC }
+        if !callee_expr_has_meta(ctx, e.left, st.tags.no_alloc) { st.eff = st.eff | EFF_ALLOC }
+        if !callee_expr_has_meta(ctx, e.left, st.tags.no_io) { st.eff = st.eff | EFF_IO }
+      }
+    }
+    _ => {}
+  }
+  if e.left != checker.NO_EXPR { scan_expr(st, ctx, e.left) }
+  if e.right != checker.NO_EXPR { scan_expr(st, ctx, e.right) }
+  for i in 0..checker.item_count(&e) {
+    scan_expr(st, ctx, checker.expr_item(ctx, eid, i))
+  }
+}
+
+fn report_on_stmt(st: *ReportState, ctx: *const checker.Context, sid: u32, info: *const checker.StmtInfo) bool {
+  _ = sid
+  case checker.stmt_kind(info.kind) {
+    checker.StmtKind.Panic => {
+      if (st.forbid & EFF_PANIC) != 0 {
+        checker.error(ctx, info.span, "effects: #meta(NoPanic) function cannot execute `panic`")
+      }
+    }
+    checker.StmtKind.Region => {
+      if (st.forbid & EFF_ALLOC) != 0 {
+        checker.error(ctx, info.span, "effects: #meta(NoAlloc) function cannot open a `region`")
+      }
+    }
+    _ => {}
+  }
+  return true
+}
+
+fn report_on_expr(st: *ReportState, ctx: *const checker.Context, eid: u32, e: *const checker.ExprInfo) bool {
+  _ = eid
+  case checker.expr_kind(e.kind) {
+    checker.ExprKind.Index, checker.ExprKind.Slice => {
+      if (st.forbid & EFF_PANIC) != 0 {
+        checker.error(ctx, e.span, "effects: #meta(NoPanic) function cannot perform bounds-checked indexing or slicing")
+      }
+    }
+    checker.ExprKind.Binary => {
+      if (st.forbid & EFF_PANIC) != 0 {
+        case checker.op_kind(e.op) {
+          checker.Op.Div, checker.Op.Mod => {
+            checker.error(ctx, e.span, "effects: #meta(NoPanic) function cannot perform division/remainder (may trap on zero)")
+          }
+          _ => {}
+        }
+      }
+    }
+    checker.ExprKind.Alloc => {
+      if (st.forbid & EFF_ALLOC) != 0 {
+        checker.error(ctx, e.span, "effects: #meta(NoAlloc) function cannot allocate")
+      }
+    }
+    checker.ExprKind.Call => {
+      callee := checker.call_callee(e)
+      if (st.forbid & EFF_ALLOC) != 0 && (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 {
+        d := checker.error_at(ctx, e.span, "effects: #meta(NoAlloc) function cannot call an `in region` function")
+        if callee < st.n_fns {
+          cinfo := checker.fn_info(ctx, callee)
+          checker.diag_note(ctx, d, cinfo.name, "allocating callee declared here")
+        }
+      } else if callee < st.n_fns {
+        ceff := st.trans[callee]
+        if (st.forbid & EFF_PANIC) != 0 && (ceff & EFF_PANIC) != 0 {
+          d := checker.error_at(ctx, e.span, "effects: #meta(NoPanic) function calls a function that may transitively panic")
+          cinfo := checker.fn_info(ctx, callee)
+          checker.diag_note(ctx, d, cinfo.name, "callee may panic")
+        }
+        if (st.forbid & EFF_ALLOC) != 0 && (ceff & EFF_ALLOC) != 0 {
+          d := checker.error_at(ctx, e.span, "effects: #meta(NoAlloc) function calls a function that may transitively allocate")
+          cinfo := checker.fn_info(ctx, callee)
+          checker.diag_note(ctx, d, cinfo.name, "callee may allocate")
+        }
+        if (st.forbid & EFF_IO) != 0 && (ceff & EFF_IO) != 0 {
+          d := checker.error_at(ctx, e.span, "effects: #meta(NoIO) function calls a function that may transitively perform I/O")
+          cinfo := checker.fn_info(ctx, callee)
+          checker.diag_note(ctx, d, cinfo.name, "callee may perform I/O")
+        }
+      }
+    }
+    checker.ExprKind.CallPtr => {
+      if e.left != checker.NO_EXPR {
+        le := checker.expr_info(ctx, e.left)
+        if checker.expr_kind(le.kind) == checker.ExprKind.FnRef {
+          target := checker.fn_ref_id(&le)
+          if target < st.n_fns {
+            ceff := st.trans[target]
+            if (st.forbid & EFF_PANIC) != 0 && (ceff & EFF_PANIC) != 0 {
+              d := checker.error_at(ctx, e.span, "effects: #meta(NoPanic) function calls a function that may transitively panic")
+              cinfo := checker.fn_info(ctx, target)
+              checker.diag_note(ctx, d, cinfo.name, "callee may panic")
+            }
+            if (st.forbid & EFF_ALLOC) != 0 && (ceff & EFF_ALLOC) != 0 {
+              d := checker.error_at(ctx, e.span, "effects: #meta(NoAlloc) function calls a function that may transitively allocate")
+              cinfo := checker.fn_info(ctx, target)
+              checker.diag_note(ctx, d, cinfo.name, "callee may allocate")
+            }
+            if (st.forbid & EFF_IO) != 0 && (ceff & EFF_IO) != 0 {
+              d := checker.error_at(ctx, e.span, "effects: #meta(NoIO) function calls a function that may transitively perform I/O")
+              cinfo := checker.fn_info(ctx, target)
+              checker.diag_note(ctx, d, cinfo.name, "callee may perform I/O")
+            }
+          }
+          return true
+        }
+      }
+      if (st.forbid & EFF_PANIC) != 0 && !callee_expr_has_meta(ctx, e.left, st.tags.no_panic) {
+        checker.error(ctx, e.span, "effects: #meta(NoPanic) function cannot perform an indirect call without a #meta(NoPanic) function type")
+      }
+      if (st.forbid & EFF_ALLOC) != 0 && ((e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 || !callee_expr_has_meta(ctx, e.left, st.tags.no_alloc)) {
+        checker.error(ctx, e.span, "effects: #meta(NoAlloc) function cannot perform an indirect call without a #meta(NoAlloc) function type")
+      }
+      if (st.forbid & EFF_IO) != 0 && !callee_expr_has_meta(ctx, e.left, st.tags.no_io) {
+        checker.error(ctx, e.span, "effects: #meta(NoIO) function cannot perform an indirect call without a #meta(NoIO) function type")
+      }
+    }
+    _ => {}
+  }
+  return true
+}

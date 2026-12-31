@@ -1,6 +1,4 @@
-#raw
-#target(kernel: linux)
-#no_race_check
+#file(raw, target(kernel: linux), no_race_check)
 use "std/os/linux/sys"
 // Process-private futex operations avoid global kernel futex hash contention.
 const FutexWaitPrivate: usize = 128

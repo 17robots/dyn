@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use csv "core/encoding/csv"
 use io "core/io"
 use "core/bytes"

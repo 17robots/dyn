@@ -1,5 +1,4 @@
-#raw
-#target(pointer_bits: 64)
+#file(raw, target(pointer_bits: 64))
 // Minimal type-erasure and worker-thread dispatch boundary for std/net/http/evented.
 
 fn output_write(data: rawptr, source: []const u8) usize!io.IoErr {

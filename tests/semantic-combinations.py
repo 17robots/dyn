@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise interactions between module constants/aliases, casts, callbacks and defer."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import json,os,subprocess,tempfile
 from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]

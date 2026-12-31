@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-sdk-docs-') as temporary:
     standard.mkdir(parents=True);vendor.mkdir(parents=True)
     original='pub fn Standard( ) u64{return 1}\n'
     (standard/'main.dyn').write_text(original)
-    (standard/'other.dyn').write_text('#target(kernel: windows)\npub const Other: usize = 2\n')
+    (standard/'other.dyn').write_text('#file(target(kernel: windows))\npub const Other: usize = 2\n')
     (vendor/'main.dyn').write_text('pub const Vendor: usize = 3\n')
     env['DYN_SDK']=str(sdk)
     # SDK declaration lookup is independent of a broken project manifest.

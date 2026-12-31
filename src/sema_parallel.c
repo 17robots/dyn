@@ -66,6 +66,9 @@ typedef struct {
   uint32_t pointer_count, array_count, slice_count, fn_type_count, fn_type_param_count;
   DynType *map[4]; /* private type - base -> committed type, 0 until committed */
   bool failed;
+  bool has_user_take;
+  bool has_user_nocopy_local;
+  bool has_regions_or_ties;
 } SemaChunk;
 typedef struct {
   DynAstProgram *a;
@@ -599,6 +602,7 @@ static void sema_check_part(SemaWork *k, uint32_t f) {
   bool saved_asm_only = fn->asm_only;
   bool saved_asm_ends = fn->asm_ends;
   bool saved_asm_kept = fn->asm_kept;
+  bool saved_has_region_activity = fn->has_region_activity;
   for (uint32_t i = 0; i < fn->param_count; ++i)
     k->saved_params[i].local_id = w->params[fn->param_start + i].local_id;
   uint32_t expressions = (uint32_t)w->expression_count, items = (uint32_t)w->item_count, locals = (uint32_t)w->local_count;
@@ -633,6 +637,7 @@ static void sema_check_part(SemaWork *k, uint32_t f) {
   fn->asm_only = saved_asm_only;
   fn->asm_ends = saved_asm_ends;
   fn->asm_kept = saved_asm_kept;
+  fn->has_region_activity = saved_has_region_activity;
   for (uint32_t i = 0; i < fn->param_count; ++i)
     w->params[fn->param_start + i].local_id = k->saved_params[i].local_id;
   w->expression_count = expressions; w->item_count = items; w->local_count = locals;
@@ -662,6 +667,9 @@ static bool sema_chunk_close(SemaWork *k, SemaChunk *c) {
   SEMA_KEEP(fn_type_params, fn_type_param_count, plan->base_fn_type_params);
 #undef SEMA_KEEP
   c->expansion_count = w->expansion_count;
+  c->has_user_take = k->sema.has_user_take;
+  c->has_user_nocopy_local = k->sema.has_user_nocopy_local;
+  c->has_regions_or_ties = k->sema.has_regions_or_ties;
   if (c->expansion_count) {
     c->expansions = malloc(c->expansion_count * sizeof(*c->expansions));
     if (!c->expansions) { sema_out_of_memory(plan); return false; }
@@ -986,6 +994,9 @@ uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, unsigne
   bool ok = !atomic_load(&plan.out_of_memory);
   for (uint32_t i = 0; ok && i < plan.chunk_count; ++i) {
     SemaChunk *c = &plan.chunks[i];
+    if (c->has_user_take) sema->has_user_take = true;
+    if (c->has_user_nocopy_local) sema->has_user_nocopy_local = true;
+    if (c->has_regions_or_ties) sema->has_regions_or_ties = true;
     uint32_t counts[4] = {c->pointer_count, c->array_count, c->slice_count, c->fn_type_count};
     for (unsigned k = 0; k < 4 && ok; ++k)
       if (counts[k] && !(c->map[k] = calloc(counts[k], sizeof(DynType)))) ok = false;
@@ -998,6 +1009,9 @@ uint32_t sema_parallel(Sema *sema, DynAstProgram *a, const DynSource *s, unsigne
      of its chunk; map any other now, in order, so the fixers only read. */
   for (uint32_t i = 0; ok && i < plan.chunk_count; ++i) {
     SemaChunk *c = &plan.chunks[i];
+    if (c->has_user_take) sema->has_user_take = true;
+    if (c->has_user_nocopy_local) sema->has_user_nocopy_local = true;
+    if (c->has_regions_or_ties) sema->has_regions_or_ties = true;
     static const DynType bases[4] = {DYN_TYPE_POINTER_BASE, DYN_TYPE_ARRAY_BASE, DYN_TYPE_SLICE_BASE, DYN_TYPE_FN_BASE};
     uint32_t counts[4] = {c->pointer_count, c->array_count, c->slice_count, c->fn_type_count};
     for (unsigned k = 0; k < 4; ++k)

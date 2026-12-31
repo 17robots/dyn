@@ -1,9 +1,6 @@
-#raw
+#file(raw, target(kernel: linux), link("ssl"), link("crypto"))
 use io "core/io"
-#target(kernel: linux)
 use "core/c"
-#link("ssl")
-#link("crypto")
 
 // OpenSSL 3 TLS adapter. OpenSSL owns Context/Connection allocations;
 // every successful create_owned call requires its matching free_owned call.

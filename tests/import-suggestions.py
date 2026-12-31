@@ -95,7 +95,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     missing = base / 'missing'
     missing.mkdir()
     (missing / 'main.dyn').write_text(
-        '#target(os: linux)\n'
+        '#file(target(os: linux))\n'
         'fn greet(v: *const json.Value) {\n'
         '  _ = v\n'
         '  console.println("hi")\n'
@@ -112,7 +112,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-import-suggestions-') as temporary:
     fx_missing = run('fix', str(missing))
     assert fx_missing.returncode == 0, fx_missing.stdout + fx_missing.stderr
     fixed_missing = (missing / 'main.dyn').read_text()
-    assert fixed_missing.startswith('#target(os: linux)\n'), fixed_missing
+    assert fixed_missing.startswith('#file(target(os: linux))\n'), fixed_missing
     assert 'use "core/encoding/json"\n' in fixed_missing and 'use "std/console"\n' in fixed_missing, fixed_missing
     assert run('check', str(missing)).returncode == 0
 

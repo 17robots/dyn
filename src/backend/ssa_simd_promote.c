@@ -165,7 +165,7 @@ bool ssa_promote_simd(Ssa *s, const uint32_t *order, uint32_t n) {
   if (!any_simd) return false;
 
   /* Step 1: Discover candidate SIMD frame slots from supported SO_SIMD and SO_VLOAD_VEC/SO_VSTORE_VEC ops. */
-  enum { MAX_SIMD_SLOTS = 64 };
+  enum { MAX_SIMD_SLOTS = 256 };
   SimdSlot slots[MAX_SIMD_SLOTS];
   uint32_t slot_count = 0;
 

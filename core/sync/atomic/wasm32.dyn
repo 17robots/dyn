@@ -1,8 +1,6 @@
-#raw
-#target(arch: wasm32)
+#file(raw, target(arch: wasm32), no_race_check)
 // WebAssembly runs one thread here: plain loads and stores are atomic.
 
-#no_race_check
 pub fn load_u32(cell: *const AtomicU32, order: Ordering) u32 {
   return cell.value
 }

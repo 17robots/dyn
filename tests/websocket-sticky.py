@@ -12,7 +12,7 @@ if sys.platform not in ('linux', 'darwin', 'win32'):
     print('SKIP WebSocket callback runtime: unsupported native host')
     raise SystemExit(0)
 
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use ws "std/net/websocket"
 use "core/bytes"
 use io "core/io"

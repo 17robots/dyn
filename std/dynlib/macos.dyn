@@ -1,6 +1,4 @@
-#raw
-#target(kernel: darwin)
-#link("System")
+#file(raw, target(kernel: darwin), link("System"))
 // Shared-library filename suffix on macOS.
 pub const Extension: str = ".dylib"
 

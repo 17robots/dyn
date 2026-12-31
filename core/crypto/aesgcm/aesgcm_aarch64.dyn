@@ -1,6 +1,4 @@
-#raw
-#target(arch: aarch64, float: hard)
-
+#file(raw, target(arch: aarch64, float: hard))
 // The AES and PMULL instructions, in the runtime
 // (runtime/native_aes_aarch64.S). The runtime reads ID_AA64ISAR0_EL1 once
 // on Linux and bare metal and answers yes on Apple systems; on Windows, and

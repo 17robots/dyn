@@ -288,9 +288,9 @@ fn main() {
   if tr2[0] != -2.0 || tr2[1] != 2.0 { #panic("trunc f64x2") }
   if rd2[0] != -3.0 || rd2[1] != 3.0 { #panic("round f64x2") }
   u16m: u16x8 = [0x8000, 0x0001, 0xFFFF, 0x0000, 0x8001, 0x7FFF, 0x0000, 0x8000]
-  if #simd_movemask(u16m) != 0b10010101 { #panic("movemask u16x8") }
+  if #simd(.movemask, u16m) != 0b10010101 { #panic("movemask u16x8") }
   i16m: i16x8 = [-1, 1, -2, 0, 5, -3, 0, -4]
-  if #simd_movemask(i16m) != 0b10100101 { #panic("movemask i16x8") }
+  if #simd(.movemask, i16m) != 0b10100101 { #panic("movemask i16x8") }
 
   // 5. Enum payload pointer borrow: in-place mutation, sibling field mutation, and post-use overwrite stay valid
   es := EnumState{ val: Value.Count(10), count: 0 }

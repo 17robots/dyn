@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Async-signal-safe terminal crash restore state. Synchronized by the atomic
 // crash_claim/crash_release and crash_set_armed/crash_take flags in the
 // platform file because signal handlers cannot take a mutex.

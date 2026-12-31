@@ -1,6 +1,5 @@
-#raw
+#file(raw, link("c"))
 use ordered "vendor/window/events"
-#link("c")
 pub type EventKind = ordered.Kind
 pub type OrderedEvent = ordered.Event
 extern fn event_descriptor "eventfd"(initial: u32, flags: i32) i32

@@ -1,5 +1,4 @@
-#raw
-#no_race_check
+#file(raw, no_race_check)
 // Portable, --shared-safe, per-thread last-error context for std/fs.
 // Uses a 64-slot ring indexed by OS thread ID under an atomic spinlock rather
 // than thread_local so std/fs works in --shared hot-reload libraries without

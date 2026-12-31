@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=os.environ.get('DYN_SDK', str(ROOT)))
 
-PROBE = '''#raw
+PROBE = '''#file(raw)
 use atomic "core/sync/atomic"
 
 export fn load_relaxed "probe_load_relaxed"(cell: *atomic.AtomicU32) u32 {
@@ -61,7 +61,7 @@ fn main() {
 }
 '''
 
-COUNTER = '''#raw
+COUNTER = '''#file(raw)
 use "std/console"
 use "std/thread"
 use atomic "core/sync/atomic"

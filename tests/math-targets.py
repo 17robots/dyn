@@ -9,7 +9,7 @@ executing or modifying their tests. ROOT/DYN/CLANG/DYN_QEMU_* and TMPDIR work
 as in bare-ssa-soft.py; /tmp/dyn-qemu wrappers are a last-resort discovery.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import ast
 import math
 import os
@@ -40,7 +40,7 @@ def bits(x, width=32):
 
 def generate():
     lines = ['use m "core/math"', 'use "std/console"',
-             '#raw\nextern fn opaque(x:u64) u64', '#raw\nextern fn cpacr() u32',
+             '#file(raw)\nextern fn opaque(x:u64) u64', '#file(raw)\nextern fn cpacr() u32',
              'pub fn math_selected_sqrt(x:f64) f64 { return m.sqrt(x) }',
              'fn main() {', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU enabled at entry") }']
     checks = 0

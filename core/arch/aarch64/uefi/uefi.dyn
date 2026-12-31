@@ -1,5 +1,4 @@
-#raw
-#target(arch: aarch64, kernel: none)
+#file(raw, target(arch: aarch64, kernel: none))
 // Calls from an AArch64 EFI application (a board with image.format = "efi",
 // such as uefi-aarch64) to the UEFI firmware: the console, the memory map
 // and system reset, as core/arch/x86_64/uefi on x86-64. Under Dyn's UEFI

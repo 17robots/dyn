@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use dynlib "std/dynlib"
 use io "core/io"
 use software "core/ui/software"

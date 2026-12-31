@@ -1,5 +1,4 @@
-#raw
-#target(kernel: none, arch: riscv64)
+#file(raw, target(kernel: none, arch: riscv64))
 use fdt "core/embedded/fdt"
 
 extern boot_dtb "dyn_boot_dtb": usize

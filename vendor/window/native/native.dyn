@@ -1,4 +1,4 @@
-#raw
+#file(raw, link("dyn_window"))
 use surrounding_edit "core/text/edit"
 use ordered "vendor/window/events"
 use pacing "vendor/window/pacing"
@@ -9,7 +9,6 @@ use utf8 "core/unicode/utf8"
 use io "core/io"
 use ui "core/ui"
 use box "core/ui/box"
-#link("dyn_window")
 // Native bridge owns its OS allocations. Keep the owning Window on its GUI
 // thread, close renderer resources before close, and never copy a live owner.
 pub struct Window { handle: rawptr, width: i32, height: i32, input: ui.Input, close_requested: bool, desktop: Desktop, composition: Composition }

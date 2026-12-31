@@ -1,5 +1,4 @@
-#target(kernel: browser)
-
+#file(target(kernel: browser))
 fn system_text(code: isize) str {
   return ""
 }

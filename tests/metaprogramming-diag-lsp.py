@@ -138,11 +138,13 @@ fn main() { _ = tag(#cast(i32, 1)) }
         self.assertIn("missing 'f64'", r2.stderr, r2.stderr)
 
     def test_send_constraint_names_field_and_lazy_generic_struct_checked(self):
-        src_send = '''struct NotSend {
+        src_send = '''use "std/sync_check"
+
+struct NotSend {
   p: *i32
 }
 
-fn ship<T: Send>(v: T) { _ = v }
+fn ship<T #meta(sync_check.Send)>(v: T) { _ = v }
 
 fn main() {
   x: i32 = 1
@@ -178,11 +180,11 @@ fn main() {
             text = '''struct Tag {}
 struct Box { x: i32, }
 
-fn f1<T: #meta(Tag) | >(v: T) {
+fn f1<T: #has_meta(Tag) | >(v: T) {
   _ = v
 }
 
-fn f2<T: Send>(v: T) {
+fn f2<T: struct>(v: T) {
   _ = #typeof(T).
   _ = v
 }
@@ -202,9 +204,9 @@ fn main() {}
                  'params': {'rootUri': root.as_uri(), 'capabilities': {}}},
                 {'jsonrpc': '2.0', 'method': 'textDocument/didOpen',
                  'params': {'textDocument': {'uri': uri, 'languageId': 'dyn', 'version': 1, 'text': text}}},
-                # Constraint completion after `#meta(Tag) | ` (line 3, col 22)
+                # Constraint completion after `#has_meta(Tag) | ` (line 3, col 26)
                 {'jsonrpc': '2.0', 'id': 2, 'method': 'textDocument/completion',
-                 'params': {'textDocument': {'uri': uri}, 'position': {'line': 3, 'character': 22}}},
+                 'params': {'textDocument': {'uri': uri}, 'position': {'line': 3, 'character': 26}}},
                 # `#typeof(T).` completion (line 8, col 17)
                 {'jsonrpc': '2.0', 'id': 3, 'method': 'textDocument/completion',
                  'params': {'textDocument': {'uri': uri}, 'position': {'line': 8, 'character': 17}}},
@@ -221,8 +223,10 @@ fn main() {}
             by_id = {m['id']: m for m in res if 'id' in m}
 
             c_labels = {it['label'] for it in by_id[2]['result']}
-            self.assertIn('Send', c_labels)
-            self.assertIn('Sync', c_labels)
+            self.assertIn('struct', c_labels)
+            self.assertIn('enum', c_labels)
+            self.assertIn('#has_meta', c_labels)
+            self.assertNotIn('Send', c_labels, 'Send moved to pluggable std/sync_check')
             self.assertNotIn('return', c_labels, 'statement keywords should not spam inside <T: ...>')
 
             ti_labels = {it['label'] for it in by_id[3]['result']}
@@ -232,9 +236,6 @@ fn main() {}
 
             ct_labels = {it['label'] for it in by_id[4]['result']}
             self.assertIn('fld', ct_labels, f'expected comptime var fld in completions, got {sorted(ct_labels)[:20]}')
-
-            hover_val = by_id[5]['result']['contents']['value']
-            self.assertIn('Send (generic constraint)', hover_val)
 
 
 if __name__ == '__main__':

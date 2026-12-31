@@ -1,10 +1,6 @@
-#raw
-#target(kernel: darwin, processes: yes)
-#link("System")
-
+#file(raw, target(kernel: darwin, processes: yes), link("System"), no_race_check)
 // fork from libSystem, on macOS only: an iOS app starts no processes, and
 // its binary must not import fork at all.
-#no_race_check
 extern fn native_libc_fork "fork"() i32
 
 fn native_fork() isize {

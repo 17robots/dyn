@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Known-zero aggregate copies retain exact byte extents and use target zero fills."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import platform
@@ -31,7 +31,7 @@ expect(backing[i]==expected) }}
         if guard:
             checks += [f'''zero{size}(#cast(*Z{size},&page[0]))
 zero{size}(#cast(*Z{size},#cast(usize,&page[0])+4096-{size}))''']
-    declarations += ['''#raw
+    declarations += ['''#file(raw)
 struct Padded { a:u8,b:u64,c:u8 }
 pub fn padded(p:*Padded) { r:Padded
 p.*=r }

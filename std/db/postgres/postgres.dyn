@@ -18,6 +18,7 @@ use net "std/net"
 use socket "std/net/socket"
 use tls13 "std/net/tls"
 use sync "std/sync"
+use taint "std/taint"
 
 pub const PROTOCOL_V3: u32 = 196608 // (3 << 16) | 0
 pub const SSL_REQUEST_CODE: u32 = 80877103
@@ -756,7 +757,7 @@ pub fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: 
 }
 
 // Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
-pub fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out {
+pub fn query(c: *Client, sql: str #meta(taint.SqlSink)) QueryResult!io.IoErr in region out {
   try send_simple_query(c, sql)
   return try collect_query_result(c)
 }
@@ -768,7 +769,7 @@ pub struct Param {
 }
 
 // Executes a parameterized Extended Query (Parse + Bind + Execute + Sync) supporting NULL parameters.
-pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryResult!io.IoErr in region out {
+pub fn query_params_nullable(c: *Client, sql: str #meta(taint.SqlSink), params: []const Param) QueryResult!io.IoErr in region out {
   if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
   // Validate all parameter lengths before queueing any wire messages.
@@ -810,7 +811,7 @@ pub fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryR
 }
 
 // Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
-pub fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.IoErr in region out {
+pub fn query_params(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) QueryResult!io.IoErr in region out {
   if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
   // Validate all parameter lengths before queueing any wire messages.
@@ -970,7 +971,7 @@ pub fn decode_f64_be(src: []const u8) f64!io.IoErr {
 }
 
 // Executes a parameterized Extended Query requesting binary result columns (format code 1).
-pub fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out {
+pub fn query_binary(c: *Client, sql: str #meta(taint.SqlSink), params: []const []const u8) QueryResult!io.IoErr in region out {
   if has_nul(sql) || params.len > 65535 { fail .InvalidInput }
   if sql.len > MAX_PG_BODY_LEN - 4 { fail .Capacity }
   // Validate all parameter lengths before queueing any wire messages.
@@ -1850,7 +1851,7 @@ pub fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!
 
 // Executes a simple SQL statement and fails with InvalidInput if PostgreSQL
 // reports a server error (inspect details with postgres.last_error(c)).
-pub fn exec(c: *Client, sql: str) !io.IoErr {
+pub fn exec(c: *Client, sql: str #meta(taint.SqlSink)) !io.IoErr {
   region scratch {
     res := try query(c, sql)
     if res.has_error { fail .InvalidInput }
@@ -1859,7 +1860,7 @@ pub fn exec(c: *Client, sql: str) !io.IoErr {
 
 // Executes a parameterized SQL statement ($1, $2, ...) and fails with
 // InvalidInput if PostgreSQL reports a server error (inspect via last_error).
-pub fn exec_params(c: *Client, sql: str, params: []const str) !io.IoErr {
+pub fn exec_params(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) !io.IoErr {
   region scratch {
     res := try query_params(c, sql, params)
     if res.has_error { fail .InvalidInput }
@@ -1881,7 +1882,7 @@ fn query_rows_into<T: struct>(c: *Client, sql: str) []T!io.IoErr in region out {
 }
 
 // Runs a simple SQL query and decodes every returned row into a slice of T.
-pub fn query_rows<T: struct>(c: *Client, sql: str) []T!io.IoErr in region {
+pub fn query_rows<T: struct>(c: *Client, sql: str #meta(taint.SqlSink)) []T!io.IoErr in region {
   return try query_rows_into<T>(c, sql)
 }
 
@@ -1901,7 +1902,7 @@ fn query_rows_params_into<T: struct>(c: *Client, sql: str, params: []const str) 
 
 // Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row
 // into a slice of T.
-pub fn query_rows_params<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region {
+pub fn query_rows_params<T: struct>(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) []T!io.IoErr in region {
   return try query_rows_params_into<T>(c, sql, params)
 }
 
@@ -1923,7 +1924,7 @@ fn query_one_into<T: struct>(c: *Client, sql: str) T!io.IoErr in region out {
 
 // Runs a simple SQL query expected to return exactly one row, decoded into T.
 // Fails with NotFound when 0 rows match and InvalidInput when more than 1 match.
-pub fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region {
+pub fn query_one<T: struct>(c: *Client, sql: str #meta(taint.SqlSink)) T!io.IoErr in region {
   return try query_one_into<T>(c, sql)
 }
 
@@ -1945,7 +1946,7 @@ fn query_one_params_into<T: struct>(c: *Client, sql: str, params: []const str) T
 
 // Runs a parameterized SQL query expected to return exactly one row, decoded
 // into T. Fails with NotFound on 0 rows and InvalidInput on >1 rows.
-pub fn query_one_params<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region {
+pub fn query_one_params<T: struct>(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) T!io.IoErr in region {
   return try query_one_params_into<T>(c, sql, params)
 }
 

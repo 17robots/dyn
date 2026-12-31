@@ -1,0 +1,7 @@
+// Pluggable structural concurrency-safety tags (Send / Sync / TrustedSync).
+// Proves 100% structural parity with core sema's Send/Sync rules as a pure Dyn checker.
+
+pub struct Send {}
+pub struct Sync {}
+pub struct TrustedSync {}
+pub struct TrustedSyncContainer {}

@@ -363,7 +363,7 @@ fn main() {
 '''
 
 # How many descriptors are open, and whether any child is left unreaped.
-UNIX = r'''#target(family: unix)
+UNIX = r'''#file(target(family: unix))
 use fs "std/fs"
 fn open_descriptors() usize {
   region {
@@ -372,7 +372,7 @@ fn open_descriptors() usize {
   }
 }
 '''
-LINUX = r'''#target(kernel: linux)
+LINUX = r'''#file(target(kernel: linux))
 use "std/os/linux/sys"
 const DESCRIPTOR_DIRECTORY: str = "/proc/self/fd"
 // wait4(-1, WNOHANG) fails with ECHILD once every child is reaped.
@@ -381,7 +381,7 @@ fn no_children() bool {
   return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10
 }
 '''
-MACOS = r'''#target(kernel: darwin)
+MACOS = r'''#file(target(kernel: darwin))
 use "std/os/macos/sys"
 const DESCRIPTOR_DIRECTORY: str = "/dev/fd"
 fn no_children() bool {
@@ -389,7 +389,7 @@ fn no_children() bool {
   return sys.syscall4(sys.Wait4, -1, &status, 1, 0) == -10
 }
 '''
-WINDOWS = r'''#target(kernel: windows)
+WINDOWS = r'''#file(target(kernel: windows))
 // Windows has no zombies; handle counts are not checked here.
 fn open_descriptors() usize {
   return 0

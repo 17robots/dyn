@@ -1,4 +1,4 @@
-#target(float: hard)
+#file(target(float: hard))
 // Floating-point remainder for `%` on f64 and f32. Soft-float targets use
 // softfloat.dyn's rem, and x86_64-none and --no-float builds have no floats.
 

@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("SDL3"))
 use io "core/io"
 use "core/c"
 use "core/slice"
-#link("SDL3")
 
 // Optional SDL3 adapter; importing this package links SDL3. Handles are
 // SDL-owned allocations with matching destroy_owned operations.

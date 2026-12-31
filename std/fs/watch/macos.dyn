@@ -1,5 +1,4 @@
-#raw
-#target(kernel: darwin)
+#file(raw, target(kernel: darwin))
 use io "core/io"
 use c "core/c"
 use bytes "core/bytes"

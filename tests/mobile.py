@@ -15,7 +15,7 @@ Android (aarch64-android, x86_64-android):
    applies its relocations and calls the methods with a fake JNIEnv: x86_64
    natively, aarch64 under qemu-aarch64. With a JDK, the x86_64 library also
    runs in a real JVM (System.load), whose JNI is the one ART implements.
-4. std/os/android/jni is #target(libc: bionic): an error on aarch64-linux.
+4. std/os/android/jni is #file(target(libc: bionic)): an error on aarch64-linux.
 5. Executables and libraries carry .note.android.ident (PT_NOTE, owner
    "Android", type 1, API level 21), as the NDK's crtbegin objects add.
 6. tests/android/activity, a NativeActivity library on
@@ -30,7 +30,7 @@ iOS (aarch64-ios, aarch64-ios-simulator, x86_64-ios-simulator):
    iOS (2) or the simulator (7) with minos 13.0, dyld, libSystem, LC_MAIN
    and an ad-hoc code signature; dylibs are MH_DYLIB named @rpath/FILE.
    aarch64-macos output still says macOS.
-8. #target(os: ...) tells iOS (device and simulator) from macOS and Android
+8. #file(target(os: ...)) tells iOS (device and simulator) from macOS and Android
    from Linux; files for kernel: darwin serve both macOS and iOS.
 9. iOS has no processes (#target(processes: yes) is false): a program using
    process.spawn, std/process/pty or std/os/unix spawn fails to build with
@@ -217,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
     stubs.mkdir()
     (stubs / 'libdemo.so').write_text('dyn-elf-stub 1\n# demo\nsoname libdemo.so.2\ndemo_call\n')
     (work / 'stubbed').mkdir()
-    (work / 'stubbed' / 'main.dyn').write_text('#raw\n#link("demo")\nextern fn demo "demo_call"() i32\n\nfn main() {\n  _ = demo()\n}\n')
+    (work / 'stubbed' / 'main.dyn').write_text('#file(raw)\n#file(link("demo"))\nextern fn demo "demo_call"() i32\n\nfn main() {\n  _ = demo()\n}\n')
     ENV['DYN_LIBRARY_PATH'] = str(stubs)
     run(DYN, 'build', work / 'stubbed', '--target', 'x86_64-linux', '--output', work / 'stubbed.out')
     stubbed = elf(work / 'stubbed.out')
@@ -250,21 +250,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
                 continue
             library = work / f'libdyn{len(mode)}.dylib'
             (work / 'lib').mkdir(exist_ok=True)
-            (work / 'lib' / 'main.dyn').write_text('#raw\nexport fn add "mobile_add"(a: i32, b: i32) i32 {\n  return a + b\n}\n')
+            (work / 'lib' / 'main.dyn').write_text('#file(raw)\nexport fn add "mobile_add"(a: i32, b: i32) i32 {\n  return a + b\n}\n')
             run(DYN, 'build', work / 'lib', '--target', target, '--shared', '--output', library, *mode)
             lib = macho(library)
             expect(lib['filetype'] == 6 and command(lib, 0xd) and dylib_name(command(lib, 0xd)[0]) ==
                    f'@rpath/{library.name}', f'{label}: MH_DYLIB @rpath/{library.name}')
             expect(struct.unpack_from('<I', command(lib, 0x32)[0], 8)[0] == platform, f'{label}: dylib platform')
 
-    # #target(os: ...): one file per operating system, one for all of Darwin.
+    # #file(target(os: ...)): one file per operating system, one for all of Darwin.
     oses = work / 'oses'
     oses.mkdir()
     (oses / 'main.dyn').write_text('use "std/console"\n\nfn main() {\n  console.println("{} {}", OsName, Family)\n}\n')
     for name in ('ios', 'macos', 'android', 'linux'):
-        (oses / f'{name}.dyn').write_text(f'#target(os: {name})\nconst OsName: []const u8 = "dyn-os-{name}"\n')
-    (oses / 'darwin.dyn').write_text('#target(kernel: darwin)\nconst Family: []const u8 = "dyn-darwin"\n')
-    (oses / 'other.dyn').write_text('#target(kernel: linux)\nconst Family: []const u8 = "dyn-linux"\n')
+        (oses / f'{name}.dyn').write_text(f'#file(target(os: {name}))\nconst OsName: []const u8 = "dyn-os-{name}"\n')
+    (oses / 'darwin.dyn').write_text('#file(target(kernel: darwin))\nconst Family: []const u8 = "dyn-darwin"\n')
+    (oses / 'other.dyn').write_text('#file(target(kernel: linux))\nconst Family: []const u8 = "dyn-linux"\n')
     for target, name, family in (('aarch64-ios', 'ios', 'darwin'), ('aarch64-ios-simulator', 'ios', 'darwin'),
                                  ('x86_64-ios-simulator', 'ios', 'darwin'),
                                  ('aarch64-macos', 'macos', 'darwin'), ('x86_64-macos', 'macos', 'darwin'),
@@ -274,7 +274,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-mobile-') as directory:
         run(DYN, 'build', oses, '--target', target, '--output', exe)
         data = exe.read_bytes()
         found = [n for n in ('ios', 'macos', 'android', 'linux') if f'dyn-os-{n}'.encode() in data]
-        expect(found == [name] and f'dyn-{family}'.encode() in data, f'{target}: #target(os) chose {found}')
+        expect(found == [name] and f'dyn-{family}'.encode() in data, f'{target}: #file(target(os)) chose {found}')
         if target in ('x86_64-android', 'x86_64-linux'):
             out = run(exe).stdout
             expect(out == f'dyn-os-{name} dyn-{family}\n', f'{target}: os run {out!r}')
@@ -321,4 +321,4 @@ if failures:
     sys.exit(1)
 print('PASS mobile: Android executables and JNI libraries (x86_64 run here' +
       (', aarch64 under qemu-aarch64' if QEMU else '') + (', a real JVM' if JAVA and JAVAC else '') +
-      ', NativeActivity against libandroid stubs), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK), #target(os), no processes on iOS')
+      ', NativeActivity against libandroid stubs), iOS and simulator Mach-O load commands, structure only (no NDK, device or Apple SDK), #file(target(os)), no processes on iOS')

@@ -1,5 +1,4 @@
-#raw
-#target(pointer_bits: 64)
+#file(raw, target(pointer_bits: 64))
 // Minimal HTTP/2 callback erasure boundary for h2.dyn. Kept separate from
 // raw_dispatch.dyn so HTTP/1.1-only servers never reference HTTP/2 code.
 

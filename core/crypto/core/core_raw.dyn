@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Low-level constant-time memory primitives shared by the core/crypto modules.
 use bytes "core/bytes"
 
@@ -24,7 +24,7 @@ pub fn zeroize(data: []u8) {
 }
 
 // Overwrites a plain-data value with zeros using volatile stores so callers
-// can wipe secret stack state without #raw pointer casts.
+// can wipe secret stack state without #file(raw) pointer casts.
 pub fn zeroize_value<T>(target: *T) {
   #assert(!#typeof(T).has_pointers, "core.zeroize_value: T holds pointers")
   if #typeof(T).size == 0 { return }

@@ -1,7 +1,4 @@
-#raw
-#target(kernel: windows)
-
-#no_race_check
+#file(raw, target(kernel: windows), no_race_check)
 use cstrings "core/c"
 use utf16 "core/unicode/utf16"
 use "core/io"

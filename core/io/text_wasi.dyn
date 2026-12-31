@@ -1,5 +1,4 @@
-#target(kernel: wasi)
-
+#file(target(kernel: wasi))
 fn system_text(code: isize) str {
   return wasi_text(code)
 }

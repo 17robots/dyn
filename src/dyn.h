@@ -25,6 +25,8 @@ typedef struct {
   /* A board with privilege = "supervisor" uses a copy with this set:
      #target(privilege: supervisor). */
   bool supervisor;
+  /* --race builds use a copy with this set: #target(race: yes). */
+  bool race;
 } DynTarget;
 /* The Android API level Dyn's Android output declares in its
    .note.android.ident: 21 (Android 5.0), the first with 64-bit ABIs. */
@@ -143,6 +145,9 @@ typedef struct {
   /* Disk cache controls (propagated from DynOptions for per-module / per-fn caches). */
   bool no_cache;
   bool lazy_library; /* True only for full executable builds that prune unreachable library fns. */
+  bool skip_checkers; /* True when compiling a *_checker.dyn itself to avoid recursion. */
+  bool include_checkers; /* True for `dyn fmt` directory formatting. */
+  bool is_lsp; /* True when running inside `dyn lsp` (gates untrusted local checker execution). */
   uint64_t compiler_hash;
 } DynContext;
 static inline bool dyn_work_step(const DynContext *context, uint64_t units) {
@@ -267,21 +272,50 @@ static inline void dyn_source_scan_file_directives(const char *text, bool *no_ra
   while (*p) {
     while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
     if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') ++p; continue; }
-    if (p[0] == '#' && p[1] == 'n' && !strncmp(p, "#no_race_check", 14) &&
-        (p[14] == 0 || p[14] == '\n' || p[14] == '\r' || p[14] == ' ' || p[14] == '\t' || p[14] == '/')) {
-      if (no_race_check) *no_race_check = true;
-      p += 14;
+    if (p[0] == '/' && p[1] == '*') {
+      p += 2;
+      while (*p && !(p[0] == '*' && p[1] == '/')) ++p;
+      if (*p) p += 2;
       continue;
     }
-    if (p[0] == '#' && p[1] == 'r' && !strncmp(p, "#raw", 4) &&
-        (p[4] == 0 || p[4] == '\n' || p[4] == '\r' || p[4] == ' ' || p[4] == '\t' || p[4] == '/')) {
-      if (raw) *raw = true;
-      p += 4;
-      continue;
-    }
-    if (p[0] == '#' &&
-        (!strncmp(p, "#target", 7) || !strncmp(p, "#link", 5) || p[1] == '!')) {
-      while (*p && *p != '\n') ++p;
+    if (p[0] == '#' && p[1] == '!') { while (*p && *p != '\n') ++p; continue; }
+    if (p[0] == '#' && !strncmp(p, "#file", 5) &&
+        !(p[5] == '_' || (p[5] >= 'a' && p[5] <= 'z') || (p[5] >= 'A' && p[5] <= 'Z') || (p[5] >= '0' && p[5] <= '9'))) {
+      p += 5;
+      while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+      if (*p != '(') break;
+      ++p;
+      int depth = 1;
+      while (*p && depth > 0) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+        if (p[0] == '/' && p[1] == '/') { while (*p && *p != '\n') ++p; continue; }
+        if (p[0] == '/' && p[1] == '*') {
+          p += 2;
+          while (*p && !(p[0] == '*' && p[1] == '/')) ++p;
+          if (*p) p += 2;
+          continue;
+        }
+        if (*p == '"' || *p == '\'') {
+          char q = *p++;
+          while (*p && *p != q) { if (*p == '\\' && p[1]) ++p; ++p; }
+          if (*p) ++p;
+          continue;
+        }
+        if (*p == '(') { ++depth; ++p; continue; }
+        if (*p == ')') { --depth; ++p; continue; }
+        if (depth == 1 && ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_')) {
+          const char *ws = p;
+          while ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_') ++p;
+          size_t wl = (size_t)(p - ws);
+          if (wl == 3 && !memcmp(ws, "raw", 3)) {
+            if (raw) *raw = true;
+          } else if (wl == 13 && !memcmp(ws, "no_race_check", 13)) {
+            if (no_race_check) *no_race_check = true;
+          }
+          continue;
+        }
+        ++p;
+      }
       continue;
     }
     break;
@@ -600,14 +634,27 @@ enum {
   DYN_CAP_ENV     = 1u << 3,
   DYN_CAP_FFI     = 1u << 4,
   DYN_CAP_RAW     = 1u << 5,
+  DYN_CAP_CHECK   = 1u << 6,
 };
 typedef struct {
   char *name;
   uint32_t allow_mask;
   bool has_allow;
+  char **custom_allows;
+  size_t custom_allow_count;
 } DynDepAllow;
+typedef struct {
+  DynDepAllow *deps;
+  size_t dep_count;
+  DynDepAllow *modules;
+  size_t module_count;
+  char **checkers;
+  size_t checker_count;
+} DynManifestPolicy;
 bool dyn_package_read_allows(const char *project_dir, DynDepAllow **out, size_t *out_count);
 void dyn_package_free_allows(DynDepAllow *items, size_t count);
+bool dyn_package_read_policy(const char *project_dir, DynManifestPolicy *out);
+void dyn_package_free_policy(DynManifestPolicy *policy);
 bool dyn_package_find_binary_blob(const char *dir, char *found_rel, size_t cap);
 int dyn_docs_directory(const char *, bool);
 int dyn_docs_list(const char *search);

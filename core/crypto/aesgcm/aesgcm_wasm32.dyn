@@ -1,5 +1,4 @@
-#target(arch: wasm32)
-
+#file(target(arch: wasm32))
 // No AES instructions are used on wasm32; aesgcm.dyn computes every block.
 fn accelerated() bool {
   return false

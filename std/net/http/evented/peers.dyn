@@ -1,5 +1,5 @@
+#file(target(pointer_bits: 64))
 use "core/slice"
-#target(pointer_bits: 64)
 // Peers: reaching open streams and WebSockets from any thread through each
 // worker's inbox, and the queued bytes that answer them.
 

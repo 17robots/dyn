@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Low-level bulk byte/word helpers for core/slice: overlap detection,
 // alignment-safe word-at-a-time equality, bulk zeroing, word-replicated fill,
 // and forward/backward bulk copies.

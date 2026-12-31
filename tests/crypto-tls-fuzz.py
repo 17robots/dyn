@@ -12,7 +12,7 @@ ENV = {**os.environ, "DYN_SDK": str(ROOT)}
 ITERATIONS = os.environ.get("DYN_CRYPTO_FUZZ_ITERS", "2000")
 
 FUZZ_SOURCE = r'''
-#raw
+#file(raw)
 use "core/io"
 use "core/crypto/der"
 use "core/crypto/x509"

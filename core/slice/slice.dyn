@@ -220,23 +220,6 @@ pub fn swap_remove<T>(items: *[..]T, index: usize) T {
   return #take(&removed)
 }
 
-// Removes and returns the element at `index` from a dynamic array while
-// preserving the order of the remaining elements. Panics if `index >= items.len`.
-pub fn remove<T>(items: *[..]T, index: usize) T {
-  if index >= items.len {
-    #panic("slice.remove: index out of bounds")
-  }
-  removed := #take(&items.*[index])
-  i := index
-  last := items.len - 1
-  for i < last {
-    items.*[i] = #take(&items.*[i + 1])
-    i += 1
-  }
-  _ = #pop(items) catch { return #take(&removed) }
-  return #take(&removed)
-}
-
 // Inserts `value` at `index` in a dynamic array, shifting later elements right.
 // Panics if `index > items.len`.
 pub fn insert<T>(items: *[..]T, index: usize, value: T) in region {

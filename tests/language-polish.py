@@ -179,12 +179,12 @@ fn main() {
 def test_tie_provenance_notes():
     with tempfile.TemporaryDirectory(prefix='dyn-tie-notes-') as td:
         d = Path(td)
-        # Explicit #tie escape
+        # Explicit #meta(mem.TieTo) escape
         m1 = d / 'explicit'
         m1.mkdir()
-        (m1 / 'main.dyn').write_text('''struct Holder { p: *i32 }
-fn bind(h: *Holder, x: *i32) {
-  #tie(h, x)
+        (m1 / 'main.dyn').write_text('''use "core/mem"
+struct Holder { p: *i32 }
+fn bind(h: *Holder, x: *i32 #meta(mem.TieTo{ owner: "h" })) {
   h.p = x
 }
 fn main() {
@@ -197,10 +197,10 @@ fn main() {
 }
 ''')
         r1 = run_cmd([DYN, 'check', str(m1), '--no-cache'], expect_ok=False)
-        assert "'bind' retains parameter 'x' into 'h' (#tie(h, x))" in r1.stderr, r1.stderr
+        assert "'bind' retains parameter 'x' into 'h' (#meta(mem.TieTo{ owner: \"h\" }))" in r1.stderr, r1.stderr
         assert "escaping value originates from 'local' declared here" in r1.stderr, r1.stderr
 
-        # Inferred #tie escape
+        # Inferred tie escape
         m2 = d / 'inferred'
         m2.mkdir()
         (m2 / 'main.dyn').write_text('''struct Holder { p: *i32 }
@@ -217,9 +217,9 @@ fn main() {
 }
 ''')
         r2 = run_cmd([DYN, 'check', str(m2), '--no-cache'], expect_ok=False)
-        assert "'store' retains parameter 'x' into 'h' (inferred #tie(h, x))" in r2.stderr, r2.stderr
+        assert "'store' retains parameter 'x' into 'h' (inferred tie)" in r2.stderr, r2.stderr
         assert "escaping value originates from 'local' declared here" in r2.stderr, r2.stderr
-    print('PASS #tie escape provenance notes')
+    print('PASS tie escape provenance notes')
 
 
 def test_region_limit_panic_details_and_release_trace():
@@ -328,7 +328,8 @@ def test_lsp_hover_enrichment():
     with tempfile.TemporaryDirectory(prefix='dyn-lsp-hover-') as td:
         root = Path(td).resolve()
         path = root / 'main.dyn'
-        source = '''struct Inner {
+        source = '''use "core/mem"
+struct Inner {
   mem: region,
   count: i64,
 }
@@ -336,8 +337,7 @@ struct Outer {
   tag: u32,
   inner: Inner,
 }
-fn attach(out: *Outer, src: *i64) in region {
-  #tie(out, src)
+fn attach(out: *Outer, src: *i64 #meta(mem.TieTo{ owner: "out" })) in region {
   _ = #alloc(u8)
 }
 fn main() {
@@ -364,8 +364,8 @@ fn main() {
         fn_hover = resps[3]['result']['contents']['value']
         assert 'size:' in outer_hover and 'align:' in outer_hover, outer_hover
         assert "nocopy (via 'inner')" in outer_hover, outer_hover
-        assert 'in region' in fn_hover and '// ties:' in fn_hover, fn_hover
-    print('PASS LSP hover enrichment (size/align/nocopy cause + in region + // ties:)')
+        assert 'in region' in fn_hover and '#meta(mem.TieTo' in fn_hover, fn_hover
+    print('PASS LSP hover enrichment (size/align/nocopy cause + in region + #meta)')
 
 
 if __name__ == '__main__':

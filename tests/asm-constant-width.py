@@ -9,7 +9,7 @@ instruction has no form for still takes any. x86-64 Linux, and Windows
 under Wine, where the block's four operands need the wider pool."""
 from asm_targets import available, build_and_run
 
-PROGRAM = '''#raw
+PROGRAM = '''#file(raw)
 use "std/console"
 
 const Wide: u64 = 300

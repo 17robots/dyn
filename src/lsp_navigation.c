@@ -79,24 +79,6 @@ const char *lsp_builtin_hover(const char *text, size_t line, size_t character) {
       snprintf(hover, sizeof(hover), "%s\n%s", dyn_builtins[i].signature, dyn_builtins[i].doc);
       return hover;
     }
-  if ((n == 4 && !memcmp(a, "Send", 4)) || (n == 4 && !memcmp(a, "Sync", 4))) {
-    int angle = 0;
-    bool in_constraint = false, saw_colon = false;
-    for (const char *p = a; p > row; --p) {
-      char ch = p[-1];
-      if (ch == '>') ++angle;
-      else if (ch == '<') {
-        if (angle == 0) { in_constraint = saw_colon; break; }
-        --angle;
-      } else if (angle == 0 && ch == ':' && (p - 2 < row || p[-2] != ':'))
-        saw_colon = true;
-    }
-    if (in_constraint) {
-      if (a[1] == 'e')
-        return "Send (generic constraint)\nCompiler-proven: values of this type can safely move across threads.";
-      return "Sync (generic constraint)\nCompiler-proven: values of this type can safely be shared via *const across threads.";
-    }
-  }
   return NULL;
 }
 
@@ -1813,6 +1795,16 @@ static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
     APPEND("%s%.*s: %s", i ? ", " : "",
            (int)(p->name.end_byte - p->name.start_byte),
            semantic->source.text + p->name.start_byte, type);
+    if (p->meta_count > 0) {
+      APPEND(" #meta(");
+      for (uint32_t mi = 0; mi < p->meta_count; ++mi) {
+        DynSpan ms = a->metas[p->meta_start + mi].span;
+        if (mi) APPEND(", ");
+        APPEND("%.*s", (int)(ms.end_byte - ms.start_byte),
+               semantic->source.text + ms.start_byte);
+      }
+      APPEND(")");
+    }
   }
   if (fn->variadic) {
     if (fn->param_count)
@@ -1840,32 +1832,6 @@ static void lsp_function_hover(LspSemantic *semantic, uint32_t index, char *out,
   }
   if (fn->in_region)
     APPEND(" in region");
-  if (fn->tie_count > 0) {
-    bool wrote_tie = false;
-    for (uint8_t ti = 0; ti < fn->tie_count; ++ti) {
-      uint8_t kind = fn->ties[ti].kind;
-      uint8_t own = fn->ties[ti].owner_param;
-      uint8_t dep = fn->ties[ti].dep_param;
-      if (kind == 0 && dep < fn->param_count) {
-        DynSpan dp = a->params[fn->param_start + dep].name;
-        APPEND("%s#tie(%.*s)", wrote_tie ? ", " : "\n// ties: ",
-               (int)(dp.end_byte - dp.start_byte), semantic->source.text + dp.start_byte);
-        wrote_tie = true;
-      } else if (kind == 1 && dep < fn->param_count) {
-        DynSpan dp = a->params[fn->param_start + dep].name;
-        APPEND("%sreturn <- %.*s", wrote_tie ? ", " : "\n// ties: ",
-               (int)(dp.end_byte - dp.start_byte), semantic->source.text + dp.start_byte);
-        wrote_tie = true;
-      } else if (kind == 2 && own < fn->param_count && dep < fn->param_count) {
-        DynSpan op = a->params[fn->param_start + own].name;
-        DynSpan dp = a->params[fn->param_start + dep].name;
-        APPEND("%s%.*s <- %.*s", wrote_tie ? ", " : "\n// ties: ",
-               (int)(op.end_byte - op.start_byte), semantic->source.text + op.start_byte,
-               (int)(dp.end_byte - dp.start_byte), semantic->source.text + dp.start_byte);
-        wrote_tie = true;
-      }
-    }
-  }
 #undef APPEND
 }
 

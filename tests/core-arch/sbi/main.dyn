@@ -1,5 +1,4 @@
-#raw
-#target(arch: riscv64, kernel: none)
+#file(raw, target(arch: riscv64, kernel: none))
 // core/arch/riscv64/sbi under OpenSBI with boards/qemu-virt-riscv64-sbi.dcf
 // (tests/core-arch.py): a second hart through HSM, the timer interrupt
 // through core/arch's trap entry, the console and system reset.

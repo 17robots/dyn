@@ -1,5 +1,4 @@
-#raw
-#target(kernel: browser)
+#file(raw, target(kernel: browser))
 // Browser WebSocket client over std/browser handles and listeners.
 // Listeners receive events with "kind" ("open", "message", "error", "close"),
 // "data" (UTF-8 message text), and "code" (close status code).

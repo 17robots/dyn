@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 ENV = dict(os.environ, DYN_SDK=str(ROOT))
 
-SOURCE = """#raw
+SOURCE = """#file(raw)
 use "core/bytes"
 use "core/fmt"
 use "core/io"

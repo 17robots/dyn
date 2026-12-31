@@ -16,7 +16,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = Path(os.environ.get('DYN', ROOT/'build/dyn-release')).resolve()
-LIBRARY = '''#raw
+LIBRARY = '''#file(raw)
 struct Pair { a: u64, b: u64 }
 fn plus(x: u64) u64 { return x + 1 }
 const frozen: Pair = Pair{a: 10, b: 20}
@@ -24,7 +24,7 @@ const frozen_callback: fn(u64) u64 = plus
 pub fn frozen_pointer() rawptr { return #cast(rawptr, &frozen) }
 pub fn frozen_total() u64 { return frozen.a + frozen.b + frozen_callback(1) }
 '''
-PROGRAM = LIBRARY + '''#raw
+PROGRAM = LIBRARY + '''#file(raw)
 fn main() {
   if frozen_total() != 32 { #panic("constant values") }
   pointer := #cast(*u64, frozen_pointer())

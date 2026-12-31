@@ -30,7 +30,7 @@ fn main() {
 }
 '''
 
-MAIN = r'''#raw
+MAIN = r'''#file(raw)
 use "core/slice"
 use "core/container/ring"
 use "core/mem"

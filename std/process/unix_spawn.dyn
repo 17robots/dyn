@@ -1,4 +1,4 @@
-#target(family: unix, processes: yes)
+#file(target(family: unix, processes: yes))
 use io "core/io"
 use fs "std/fs"
 use time "std/time"

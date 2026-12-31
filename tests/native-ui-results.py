@@ -10,7 +10,7 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/('build/dyn-release.exe' if sys.platform=='win32' else 'build/dyn-release'))).resolve())
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use window "vendor/window"
 use gl "vendor/opengl"
 use gpu "vendor/ui/opengl"

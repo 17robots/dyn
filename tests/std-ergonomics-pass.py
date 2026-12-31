@@ -325,8 +325,8 @@ fn test_ux_win_pass_helpers() in region {
   n_mid := NocopyNote{ title: "mid" }
   slice.insert(&notes, 1, #take(&n_mid))
   check(notes.len == 3 && notes[1].title == "mid", "slice.insert nocopy")
-  got_mid := slice.remove(&notes, 1)
-  check(got_mid.title == "mid" && notes.len == 2, "slice.remove nocopy")
+  got_mid := #remove(&notes, 1)
+  check(got_mid.title == "mid" && notes.len == 2, "#remove nocopy")
   slice.zero(notes[..])
   check(notes[0].title == "" && notes[1].title == "", "slice.zero nocopy")
 

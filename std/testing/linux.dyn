@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 // The process id and temporary root on Linux.
 use platform "std/os/linux"
 use proc "std/process"

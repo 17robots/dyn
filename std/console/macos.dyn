@@ -1,4 +1,4 @@
-#target(kernel: darwin)
+#file(target(kernel: darwin))
 use "core/io"
 use "std/os/macos/sys"
 

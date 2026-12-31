@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Returns a zero-copy view of the immutable process-lifetime default root CA cache
 // and manages lock-free publication of its subject-DER hash index.
 
@@ -14,7 +14,7 @@ fn roots_slice_addr(roots: []const []const u8) usize {
 }
 
 fn publish_default_root_index(index: *DefaultRootIndex) {
-  #race_sync()
+  atomic.race_sync()
   atomic.store_ptr(&default_root_index_ptr, index, atomic.Release)
 }
 
@@ -22,7 +22,7 @@ fn load_default_root_index(anchors: []const []const u8) *const DefaultRootIndex 
   if anchors.len == 0 { return nil }
   idx := atomic.load_ptr(&default_root_index_ptr, atomic.Acquire)
   if idx == nil { return nil }
-  #race_sync()
+  atomic.race_sync()
   if idx.roots_len != anchors.len || idx.roots_ptr != roots_slice_addr(anchors) { return nil }
   return idx
 }

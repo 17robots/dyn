@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use "std/console"
 use "core/sync/atomic"
 use "core/embedded/pages"

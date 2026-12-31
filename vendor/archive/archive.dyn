@@ -1,7 +1,6 @@
-#raw
+#file(raw, link("archive"))
 use io "core/io"
 use "core/c"
-#link("archive")
 // An archive being read. next sets ended once no entry is left, or when it
 // fails.
 pub struct Reader { handle: rawptr, ended: bool }

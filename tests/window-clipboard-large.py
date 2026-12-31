@@ -8,7 +8,7 @@ import tempfile
 import private_display  # hides the desktop display; see tests/private_display.py
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-ORACLE=r'''#target(kernel: linux)
+ORACLE=r'''#file(target(kernel: linux))
 use errors "core/io"
 pub fn clipboard_inject_wake(reader: *Window) { ordered_push(reader, ordered.Event{kind:ordered.Kind.Wake}) }
 pub fn clipboard_inject(reader: *Window, kind: usize, format: i32, data: *const u8, count: i32, notify: bool) {
@@ -21,7 +21,7 @@ pub fn clipboard_inject(reader: *Window, kind: usize, format: i32, data: *const 
  poll(reader) catch { #panic("clipboard injection poll") }
 }
 '''
-SOURCE=r'''#raw
+SOURCE=r'''#file(raw)
 use io "core/io"
 use window "probe"
 use events "vendor/window/events"

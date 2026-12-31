@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 struct Pair { a: u32, b: u64 }
 
 fn sum(first: *const u32, count: usize) u32 {

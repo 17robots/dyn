@@ -1,4 +1,4 @@
-#target(family: unix)
+#file(target(family: unix))
 // Iterative, descriptor-relative tree removal for Linux and macOS. Each
 // frame's name borrows its parent frame's directory storage, so no path is
 // ever rebuilt and a renamed ancestor cannot redirect the walk.

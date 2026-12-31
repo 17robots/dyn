@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-supply-chain-') as tmp:
 
     (proj / 'deps' / 'pure_math' / 'math.dyn').write_text('pub fn add(a: i32, b: i32) i32 { return a + b }\n')
     (proj / 'deps' / 'net_lib' / 'net.dyn').write_text('use "std/net/socket"\npub fn port() u16 { _ = socket.ipv4(127, 0, 0, 1, 80)\n return 80 }\n')
-    (proj / 'deps' / 'raw_lib' / 'raw.dyn').write_text('#raw\npub fn peek(x: *i32) u32 { return (#cast(*u32, x)).* }\n')
+    (proj / 'deps' / 'raw_lib' / 'raw.dyn').write_text('#file(raw)\npub fn peek(x: *i32) u32 { return (#cast(*u32, x)).* }\n')
     (proj / 'deps' / 'bin_lib' / 'lib.dyn').write_text('pub fn ok() i32 { return 1 }\n')
     (proj / 'deps' / 'bin_lib' / 'hidden.bin').write_bytes(b'\x7fELF\x02\x01\x01\x00' + b'\x00' * 16)
 
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-supply-chain-') as tmp:
     assert p.returncode != 0, 'expected net_lib to fail allow = []'
     assert 'disallowed capability' in p.stderr and 'net' in p.stderr, p.stderr
 
-    # 3. #raw dependency fails allow = [] and passes allow = [raw]
+    # 3. #file(raw) dependency fails allow = [] and passes allow = [raw]
     (proj / 'main.dyn').write_text(
         'use rl "deps/raw_lib"\n'
         'fn main() {\n  x: i32 = 5\n  _ = rl.peek(&x)\n}\n'

@@ -112,8 +112,8 @@ for long_loca, cmap12 in ((False, False), (True, True)):
     data, _ = font['fixture'](long_loca, cmap12)
     declaration = 'data: [' + str(len(data)) + ']u8 = [' + ','.join(map(str, data)) + ']\n'
     font_src = font['SOURCE']
-    if font_src.startswith('#raw\n'):
-        font_src = '#raw\n' + declaration + font_src[len('#raw\n'):]
+    if font_src.startswith('#file(raw)\n'):
+        font_src = '#file(raw)\n' + declaration + font_src[len('#file(raw)\n'):]
     else:
         font_src = declaration + font_src
     cases.append(('font-' + ('long' if long_loca else 'short'), font_src))
@@ -128,8 +128,8 @@ system_invalid = system['face'](b'\xd8\x00\x00A')
 declarations = ''.join(f'{name}: [{len(data)}]u8 = [{",".join(map(str, data))}]\n'
                        for name, data in [('regular_data', system_regular), ('bold_data', system_bold), ('invalid_data', system_invalid)])
 sys_src = system['SOURCE']
-if sys_src.startswith('#raw\n'):
-    sys_src = '#raw\n' + declarations + sys_src[len('#raw\n'):]
+if sys_src.startswith('#file(raw)\n'):
+    sys_src = '#file(raw)\n' + declarations + sys_src[len('#file(raw)\n'):]
 else:
     sys_src = declarations + sys_src
 cases.append(('font-system-metadata', sys_src))

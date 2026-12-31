@@ -7,7 +7,7 @@ rotations/projections use 5e-5. These sampled acceptance tolerances are not
 condition-independent error bounds. No numpy or implementation-generated oracle.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import math
 import re
 import os

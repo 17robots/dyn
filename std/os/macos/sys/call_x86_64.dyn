@@ -1,11 +1,9 @@
-#raw
-#target(kernel: darwin, arch: x86_64)
+#file(raw, target(kernel: darwin, arch: x86_64), no_race_check)
 // The BSD system call: rax holds the number with class 2 (0x2000000),
 // arguments in rdi, rsi, rdx, r10, r8 and r9. Each function's parameters
 // arrive in the C argument registers (number in rdi; the sixth argument
 // on the stack), so it moves them down one register.
 
-#no_race_check
 fn raw0(number: u64) isize {
   #asm({
     "mov rax, rdi"

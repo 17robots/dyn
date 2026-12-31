@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 use os "std/os/linux"
 
 // Bytes of no access below every stack: 64 KiB covers 64 KiB pages.

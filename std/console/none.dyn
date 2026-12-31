@@ -1,5 +1,4 @@
-#raw
-#target(kernel: none)
+#file(raw, target(kernel: none))
 use "core/io"
 
 // Bare metal: standard output and error both go to the board console. There is

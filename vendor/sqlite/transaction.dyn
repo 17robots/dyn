@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use "std/time"
 pub enum TransactionMode { Deferred, Immediate, Exclusive }
 // Applies to subsequent busy waits on this connection. Zero disables waiting.

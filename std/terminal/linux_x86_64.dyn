@@ -1,5 +1,4 @@
-#target(kernel: linux, arch: x86_64)
-
+#file(target(kernel: linux, arch: x86_64))
 // The kernel's struct sigaction. x86-64 requires SA_RESTORER and a restorer
 // that calls rt_sigreturn.
 struct Action { handler: usize, flags: u64, restorer: usize, mask: u64 }

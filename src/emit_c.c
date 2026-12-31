@@ -341,6 +341,14 @@ static void emit_expr(CEmit *c, DynExprId id, bool is_static) {
           emit_expr(c, e->right, is_static); fprintf(out, ").v[%u])", i);
         }
         fputs("))", out);
+      } else if (e->op == DYN_OP_SHL || e->op == DYN_OP_SHR) {
+        fputc('(', out); emit_type_name(out, ir, vt); fputs("){{", out);
+        for (unsigned i = 0; i < lanes; ++i) {
+          if (i) fputs(", ", out);
+          fputs("((", out); emit_expr(c, e->left, is_static); fprintf(out, ").v[%u] %s (", i, c_binop((DynOperator)e->op));
+          emit_expr(c, e->right, is_static); fputs("))", out);
+        }
+        fputs("}}", out);
       } else {
         fputc('(', out); emit_type_name(out, ir, vt); fputs("){{", out);
         for (unsigned i = 0; i < lanes; ++i) {

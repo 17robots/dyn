@@ -3,7 +3,7 @@
 lowering, --no-float enforcement, negative diagnostics, and expanded #asm
 vector/crypto instruction tables on x86-64 and AArch64."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 
 import os
 import shutil
@@ -117,6 +117,8 @@ def test_negative_diagnostics():
         ("flt_bit", "fn main() {\n  a: f32x4\n  b: f32x4\n  _ = a & b\n}\n", "integer SIMD"),
         ("flt_not", "fn main() {\n  a: f32x4\n  _ = ~a\n}\n", "integer SIMD"),
         ("uns_neg", "fn main() {\n  a: u32x4\n  _ = -a\n}\n", "signed/float SIMD"),
+        ("simd_shift_nonconst", "fn main() {\n  a: u32x4\n  k: u32 = 4\n  _ = a << k\n}\n", "compile-time constant"),
+        ("simd_shift_oob", "fn main() {\n  a: u32x4\n  _ = a << 32\n}\n", "shifts every bit out"),
         ("reserved_128", "fn main() {\n  f32x4 := 1\n  _ = f32x4\n}\n", "reserved for a vector type"),
     ]
     with tempfile.TemporaryDirectory() as td:

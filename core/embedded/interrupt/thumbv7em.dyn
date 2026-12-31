@@ -1,5 +1,4 @@
-#raw
-#target(arch: thumbv7em, kernel: none)
+#file(raw, target(arch: thumbv7em, kernel: none))
 use mmio "core/embedded/mmio"
 // Hardware may require stricter alignment for a larger vector table.
 const VectorAlignment: usize = 128

@@ -1,10 +1,30 @@
 use binary "core/encoding/binary"
 use bytes "core/bytes"
 use core "core/crypto/core"
+use simd "core/simd"
 
-// Std code wraps on overflow in every build mode, so + and << are mod 2^32.
-fn rotl(value: u32, amount: u32) u32 {
-  return #wrapping(value << amount) | (value >> (32 - amount))
+fn load_u32x4_le(src: []const u8) u32x4 {
+  #if #target(endian: little) {
+    return #bitcast(u32x4, simd.load_u8x16(src))
+  } else {
+    return [
+      binary.load_u32_le(src[0..4]),
+      binary.load_u32_le(src[4..8]),
+      binary.load_u32_le(src[8..12]),
+      binary.load_u32_le(src[12..16]),
+    ]
+  }
+}
+
+fn store_u32x4_le(dst: []u8, v: u32x4) {
+  #if #target(endian: little) {
+    simd.store_u8x16(dst, #bitcast(u8x16, v))
+  } else {
+    binary.store_u32_le(dst[0..4], v[0])
+    binary.store_u32_le(dst[4..8], v[1])
+    binary.store_u32_le(dst[8..12], v[2])
+    binary.store_u32_le(dst[12..16], v[3])
+  }
 }
 
 // One 64-byte keystream block. Key is 32 bytes, nonce 12; anything else, or
@@ -16,132 +36,65 @@ pub fn block(destination: []u8, key: []const u8, nonce: []const u8, counter: u32
 
 fn keystream(destination: []u8, key: []const u8, nonce: []const u8, counter: u32) {
   if destination.len < 64 || key.len != 32 || nonce.len != 12 { return }
-  s0: u32 = 1634760805
-  s1: u32 = 857760878
-  s2: u32 = 2036477234
-  s3: u32 = 1797285236
-  s4 := binary.load_u32_le(key[0..4])
-  s5 := binary.load_u32_le(key[4..8])
-  s6 := binary.load_u32_le(key[8..12])
-  s7 := binary.load_u32_le(key[12..16])
-  s8 := binary.load_u32_le(key[16..20])
-  s9 := binary.load_u32_le(key[20..24])
-  s10 := binary.load_u32_le(key[24..28])
-  s11 := binary.load_u32_le(key[28..32])
-  s12 := counter
-  s13 := binary.load_u32_le(nonce[0..4])
-  s14 := binary.load_u32_le(nonce[4..8])
-  s15 := binary.load_u32_le(nonce[8..12])
+  s0: u32x4 = [1634760805, 857760878, 2036477234, 1797285236]
+  s1 := load_u32x4_le(key[0..16])
+  s2 := load_u32x4_le(key[16..32])
+  s3: u32x4 = [
+    counter,
+    binary.load_u32_le(nonce[0..4]),
+    binary.load_u32_le(nonce[4..8]),
+    binary.load_u32_le(nonce[8..12]),
+  ]
 
-  x0 := s0
-  x1 := s1
-  x2 := s2
-  x3 := s3
-  x4 := s4
-  x5 := s5
-  x6 := s6
-  x7 := s7
-  x8 := s8
-  x9 := s9
-  x10 := s10
-  x11 := s11
-  x12 := s12
-  x13 := s13
-  x14 := s14
-  x15 := s15
+  r0 := s0
+  r1 := s1
+  r2 := s2
+  r3 := s3
 
   for _ in 0..10 {
-    // Column rounds
-    x0 = #wrapping(x0 + x4)
-    x12 = rotl(x12 ^ x0, 16)
-    x8 = #wrapping(x8 + x12)
-    x4 = rotl(x4 ^ x8, 12)
-    x0 = #wrapping(x0 + x4)
-    x12 = rotl(x12 ^ x0, 8)
-    x8 = #wrapping(x8 + x12)
-    x4 = rotl(x4 ^ x8, 7)
+    // Column round (4 columns in parallel)
+    r0 += r1
+    r3 ^= r0
+    r3 = (r3 << 16) | (r3 >> 16)
+    r2 += r3
+    r1 ^= r2
+    r1 = (r1 << 12) | (r1 >> 20)
+    r0 += r1
+    r3 ^= r0
+    r3 = (r3 << 8) | (r3 >> 24)
+    r2 += r3
+    r1 ^= r2
+    r1 = (r1 << 7) | (r1 >> 25)
 
-    x1 = #wrapping(x1 + x5)
-    x13 = rotl(x13 ^ x1, 16)
-    x9 = #wrapping(x9 + x13)
-    x5 = rotl(x5 ^ x9, 12)
-    x1 = #wrapping(x1 + x5)
-    x13 = rotl(x13 ^ x1, 8)
-    x9 = #wrapping(x9 + x13)
-    x5 = rotl(x5 ^ x9, 7)
+    // Align diagonals into columns
+    r1 = #simd(.shuffle, r1, r1, 1, 2, 3, 0)
+    r2 = #simd(.shuffle, r2, r2, 2, 3, 0, 1)
+    r3 = #simd(.shuffle, r3, r3, 3, 0, 1, 2)
 
-    x2 = #wrapping(x2 + x6)
-    x14 = rotl(x14 ^ x2, 16)
-    x10 = #wrapping(x10 + x14)
-    x6 = rotl(x6 ^ x10, 12)
-    x2 = #wrapping(x2 + x6)
-    x14 = rotl(x14 ^ x2, 8)
-    x10 = #wrapping(x10 + x14)
-    x6 = rotl(x6 ^ x10, 7)
+    // Diagonal round (4 diagonals in parallel)
+    r0 += r1
+    r3 ^= r0
+    r3 = (r3 << 16) | (r3 >> 16)
+    r2 += r3
+    r1 ^= r2
+    r1 = (r1 << 12) | (r1 >> 20)
+    r0 += r1
+    r3 ^= r0
+    r3 = (r3 << 8) | (r3 >> 24)
+    r2 += r3
+    r1 ^= r2
+    r1 = (r1 << 7) | (r1 >> 25)
 
-    x3 = #wrapping(x3 + x7)
-    x15 = rotl(x15 ^ x3, 16)
-    x11 = #wrapping(x11 + x15)
-    x7 = rotl(x7 ^ x11, 12)
-    x3 = #wrapping(x3 + x7)
-    x15 = rotl(x15 ^ x3, 8)
-    x11 = #wrapping(x11 + x15)
-    x7 = rotl(x7 ^ x11, 7)
-
-    // Diagonal rounds
-    x0 = #wrapping(x0 + x5)
-    x15 = rotl(x15 ^ x0, 16)
-    x10 = #wrapping(x10 + x15)
-    x5 = rotl(x5 ^ x10, 12)
-    x0 = #wrapping(x0 + x5)
-    x15 = rotl(x15 ^ x0, 8)
-    x10 = #wrapping(x10 + x15)
-    x5 = rotl(x5 ^ x10, 7)
-
-    x1 = #wrapping(x1 + x6)
-    x12 = rotl(x12 ^ x1, 16)
-    x11 = #wrapping(x11 + x12)
-    x6 = rotl(x6 ^ x11, 12)
-    x1 = #wrapping(x1 + x6)
-    x12 = rotl(x12 ^ x1, 8)
-    x11 = #wrapping(x11 + x12)
-    x6 = rotl(x6 ^ x11, 7)
-
-    x2 = #wrapping(x2 + x7)
-    x13 = rotl(x13 ^ x2, 16)
-    x8 = #wrapping(x8 + x13)
-    x7 = rotl(x7 ^ x8, 12)
-    x2 = #wrapping(x2 + x7)
-    x13 = rotl(x13 ^ x2, 8)
-    x8 = #wrapping(x8 + x13)
-    x7 = rotl(x7 ^ x8, 7)
-
-    x3 = #wrapping(x3 + x4)
-    x14 = rotl(x14 ^ x3, 16)
-    x9 = #wrapping(x9 + x14)
-    x4 = rotl(x4 ^ x9, 12)
-    x3 = #wrapping(x3 + x4)
-    x14 = rotl(x14 ^ x3, 8)
-    x9 = #wrapping(x9 + x14)
-    x4 = rotl(x4 ^ x9, 7)
+    // Restore row alignment
+    r1 = #simd(.shuffle, r1, r1, 3, 0, 1, 2)
+    r2 = #simd(.shuffle, r2, r2, 2, 3, 0, 1)
+    r3 = #simd(.shuffle, r3, r3, 1, 2, 3, 0)
   }
 
-  binary.store_u32_le(destination[0..4], #wrapping(x0 + s0))
-  binary.store_u32_le(destination[4..8], #wrapping(x1 + s1))
-  binary.store_u32_le(destination[8..12], #wrapping(x2 + s2))
-  binary.store_u32_le(destination[12..16], #wrapping(x3 + s3))
-  binary.store_u32_le(destination[16..20], #wrapping(x4 + s4))
-  binary.store_u32_le(destination[20..24], #wrapping(x5 + s5))
-  binary.store_u32_le(destination[24..28], #wrapping(x6 + s6))
-  binary.store_u32_le(destination[28..32], #wrapping(x7 + s7))
-  binary.store_u32_le(destination[32..36], #wrapping(x8 + s8))
-  binary.store_u32_le(destination[36..40], #wrapping(x9 + s9))
-  binary.store_u32_le(destination[40..44], #wrapping(x10 + s10))
-  binary.store_u32_le(destination[44..48], #wrapping(x11 + s11))
-  binary.store_u32_le(destination[48..52], #wrapping(x12 + s12))
-  binary.store_u32_le(destination[52..56], #wrapping(x13 + s13))
-  binary.store_u32_le(destination[56..60], #wrapping(x14 + s14))
-  binary.store_u32_le(destination[60..64], #wrapping(x15 + s15))
+  store_u32x4_le(destination[0..16], r0 + s0)
+  store_u32x4_le(destination[16..32], r1 + s1)
+  store_u32x4_le(destination[32..48], r2 + s2)
+  store_u32x4_le(destination[48..64], r3 + s3)
 }
 
 // IETF ChaCha20. Input/output may be the same slice. A bad key or nonce, too
@@ -158,144 +111,166 @@ pub fn xor(destination: []u8, input: []const u8, key: []const u8, nonce: []const
   if #cast(u64, blocks) > 4294967296 - #cast(u64, counter) { fail }
   if input.len == 0 { return }
 
-  s0: u32 = 1634760805
-  s1: u32 = 857760878
-  s2: u32 = 2036477234
-  s3: u32 = 1797285236
-  s4 := binary.load_u32_le(key[0..4])
-  s5 := binary.load_u32_le(key[4..8])
-  s6 := binary.load_u32_le(key[8..12])
-  s7 := binary.load_u32_le(key[12..16])
-  s8 := binary.load_u32_le(key[16..20])
-  s9 := binary.load_u32_le(key[20..24])
-  s10 := binary.load_u32_le(key[24..28])
-  s11 := binary.load_u32_le(key[28..32])
-  s13 := binary.load_u32_le(nonce[0..4])
-  s14 := binary.load_u32_le(nonce[4..8])
-  s15 := binary.load_u32_le(nonce[8..12])
+  s0: u32x4 = [1634760805, 857760878, 2036477234, 1797285236]
+  s1 := load_u32x4_le(key[0..16])
+  s2 := load_u32x4_le(key[16..32])
+  s3: u32x4 = [
+    counter,
+    binary.load_u32_le(nonce[0..4]),
+    binary.load_u32_le(nonce[4..8]),
+    binary.load_u32_le(nonce[8..12]),
+  ]
+  inc: u32x4 = [1, 0, 0, 0]
+  inc2: u32x4 = [2, 0, 0, 0]
 
   at: usize = 0
-  block_counter := counter
-  for input.len - at >= 64 {
-    x0 := s0
-    x1 := s1
-    x2 := s2
-    x3 := s3
-    x4 := s4
-    x5 := s5
-    x6 := s6
-    x7 := s7
-    x8 := s8
-    x9 := s9
-    x10 := s10
-    x11 := s11
-    x12 := block_counter
-    x13 := s13
-    x14 := s14
-    x15 := s15
+  for input.len - at >= 128 {
+    s3b := s3 + inc
+    a0 := s0
+    a1 := s1
+    a2 := s2
+    a3 := s3
+    b0 := s0
+    b1 := s1
+    b2 := s2
+    b3 := s3b
 
     for _ in 0..10 {
-      x0 = #wrapping(x0 + x4)
-      x12 = rotl(x12 ^ x0, 16)
-      x8 = #wrapping(x8 + x12)
-      x4 = rotl(x4 ^ x8, 12)
-      x0 = #wrapping(x0 + x4)
-      x12 = rotl(x12 ^ x0, 8)
-      x8 = #wrapping(x8 + x12)
-      x4 = rotl(x4 ^ x8, 7)
+      a0 += a1
+      b0 += b1
+      a3 ^= a0
+      b3 ^= b0
+      a3 = (a3 << 16) | (a3 >> 16)
+      b3 = (b3 << 16) | (b3 >> 16)
+      a2 += a3
+      b2 += b3
+      a1 ^= a2
+      b1 ^= b2
+      a1 = (a1 << 12) | (a1 >> 20)
+      b1 = (b1 << 12) | (b1 >> 20)
+      a0 += a1
+      b0 += b1
+      a3 ^= a0
+      b3 ^= b0
+      a3 = (a3 << 8) | (a3 >> 24)
+      b3 = (b3 << 8) | (b3 >> 24)
+      a2 += a3
+      b2 += b3
+      a1 ^= a2
+      b1 ^= b2
+      a1 = (a1 << 7) | (a1 >> 25)
+      b1 = (b1 << 7) | (b1 >> 25)
 
-      x1 = #wrapping(x1 + x5)
-      x13 = rotl(x13 ^ x1, 16)
-      x9 = #wrapping(x9 + x13)
-      x5 = rotl(x5 ^ x9, 12)
-      x1 = #wrapping(x1 + x5)
-      x13 = rotl(x13 ^ x1, 8)
-      x9 = #wrapping(x9 + x13)
-      x5 = rotl(x5 ^ x9, 7)
+      a1 = #simd(.shuffle, a1, a1, 1, 2, 3, 0)
+      b1 = #simd(.shuffle, b1, b1, 1, 2, 3, 0)
+      a2 = #simd(.shuffle, a2, a2, 2, 3, 0, 1)
+      b2 = #simd(.shuffle, b2, b2, 2, 3, 0, 1)
+      a3 = #simd(.shuffle, a3, a3, 3, 0, 1, 2)
+      b3 = #simd(.shuffle, b3, b3, 3, 0, 1, 2)
 
-      x2 = #wrapping(x2 + x6)
-      x14 = rotl(x14 ^ x2, 16)
-      x10 = #wrapping(x10 + x14)
-      x6 = rotl(x6 ^ x10, 12)
-      x2 = #wrapping(x2 + x6)
-      x14 = rotl(x14 ^ x2, 8)
-      x10 = #wrapping(x10 + x14)
-      x6 = rotl(x6 ^ x10, 7)
+      a0 += a1
+      b0 += b1
+      a3 ^= a0
+      b3 ^= b0
+      a3 = (a3 << 16) | (a3 >> 16)
+      b3 = (b3 << 16) | (b3 >> 16)
+      a2 += a3
+      b2 += b3
+      a1 ^= a2
+      b1 ^= b2
+      a1 = (a1 << 12) | (a1 >> 20)
+      b1 = (b1 << 12) | (b1 >> 20)
+      a0 += a1
+      b0 += b1
+      a3 ^= a0
+      b3 ^= b0
+      a3 = (a3 << 8) | (a3 >> 24)
+      b3 = (b3 << 8) | (b3 >> 24)
+      a2 += a3
+      b2 += b3
+      a1 ^= a2
+      b1 ^= b2
+      a1 = (a1 << 7) | (a1 >> 25)
+      b1 = (b1 << 7) | (b1 >> 25)
 
-      x3 = #wrapping(x3 + x7)
-      x15 = rotl(x15 ^ x3, 16)
-      x11 = #wrapping(x11 + x15)
-      x7 = rotl(x7 ^ x11, 12)
-      x3 = #wrapping(x3 + x7)
-      x15 = rotl(x15 ^ x3, 8)
-      x11 = #wrapping(x11 + x15)
-      x7 = rotl(x7 ^ x11, 7)
+      a1 = #simd(.shuffle, a1, a1, 3, 0, 1, 2)
+      b1 = #simd(.shuffle, b1, b1, 3, 0, 1, 2)
+      a2 = #simd(.shuffle, a2, a2, 2, 3, 0, 1)
+      b2 = #simd(.shuffle, b2, b2, 2, 3, 0, 1)
+      a3 = #simd(.shuffle, a3, a3, 1, 2, 3, 0)
+      b3 = #simd(.shuffle, b3, b3, 1, 2, 3, 0)
+    }
 
-      x0 = #wrapping(x0 + x5)
-      x15 = rotl(x15 ^ x0, 16)
-      x10 = #wrapping(x10 + x15)
-      x5 = rotl(x5 ^ x10, 12)
-      x0 = #wrapping(x0 + x5)
-      x15 = rotl(x15 ^ x0, 8)
-      x10 = #wrapping(x10 + x15)
-      x5 = rotl(x5 ^ x10, 7)
+    dst := destination[at..at + 128]
+    src := input[at..at + 128]
+    store_u32x4_le(dst[0..16], load_u32x4_le(src[0..16]) ^ (a0 + s0))
+    store_u32x4_le(dst[16..32], load_u32x4_le(src[16..32]) ^ (a1 + s1))
+    store_u32x4_le(dst[32..48], load_u32x4_le(src[32..48]) ^ (a2 + s2))
+    store_u32x4_le(dst[48..64], load_u32x4_le(src[48..64]) ^ (a3 + s3))
+    store_u32x4_le(dst[64..80], load_u32x4_le(src[64..80]) ^ (b0 + s0))
+    store_u32x4_le(dst[80..96], load_u32x4_le(src[80..96]) ^ (b1 + s1))
+    store_u32x4_le(dst[96..112], load_u32x4_le(src[96..112]) ^ (b2 + s2))
+    store_u32x4_le(dst[112..128], load_u32x4_le(src[112..128]) ^ (b3 + s3b))
 
-      x1 = #wrapping(x1 + x6)
-      x12 = rotl(x12 ^ x1, 16)
-      x11 = #wrapping(x11 + x12)
-      x6 = rotl(x6 ^ x11, 12)
-      x1 = #wrapping(x1 + x6)
-      x12 = rotl(x12 ^ x1, 8)
-      x11 = #wrapping(x11 + x12)
-      x6 = rotl(x6 ^ x11, 7)
+    at += 128
+    s3 += inc2
+  }
+  for input.len - at >= 64 {
+    r0 := s0
+    r1 := s1
+    r2 := s2
+    r3 := s3
 
-      x2 = #wrapping(x2 + x7)
-      x13 = rotl(x13 ^ x2, 16)
-      x8 = #wrapping(x8 + x13)
-      x7 = rotl(x7 ^ x8, 12)
-      x2 = #wrapping(x2 + x7)
-      x13 = rotl(x13 ^ x2, 8)
-      x8 = #wrapping(x8 + x13)
-      x7 = rotl(x7 ^ x8, 7)
+    for _ in 0..10 {
+      r0 += r1
+      r3 ^= r0
+      r3 = (r3 << 16) | (r3 >> 16)
+      r2 += r3
+      r1 ^= r2
+      r1 = (r1 << 12) | (r1 >> 20)
+      r0 += r1
+      r3 ^= r0
+      r3 = (r3 << 8) | (r3 >> 24)
+      r2 += r3
+      r1 ^= r2
+      r1 = (r1 << 7) | (r1 >> 25)
 
-      x3 = #wrapping(x3 + x4)
-      x14 = rotl(x14 ^ x3, 16)
-      x9 = #wrapping(x9 + x14)
-      x4 = rotl(x4 ^ x9, 12)
-      x3 = #wrapping(x3 + x4)
-      x14 = rotl(x14 ^ x3, 8)
-      x9 = #wrapping(x9 + x14)
-      x4 = rotl(x4 ^ x9, 7)
+      r1 = #simd(.shuffle, r1, r1, 1, 2, 3, 0)
+      r2 = #simd(.shuffle, r2, r2, 2, 3, 0, 1)
+      r3 = #simd(.shuffle, r3, r3, 3, 0, 1, 2)
+
+      r0 += r1
+      r3 ^= r0
+      r3 = (r3 << 16) | (r3 >> 16)
+      r2 += r3
+      r1 ^= r2
+      r1 = (r1 << 12) | (r1 >> 20)
+      r0 += r1
+      r3 ^= r0
+      r3 = (r3 << 8) | (r3 >> 24)
+      r2 += r3
+      r1 ^= r2
+      r1 = (r1 << 7) | (r1 >> 25)
+
+      r1 = #simd(.shuffle, r1, r1, 3, 0, 1, 2)
+      r2 = #simd(.shuffle, r2, r2, 2, 3, 0, 1)
+      r3 = #simd(.shuffle, r3, r3, 1, 2, 3, 0)
     }
 
     dst := destination[at..at + 64]
     src := input[at..at + 64]
-    binary.store_u32_le(dst[0..4], binary.load_u32_le(src[0..4]) ^ #wrapping(x0 + s0))
-    binary.store_u32_le(dst[4..8], binary.load_u32_le(src[4..8]) ^ #wrapping(x1 + s1))
-    binary.store_u32_le(dst[8..12], binary.load_u32_le(src[8..12]) ^ #wrapping(x2 + s2))
-    binary.store_u32_le(dst[12..16], binary.load_u32_le(src[12..16]) ^ #wrapping(x3 + s3))
-    binary.store_u32_le(dst[16..20], binary.load_u32_le(src[16..20]) ^ #wrapping(x4 + s4))
-    binary.store_u32_le(dst[20..24], binary.load_u32_le(src[20..24]) ^ #wrapping(x5 + s5))
-    binary.store_u32_le(dst[24..28], binary.load_u32_le(src[24..28]) ^ #wrapping(x6 + s6))
-    binary.store_u32_le(dst[28..32], binary.load_u32_le(src[28..32]) ^ #wrapping(x7 + s7))
-    binary.store_u32_le(dst[32..36], binary.load_u32_le(src[32..36]) ^ #wrapping(x8 + s8))
-    binary.store_u32_le(dst[36..40], binary.load_u32_le(src[36..40]) ^ #wrapping(x9 + s9))
-    binary.store_u32_le(dst[40..44], binary.load_u32_le(src[40..44]) ^ #wrapping(x10 + s10))
-    binary.store_u32_le(dst[44..48], binary.load_u32_le(src[44..48]) ^ #wrapping(x11 + s11))
-    binary.store_u32_le(dst[48..52], binary.load_u32_le(src[48..52]) ^ #wrapping(x12 + block_counter))
-    binary.store_u32_le(dst[52..56], binary.load_u32_le(src[52..56]) ^ #wrapping(x13 + s13))
-    binary.store_u32_le(dst[56..60], binary.load_u32_le(src[56..60]) ^ #wrapping(x14 + s14))
-    binary.store_u32_le(dst[60..64], binary.load_u32_le(src[60..64]) ^ #wrapping(x15 + s15))
+    store_u32x4_le(dst[0..16], load_u32x4_le(src[0..16]) ^ (r0 + s0))
+    store_u32x4_le(dst[16..32], load_u32x4_le(src[16..32]) ^ (r1 + s1))
+    store_u32x4_le(dst[32..48], load_u32x4_le(src[32..48]) ^ (r2 + s2))
+    store_u32x4_le(dst[48..64], load_u32x4_le(src[48..64]) ^ (r3 + s3))
 
     at += 64
-    if at < input.len {
-      block_counter += 1
-    }
+    s3 += inc
   }
   if at < input.len {
     stream: [64]u8
     defer core.zeroize(stream[..])
-    keystream(stream[..], key, nonce, block_counter)
+    keystream(stream[..], key, nonce, s3[0])
     take := input.len - at
     for i in 0..take {
       destination[at + i] = input[at + i] ^ stream[i]

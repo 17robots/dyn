@@ -1,7 +1,6 @@
-#raw
+#file(raw, target(kernel: linux))
 use io "core/io"
 use "std/os/linux/sys"
-#target(kernel: linux)
 
 // TCGETS, TCSETS and TIOCGWINSZ.
 const GetState: usize = 21505

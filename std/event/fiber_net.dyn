@@ -1,6 +1,6 @@
+#file(target(pointer_bits: 64))
 // Cancel-aware cooperative fiber wait, sleep, and nonblocking socket helpers.
 
-#target(pointer_bits: 64)
 use sync "std/sync"
 use net "std/net"
 

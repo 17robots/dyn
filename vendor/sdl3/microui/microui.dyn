@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("dyn_microui_sdl3"))
 use io "core/io"
 use "vendor/sdl3"
 use ui "vendor/microui"
-#link("dyn_microui_sdl3")
 // Optional SDL renderer for microui's 8x16 byte-cell metrics. Built-in SDL debug
 // glyphs cover ASCII; this is a basic debug UI, not shaped Unicode text.
 // Feed events before ui.begin; event says whether the UI used it. Render after

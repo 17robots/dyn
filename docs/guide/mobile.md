@@ -11,7 +11,7 @@ x86_64-android` (the emulator) are the Linux targets with Android's
 conventions. Dyn links no C library on Linux, and Android's kernel is
 Linux, so a Dyn program makes the same system calls there. bionic, Android's
 C library, is what the processes a shared library is loaded into use;
-`#target(libc: bionic)` selects code for Android, and `std/os/android/jni`
+`#file(target(libc: bionic))` selects code for Android, and `std/os/android/jni`
 is such a module.
 
 A command-line program is a static executable with no interpreter, like a
@@ -96,7 +96,7 @@ The callbacks all run on the main thread, so the app needs no thread of
 its own: it draws in the window callbacks and attaches its input queue to
 the main thread's looper (`attach_looper` with `looper_for_thread()`),
 whose callback reads the events. `tests/android/activity` is a complete
-one. The module's `#link("android")` and `#link("log")` link against
+one. The module's `#file(link("android"))` and `#file(link("log"))` link against
 import stubs that come with Dyn (`lib/dyn/android/libandroid.so` and
 `liblog.so`, text files that list each library's functions), so no NDK is
 needed: the library's `DT_NEEDED` names both and the device's libraries
@@ -111,7 +111,7 @@ Every app process runs under bionic's app seccomp filter, which kills the
 process (`SIGSYS`) at a system call outside it. The runtime and the
 standard library make only calls inside it on both architectures: on
 x86_64 too, `dup2` and `epoll_wait` are made as `dup3` and `epoll_pwait`,
-as bionic makes them. `fs.Root` uses `openat2` only on `#target(os: linux)` and
+as bionic makes them. `fs.Root` uses `openat2` only on `#file(target(os: linux))` and
 falls back to portable directory checks on Android so `openat2` is never called
 under the filter. `tools/android-seccomp.tsv`
 lists the filter's calls (from AOSP's bionic), and
@@ -141,9 +141,9 @@ the app that embeds it) with `codesign` or Xcode. An app's UI is UIKit or
 SwiftUI in Swift or Objective-C, which calls the dylib's `export fn`s
 through a C header; Dyn has no Objective-C runtime binding. Both are
 `kernel: darwin`, `libc: system`, so the standard library's Darwin files
-serve iOS as they serve macOS; `#target(os: ios)` selects a file for iOS
-only (devices and the simulator) and `#target(os: macos)` one for macOS
-only. On Android, `#target(os: android)` is the same as `libc: bionic`.
+serve iOS as they serve macOS; `#file(target(os: ios))` selects a file for iOS
+only (devices and the simulator) and `#file(target(os: macos))` one for macOS
+only. On Android, `#file(target(os: android))` is the same as `libc: bionic`.
 
 An iOS app's sandbox starts no processes, so iOS has `processes: no`:
 `process.spawn`, `capture`, `wait` and the other child-process parts of

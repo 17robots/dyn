@@ -292,8 +292,9 @@ class Generator:
   machine=platform.machine()
   if platform.system()!='Linux' or machine not in ('x86_64','aarch64'):
    raise ValueError('Native binding generation currently supports Linux x86_64/aarch64 only')
-  lines=['// Generated from resolved C headers. Do not edit.','#raw',f'#target(kernel: linux, arch: {machine})', 'use "core/c"',f'#link("{self.library}")','']
-  lines.extend('#link("'+library+'")' for library in self.links)
+  file_opts = ['raw', f'target(kernel: linux, arch: {machine})', f'link("{self.library}")']
+  file_opts.extend(f'link("{library}")' for library in self.links)
+  lines=['// Generated from resolved C headers. Do not edit.', f'#file({", ".join(file_opts)})', 'use "core/c"', '']
   glue=[self.includes,'#include <stddef.h>','#include <string.h>','']
   # Normal records retain fields; opaque records retain exact storage and alignment.
   for name in sorted(self.needed):

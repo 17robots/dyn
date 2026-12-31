@@ -309,6 +309,8 @@ typedef struct {
   uint32_t *val_uses; uint32_t val_uses_cap;
   int8_t *val_reg; int32_t *val_slot; uint32_t val_alloc_cap;
   uint32_t *deref_bytes; uint32_t deref_cap;
+  struct { int32_t base, length; uint32_t stride; } slice_bounds[32];
+  uint32_t slice_bound_count;
   SsaCallAbi *call_abi; uint32_t call_abi_cap;
   /* Debug information: where each local is visible, as 1 + source bytes
      [scope_low, scope_high]; 0 when it is visible in the whole function. */
@@ -345,6 +347,7 @@ typedef struct {
      literal_uses lists their IR string indexes in encounter order. */
   bool defer_literals;
   bool has_copies; /* true if any value has op == SO_COPY since last ssa_resolve_all */
+  bool has_zeromem; /* true if any SO_ZEROMEM value was emitted */
   uint32_t copy_min, copy_max; /* inclusive ID bounds of SO_COPY values when has_copies is true */
   bool cfg_dirty;  /* true if blocks or branch edges changed since last ssa_order */
   bool dom_valid;  /* true if SsaBlock.dom_in/dom_out match the current dominator tree */
@@ -943,7 +946,7 @@ bool ssa_small_copies(Ssa *s, const uint32_t *order, uint32_t n);
 
 /* ssa_loop.c */
 bool ssa_accumulate(Ssa *s, const uint32_t *order, uint32_t n);
-void ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n);
+bool ssa_addressing(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_compact_frame(Ssa *s, const uint32_t *order, uint32_t n);
 void ssa_dce(Ssa *s, const uint32_t *order, uint32_t n);
 bool ssa_dom_pair(const Ssa *s, uint32_t a, uint32_t b);

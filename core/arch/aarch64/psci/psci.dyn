@@ -1,4 +1,4 @@
-#target(arch: aarch64, kernel: none)
+#file(target(arch: aarch64, kernel: none))
 // Calls to the PSCI firmware (the Arm Power State Coordination Interface):
 // its version, starting and stopping cores, and powering the system off or
 // resetting it. The conduit is the devicetree's /psci method: hvc when a

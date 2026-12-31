@@ -1,4 +1,4 @@
-#target(arch: aarch64, kernel: none)
+#file(target(arch: aarch64, kernel: none))
 use arch "core/arch/aarch64"
 // The Arm generic timer, EL1 physical timer: a 64-bit count at
 // generic_frequency() Hz (62.5 MHz on QEMU virt), and a compare value that

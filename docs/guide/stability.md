@@ -93,7 +93,7 @@ error that names the replacement, and `dyn fix` migrates what is mechanical:
 is expected (rule 5), so a program keeps one spelling. `check` never reports
 it, since both spellings are valid, and `dyn fix` migrates `*_test.dyn` files
 with the rest of the module. `dyn fix --targets LIST` or `--all-targets`
-migrates the files other targets keep (`#target(kernel: windows)`) in the
+migrates the files other targets keep (`#file(target(kernel: windows))`) in the
 same run.
 
 The change that moves a module adds its rows, records the move in the

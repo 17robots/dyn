@@ -114,13 +114,21 @@ static uint32_t ssa_fact_blocks(Ssa *s, int32_t id, uint32_t block, uint32_t out
 /* Indexes every block entry fact by the values its comparison reads, and
    numbers the dominator tree so dominance is an interval test. */
 static bool ssa_fact_index(Ssa *s, const uint32_t *order, uint32_t n) {
+  if (n <= 1) {
+    s->dom_enter = s->dom_leave = s->fact_start = NULL;
+    s->fact_blocks = NULL;
+    s->fact_value_count = 0;
+    return false;
+  }
   uint32_t values = s->value_count, blocks = s->block_count ? s->block_count : 1;
   /* Reuse the intervals already computed by ssa_dominators when valid. */
   size_t dom_words = s->dom_valid ? 2 * (size_t)blocks : 5 * (size_t)blocks;
   s->dom_enter = ssa_temp(s, dom_words * sizeof(uint32_t));
   s->dom_leave = s->dom_enter ? s->dom_enter + blocks : NULL;
   s->fact_start = ssa_temp_zero(s, (size_t)((size_t)values + 2) * (sizeof(uint32_t)));
-  if (!s->dom_enter || !s->fact_start || !n) {
+  typedef struct { uint32_t block; int32_t a, b; } FactHit;
+  FactHit *hits = ssa_temp(s, (size_t)n * sizeof(FactHit));
+  if (!s->dom_enter || !s->fact_start || !hits) {
     s->dom_enter = s->dom_leave = s->fact_start = NULL;
     return false;
   }
@@ -133,29 +141,34 @@ static bool ssa_fact_index(Ssa *s, const uint32_t *order, uint32_t n) {
     ssa_dominator_numbers(s, order, n, s->dom_enter, s->dom_leave, s->dom_enter + 2 * blocks,
                           s->dom_enter + 3 * blocks, s->dom_enter + 4 * blocks);
   }
-  for (int pass = 0; pass < 2; ++pass) {
-    for (uint32_t i = 0; i < n; ++i) {
-      uint32_t b = order[i];
-      int32_t compare; bool holds; uint32_t next;
-      if (!ssa_fact(s, b, &compare, &holds, &next)) continue;
-      SsaValue *cmp = &s->values[compare];
-      int32_t operands[2] = {cmp->a, cmp->b};
-      SsaFactEntry entry = {s->dom_enter[b], s->dom_leave[b], b, s->blocks[b].depth};
-      for (int k = 0; k < 2; ++k) {
-        int32_t v = operands[k];
-        if (v < 0 || (k && v == operands[0])) continue;
-        if (!pass) ++s->fact_start[v + 2];
-        else s->fact_blocks[s->fact_start[v + 1]++] = entry;
-      }
-    }
-    if (!pass) {
-      for (uint32_t v = 0; v < values; ++v) s->fact_start[v + 2] += s->fact_start[v + 1];
-      s->fact_blocks = ssa_temp(s, ((size_t)s->fact_start[values + 1] + 1) * sizeof(SsaFactEntry));
-      if (!s->fact_blocks) {
-        s->fact_start = s->dom_enter = s->dom_leave = NULL;
-        return false;
-      }
-    }
+  uint32_t hit_count = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    uint32_t b = order[i];
+    int32_t compare; bool holds; uint32_t next;
+    if (!ssa_fact(s, b, &compare, &holds, &next)) continue;
+    SsaValue *cmp = &s->values[compare];
+    int32_t a = cmp->a, bp = cmp->b;
+    if (a < 0 && bp < 0) continue;
+    hits[hit_count++] = (FactHit){b, a, bp};
+    if (a >= 0) ++s->fact_start[a + 2];
+    if (bp >= 0 && bp != a) ++s->fact_start[bp + 2];
+  }
+  if (!hit_count) {
+    s->fact_blocks = NULL;
+    s->fact_value_count = values;
+    return true;
+  }
+  for (uint32_t v = 0; v < values; ++v) s->fact_start[v + 2] += s->fact_start[v + 1];
+  s->fact_blocks = ssa_temp(s, ((size_t)s->fact_start[values + 1] + 1) * sizeof(SsaFactEntry));
+  if (!s->fact_blocks) {
+    s->fact_start = s->dom_enter = s->dom_leave = NULL;
+    return false;
+  }
+  for (uint32_t hi = 0; hi < hit_count; ++hi) {
+    uint32_t b = hits[hi].block;
+    SsaFactEntry entry = {s->dom_enter[b], s->dom_leave[b], b, s->blocks[b].depth};
+    if (hits[hi].a >= 0) s->fact_blocks[s->fact_start[hits[hi].a + 1]++] = entry;
+    if (hits[hi].b >= 0 && hits[hi].b != hits[hi].a) s->fact_blocks[s->fact_start[hits[hi].b + 1]++] = entry;
   }
   s->fact_value_count = values;
   return true;
@@ -1787,7 +1800,7 @@ bool ssa_prove(Ssa *s, const uint32_t *order, uint32_t n) {
      the later/non-constant operand with the canonical one in every block
      dominated by `b`. Done in a single O(N + V) dominator-tree DFS with a
      LIFO undo stack. */
-  if (!s->cfg_dirty && s->dom_valid && s->dom_enter && s->dom_leave) {
+  if (n > 1 && !s->cfg_dirty && s->dom_valid && s->dom_enter && s->dom_leave) {
     bool any_eq_edge = false;
     for (uint32_t i = 0; i < n; ++i) {
       uint32_t b = order[i];

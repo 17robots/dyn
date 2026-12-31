@@ -1,5 +1,4 @@
-#target(kernel: linux)
-
+#file(target(kernel: linux))
 // XIM string conversion cannot safely provide surrounding corrections through
 // the libX11 protocol transport currently audited. Do not register a callback
 // that only works under a synthetic test: see the source evidence in

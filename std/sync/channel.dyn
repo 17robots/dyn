@@ -1,10 +1,7 @@
-#raw
-#target(pointer_bits: 64)
-
+#file(raw, target(pointer_bits: 64), no_race_check)
 // Why a channel call did not move a value: the channel was closed (and, for
 // a receive, is drained). The try_ forms, which never block, report "not
 // now" as false, not as a failure.
-#no_race_check
 pub enum ChannelErr { Closed }
 
 // A bounded first-in first-out queue between threads. channel takes all
@@ -26,7 +23,7 @@ pub nocopy struct Channel<T> {
 // A channel that holds up to capacity values. A capacity of zero panics. T
 // must be Send (plain data, *const Sync, or an owned nocopy region holder);
 // for borrowed shared pointers see channel_borrowing.
-pub fn channel<T: Send>(capacity: usize) *Channel<T> in region {
+pub fn channel<T #meta(sync_check.Send)>(capacity: usize) *Channel<T> in region {
   return channel_borrowing<T>(capacity)
 }
 

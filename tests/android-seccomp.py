@@ -59,8 +59,8 @@ for line in (ROOT / 'tools/linux-syscalls.tsv').read_text().splitlines():
 
 
 def built_for(text, arch):
-    """Whether a file's #target (if any) selects this Android target."""
-    m = re.search(r'^#target\(([^)]*)\)', text, re.M)
+    """Whether a file's #file(target(...)) (if any) selects this Android target."""
+    m = re.search(r'^#file\([^)]*\btarget\(([^)]*)\)', text, re.M)
     if not m:
         return True
     for pair in m[1].split(','):
@@ -98,7 +98,7 @@ for arch, (policy, column, start, pattern, support) in ARCHES.items():
 
 with tempfile.TemporaryDirectory(prefix='dyn-android-seccomp-') as directory:
     work = Path(directory)
-    # fs.Root uses portable checks on Android (openat2 is excluded via #target(os: linux)).
+    # fs.Root uses portable checks on Android (openat2 is excluded via #file(target(os: linux))).
     (work / 'fs_root').mkdir()
     (work / 'fs_root' / 'main.dyn').write_text(
         'use fs "std/fs"\n\nfn main() {\n  region {\n    r := fs.Root{ path: "." }\n'

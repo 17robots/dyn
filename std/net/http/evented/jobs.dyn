@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 // run and later: slow work on the thread pool, finished on the worker.
 
 // Job storage for run, zeroed, in the connection's job slot: copy what the

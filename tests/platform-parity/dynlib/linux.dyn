@@ -1,5 +1,3 @@
-#raw
-#target(kernel: linux)
-#link("c")
+#file(raw, target(kernel: linux), link("c"))
 const library_path: str = "libc.so.6"
 const symbol_name: str = "strlen"

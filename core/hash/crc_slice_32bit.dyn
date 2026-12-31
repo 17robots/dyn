@@ -1,5 +1,4 @@
-#target(pointer_bits: 32)
-
+#file(target(pointer_bits: 32))
 // 32-bit targets keep flash small by using the 256-entry byte tables directly.
 
 fn crc32_update_impl(previous: u32, source: []const u8) u32 {

@@ -26,7 +26,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-sdk-diagnostic-') as temporary:
         assert path in result.stderr, result.stderr
         if sdk_import:
             assert 'not found in the selected Dyn SDK' in result.stderr, result.stderr
-            assert 'DYN_SDK' in result.stderr and 'core/, heap/, std/ and vendor/' in result.stderr, result.stderr
+            assert 'DYN_SDK' in result.stderr and 'core/, std/ and vendor/' in result.stderr, result.stderr
             assert 'inside project root' not in result.stderr, result.stderr
         else:
             assert 'does not resolve inside project root' in result.stderr, result.stderr

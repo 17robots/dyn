@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 use "std/os/linux/sys"
 use binary "core/encoding/binary"
 use "std/net/socket"

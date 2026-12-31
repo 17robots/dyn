@@ -1002,7 +1002,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
           {"is_const", "bool"}, {"fields", "[]const TypeMember"},
           {"variants", "[]const TypeMember"}, {"arguments", "[]const TypeMember"},
           {"has_pointers", "bool"}, {"nocopy", "bool"}, {"unique_bytes", "bool"},
-          {"has_region_ptr", "bool"}, {"meta", "[]const TypeMeta"},
+          {"has_region_ptr", "bool"},
         };
         for (size_t i = 0; i < sizeof(ti_fields) / sizeof(ti_fields[0]); ++i) {
           if (!lsp_completion_has_label(body, at, ti_fields[i].label, strlen(ti_fields[i].label))) {
@@ -1036,7 +1036,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
   } else {
     bool in_constraint = false;
     if (requested) {
-      /* Offer constraint atoms (`Send`, `Sync`, `struct`, `enum`, `#meta(...)`)
+      /* Offer constraint atoms (`struct`, `enum`, `#has_meta(...)`)
          when cursor is inside a generic type-parameter constraint `<T: ...>`. */
       const char *row = requested->text;
       for (size_t ln = 0; row && ln < line; ++ln) {
@@ -1070,11 +1070,9 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
         }
         if (in_constraint) {
           static const struct { const char *label, *detail, *ins; int kind, fmt; } catoms[] = {
-            {"Send", "compiler-proven: safe to move across threads", "Send", 25, 1},
-            {"Sync", "compiler-proven: safe to share via *const across threads", "Sync", 25, 1},
             {"struct", "structural constraint: any struct type", "struct", 14, 1},
             {"enum", "structural constraint: any enum type", "enum", 14, 1},
-            {"#meta", "metadata constraint: requires #meta(M)", "#meta(${1:Tag})", 3, 2},
+            {"#has_meta", "metadata constraint: requires #meta(M)", "#has_meta(${1:Tag})", 3, 2},
           };
           for (size_t i = 0; i < sizeof(catoms) / sizeof(catoms[0]); ++i) {
             if (!lsp_completion_has_label(body, at, catoms[i].label, strlen(catoms[i].label))) {
@@ -1133,7 +1131,7 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                            "return",       "true",     "false",  "nil",
                            "try",          "catch",    "fail",   "errdefer",
                            "nocopy",       "packed",   "align",
-                           "thread_local", "break",    "continue"};
+                           "thread_local", "break",    "continue", "yield"};
     if (!in_constraint) {
       for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
         lsp_label_set_insert(lsp_active_labels, words[i], strlen(words[i]));

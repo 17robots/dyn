@@ -1,0 +1,12 @@
+// Compile-time lifetime retention contracts enforced by `std/region_check`.
+// Attach to function parameters via `#meta(...)`:
+//   - `#meta(mem.TieReturn)`             the return value retains a pointer into this parameter
+//   - `#meta(mem.TieTo{ owner: "dst" })` parameter `dst` retains a pointer into this parameter
+//   - `#meta(mem.TieGlobal)`             retained beyond any caller region (e.g. DMA, global, detached thread)
+pub struct TieReturn {}
+
+pub struct TieTo {
+  owner: str,
+}
+
+pub struct TieGlobal {}

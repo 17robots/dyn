@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-stack-limit-') as temporary:
                                  '  mv sp, s0\n  lw s0, 8(sp)\n  lw ra, 12(sp)\n  addi sp, sp, 16\n  ret\n'),
         'thumbv7em-none': ('thumb', 'push {r4, lr}\n  mov r4, sp\n  mov sp, r0\n  blx r1\n  mov sp, r4\n  pop {r4, pc}\n'),
     }
-    SWITCHED = """#raw
+    SWITCHED = """#file(raw)
 use "std/console"
 use "core/embedded/stack"
 

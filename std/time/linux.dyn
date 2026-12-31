@@ -1,5 +1,5 @@
+#file(target(kernel: linux))
 use "std/os/linux/sys"
-#target(kernel: linux)
 fn native_clock(monotonic: bool) Instant {
   value := Instant{}
   clock: isize = 0

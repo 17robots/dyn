@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Low-level byte overlap and typed byte-view helpers for core/bytes.
 
 // Empty slices never overlap. Uses differences so address addition cannot overflow.

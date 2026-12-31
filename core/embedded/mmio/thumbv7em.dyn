@@ -1,5 +1,4 @@
-#raw
-#target(arch: thumbv7em)
+#file(raw, target(arch: thumbv7em))
 // No instruction orders device accesses with memory here; see mmio.dyn.
 
 pub fn load_u8(address: usize) u8 {

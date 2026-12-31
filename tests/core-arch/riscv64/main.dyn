@@ -1,4 +1,4 @@
-#target(arch: riscv64, kernel: none)
+#file(target(arch: riscv64, kernel: none))
 // core/arch/riscv64 in machine mode on QEMU virt (tests/core-arch.py).
 use "std/console"
 use arch "core/arch/riscv64"

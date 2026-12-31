@@ -45,22 +45,22 @@ fn test_simd_builtins() {
   b: f32x4 = [ 1.0, 2.0, 3.0, 4.0 ]
   twos: f32x4 = [ 2.0, 2.0, 2.0, 2.0 ]
   ones: f32x4 = [ 1.0, 1.0, 1.0, 1.0 ]
-  mn := #simd_min(a, b)
-  mx := #simd_max(a, b)
+  mn := #simd(.min, a, b)
+  mx := #simd(.max, a, b)
   ab := simd.abs_f32x4(a)
   sq := #sqrt(ab)
   fm := #fma(b, twos, ones)
-  sh := #simd_shuffle(b, b, 3, 2, 1, 0)
-  lt := #simd_lt(a, b)
+  sh := #simd(.shuffle, b, b, 3, 2, 1, 0)
+  lt := #simd(.lt, a, b)
   sel := simd.select_f32x4(lt, b, ab)
   c_eq: f32x4 = [ 1.0, 0.0, 3.0, 0.0 ]
   c_le: f32x4 = [ 1.0, 1.0, 3.0, 5.0 ]
   c_gt: f32x4 = [ 0.0, 2.0, 2.0, 5.0 ]
   c_ge: f32x4 = [ 1.0, 3.0, 3.0, 4.0 ]
-  eq := #simd_eq(b, c_eq)
-  le := #simd_lt(b, c_le) | #simd_eq(b, c_le)
-  gt := #simd_lt(c_gt, b)
-  ge := #simd_lt(c_ge, b) | #simd_eq(c_ge, b)
+  eq := #simd(.eq, b, c_eq)
+  le := #simd(.lt, b, c_le) | #simd(.eq, b, c_le)
+  gt := #simd(.lt, c_gt, b)
+  ge := #simd(.lt, c_ge, b) | #simd(.eq, c_ge, b)
   console.println("min: {} {} {} {}", mn[0], mn[1], mn[2], mn[3])
   console.println("max: {} {} {} {}", mx[0], mx[1], mx[2], mx[3])
   console.println("abs: {} {} {} {}", ab[0], ab[1], ab[2], ab[3])
@@ -87,30 +87,30 @@ fn test_simd_builtins() {
   // Integer SIMD register-promoted ops: i32x4/u32x4 min, max, abs, cmp, select
   ia: i32x4 = [ -10, 20, -30, 40 ]
   ib: i32x4 = [ 5, -5, -20, 40 ]
-  imn := #simd_min(ia, ib)
-  imx := #simd_max(ia, ib)
+  imn := #simd(.min, ia, ib)
+  imx := #simd(.max, ia, ib)
   iab := simd.abs_i32x4(ia)
-  ilt := #simd_lt(ia, ib)
+  ilt := #simd(.lt, ia, ib)
   isel := simd.select_i32x4(ilt, ib, ia)
   ua: u32x4 = [ 10, 3000000000, 5, 4000000000 ]
   ub: u32x4 = [ 20, 2000000000, 3500000000, 100 ]
-  umn := #simd_min(ua, ub)
-  umx := #simd_max(ua, ub)
+  umn := #simd(.min, ua, ub)
+  umx := #simd(.max, ua, ub)
   console.println("i32: {} {} {} {} | {} {} {} {}", imn[0], imx[1], iab[2], isel[0], umn[1], umx[2], umn[3], umx[3])
 
   // Hardware movemask, byte-table shuffle, two-vector constant shuffle, u8x16 eq, horizontal reductions, dot
   tbl: u8x16 = [ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 ]
   idx: u8x16 = [ 15, 0, 0x80, 3, 16, 17, 0xff, 7, 8, 9, 10, 11, 12, 13, 14, 1 ]
-  sb := #simd_lookup(tbl, idx)
-  eqb := #simd_eq(tbl, tbl)
+  sb := #simd(.lookup, tbl, idx)
+  eqb := #simd(.eq, tbl, tbl)
   eqb2 := simd.cmp_eq_u8x16(tbl, idx)
-  mm_u8 := #simd_movemask(eqb)
+  mm_u8 := #simd(.movemask, eqb)
   mm_u8_2 := simd.movemask_u8x16(sb)
-  mm_u32 := #simd_movemask(lt)
-  mm_f32 := #simd_movemask(a)
+  mm_u32 := #simd(.movemask, lt)
+  mm_f32 := #simd(.movemask, a)
   df: f64x2 = [ -1.0, 2.0 ]
-  mm_f64 := #simd_movemask(df)
-  sh2 := #simd_shuffle(a, b, 0, 2, 5, 7)
+  mm_f64 := #simd(.movemask, df)
+  sh2 := #simd(.shuffle, a, b, 0, 2, 5, 7)
   ha_f := simd.sum_f32x4(b)
   ha_d := simd.sum_f64x2(d)
   ha_i := simd.sum_i32x4(ia)
@@ -134,26 +134,26 @@ fn test_simd_builtins() {
   // Uniform #simd_eq and #simd_lt across all 10 SIMD types
   s_u8: u8x16 = [ 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
   s_u8b: u8x16 = [ 2, 2, 1, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 ]
-  if #simd_lt(s_u8, s_u8b)[0] != 0xff || #simd_lt(s_u8, s_u8b)[2] != 0 { #panic("u8x16 lt") }
+  if #simd(.lt, s_u8, s_u8b)[0] != 0xff || #simd(.lt, s_u8, s_u8b)[2] != 0 { #panic("u8x16 lt") }
   s_i8: i8x16 = [ -5, 0, 5, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
   s_i8b: i8x16 = [ -1, 0, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
-  if #simd_eq(s_i8, s_i8b)[1] != 0xff || #simd_lt(s_i8, s_i8b)[0] != 0xff || #simd_lt(s_i8, s_i8b)[2] != 0 { #panic("i8x16 cmp") }
+  if #simd(.eq, s_i8, s_i8b)[1] != 0xff || #simd(.lt, s_i8, s_i8b)[0] != 0xff || #simd(.lt, s_i8, s_i8b)[2] != 0 { #panic("i8x16 cmp") }
   s_u16: u16x8 = [ 10, 20, 30, 40, 50, 60, 70, 80 ]
   s_u16b: u16x8 = [ 20, 20, 10, 40, 50, 60, 70, 80 ]
-  if #simd_eq(s_u16, s_u16b)[1] != 0xffff || #simd_lt(s_u16, s_u16b)[0] != 0xffff || #simd_lt(s_u16, s_u16b)[2] != 0 { #panic("u16x8 cmp") }
+  if #simd(.eq, s_u16, s_u16b)[1] != 0xffff || #simd(.lt, s_u16, s_u16b)[0] != 0xffff || #simd(.lt, s_u16, s_u16b)[2] != 0 { #panic("u16x8 cmp") }
   s_i16: i16x8 = [ -10, 20, 30, 40, 50, 60, 70, 80 ]
   s_i16b: i16x8 = [ -5, 20, 10, 40, 50, 60, 70, 80 ]
-  if #simd_eq(s_i16, s_i16b)[1] != 0xffff || #simd_lt(s_i16, s_i16b)[0] != 0xffff || #simd_lt(s_i16, s_i16b)[2] != 0 { #panic("i16x8 cmp") }
+  if #simd(.eq, s_i16, s_i16b)[1] != 0xffff || #simd(.lt, s_i16, s_i16b)[0] != 0xffff || #simd(.lt, s_i16, s_i16b)[2] != 0 { #panic("i16x8 cmp") }
   s_u64: u64x2 = [ 100, 300 ]
   s_u64b: u64x2 = [ 200, 300 ]
-  if #simd_eq(s_u64, s_u64b)[1] != 0xffffffffffffffff || #simd_lt(s_u64, s_u64b)[0] != 0xffffffffffffffff || #simd_lt(s_u64, s_u64b)[1] != 0 { #panic("u64x2 cmp") }
+  if #simd(.eq, s_u64, s_u64b)[1] != 0xffffffffffffffff || #simd(.lt, s_u64, s_u64b)[0] != 0xffffffffffffffff || #simd(.lt, s_u64, s_u64b)[1] != 0 { #panic("u64x2 cmp") }
   s_i64: i64x2 = [ -100, 300 ]
   s_i64b: i64x2 = [ 50, 300 ]
-  if #simd_eq(s_i64, s_i64b)[1] != 0xffffffffffffffff || #simd_lt(s_i64, s_i64b)[0] != 0xffffffffffffffff || #simd_lt(s_i64, s_i64b)[1] != 0 { #panic("i64x2 cmp") }
+  if #simd(.eq, s_i64, s_i64b)[1] != 0xffffffffffffffff || #simd(.lt, s_i64, s_i64b)[0] != 0xffffffffffffffff || #simd(.lt, s_i64, s_i64b)[1] != 0 { #panic("i64x2 cmp") }
   s_f64: f64x2 = [ 1.5, 3.0 ]
   s_f64b: f64x2 = [ 2.5, 3.0 ]
-  if #simd_eq(s_f64, s_f64b)[1] != 0xffffffffffffffff || #simd_lt(s_f64, s_f64b)[0] != 0xffffffffffffffff || #simd_lt(s_f64, s_f64b)[1] != 0 { #panic("f64x2 cmp") }
-  if #simd_eq(ua, ub)[0] != 0 || #simd_lt(ua, ub)[0] != 0xffffffff || #simd_lt(ua, ub)[1] != 0 { #panic("u32x4 cmp") }
+  if #simd(.eq, s_f64, s_f64b)[1] != 0xffffffffffffffff || #simd(.lt, s_f64, s_f64b)[0] != 0xffffffffffffffff || #simd(.lt, s_f64, s_f64b)[1] != 0 { #panic("f64x2 cmp") }
+  if #simd(.eq, ua, ub)[0] != 0 || #simd(.lt, ua, ub)[0] != 0xffffffff || #simd(.lt, ua, ub)[1] != 0 { #panic("u32x4 cmp") }
 }
 
 fn main() {

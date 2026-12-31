@@ -637,9 +637,13 @@ pub struct Piece {
 //   {:.P}  a float with P decimals (0 to 15)   {:N.P}, {:<N.P}  both
 //   {:08x} {:<8X}  hexadecimal with width      {{ }}  a literal brace
 //   {c} {:3c}  an integer as the character it codes, such as '#' for 35
+// Marks a format template parser so the core/fmt pluggable checker validates
+// literal templates passed through it or any wrapper forwarding (template, ...any).
+pub struct TemplateWalker {}
+
 // A brace, up to 32 bytes with no space, quote or brace, and a closing
 // brace that is none of these is Bad; any other lone brace is Stray.
-pub fn template_piece(template: str, at: usize) Piece {
+pub fn template_piece(template: str, at: usize) Piece #meta(TemplateWalker) {
   end := at
   for end < template.len && template[end] != '{' && template[end] != '}' {
     end += 1

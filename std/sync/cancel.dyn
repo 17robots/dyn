@@ -1,11 +1,9 @@
-#raw
+#file(raw, target(pointer_bits: 64), no_race_check)
 // Composable atomic cancellation and monotonic deadline propagation.
 // Zero heap allocation: a zero-initialized CancelToken is immediately valid
 // (active, no deadline, no parent). Child tokens inherit cancellation and
 // earlier deadlines from their parent chain without allocating.
 
-#target(pointer_bits: 64)
-#no_race_check
 use atomic "core/sync/atomic"
 use time "std/time"
 

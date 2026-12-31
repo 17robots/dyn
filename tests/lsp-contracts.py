@@ -1189,7 +1189,7 @@ class Contracts(unittest.TestCase):
 
     def test_workspace_manifest_above_src_hover_definition_and_completion(self):
         self.file('dyn.dcf', '// workspace manifest\n')
-        ffi_path = self.file('src/ffi.dyn', '#raw\nextern fn handoff_run "dna_handoff_run"()\n')
+        ffi_path = self.file('src/ffi.dyn', '#file(raw)\nextern fn handoff_run "dna_handoff_run"()\n')
         main_text = (
             'struct Boxed { value: i32 }\n'
             'fn main() i32 {\n'

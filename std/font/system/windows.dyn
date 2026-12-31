@@ -1,5 +1,4 @@
-#target(kernel: windows)
-
+#file(target(kernel: windows))
 fn font_directories(output: []str) usize in region {
   count: usize = 0
   windows := process.environment_or("WINDIR", "C:\\Windows")

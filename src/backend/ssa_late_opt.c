@@ -367,7 +367,25 @@ void ssa_rotate64(Ssa *s, const uint32_t *order, uint32_t n) {
     SsaBlock *block = &s->blocks[order[i]];
     SSA_FOR_VAL(s, block, id) {
       SsaValue *v = &s->values[id];
-      if (v->dead || v->op != SO_OR || v->cls != SC_INT || v->w32 || v->a < 0 || v->b < 0) continue;
+      if (v->dead) continue;
+      if (v->op == SO_VOP && v->cls == SC_V128 && !s->ctx->wasm &&
+          (DynType)ssa_aux(s, v) == DYN_TYPE_U32X4 && ssa_aux2(s, v) == (int64_t)DYN_OP_BIT_OR &&
+          v->a >= 0 && v->b >= 0) {
+        SsaValue *va = &s->values[v->a], *vb = &s->values[v->b];
+        if (va->op == SO_VOP && vb->op == SO_VOP && va->a >= 0 && va->a == vb->a &&
+            (DynType)ssa_aux(s, va) == DYN_TYPE_U32X4 && (DynType)ssa_aux(s, vb) == DYN_TYPE_U32X4) {
+          int64_t oa = ssa_aux2(s, va), ob = ssa_aux2(s, vb);
+          int64_t shl16 = (64 + 19) | (16 << 8), shr16 = (64 + 20) | (16 << 8);
+          if ((oa == shl16 && ob == shr16) || (oa == shr16 && ob == shl16)) {
+            v->a = va->a;
+            v->b = -1;
+            ssa_set_aux2(s, v, 64 + 21); /* ROTL16_U32X4 */
+            changed = true;
+            continue;
+          }
+        }
+      }
+      if (v->op != SO_OR || v->cls != SC_INT || v->w32 || v->a < 0 || v->b < 0) continue;
       int32_t right = v->a, left = v->b;
       if (s->values[right].op != SO_SHR) { int32_t t = right; right = left; left = t; }
       SsaValue *r = &s->values[right], *l = &s->values[left];

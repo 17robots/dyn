@@ -33,8 +33,6 @@ typedef enum {
   EXP_MAP_TYPE,
   EXP_GET,
   EXP_SET,
-  EXP_TIE,
-  EXP_RACE_SYNC,
   EXP_TYPE_CONSTRAINT,
   EXP_CONSTRAINT_AND,
   EXP_META,
@@ -67,6 +65,7 @@ typedef enum {
   SRC_REGION_CLAUSE,
   SRC_RAW,
   SRC_YIELD,
+  SRC_FILE_DIRECTIVE,
   /* Keep sentinel entries last so module_cache.c accepts all node kinds. */
   SRC_KIND_END,
   SRC_KIND_LAST = SRC_KIND_END - 1

@@ -41,7 +41,7 @@ b = module('bare-ssa')
 c = module('bare-ssa-checked')
 soft = module('bare-ssa-soft')
 helpers = module('bare-ssa-cases')
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use "std/console"
 extern fn opaque() u32
 extern fn cpacr() u32
@@ -191,7 +191,7 @@ def main():
                 for n in [0, 1, 17, 0x100000001, 0xfedcba9876543210, 'return']:
                     project = tw/('wide-'+str(n))
                     project.mkdir()
-                    (project/'main.dyn').write_text('#raw\nextern fn opaque() u64\nextern fn keep(p:*u64)\nextern fn cpacr() u32\npub fn wide(n:u64) { keep(&n)\n#panic("X") }\nfn main(){'+check+'wide(opaque())}')
+                    (project/'main.dyn').write_text('#file(raw)\nextern fn opaque() u64\nextern fn keep(p:*u64)\nextern fn cpacr() u32\npub fn wide(n:u64) { keep(&n)\n#panic("X") }\nfn main(){'+check+'wide(opaque())}')
                     code = ('typedef unsigned long long U; extern void dyn_panic(const char*,U); '
                             'void keep(U*p){__asm__ volatile(""::"r"(p):"memory");} '
                             'U opaque(void){return '+str(0 if n == 'return' else n)+'ULL;} '+cpacr+

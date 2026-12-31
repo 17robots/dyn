@@ -1,3 +1,4 @@
+#file(target(pointer_bits: 64))
 // Event-driven HTTP/1.1 server. Each worker thread runs one readiness loop
 // (std/event: epoll or kqueue) over many nonblocking keep-alive connections, so
 // idle or slow clients never hold a thread. Handlers use the ordinary
@@ -35,7 +36,6 @@
 //
 // Config.transport replaces plain TCP reads and writes, for TLS. This module
 // has no TLS dependency; std/net/http/evented/tls supplies an OpenSSL one.
-#target(pointer_bits: 64)
 
 use bytes "core/bytes"
 use gzip "core/compress/gzip"

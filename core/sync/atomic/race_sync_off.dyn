@@ -1,0 +1,4 @@
+#file(target(race: no))
+
+// Signals a synchronization edge to the --race detector; zero-cost no-op otherwise.
+pub fn race_sync() {}

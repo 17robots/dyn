@@ -1,5 +1,4 @@
-#raw
-#target(os: linux)
+#file(raw, target(os: linux))
 use atomic "core/sync/atomic"
 
 // Linux io_uring readiness engine (IORING_OP_POLL_ADD + batched SQ ring).

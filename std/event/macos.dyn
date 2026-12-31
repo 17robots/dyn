@@ -1,6 +1,6 @@
+#file(target(kernel: darwin))
 use io "core/io"
 use "std/os/macos/sys"
-#target(kernel: darwin)
 struct Kevent { ident: u64, filter: i16, flags: u16, filter_flags: u32, data: i64, user: u64 }
 struct Timeout { seconds: i64, nanoseconds: i64 }
 fn native_open() isize!io.IoErr {

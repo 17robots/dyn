@@ -1,2 +1,2 @@
-#target(arch: riscv64, kernel: none)
+#file(target(arch: riscv64, kernel: none))
 const VectorAlignment: usize = 4

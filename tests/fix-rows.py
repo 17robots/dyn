@@ -209,11 +209,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-fix-rows-') as temporary:
     # gets its use after a leading #target line.
     main.write_text('use "std/net"\n\nfn main() {\n  a := net.Address{}\n  _ = a\n  _ = helper()\n}\n')
     helper = directory / 'helper.dyn'
-    helper.write_text('#target(pointer_bits: 64)\nfn helper() i16 {\n  return net.PollReadable\n}\n')
+    helper.write_text('#file(target(pointer_bits: 64))\nfn helper() i16 {\n  return net.PollReadable\n}\n')
     fixed = run('fix', str(directory))
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
     assert '  a := socket.Address{}\n' in main.read_text(), main.read_text()
-    assert helper.read_text().startswith('#target(pointer_bits: 64)\nuse "std/net/socket"\nfn helper'), helper.read_text()
+    assert helper.read_text().startswith('#file(target(pointer_bits: 64))\nuse "std/net/socket"\nfn helper'), helper.read_text()
     assert run('check', str(directory)).returncode == 0
     helper.unlink()
     # std/sync's atomic operations: the call names SeqCst, and the file gets

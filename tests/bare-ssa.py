@@ -38,7 +38,7 @@ TARGETS = (
 )
 
 DYN_SOURCE = r'''
-#raw
+#file(raw)
 use "std/console"
 g8: i8
 g16: u16

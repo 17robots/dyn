@@ -159,14 +159,14 @@ class Contracts(unittest.TestCase):
                            input='int cleanupfixture(void) { return 0; }',
                            text=True, capture_output=True, check=True)
             source = root / 'main.dyn'
-            source.write_text('#raw\n#link("cleanupfixture")\nfn main() {}\n')
+            source.write_text('#file(raw)\n#file(link("cleanupfixture"))\nfn main() {}\n')
             env = dict(os.environ, DYN_LIBRARY_PATH=directory)
             command = [DYN, 'build', directory, '--quiet', '--output', str(root / 'program')]
             for _ in range(2):  # Fresh build and cache hit.
                 result = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
-            for text in ('#raw\n#link("cleanupfixture")\nfn main() { unknown() }\n',
-                         '#raw\n#link("cleanupfixture")\n#link("cleanup_missing_fixture")\nfn main() {}\n'):
+            for text in ('#file(raw)\n#file(link("cleanupfixture"))\nfn main() { unknown() }\n',
+                         '#file(raw)\n#file(link("cleanupfixture"))\n#file(link("cleanup_missing_fixture"))\nfn main() {}\n'):
                 source.write_text(text)
                 result = subprocess.run(command, env=env, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
@@ -245,9 +245,9 @@ class Contracts(unittest.TestCase):
 
     def test_target_text_in_comments_and_strings_is_not_a_directive(self):
         examples = [
-            '// #target(kernel: windows)\nfn main() {}\n',
-            '/* #target(kernel: windows) */\nfn main() {}\n',
-            'fn main() { _ = "#target(kernel: windows)" }\n',
+            '// #file(target(kernel: windows))\nfn main() {}\n',
+            '/* #file(target(kernel: windows)) */\nfn main() {}\n',
+            'fn main() { _ = "#file(target(kernel: windows))" }\n',
         ]
         with tempfile.TemporaryDirectory(prefix='dyn-target-text-') as directory:
             source = Path(directory) / 'main.dyn'
@@ -263,8 +263,8 @@ class Contracts(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='dyn-target-family-') as directory:
             root = Path(directory)
             (root / 'main.dyn').write_text('fn main() { if platform_name().len == 0 { #panic("family") } }\n')
-            (root / 'unix.dyn').write_text('#target(family: unix)\nfn platform_name() []const u8 { return "unix" }\n')
-            (root / 'windows.dyn').write_text('#target(family: windows)\nfn platform_name() []const u8 { return "windows" }\n')
+            (root / 'unix.dyn').write_text('#file(target(family: unix))\nfn platform_name() []const u8 { return "unix" }\n')
+            (root / 'windows.dyn').write_text('#file(target(family: windows))\nfn platform_name() []const u8 { return "windows" }\n')
             for target in ['x86_64-linux', 'x86_64-macos', 'aarch64-macos', 'x86_64-windows', 'aarch64-windows']:
                 with self.subTest(target=target):
                     result = subprocess.run([DYN, 'check', directory, '--quiet', '--target', target], capture_output=True, text=True)

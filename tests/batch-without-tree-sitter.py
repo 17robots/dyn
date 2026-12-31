@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-batch-tree-sitter-') as temporary:
     smoke_source = smoke/'main.dyn'
     smoke_source.write_text(smoke_source.read_text().replace('  values:', '        values:', 1))
     reflection = project('reflection', {'main.dyn': 'struct P { x: i32 }\nfn main() {\n  const info := #typeof(P)\n  _ = info\n}\n'})
-    gated = project('gated', {'main.dyn': '#target(kernel: darwin, arch: aarch64, abi: aapcs)\nfn f() {}\n'})
+    gated = project('gated', {'main.dyn': '#file(target(kernel: darwin, arch: aarch64, abi: aapcs))\nfn f() {}\n'})
     broken = project('broken', {'main.dyn': 'fn main() {\n  x := (1 +\n}\n'})
     deep = project('deep', {'main.dyn': 'fn main(){_=' + '(' * 600 + '1' + ')' * 600 + '}\n'})
     strings = project('strings', {'main.dyn': 'fn main() {\n  _ = "//x"\n  _ = "a/*b"\n}\n'})

@@ -1,4 +1,4 @@
-#target(family: unix)
+#file(target(family: unix))
 use "core/io"
 
 // Standard streams on Linux and macOS, through raw read and write; the

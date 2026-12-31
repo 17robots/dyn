@@ -1,5 +1,4 @@
-#target(pointer_bits: 64)
-
+#file(target(pointer_bits: 64))
 use binary "core/encoding/binary"
 
 fn make_crc32_slice_tables(poly: u32) [2048]u32 {

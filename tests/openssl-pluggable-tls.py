@@ -278,7 +278,7 @@ def start_redis_tls_server(ctx: ssl.SSLContext):
     return port, stop, t
 
 
-DYN_PROGRAM = r'''#raw
+DYN_PROGRAM = r'''#file(raw)
 use bytes "core/bytes"
 use io "core/io"
 use mem "core/mem"

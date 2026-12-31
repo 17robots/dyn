@@ -1163,6 +1163,25 @@ static void a64s_vop(SsaEmit *e, SsaValue *v) {
       a64s_put(e, v, d);
       return;
     }
+    if (sop == 21) { /* ROTL16_U32X4: rev32 vd.8h, va.8h */
+      a64_word(ctx, 0x6e600800u | (va << 5) | vd);
+      a64s_put(e, v, d);
+      return;
+    }
+    if (sop == 19 || sop == 20) { /* SHL_IMM / SHR_IMM */
+      if (shuf_imm == 0) {
+        if (vd != va) a64_word(ctx, 0x4ea01c00u | va << 16 | va << 5 | vd);
+      } else if (sop == 19) {
+        uint32_t imm7 = (ebytes * 8u) + (uint32_t)shuf_imm;
+        a64_word(ctx, 0x4f005400u | (imm7 << 16) | (va << 5) | vd); /* shl vd, va, #imm */
+      } else {
+        uint32_t imm7 = (ebytes * 16u) - (uint32_t)shuf_imm;
+        uint32_t base = dyn_simd_is_signed(vtype) ? 0x4f000400u : 0x6f000400u; /* sshr / ushr */
+        a64_word(ctx, base | (imm7 << 16) | (va << 5) | vd);
+      }
+      a64s_put(e, v, d);
+      return;
+    }
     if (sop == 3) { /* fsqrt */
       a64_word(ctx, 0x6ea1f800u | fsz << 22 | va << 5 | vd);
       a64s_put(e, v, d);

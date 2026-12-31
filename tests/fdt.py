@@ -191,7 +191,7 @@ reserved 2 none
 13 nodes failed false
 '''
 
-BOOT = '''#raw
+BOOT = '''#file(raw)
 use "std/console"
 use fdt "core/embedded/fdt"
 

@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("dyn_miniaudio"))
 use io "core/io"
 use "core/c"
 use "core/slice"
-#link("dyn_miniaudio")
 // miniaudio 0.11.23. Context bytes belong to caller region. Provider owns its
 // internal allocations/workers. Close before releasing region; never move state.
 // Input bytes must remain alive and unchanged until decoder_close.

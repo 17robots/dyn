@@ -817,7 +817,7 @@ needs an operating system.
 - `fn shift_right(value: Wide, shift: u64) u64`: The low 64 bits of value >> shift, for shift from 1 to 63.
 - `fn multiply_add(sum: Wide, a: u64, b: u64) Wide`: sum + a * b, modulo 2^128, with no branch and no secret address.
 - `fn zeroize(data: []u8)`: Overwrites data with zeros using volatile stores so dead-store elimination cannot remove the wipe before a secret buffer leaves scope.
-- `fn zeroize_value<T>(target: *T)`: Overwrites a plain-data value with zeros using volatile stores so callers can wipe secret stack state without #raw pointer casts.
+- `fn zeroize_value<T>(target: *T)`: Overwrites a plain-data value with zeros using volatile stores so callers can wipe secret stack state without #file(raw) pointer casts.
 - `fn equal_constant_time(left: []const u8, right: []const u8) bool`: Whether left and right hold the same bytes, in time that depends only on their lengths.
 - `fn valid_overlap(output: []const u8, input: []const u8) bool`: True when output and input either do not overlap at all or start at the exact same byte address (in-place operation).
 
@@ -1532,7 +1532,8 @@ needs an operating system.
 - `enum PieceKind { Text, Hole, Stray, Hex, Bad, Char }`: What a template piece is: Text to write as is, a Hole ({} or {:spec}), a Hex hole ({x}, {X}, {:08x}) or a Char hole ({c}, {:3c}) for the ...
 - `enum Align { Auto, Left, Right }`: Where a hole puts its value in its width: Auto puts numbers on the right and everything else (text, bools, structs, enums) on the left.
 - `struct Piece { text: str, end: usize, kind: PieceKind, width: u16, precision: u8, has_precision: bool, zero_pad: bool, uppercase: bool, align: Align, }`: A piece of a print template, from template_piece.
-- `fn template_piece(template: str, at: usize) Piece`: The piece of template that starts at at, which must be below template.len.
+- `struct TemplateWalker {}`: The piece of template that starts at at, which must be below template.len.
+- `fn template_piece(template: str, at: usize) Piece #meta(TemplateWalker)`: A brace, up to 32 bytes with no space, quote or brace, and a closing brace that is none of these is Bad;
 - `fn union_member(value: any, member: *any) bool`: The member an error union value holds, such as the io.IoErr inside an io.IoErr | ParseErr, pointed at by member, which borrows value's ...
 - `fn write_piece(state: *Buffer, piece: Piece, value: any) bool`: Writes value as piece says, or, when piece cannot show it, the marker print writes in its place, such as {!spec '.2' on text: hi};
 - `fn write_missing(state: *Buffer, piece: Piece)`: Writes what print writes for a hole with no value left: {!missing}, or {!bad spec ':<x10'} for a bad spec.
@@ -1703,8 +1704,8 @@ needs an operating system.
 - `fn error_has_context(ctx: ErrorContext) bool`
 - `fn write_error_context(w: Writer, ctx: ErrorContext) !IoErr`
 - `fn format_error_context_to(dst: []u8, ctx: ErrorContext) str!IoErr`
-- `fn reader<T>(state: *T, read_fn: fn(*T, []u8) usize!IoErr) Reader`: Wraps a typed state pointer and matching read function as a Reader without requiring `#raw` at the call site.
-- `fn writer<T>(state: *T, write_fn: fn(*T, []const u8) usize!IoErr) Writer`: Wraps a typed state pointer and matching write function as a Writer without requiring `#raw` at the call site.
+- `fn reader<T>(state: *T, read_fn: fn(*T, []u8) usize!IoErr) Reader`: Wraps a typed state pointer and matching read function as a Reader without requiring `#file(raw)` at the call site.
+- `fn writer<T>(state: *T, write_fn: fn(*T, []const u8) usize!IoErr) Writer`: Wraps a typed state pointer and matching write function as a Writer without requiring `#file(raw)` at the call site.
 
 ## core/log
 
@@ -2176,6 +2177,9 @@ needs an operating system.
 - `fn try_clone<T>(src: T) T! in region`
 - `fn try_clone_array<T>(src: *const [..]T) [..]T! in region`
 - `fn try_clone_map<K, V>(src: *const map[K]V) map[K]V! in region`
+- `struct TieReturn {}`: Compile-time lifetime retention contracts enforced by `std/region_check`.
+- `struct TieTo { owner: str, }`
+- `struct TieGlobal {}`
 
 ## core/net/grpc
 
@@ -2476,16 +2480,16 @@ needs an operating system.
 - `fn narrow_sat_i32x4_to_i16x8(lo, hi: i32x4) i16x8`
 - `fn i32x4_to_f32x4(v: i32x4) f32x4`: Per-lane integer <-> float conversions.
 - `fn f32x4_to_i32x4(v: f32x4) i32x4`
-- `fn view_f32x4(xs: []f32) []f32x4`: Aligned 128-bit vector slice views (ideal for 16-byte-aligned parallel arrays).
-- `fn view_const_f32x4(xs: []const f32) []const f32x4`
-- `fn view_f64x2(xs: []f64) []f64x2`
-- `fn view_const_f64x2(xs: []const f64) []const f64x2`
-- `fn view_i32x4(xs: []i32) []i32x4`
-- `fn view_const_i32x4(xs: []const i32) []const i32x4`
-- `fn view_u32x4(xs: []u32) []u32x4`
-- `fn view_const_u32x4(xs: []const u32) []const u32x4`
-- `fn view_u8x16(xs: []u8) []u8x16`
-- `fn view_const_u8x16(xs: []const u8) []const u8x16`
+- `fn view_f32x4(xs: []f32 #meta(mem.TieReturn)) []f32x4`: Aligned 128-bit vector slice views (ideal for 16-byte-aligned parallel arrays).
+- `fn view_const_f32x4(xs: []const f32 #meta(mem.TieReturn)) []const f32x4`
+- `fn view_f64x2(xs: []f64 #meta(mem.TieReturn)) []f64x2`
+- `fn view_const_f64x2(xs: []const f64 #meta(mem.TieReturn)) []const f64x2`
+- `fn view_i32x4(xs: []i32 #meta(mem.TieReturn)) []i32x4`
+- `fn view_const_i32x4(xs: []const i32 #meta(mem.TieReturn)) []const i32x4`
+- `fn view_u32x4(xs: []u32 #meta(mem.TieReturn)) []u32x4`
+- `fn view_const_u32x4(xs: []const u32 #meta(mem.TieReturn)) []const u32x4`
+- `fn view_u8x16(xs: []u8 #meta(mem.TieReturn)) []u8x16`
+- `fn view_const_u8x16(xs: []const u8 #meta(mem.TieReturn)) []const u8x16`
 
 ## core/slice
 
@@ -2508,7 +2512,6 @@ needs an operating system.
 - `fn fill<T>(destination: []T, value: T)`: Sets every element of destination to value.
 - `fn reverse<T>(items: []T)`: Reverses `items` in place.
 - `fn swap_remove<T>(items: *[..]T, index: usize) T`: Removes and returns the element at `index` from a dynamic array in O(1) time by moving the last element into its slot.
-- `fn remove<T>(items: *[..]T, index: usize) T`: Removes and returns the element at `index` from a dynamic array while preserving the order of the remaining elements.
 - `fn insert<T>(items: *[..]T, index: usize, value: T) in region`: Inserts `value` at `index` in a dynamic array, shifting later elements right.
 - `fn retain<T>(items: *[..]T, keep: fn(*const T) bool)`: Keeps only elements for which `keep(&item)` returns true, preserving order.
 - `fn retain_ctx<T, C>(items: *[..]T, keep: fn(*const T, *const C) bool, context: *const C)`: Context-passing ordered retain for a dynamic array.
@@ -2611,7 +2614,7 @@ needs an operating system.
 - `fn exchange_u16(cell: *const AtomicU16, desired: u16, order: Ordering) u16`
 - `fn compare_exchange_u16(cell: *const AtomicU16, expected: u16, desired: u16, order: Ordering) bool`
 - `fn fetch_add_u16(cell: *const AtomicU16, amount: u16, order: Ordering) u16`
-- `struct Ordering { kind: u32 }`
+- `struct Ordering { kind: u32 }`: A memory ordering.
 - `const Relaxed := Ordering{ kind: 0 }`: No ordering beyond the operation's own atomicity.
 - `const Acquire := Ordering{ kind: 1 }`: Later reads and writes stay after this load.
 - `const Release := Ordering{ kind: 2 }`: Earlier reads and writes stay before this store.
@@ -2662,6 +2665,7 @@ needs an operating system.
 - `fn try_lock(lock: *const SpinLock) bool`
 - `fn lock(lock: *const SpinLock)`
 - `fn unlock(lock: *const SpinLock)`
+- `fn race_sync()`: Signals a synchronization edge to the --race detector;
 
 ## core/sync/seqlock
 
@@ -2727,7 +2731,7 @@ needs an operating system.
 - `struct Line { start: usize, end: usize, glyph_start: usize, glyph_count: usize, width: f64, y: f64 }`
 - `struct Layout { text: []const u8, glyphs: []Glyph, lines: []Line, width: f64, height: f64, line_height: i32 }`
 - `fn build(source: []const u8, font: Font, requested: Options) Layout!parse.ParseErr in region out`: Latin shaping consists of optional NFC composition, code-point advances and pair kerning.
-- `fn font<C>( data: *C, advance: fn(*C, u32) f64, kerning: fn(*C, u32, u32) f64, line_height: i32, ) Font`: Constructs a layout Font from a typed state pointer and metric callbacks without #raw.
+- `fn font<C>( data: *C, advance: fn(*C, u32) f64, kerning: fn(*C, u32, u32) f64, line_height: i32, ) Font`: Constructs a layout Font from a typed state pointer and metric callbacks without #file(raw).
 
 ## core/text/position
 
@@ -2953,8 +2957,8 @@ needs an operating system.
 - `fn rounded_coverage(shape: ui.Rect, radius: i32, x, y: i32) u8`: Coverage of a rounded rectangle at a pixel center, from its signed distance.
 - `fn render(surface: *Surface, commands: *const ui.Command, font: Font) !`: Render in order after ui.end.
 - `fn render_ex(surface: *Surface, commands: *const ui.Command, fonts: []const Font, images: ImageTable) !`: Multi-font and image-capable software renderer.
-- `fn font<C>(data: *C, glyph: fn(*C, u32) Glyph, line_height: i32) Font`: Constructs a software Font from a typed state pointer and glyph callback without #raw.
-- `fn image_table<C>(data: *C, lookup: fn(*C, u32) Image) ImageTable`: Constructs a software ImageTable from a typed state pointer and lookup callback without #raw.
+- `fn font<C>(data: *C, glyph: fn(*C, u32) Glyph, line_height: i32) Font`: Constructs a software Font from a typed state pointer and glyph callback without #file(raw).
+- `fn image_table<C>(data: *C, lookup: fn(*C, u32) Image) ImageTable`: Constructs a software ImageTable from a typed state pointer and lookup callback without #file(raw).
 
 ## core/unicode
 
@@ -3132,6 +3136,324 @@ needs an operating system.
 - `fn state(sock: Socket) u32`
 - `fn close(sock: Socket, code: u32, reason: []const u8)`
 
+## std/checker
+
+- `const NO_BLOCK: u32 = 0xFFFF_FFFF`
+- `nocopy struct CfgBlock { id: u32, stmts: [..]u32, succs: [..]u32, preds: [..]u32, is_loop_header: bool, is_exit: bool, }`
+- `nocopy struct Cfg { entry: u32, exit: u32, blocks: [..]CfgBlock, }`
+- `fn build_cfg_with(ctx: *const Context, v: *const AstView, fn_id: u32) Cfg in region`
+- `fn build_cfg(ctx: *const Context, fn_id: u32) Cfg in region`
+- `fn cfg_run_forward<T, S>( cfg: *const Cfg, stride: usize, init_entry: []const T, bottom: T, state: *S, join_slot: fn(*S, usize, T, T) T, slot_eq: fn(*S, T, T) bool, transfer: fn(*S, u32, []const u32, []T), on_converged: fn(*S, u32, []const u32, []T), ) in region`: Generic forward worklist dataflow solver over `Cfg`.
+- `const ABI_VERSION: u32 = 12`
+- `const NO_EXPR: u32 = 0xFFFF_FFFF`
+- `const NO_TYPE: u32 = 1`
+- `const NO_DIAG: u32 = 0xFFFF_FFFF`
+- `const TRIG_META: u32 = 1 << 0`: Checker activation trigger bits (returned by optional `pub fn triggers() u32`)
+- `const TRIG_VET: u32 = 1 << 1`
+- `const TRIG_TAKE: u32 = 1 << 2`
+- `const TRIG_NOCOPY: u32 = 1 << 3`
+- `const TRIG_OS_THREAD: u32 = 1 << 4`
+- `const TRIG_ALWAYS: u32 = 1 << 5`
+- `const TRIG_REGION: u32 = 1 << 6`
+- `const TRIG_CORE: u32 = 1 << 30`
+- `const SPAN_IS_RAW: u32 = 1 << 0`: Span & host flag bits
+- `const SPAN_IS_NO_RACE_CHECK: u32 = 1 << 1`
+- `const SPAN_IN_LIBRARY: u32 = 1 << 2`
+- `const SPAN_IS_PRELUDE_GLOBAL: u32 = 1 << 3`
+- `const HOST_VET_MODE: u32 = 1 << 0`
+- `const HOST_VET_RAW: u32 = 1 << 1`
+- `const HOST_USER_TAKE: u32 = 1 << 2`
+- `const HOST_USER_NOCOPY: u32 = 1 << 3`
+- `const HOST_OS_THREAD: u32 = 1 << 4`
+- `const HOST_REGIONS: u32 = 1 << 5`
+- `const LOCAL_USED: u32 = 1 << 0`: Local flag bits
+- `const LOCAL_CONST: u32 = 1 << 1`
+- `const LOCAL_FROM_STATIC_TYPEOF: u32 = 1 << 2`
+- `const LOCAL_LOOP_VAR: u32 = 1 << 3`
+- `const TYPE_ERROR: u32 = 0`: Type kinds (both raw u32 constants and typed enum)
+- `const TYPE_VOID: u32 = 1`
+- `const TYPE_BOOL: u32 = 2`
+- `const TYPE_INT: u32 = 3`
+- `const TYPE_FLOAT: u32 = 4`
+- `const TYPE_STR: u32 = 5`
+- `const TYPE_CSTR: u32 = 6`
+- `const TYPE_RAWPTR: u32 = 7`
+- `const TYPE_ANY: u32 = 8`
+- `const TYPE_SIMD: u32 = 9`
+- `const TYPE_REGION: u32 = 10`
+- `const TYPE_STRUCT: u32 = 11`
+- `const TYPE_ENUM: u32 = 12`
+- `const TYPE_PTR: u32 = 13`
+- `const TYPE_ARRAY: u32 = 14`
+- `const TYPE_SLICE: u32 = 15`
+- `const TYPE_FN: u32 = 16`
+- `const TYPE_PARAM: u32 = 17`
+- `enum AstTypeKind { Error, Void, Bool, Int, Float, Str, CStr, RawPtr, Any, Simd, Region, Struct, Enum, Ptr, Array, Slice, Fn, Param, }`
+- `fn type_kind(k: u32) AstTypeKind`
+- `const STMT_INVALID: u32 = 0`: Statement kinds
+- `const STMT_LOCAL: u32 = 1`
+- `const STMT_ASSIGN: u32 = 2`
+- `const STMT_RETURN: u32 = 3`
+- `const STMT_EXPR: u32 = 4`
+- `const STMT_IF: u32 = 5`
+- `const STMT_FOR: u32 = 6`
+- `const STMT_BREAK: u32 = 7`
+- `const STMT_CONTINUE: u32 = 8`
+- `const STMT_CASE: u32 = 9`
+- `const STMT_DEFER: u32 = 10`
+- `const STMT_PANIC: u32 = 11`
+- `const STMT_ASSERT: u32 = 12`
+- `const STMT_FAIL: u32 = 13`
+- `const STMT_ERRDEFER: u32 = 14`
+- `const STMT_REGION: u32 = 15`
+- `const STMT_IN: u32 = 16`
+- `const STMT_YIELD: u32 = 17`
+- `enum StmtKind { Invalid, Local, Assign, Return, Expr, If, For, Break, Continue, Case, Defer, Panic, Assert, Fail, ErrDefer, Region, In, Yield, }`
+- `fn stmt_kind(k: u32) StmtKind`
+- `const EXPR_OTHER: u32 = 0`: Expression kinds
+- `const EXPR_INT: u32 = 1`
+- `const EXPR_FLOAT: u32 = 2`
+- `const EXPR_BOOL: u32 = 3`
+- `const EXPR_STRING: u32 = 4`
+- `const EXPR_LOCAL: u32 = 5`
+- `const EXPR_GLOBAL: u32 = 6`
+- `const EXPR_UNARY: u32 = 7`
+- `const EXPR_BINARY: u32 = 8`
+- `const EXPR_CONVERT: u32 = 9`
+- `const EXPR_CAST: u32 = 10`
+- `const EXPR_STRUCT: u32 = 11`
+- `const EXPR_ARRAY: u32 = 12`
+- `const EXPR_FIELD: u32 = 13`
+- `const EXPR_INDEX: u32 = 14`
+- `const EXPR_SLICE: u32 = 15`
+- `const EXPR_CALL: u32 = 16`
+- `const EXPR_CALL_PTR: u32 = 17`
+- `const EXPR_ALLOC: u32 = 18`
+- `const EXPR_TRY: u32 = 19`
+- `const EXPR_CATCH: u32 = 20`
+- `const EXPR_FN_REF: u32 = 21`
+- `const EXPR_ENUM: u32 = 22`
+- `const EXPR_TAKE: u32 = 23`
+- `const EXPR_PUSH: u32 = 24`
+- `const EXPR_SET: u32 = 25`
+- `const EXPR_GET: u32 = 26`
+- `const EXPR_RESERVE: u32 = 27`
+- `const EXPR_LEN: u32 = 28`
+- `const EXPR_REGION_CONFIG: u32 = 29`
+- `const EXPR_CLEAR: u32 = 30`
+- `const EXPR_IF: u32 = 31`
+- `const EXPR_CASE: u32 = 32`
+- `enum ExprKind { Other, Int, Float, Bool, String, Local, Global, Unary, Binary, Convert, Cast, Struct, Array, Field, Index, Slice, Call, CallPtr, Alloc, Try, Catch, FnRef, Enum, Take, Push, Set, Get, Reserve, Len, RegionConfig, Clear, If, Case, }`
+- `fn expr_kind(k: u32) ExprKind`
+- `const OP_NONE: u32 = 0`: Operators
+- `const OP_ADD: u32 = 1`
+- `const OP_SUB: u32 = 2`
+- `const OP_MUL: u32 = 3`
+- `const OP_DIV: u32 = 4`
+- `const OP_MOD: u32 = 5`
+- `const OP_EQ: u32 = 6`
+- `const OP_NE: u32 = 7`
+- `const OP_LT: u32 = 8`
+- `const OP_LE: u32 = 9`
+- `const OP_GT: u32 = 10`
+- `const OP_GE: u32 = 11`
+- `const OP_ADDR: u32 = 12`
+- `const OP_DEREF: u32 = 13`
+- `const OP_OTHER: u32 = 14`
+- `const OP_IN: u32 = 15`
+- `const OP_SHL: u32 = 16`
+- `const OP_SHR: u32 = 17`
+- `const OP_BIT_OR: u32 = 18`
+- `const OP_BIT_AND: u32 = 19`
+- `const OP_BIT_XOR: u32 = 20`
+- `enum Op { None, Add, Sub, Mul, Div, Mod, Eq, Ne, Lt, Le, Gt, Ge, Addr, Deref, Other, In, Shl, Shr, BitOr, BitAnd, BitXor, }`
+- `fn op_kind(o: u32) Op`
+- `const META_FN: u32 = 0`: Metadata target kinds for meta_int_field & type_arg_alias_has_meta
+- `const META_PARAM: u32 = 1`
+- `const META_RETURN: u32 = 2`
+- `const META_LOCAL: u32 = 3`
+- `const META_TYPE: u32 = 4`
+- `const META_FIELD: u32 = 5`
+- `const FN_MAIN: u32 = 1 << 0`: Function flag bits
+- `const FN_FOREIGN: u32 = 1 << 1`
+- `const FN_PUBLIC: u32 = 1 << 2`
+- `const FN_IN_REGION: u32 = 1 << 3`
+- `const FN_GENERIC: u32 = 1 << 4`
+- `const FN_INSTANCE: u32 = 1 << 5`
+- `const FN_ANON: u32 = 1 << 6`
+- `const FN_EXPORTED: u32 = 1 << 7`
+- `const FN_INTERFACE_ONLY: u32 = 1 << 8`
+- `const FN_ASM_ONLY: u32 = 1 << 9`
+- `const FN_HAS_REGION: u32 = 1 << 10`
+- `const FN_IN_LIBRARY: u32 = 1 << 11`
+- `const GLOBAL_CONST: u32 = 1 << 0`: Global flag bits
+- `const GLOBAL_FOREIGN: u32 = 1 << 1`
+- `const GLOBAL_PUBLIC: u32 = 1 << 2`
+- `const GLOBAL_THREAD_LOCAL: u32 = 1 << 3`
+- `const TYPE_FLAG_CONST: u32 = 1 << 0`: Type flag bits
+- `const TYPE_FLAG_NOCOPY: u32 = 1 << 1`
+- `const TYPE_FLAG_UNION: u32 = 1 << 2`
+- `const TYPE_FLAG_DYN_ARRAY: u32 = 1 << 3`
+- `const TYPE_FLAG_MAP: u32 = 1 << 4`
+- `const TYPE_FLAG_FALLIBLE: u32 = 1 << 5`
+- `const TYPE_FLAG_TRUSTED_SYNC: u32 = 1 << 6`
+- `const TYPE_FLAG_TEMPLATE: u32 = 1 << 7`
+- `const TYPE_FLAG_INSTANCE: u32 = 1 << 8`
+- `const TYPE_FLAG_OPEN_INSTANCE: u32 = 1 << 9`
+- `const TYPE_FLAG_MAP_ENTRY: u32 = 1 << 10`
+- `const EXPR_FLAG_IN_REGION_CALL: u32 = 1 << 0`: Expr flag bits
+- `const EXPR_FLAG_BOOLEAN: u32 = 1 << 1`
+- `const EXPR_FLAG_HAS_BLOCK: u32 = 1 << 2`
+- `struct Span { start: u32, end: u32, }`
+- `struct FnInfo { span: Span, name: Span, return_type: u32, param_count: u32, body_count: u32, local_start: u32, local_count: u32, flags: u32, return_alias: u32, region_local_id: u32, module_owner: u64, body_start: u32, _pad: u32, }`
+- `struct ParamInfo { name: Span, type_id: u32, local_id: u32, source_alias: u32, _pad: u32, }`
+- `struct GlobalInfo { name: Span, type_id: u32, flags: u32, init_expr: u32, _pad: u32, span: Span, }`
+- `struct TypeDesc { kind: u32, elem: u32, flags: u32, count: u32, module_owner: u64, }`
+- `struct FieldInfo { name: Span, type_id: u32, source_alias: u32, default_expr: u32, _pad: u32, }`
+- `struct LocalInfo { name: Span, type_id: u32, flags: u32, depth: u32, region_depth: u32, region_owner: u32, }`
+- `struct VariantInfo { name: Span, payload_type: u32, has_payload: u32, }`
+- `struct StmtInfo { kind: u32, op: u32, flags: u32, local_id: u32, expr: u32, target: u32, body_count: u32, else_count: u32, case_arm_count: u32, declared_type: u32, span: Span, name: Span, body_start: u32, else_start: u32, }`
+- `struct ExprInfo { kind: u32, op: u32, type_id: u32, left: u32, right: u32, extra: u32, extra2: u32, flags: u32, int_val: i64, span: Span, item_start: u32, _pad: u32, }`
+- `struct HostVTable { abi_version: u32, _pad: u32, resolve_tag: fn(rawptr, *const u8, usize) u32, resolve_tag_in: fn(rawptr, *const u8, usize, *const u8, usize) u32, tagged_fn_count: fn(rawptr, u32) u32, tagged_fn: fn(rawptr, u32, u32) u32, tagged_type_count: fn(rawptr, u32) u32, tagged_type: fn(rawptr, u32, u32) u32, tagged_fn_instance_count: fn(rawptr, u32) u32, tagged_fn_instance: fn(rawptr, u32, u32) u32, touching_fn_count: fn(rawptr, u32) u32, touching_fn: fn(rawptr, u32, u32) u32, fn_instance_count: fn(rawptr) u32, fn_instance: fn(rawptr, u32) u32, fn_caller_count: fn(rawptr, u32) u32, fn_caller: fn(rawptr, u32, u32) u32, fn_uses_global: fn(rawptr, u32) u32, fn_count: fn(rawptr) u32, fn_info: fn(rawptr, u32, *FnInfo), param_info: fn(rawptr, u32, u32, *ParamInfo), fn_body_stmt: fn(rawptr, u32, u32) u32, fn_variadic_info: fn(rawptr, u32, *u32, *u32) u32, fn_link_name: fn(rawptr, u32, *Span) u32, global_count: fn(rawptr) u32, global_info: fn(rawptr, u32, *GlobalInfo), local_count: fn(rawptr) u32, local_type: fn(rawptr, u32) u32, local_info: fn(rawptr, u32, *LocalInfo), struct_count: fn(rawptr) u32, struct_type: fn(rawptr, u32) u32, stmt_count: fn(rawptr) u32, expr_count: fn(rawptr) u32, type_info: fn(rawptr, u32, *TypeDesc), type_size: fn(rawptr, u32) u64, type_map_entry: fn(rawptr, u32) u32, struct_field: fn(rawptr, u32, u32, *FieldInfo), enum_variant: fn(rawptr, u32, u32, *VariantInfo), type_arg_count: fn(rawptr, u32) u32, type_arg: fn(rawptr, u32, u32) u32, type_name: fn(rawptr, u32, *u8, usize) u32, type_span: fn(rawptr, u32, *Span), type_is_no_race_check: fn(rawptr, u32) u32, type_template_uses_param: fn(rawptr, u32) u32, struct_instance_count: fn(rawptr) u32, struct_instance_type: fn(rawptr, u32) u32, enum_instance_count: fn(rawptr) u32, enum_instance_type: fn(rawptr, u32) u32, type_param_has_meta: fn(rawptr, u32, u32, u32, *Span) u32, fn_type_arg_count: fn(rawptr, u32) u32, fn_type_arg: fn(rawptr, u32, u32) u32, fn_type_param_has_meta: fn(rawptr, u32, u32, u32, *Span) u32, fn_instance_call_span: fn(rawptr, u32, *Span), stmt_info: fn(rawptr, u32, *StmtInfo), stmt_body_child: fn(rawptr, u32, u32) u32, stmt_else_child: fn(rawptr, u32, u32) u32, stmt_case_arm_body_count: fn(rawptr, u32, u32) u32, stmt_case_arm_body_child: fn(rawptr, u32, u32, u32) u32, expr_info: fn(rawptr, u32, *ExprInfo), expr_item: fn(rawptr, u32, u32) u32, expr_item_name: fn(rawptr, u32, u32, *Span), expr_item_field_index: fn(rawptr, u32, u32) u32, expr_catch_body_count: fn(rawptr, u32) u32, expr_catch_body_child: fn(rawptr, u32, u32) u32, expr_string_bytes: fn(rawptr, u32, *u8, usize) u32, fn_has_meta: fn(rawptr, u32, u32) u32, fn_return_has_meta: fn(rawptr, u32, u32) u32, param_has_meta: fn(rawptr, u32, u32, u32) u32, local_has_meta: fn(rawptr, u32, u32) u32, type_has_meta: fn(rawptr, u32, u32) u32, field_has_meta: fn(rawptr, u32, u32, u32) u32, meta_int_field: fn(rawptr, u32, u32, u32, u32, u32, *i64) u32, meta_count_of: fn(rawptr, u32, u32, u32, u32) u32, meta_str_field_nth: fn(rawptr, u32, u32, u32, u32, u32, u32, *u8, usize) u32, type_arg_alias_has_meta: fn(rawptr, u32, u32, u32, u32, u32) u32, target_has_nested_meta: fn(rawptr, u32, u32, u32, u32) u32, nested_meta_int_field: fn(rawptr, u32, u32, u32, u32, u32, *i64) u32, span_eq: fn(rawptr, Span, *const u8, usize) u32, span_text: fn(rawptr, Span, *u8, usize) u32, span_strip_name: fn(rawptr, Span, *u8, usize) u32, span_flags: fn(rawptr, Span) u32, host_flags: fn(rawptr) u32, emit_error: fn(rawptr, Span, *const u8, usize) u32, emit_warn: fn(rawptr, Span, *const u8, usize) u32, emit_note: fn(rawptr, Span, *const u8, usize), emit_diag_note: fn(rawptr, u32, Span, *const u8, usize), emit_diag_fix: fn(rawptr, u32, Span, *const u8, usize, u32), fn_module_path: fn(rawptr, u32, *u8, usize) u32, dep_has_allow: fn(rawptr, *const u8, usize, *const u8, usize) u32, module_has_allow: fn(rawptr, *const u8, usize, *const u8, usize) u32, fn_view: fn(rawptr, *[]const FnInfo), local_view: fn(rawptr, *[]const LocalInfo), stmt_view: fn(rawptr, *[]const StmtInfo), expr_view: fn(rawptr, *[]const ExprInfo), children_view: fn(rawptr, *[]const u32), item_exprs_view: fn(rawptr, *[]const u32), parallel_for: fn(rawptr, u32, *const any, fn(*const Context, *const any, u32, u32)), }`
+- `struct Context { host: *const HostVTable, raw: rawptr, }`
+- `fn context(host: *const HostVTable, raw: rawptr) Context`
+- `fn tag(ctx: *const Context, name: str) u32`: Tag lookup & tag-indexed fast queries
+- `fn tag_in(ctx: *const Context, mod_path: str, name: str) u32`
+- `fn tagged_fn_count(ctx: *const Context, tag_id: u32) u32`
+- `fn tagged_fn(ctx: *const Context, tag_id: u32, idx: u32) u32`
+- `fn tagged_type_count(ctx: *const Context, tag_id: u32) u32`
+- `fn tagged_type(ctx: *const Context, tag_id: u32, idx: u32) u32`
+- `fn tagged_fn_instance_count(ctx: *const Context, tag_id: u32) u32`
+- `fn tagged_fn_instance(ctx: *const Context, tag_id: u32, idx: u32) u32`
+- `fn touching_fn_count(ctx: *const Context, tag_id: u32) u32`
+- `fn touching_fn(ctx: *const Context, tag_id: u32, idx: u32) u32`
+- `fn fn_instance_count(ctx: *const Context) u32`
+- `fn fn_instance(ctx: *const Context, idx: u32) u32`
+- `fn fn_caller_count(ctx: *const Context, callee_fn_id: u32) u32`
+- `fn fn_caller(ctx: *const Context, callee_fn_id: u32, idx: u32) u32`
+- `fn fn_uses_global(ctx: *const Context, fn_id: u32) bool`
+- `fn fn_count(ctx: *const Context) u32`: Program & declaration queries
+- `fn fn_info(ctx: *const Context, fn_id: u32) FnInfo`
+- `fn param_info(ctx: *const Context, fn_id: u32, idx: u32) ParamInfo`
+- `fn fn_body_stmt(ctx: *const Context, fn_id: u32, idx: u32) u32`
+- `fn fn_variadic_info(ctx: *const Context, fn_id: u32, out_type: *u32, out_local: *u32) bool`
+- `fn fn_link_name(ctx: *const Context, fn_id: u32, out_span: *Span) bool`
+- `fn global_count(ctx: *const Context) u32`
+- `fn global_info(ctx: *const Context, gid: u32) GlobalInfo`
+- `fn local_count(ctx: *const Context) u32`
+- `fn local_type(ctx: *const Context, local_id: u32) u32`
+- `fn local_info(ctx: *const Context, local_id: u32) LocalInfo`
+- `fn struct_count(ctx: *const Context) u32`
+- `fn struct_type(ctx: *const Context, idx: u32) u32`
+- `fn stmt_count(ctx: *const Context) u32`
+- `fn expr_count(ctx: *const Context) u32`
+- `fn type_info(ctx: *const Context, tid: u32) TypeDesc`: Type queries
+- `fn type_size(ctx: *const Context, tid: u32) u64`
+- `fn type_map_entry(ctx: *const Context, tid: u32) u32`
+- `fn struct_field(ctx: *const Context, tid: u32, idx: u32) FieldInfo`
+- `fn enum_variant(ctx: *const Context, tid: u32, idx: u32) VariantInfo`
+- `fn type_arg_count(ctx: *const Context, tid: u32) u32`
+- `fn type_arg(ctx: *const Context, tid: u32, idx: u32) u32`
+- `fn type_name_to(ctx: *const Context, tid: u32, buf: []u8) usize`
+- `fn type_span(ctx: *const Context, tid: u32) Span`
+- `fn type_is_no_race_check(ctx: *const Context, tid: u32) bool`
+- `fn type_template_uses_param(ctx: *const Context, tid: u32) bool`
+- `fn struct_instance_count(ctx: *const Context) u32`: Generic instance & constraint queries
+- `fn struct_instance_type(ctx: *const Context, idx: u32) u32`
+- `fn enum_instance_count(ctx: *const Context) u32`
+- `fn enum_instance_type(ctx: *const Context, idx: u32) u32`
+- `fn type_param_has_meta(ctx: *const Context, tid: u32, tp_idx: u32, tag_id: u32, out_span: *Span) bool`
+- `fn fn_type_arg_count(ctx: *const Context, fn_id: u32) u32`
+- `fn fn_type_arg(ctx: *const Context, fn_id: u32, idx: u32) u32`
+- `fn fn_type_param_has_meta(ctx: *const Context, fn_id: u32, tp_idx: u32, tag_id: u32, out_span: *Span) bool`
+- `fn fn_instance_call_span(ctx: *const Context, fn_id: u32) Span`
+- `fn stmt_info(ctx: *const Context, sid: u32) StmtInfo`: Statement & expression queries
+- `fn stmt_body_child(ctx: *const Context, sid: u32, idx: u32) u32`
+- `fn stmt_else_child(ctx: *const Context, sid: u32, idx: u32) u32`
+- `fn stmt_case_arm_body_count(ctx: *const Context, sid: u32, arm: u32) u32`
+- `fn stmt_case_arm_body_child(ctx: *const Context, sid: u32, arm: u32, idx: u32) u32`
+- `fn expr_info(ctx: *const Context, eid: u32) ExprInfo`
+- `fn expr_item(ctx: *const Context, eid: u32, idx: u32) u32`
+- `fn expr_item_name(ctx: *const Context, eid: u32, idx: u32) Span`
+- `fn expr_item_field_index(ctx: *const Context, eid: u32, idx: u32) u32`
+- `fn expr_catch_body_count(ctx: *const Context, eid: u32) u32`
+- `fn expr_catch_body_child(ctx: *const Context, eid: u32, idx: u32) u32`
+- `fn expr_string_bytes_to(ctx: *const Context, eid: u32, buf: []u8) usize`
+- `fn call_callee(e: *const ExprInfo) u32`: Typed ExprInfo field accessors (avoid reading raw `extra`/`extra2` directly)
+- `fn call_arg_count(e: *const ExprInfo) u32`
+- `fn local_ref_id(e: *const ExprInfo) u32`
+- `fn global_ref_id(e: *const ExprInfo) u32`
+- `fn field_index(e: *const ExprInfo) u32`
+- `fn fn_ref_id(e: *const ExprInfo) u32`
+- `fn item_count(e: *const ExprInfo) u32`
+- `fn fn_has_meta(ctx: *const Context, fn_id: u32, tag_id: u32) bool`: Metadata (#meta) & container/generic alias queries
+- `fn fn_return_has_meta(ctx: *const Context, fn_id: u32, tag_id: u32) bool`
+- `fn param_has_meta(ctx: *const Context, fn_id: u32, idx: u32, tag_id: u32) bool`
+- `fn local_has_meta(ctx: *const Context, local_id: u32, tag_id: u32) bool`
+- `fn type_has_meta(ctx: *const Context, tid: u32, tag_id: u32) bool`
+- `fn field_has_meta(ctx: *const Context, tid: u32, idx: u32, tag_id: u32) bool`
+- `fn meta_int_field(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, field_idx: u32, out_val: *i64) bool`
+- `fn meta_count_of(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32) u32`
+- `fn meta_str_field_nth_to(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, nth: u32, field_idx: u32, buf: []u8) u32`
+- `fn type_arg_alias_has_meta(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, arg_idx: u32, tag_id: u32) bool`
+- `fn has_nested_meta(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32) bool`
+- `fn nested_meta_int_field(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, field_idx: u32, out_val: *i64) bool`
+- `fn span_eq(ctx: *const Context, span: Span, text: str) bool`: Source text helpers
+- `fn span_text_to(ctx: *const Context, span: Span, buf: []u8) usize`
+- `fn span_strip_name_to(ctx: *const Context, span: Span, buf: []u8) usize`
+- `fn span_flags(ctx: *const Context, span: Span) u32`
+- `fn program_flags(ctx: *const Context) u32`
+- `fn is_vet_mode(ctx: *const Context) bool`
+- `fn is_vet_raw(ctx: *const Context) bool`
+- `fn has_user_take(ctx: *const Context) bool`
+- `fn has_user_nocopy(ctx: *const Context) bool`
+- `fn has_os_thread(ctx: *const Context) bool`
+- `fn has_regions(ctx: *const Context) bool`
+- `fn error(ctx: *const Context, span: Span, msg: str)`: Grouped multi-span diagnostics & fix-its
+- `fn error_at(ctx: *const Context, span: Span, msg: str) u32`
+- `fn warn(ctx: *const Context, span: Span, msg: str)`
+- `fn warn_at(ctx: *const Context, span: Span, msg: str) u32`
+- `fn note(ctx: *const Context, span: Span, msg: str)`
+- `fn diag_note(ctx: *const Context, diag_id: u32, span: Span, msg: str)`
+- `fn diag_fix(ctx: *const Context, diag_id: u32, span: Span, replacement: str, certain: bool)`
+- `fn fn_module_path_to(ctx: *const Context, fn_id: u32, buf: []u8) usize`: Module path & dyn.dcf manifest capability queries
+- `fn dep_has_allow(ctx: *const Context, dep_name: str, cap: str) bool`
+- `fn module_has_allow(ctx: *const Context, mod_path: str, cap: str) bool`
+- `fn fns(ctx: *const Context) []const FnInfo`: Flat read-only node views (built lazily once per compilation, shared across checkers/threads)
+- `fn locals(ctx: *const Context) []const LocalInfo`
+- `fn stmts(ctx: *const Context) []const StmtInfo`
+- `fn exprs(ctx: *const Context) []const ExprInfo`
+- `fn children(ctx: *const Context) []const u32`
+- `fn item_exprs(ctx: *const Context) []const u32`
+- `struct MsgBuf { data: []u8, len: usize, }`: Zero-allocation message builder over caller-provided byte buffer (for rich diagnostics)
+- `fn msg_buf(storage: []u8) MsgBuf`
+- `fn msg_push(b: *MsgBuf, s: str)`
+- `fn msg_push_type(b: *MsgBuf, ctx: *const Context, tid: u32)`
+- `fn msg_push_span(b: *MsgBuf, ctx: *const Context, span: Span)`
+- `fn msg_push_bytes(b: *MsgBuf, bytes: []const u8)`
+- `fn msg_push_byte(b: *MsgBuf, ch: u8)`
+- `fn msg_push_u32(b: *MsgBuf, val: u32)`
+- `fn msg_push_u64(b: *MsgBuf, val: u64)`
+- `fn msg_str(b: *const MsgBuf) str`
+- `fn parallel_for<T>(ctx: *const Context, count: u32, state: *const T, worker: fn(*const Context, *const T, u32, u32))`: Run `worker(ctx, state, start, end)` across disjoint index ranges covering `0..count`.
+- `struct AstView { fns: []const FnInfo, locals: []const LocalInfo, stmts: []const StmtInfo, exprs: []const ExprInfo, children: []const u32, item_exprs: []const u32, }`: Bundled flat read-only AST views (built lazily once per compilation, shared across threads).
+- `fn ast_view(ctx: *const Context) AstView`
+- `fn fn_body(v: *const AstView, fid: u32) []const u32`
+- `fn stmt_body(v: *const AstView, sid: u32) []const u32`
+- `fn stmt_else(v: *const AstView, sid: u32) []const u32`
+- `fn expr_args(v: *const AstView, eid: u32) []const u32`
+- `fn expr_root_local(v: *const AstView, eid: u32) u32`
+- `fn bytes_eq_str(data: []const u8, s: str) bool`
+- `fn meta_str_eq(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, field_idx: u32, expected: str) bool`
+- `struct LocalMap<T> { start: u32, count: u32, items: []T, }`: Per-function local state slice indexed by (local_id - start), preventing O(N^2) whole-program snapshots.
+- `fn local_map<T>(finfo: *const FnInfo, backing: []T, init_val: T) LocalMap<T>`
+- `fn local_slot<T>(m: *const LocalMap<T>, local_id: u32) u32`
+- `fn local_get<T>(m: *const LocalMap<T>, local_id: u32, fallback: T) T`
+- `fn local_set<T>(m: *LocalMap<T>, local_id: u32, val: T)`
+- `fn walk_expr<S>(ctx: *const Context, eid: u32, state: *S, on_expr: fn(*S, *const Context, u32, *const ExprInfo) bool)`: Generic AST walkers: pass any typed state pointer and callbacks (return false to skip children).
+- `fn walk_stmt<S>(ctx: *const Context, sid: u32, state: *S, on_stmt: fn(*S, *const Context, u32, *const StmtInfo) bool, on_expr: fn(*S, *const Context, u32, *const ExprInfo) bool)`
+- `fn walk_fn<S>(ctx: *const Context, fid: u32, state: *S, on_stmt: fn(*S, *const Context, u32, *const StmtInfo) bool, on_expr: fn(*S, *const Context, u32, *const ExprInfo) bool)`
+
 ## std/console
 
 - `fn stdin() io.Reader`
@@ -3174,10 +3496,10 @@ needs an operating system.
 - `fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
-- `fn query(c: *Client, sql: str) QueryResult!io.IoErr in region out`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
+- `fn query(c: *Client, sql: str #meta(taint.SqlSink)) QueryResult!io.IoErr in region out`: Executes a Simple Query ('Q') and collects all columns, rows, and command tag in the active region.
 - `struct Param { value: str, is_null: bool, }`: Nullable query parameter for extended queries (is_null sends SQL NULL).
-- `fn query_params_nullable(c: *Client, sql: str, params: []const Param) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync) supporting NULL parameters.
-- `fn query_params(c: *Client, sql: str, params: []const str) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
+- `fn query_params_nullable(c: *Client, sql: str #meta(taint.SqlSink), params: []const Param) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync) supporting NULL parameters.
+- `fn query_params(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query (Parse + Bind + Execute + Sync).
 - `fn terminate(c: *Client) !io.IoErr`
 - `fn encode_i32_be(dst: []u8, v: i32)`
 - `fn encode_i64_be(dst: []u8, v: i64)`
@@ -3185,7 +3507,7 @@ needs an operating system.
 - `fn decode_i64_be(src: []const u8) i64!io.IoErr`
 - `fn decode_bool(src: []const u8) bool!io.IoErr`
 - `fn decode_f64_be(src: []const u8) f64!io.IoErr`
-- `fn query_binary(c: *Client, sql: str, params: []const []const u8) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
+- `fn query_binary(c: *Client, sql: str #meta(taint.SqlSink), params: []const []const u8) QueryResult!io.IoErr in region out`: Executes a parameterized Extended Query requesting binary result columns (format code 1).
 - `struct PoolConfig { addr: socket.Ipv4Address, user: str, database: str, password: str, use_tls: bool, tls: tls13.ClientConfig, // Optional hostname override and custom TLS dialer (e.g. vendor/openssl/tls). // When tls_dial is non-nil, it overrides pure-Dyn tls13 after SSLRequest. tls_hostname: str, tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
 - `nocopy struct PooledConn { conn: net.Connection, tls: *tls13.Session, tls_mem: region, custom_tls: bool, transport: TlsTransport, pg: Client, pool: *Pool, active: bool, in_use: bool, }`
 - `nocopy struct Pool { lock: sync.Mutex, config: PoolConfig, slots: [8]PooledConn, closed: bool, }`
@@ -3218,17 +3540,17 @@ needs an operating system.
 - `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb" into a ...
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
 - `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL and connects using a custom TLS dialer (such as vendor/openssl/tls) whenever dial is non-nil (including ...
-- `fn exec(c: *Client, sql: str) !io.IoErr`: Executes a simple SQL statement and fails with InvalidInput if PostgreSQL reports a server error (inspect details with ...
-- `fn exec_params(c: *Client, sql: str, params: []const str) !io.IoErr`: Executes a parameterized SQL statement ($1, $2, ...) and fails with InvalidInput if PostgreSQL reports a server error (inspect via ...
-- `fn query_rows<T: struct>(c: *Client, sql: str) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
-- `fn query_rows_params<T: struct>(c: *Client, sql: str, params: []const str) []T!io.IoErr in region`: Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row into a slice of T.
-- `fn query_one<T: struct>(c: *Client, sql: str) T!io.IoErr in region`: Runs a simple SQL query expected to return exactly one row, decoded into T.
-- `fn query_one_params<T: struct>(c: *Client, sql: str, params: []const str) T!io.IoErr in region`: Runs a parameterized SQL query expected to return exactly one row, decoded into T.
+- `fn exec(c: *Client, sql: str #meta(taint.SqlSink)) !io.IoErr`: Executes a simple SQL statement and fails with InvalidInput if PostgreSQL reports a server error (inspect details with ...
+- `fn exec_params(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) !io.IoErr`: Executes a parameterized SQL statement ($1, $2, ...) and fails with InvalidInput if PostgreSQL reports a server error (inspect via ...
+- `fn query_rows<T: struct>(c: *Client, sql: str #meta(taint.SqlSink)) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
+- `fn query_rows_params<T: struct>(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) []T!io.IoErr in region`: Runs a parameterized SQL query ($1, $2, ...) and decodes every returned row into a slice of T.
+- `fn query_one<T: struct>(c: *Client, sql: str #meta(taint.SqlSink)) T!io.IoErr in region`: Runs a simple SQL query expected to return exactly one row, decoded into T.
+- `fn query_one_params<T: struct>(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) T!io.IoErr in region`: Runs a parameterized SQL query expected to return exactly one row, decoded into T.
 - `fn transaction<C>(c: *Client, context: *C, body: fn(*Client, *C) !io.IoErr) !io.IoErr`: Runs body inside a PostgreSQL transaction: executes BEGIN, calls body(c, context), rolls back on failure, and commits on success.
-- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
-- `fn config_set_tls_dial<C>( cfg: *ConnectConfig, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on ConnectConfig without requiring #raw at the call site.
-- `fn pool_set_tls_dial<C>( cfg: *PoolConfig, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on PoolConfig without requiring #raw at the call site.
-- `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a PostgreSQL URL and a typed custom TLS dialer without requiring #raw at the call site.
+- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #file(raw).
+- `fn config_set_tls_dial<C>( cfg: *ConnectConfig, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on ConnectConfig without requiring #file(raw) at the call site.
+- `fn pool_set_tls_dial<C>( cfg: *PoolConfig, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on PoolConfig without requiring #file(raw) at the call site.
+- `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a PostgreSQL URL and a typed custom TLS dialer without requiring #file(raw) at the call site.
 
 ## std/db/redis
 
@@ -3279,9 +3601,9 @@ needs an operating system.
 - `fn parse_url(url_text: str) UrlConfig!io.IoErr in region`: Parses a Redis connection URL ("redis://[user[:pass]@]host[:port][/db]" or "rediss://...") into UrlConfig in the active region.
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a redis:// URL, connects over TCP, authenticates when credentials are present, and selects the database index when > 0.
 - `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a redis:// or rediss:// URL, connects (using dial for rediss://), authenticates when credentials are present, and selects the ...
-- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
-- `fn connect_with_tls_ctx<C>( address: str, hostname: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects over TCP with a typed custom TLS dialer without requiring #raw at the call site.
-- `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a Redis URL and a typed custom TLS dialer without requiring #raw at the call site.
+- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #file(raw).
+- `fn connect_with_tls_ctx<C>( address: str, hostname: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects over TCP with a typed custom TLS dialer without requiring #file(raw) at the call site.
+- `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a Redis URL and a typed custom TLS dialer without requiring #file(raw) at the call site.
 
 ## std/dynlib
 
@@ -3309,6 +3631,15 @@ needs an operating system.
 - `fn symbol(module: *const Module, name: str) rawptr!io.IoErr`
 - `fn bind<F>(module: *const Module, name: str) F!io.IoErr`
 - `fn close(module: *Module)`
+
+## std/effects
+
+- `struct NoPanic {}`
+- `struct NoAlloc {}`
+- `struct NoIO {}`
+- `struct MayPanic {}`
+- `struct MayAlloc {}`
+- `struct MayIO {}`
 
 ## std/event
 
@@ -3396,31 +3727,31 @@ needs an operating system.
 - `struct DirectoryEntry { name: str, kind: EntryKind }`: One directory entry.
 - `fn is_open(file: *const File) bool`
 - `fn adopt_handle(handle: isize) File`: A File for a native handle opened elsewhere;
-- `fn open(path: str) File!io.IoErr`: Opens path for reading.
-- `fn create(path: str) File!io.IoErr`: Creates path for writing, or empties it when it exists.
-- `fn append(path: str) File!io.IoErr`: Opens path for writing at its end, creating it when missing.
+- `fn open(path: str) File!io.IoErr #meta(vet.BlockingIO)`: Opens path for reading.
+- `fn create(path: str) File!io.IoErr #meta(vet.BlockingIO)`: Creates path for writing, or empties it when it exists.
+- `fn append(path: str) File!io.IoErr #meta(vet.BlockingIO)`: Opens path for writing at its end, creating it when missing.
 - `fn create_exclusive(path: str) File!io.IoErr`: Creates path for writing;
 - `fn close(file: *File)`: Closes the file.
-- `fn read(file: *File, destination: []u8) usize!io.IoErr`: Reads into destination and returns the byte count: 0 at the end of the file, which also sets file.ended.
-- `fn write(file: *File, source: []const u8) !io.IoErr`: Writes all of source.
+- `fn read(file: *File, destination: []u8) usize!io.IoErr #meta(vet.BlockingIO)`: Reads into destination and returns the byte count: 0 at the end of the file, which also sets file.ended.
+- `fn write(file: *File, source: []const u8) !io.IoErr #meta(vet.BlockingIO)`: Writes all of source.
 - `fn reader(file: *File) io.Reader`
 - `fn writer(file: *File) io.Writer`
 - `const SeekStart: usize = 0`: Origin constants for seek.
 - `const SeekCurrent: usize = 1`
 - `const SeekEnd: usize = 2`
 - `fn seek(file: *File, offset: isize, origin: usize) usize!io.IoErr`: Moves the file position and returns it;
-- `fn sync(file: *File) !io.IoErr`: Makes written data durable.
-- `fn read_all(path: str, maximum: usize) []u8!io.IoErr in region`: Reads one complete file into the active region, bounded by maximum.
-- `fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region`: Reads one complete file into the active region as `str`, bounded by maximum.
-- `fn read_text(path: str) str!io.IoErr in region`: Reads a complete file into the active region as `str` (default bound: 64 MiB).
+- `fn sync(file: *File) !io.IoErr #meta(vet.BlockingIO)`: Makes written data durable.
+- `fn read_all(path: str, maximum: usize) []u8!io.IoErr in region #meta(vet.BlockingIO)`: Reads one complete file into the active region, bounded by maximum.
+- `fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region #meta(vet.BlockingIO)`: Reads one complete file into the active region as `str`, bounded by maximum.
+- `fn read_text(path: str) str!io.IoErr in region #meta(vet.BlockingIO)`: Reads a complete file into the active region as `str` (default bound: 64 MiB).
 - `fn read_bytes(path: str) []u8!io.IoErr in region`: Reads a complete file into the active region as mutable `[]u8` (default bound: 64 MiB).
-- `fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out`: Reads the rest of file into the active region, bounded by maximum.
-- `fn write_all(path: str, source: []const u8) !io.IoErr`: Creates or replaces path with source.
-- `fn write_text(path: str, text: str) !io.IoErr`: Creates or replaces path with text.
-- `fn write_str(file: *File, text: str) !io.IoErr`: Writes text directly to an open file.
-- `fn append_all(path: str, source: []const u8) !io.IoErr`: Appends source bytes to path, creating the file if it does not exist.
-- `fn append_text(path: str, text: str) !io.IoErr`: Appends text to path, creating the file if it does not exist.
-- `fn metadata(path: str) Metadata!io.IoErr`: Metadata for path, following symbolic links.
+- `fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out #meta(vet.BlockingIO)`: Reads the rest of file into the active region, bounded by maximum.
+- `fn write_all(path: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO)`: Creates or replaces path with source.
+- `fn write_text(path: str, text: str) !io.IoErr #meta(vet.BlockingIO)`: Creates or replaces path with text.
+- `fn write_str(file: *File, text: str) !io.IoErr #meta(vet.BlockingIO)`: Writes text directly to an open file.
+- `fn append_all(path: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO)`: Appends source bytes to path, creating the file if it does not exist.
+- `fn append_text(path: str, text: str) !io.IoErr #meta(vet.BlockingIO)`: Appends text to path, creating the file if it does not exist.
+- `fn metadata(path: str) Metadata!io.IoErr #meta(vet.BlockingIO)`: Metadata for path, following symbolic links.
 - `fn exists(path: str) bool`: Whether path exists (following symbolic links).
 - `fn is_dir(path: str) bool`: Whether path exists and is a directory (following symbolic links).
 - `fn is_regular_file(path: str) bool`: Whether path exists and is a regular file (following symbolic links).
@@ -3431,10 +3762,10 @@ needs an operating system.
 - `fn is_symbolic_link(info: Metadata) bool`: Whether info, from link_metadata, describes a symbolic link (on Windows, a symbolic link or a junction).
 - `fn same_file(a: Metadata, b: Metadata) bool`: Whether a and b describe the same file: the same device and inode.
 - `fn unchanged(before: Metadata, after: Metadata) bool`: Whether after describes the file before did, not replaced and not written or changed since: the same file, size, modification and change ...
-- `fn remove(path: str) !io.IoErr`: Removes the file at path.
-- `fn rename(old_path: str, new_path: str) !io.IoErr`: Renames old_path to new_path, replacing new_path when it exists.
-- `fn make_directory(path: str) !io.IoErr`: Creates the directory path, readable by everyone and writable by its owner (0o755).
-- `fn make_directory_all(path: str) !io.IoErr`: Creates the directory path and any missing parent directories (mode 0o755).
+- `fn remove(path: str) !io.IoErr #meta(vet.BlockingIO)`: Removes the file at path.
+- `fn rename(old_path: str, new_path: str) !io.IoErr #meta(vet.BlockingIO)`: Renames old_path to new_path, replacing new_path when it exists.
+- `fn make_directory(path: str) !io.IoErr #meta(vet.BlockingIO)`: Creates the directory path, readable by everyone and writable by its owner (0o755).
+- `fn make_directory_all(path: str) !io.IoErr #meta(vet.BlockingIO)`: Creates the directory path and any missing parent directories (mode 0o755).
 - `fn make_directory_mode(path: str, mode: usize) !io.IoErr`: Like make_directory, with the permission bits mode (ignored on Windows), such as 0o700 for a directory only its owner may enter.
 - `fn make_directory_exclusive(path: str, mode: usize) !io.IoErr`: Creates the directory path with mode;
 - `fn remove_directory(path: str) !io.IoErr`: Removes the empty directory path.
@@ -3444,7 +3775,7 @@ needs an operating system.
 - `fn next_entry(directory: *Directory) bool!io.IoErr`: Advances to the next entry, without "." and "..", storing it in directory.item and returning true.
 - `fn close_directory(directory: *Directory)`: Closes the directory.
 - `fn list(path: str) []DirectoryEntry!io.IoErr in region out`: The names in directory path, copied into the active region, without "." and "..".
-- `fn link_metadata(path: str) Metadata!io.IoErr`: Metadata for path itself: a symbolic link is described as a link (see is_symbolic_link), not as what it points at.
+- `fn link_metadata(path: str) Metadata!io.IoErr #meta(vet.BlockingIO)`: Metadata for path itself: a symbolic link is described as a link (see is_symbolic_link), not as what it points at.
 - `fn open_no_follow(path: str) File!io.IoErr`: Opens path for reading, like open, but fails with InvalidInput when path itself is a symbolic link (on Windows, a symbolic link or a ...
 - `fn create_private(path: str) File!io.IoErr`: Creates path for writing, readable and writable by its owner only, and fails with AlreadyExists when path exists.
 - `fn create_private_executable(path: str) File!io.IoErr`: Like create_private, and the owner may execute the file: mode 0o700, or the Windows owner also holds FILE_EXECUTE.
@@ -3459,7 +3790,7 @@ needs an operating system.
 - `fn clone_file_in(source: *File, path: str) File!io.IoErr`: Clones an open file into path using a 16 KiB stack buffer.
 - `fn remove_tree_in(path: str) !io.IoErr`: Recursively removes path and its contents using temporary traversal storage in a scratch region.
 - `fn symbolic_link(target: str, link: str) !io.IoErr`: Creates the symbolic link link pointing at target.
-- `fn read_link(path: str) str!io.IoErr in region out`: The target of the symbolic link at path, in the active region.
+- `fn read_link(path: str) str!io.IoErr in region out #meta(vet.BlockingIO)`: The target of the symbolic link at path, in the active region.
 - `fn sync_directory(path: str) !io.IoErr`: Makes a directory's entries durable, such as a rename into it.
 - `const LockShared: usize = 1`: Operation flags for lock;
 - `const LockExclusive: usize = 2`
@@ -3472,10 +3803,10 @@ needs an operating system.
 - `fn atomic_commit(transaction: *AtomicFile) !io.IoErr`: Syncs and closes the temporary file and renames it onto the destination.
 - `fn atomic_commit_durable(transaction: *AtomicFile, parent_directory: str) !io.IoErr`: Also syncs the parent directory, making the committed rename durable across power loss on file systems that honor fsync for directories ...
 - `fn atomic_abort(transaction: *AtomicFile)`: Closes and removes the temporary file.
-- `fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr`: Writes source to destination through the sibling temporary file and renames it into place, so destination is either the old file or all of ...
-- `fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr`: Writes text to destination atomically through temporary.
-- `fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr`: Writes source to destination atomically through an auto-generated random sibling temporary file (retrying on collision) and renames it into ...
-- `fn write_atomic_text_auto(destination: str, text: str) !io.IoErr`: Writes text to destination atomically through an auto-generated random sibling temporary file.
+- `fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO)`: Writes source to destination through the sibling temporary file and renames it into place, so destination is either the old file or all of ...
+- `fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr #meta(vet.BlockingIO)`: Writes text to destination atomically through temporary.
+- `fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO)`: Writes source to destination atomically through an auto-generated random sibling temporary file (retrying on collision) and renames it into ...
+- `fn write_atomic_text_auto(destination: str, text: str) !io.IoErr #meta(vet.BlockingIO)`: Writes text to destination atomically through an auto-generated random sibling temporary file.
 - `enum AppDirectory { Home, Config, Cache, Data, Runtime }`: A per-user directory.
 - `fn app_directory(kind: AppDirectory) str!io.IoErr in region`: The per-user directory of kind, in the active region.
 - `const RemovalScratch: usize = 1048`: Scratch bytes per frame that remove_tree accepts on every platform: enough for one directory read of the longest name.
@@ -3543,17 +3874,17 @@ needs an operating system.
 - `fn listen_tcp_ipv4(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr`
 - `fn listen_tcp(address: str, backlog: usize) Listener!io.IoErr`: Parses "a.b.c.d:port", "localhost:port", or ":port" and opens a TCP listener.
 - `fn listen_tcp_ipv4_shared(address: *const socket.Ipv4Address, backlog: usize) Listener!io.IoErr`: Like listen_tcp_ipv4 with SO_REUSEPORT set before bind.
-- `fn connect_tcp_ipv4(address: *const socket.Ipv4Address) Connection!io.IoErr`
-- `fn connect_tcp(address: str) Connection!io.IoErr`: Parses "a.b.c.d:port" or "localhost:port" and connects over TCP.
+- `fn connect_tcp_ipv4(address: *const socket.Ipv4Address) Connection!io.IoErr #meta(vet.BlockingIO)`
+- `fn connect_tcp(address: str) Connection!io.IoErr #meta(vet.BlockingIO)`: Parses "a.b.c.d:port" or "localhost:port" and connects over TCP.
 - `fn listen_tcp_ipv6(address: *const socket.Ipv6Address, backlog: usize) Listener!io.IoErr`
-- `fn connect_tcp_ipv6(address: *const socket.Ipv6Address) Connection!io.IoErr`
+- `fn connect_tcp_ipv6(address: *const socket.Ipv6Address) Connection!io.IoErr #meta(vet.BlockingIO)`
 - `fn listen_unix(address: *const socket.UnixAddress, backlog: usize) Listener!io.IoErr`: The caller removes the filesystem socket path after closing the listener.
-- `fn connect_unix(address: *const socket.UnixAddress) Connection!io.IoErr`
-- `fn listener_accept(listener: *Listener) Connection!io.IoErr`
+- `fn connect_unix(address: *const socket.UnixAddress) Connection!io.IoErr #meta(vet.BlockingIO)`
+- `fn listener_accept(listener: *Listener) Connection!io.IoErr #meta(vet.BlockingIO)`
 - `fn listener_close(listener: *Listener)`
 - `fn connection_close(connection: *Connection)`
-- `fn connection_read(connection: *Connection, destination: []u8) usize!io.IoErr`: Reads what is available, up to destination;
-- `fn connection_write(connection: *Connection, source: []const u8) !io.IoErr`: Writes all of source.
+- `fn connection_read(connection: *Connection, destination: []u8) usize!io.IoErr #meta(vet.BlockingIO)`: Reads what is available, up to destination;
+- `fn connection_write(connection: *Connection, source: []const u8) !io.IoErr #meta(vet.BlockingIO)`: Writes all of source.
 - `fn connection_reader(connection: *Connection) io.Reader`
 - `fn connection_writer(connection: *Connection) io.Writer`
 
@@ -3706,8 +4037,8 @@ needs an operating system.
 - `fn sse_event(destination: []u8, event: []const u8, id: []const u8, data: []const u8) []u8!io.IoErr`: One Server-Sent Events message: optional event and id fields, a data line for each line of data (CR, LF or CRLF), then a blank line.
 - `fn body_buffer(response: *Response, capacity: usize) []u8`: Returns exclusive transport-owned body storage, or empty when unavailable.
 - `fn respond_buffered(response: *Response, length: usize, options: ResponseOptions) !io.IoErr`: Commit the initialized prefix of body_buffer without copying its body.
-- `fn respond(response: *Response, body: []const u8, options: ResponseOptions) !io.IoErr`: Writes the whole response: head and body.
-- `fn respond_str(response: *Response, body: str, options: ResponseOptions) !io.IoErr`: Writes the whole response with a text (str) body.
+- `fn respond(response: *Response, body: []const u8, options: ResponseOptions) !io.IoErr #meta(vet.BlockingIO)`: Writes the whole response: head and body.
+- `fn respond_str(response: *Response, body: str, options: ResponseOptions) !io.IoErr #meta(vet.BlockingIO)`: Writes the whole response with a text (str) body.
 - `fn respond_stream(response: *Response, options: ResponseOptions) Body!io.IoErr`: Writes the head of a chunked response;
 - `fn body_writer(body: *Body) io.Writer`: Borrows a stable Body slot: do not move or destroy it during the writer's lifetime.
 - `fn body_finish(body: *Body) !io.IoErr`: Ends the body with the last chunk.
@@ -3725,8 +4056,8 @@ needs an operating system.
 - `struct Parts { delimiter: [74]u8, delimiter_length: usize, rest: []const u8, // The closing delimiter was read; the next call returns false. closing_seen: bool, failed: bool, // Current part set when next_part returns true. item: Part, }`
 - `fn multipart(request: *const Request) Parts!io.IoErr`: Starts reading a multipart/form-data body.
 - `fn next_part(reader: *Parts) bool!io.IoErr`
-- `fn text(response: *Response, code: u16, body: str) !io.IoErr`: A plain-text body with status code.
-- `fn json(response: *Response, code: u16, body: str) !io.IoErr`: A JSON body with status code, not cached.
+- `fn text(response: *Response, code: u16, body: str) !io.IoErr #meta(vet.BlockingIO)`: A plain-text body with status code.
+- `fn json(response: *Response, code: u16, body: str) !io.IoErr #meta(vet.BlockingIO)`: A JSON body with status code, not cached.
 - `fn json_value<T>(response: *Response, code: u16, value: T) !io.IoErr`: Marshals value as JSON using temporary storage and writes the reply.
 - `fn read_json<T>(request: *const Request) T!io.IoErr in region`: Decodes request.body as JSON into T, allocating any decoded slices in the active region.
 - `fn redirect(response: *Response, location: str, cookies: []const Cookie) !io.IoErr`: 303 See Other to location, setting cookies (none is fine): the answer to a form post.
@@ -3762,8 +4093,8 @@ needs an operating system.
 - `struct ByteRange { start: usize, end: usize }`: A single byte range of a representation, as a half-open interval.
 - `fn byte_range(request: *const Request, length: usize) ByteRange!io.IoErr`: The byte range a Range header asks for in a representation length bytes long (RFC 9110 14.1.2): bytes=first-last, bytes=first- or ...
 - `fn serve_asset(response: *Response, request: *const Request, asset: *const Asset, cache_control: str) !io.IoErr`: Answers request with asset: 304 when If-None-Match matches (or, without If-None-Match, when If-Modified-Since is not older than modified);
-- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #raw.
-- `fn pool_set_tls_dial<C>( pool: *ClientPool, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on pool without requiring #raw at the call site.
+- `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #file(raw).
+- `fn pool_set_tls_dial<C>( pool: *ClientPool, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, )`: Configures a typed custom TLS dialer on pool without requiring #file(raw) at the call site.
 - `fn parse_response(input: []const u8) HttpHead!parse.ParseErr`: Parses a complete response or request head.
 - `fn parse_request(input: []const u8) HttpHead!parse.ParseErr`
 - `fn header(input: []const u8, name: str) str!io.IoErr`: The value of the first header field called name, matched without case, in a complete head.
@@ -3903,9 +4234,9 @@ needs an operating system.
 - `fn unix_bytes(address: *const UnixAddress) []const u8!io.IoErr`: An empty or oversized Unix address fails with InvalidInput: the bytes a bind or connect passes.
 - `fn connect_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr`
 - `fn bind_unix(descriptor: isize, address: *const UnixAddress) !io.IoErr`
-- `fn connect(descriptor: isize, address: []const u8) !io.IoErr`: An empty address fails with InvalidInput.
+- `fn connect(descriptor: isize, address: []const u8) !io.IoErr #meta(vet.BlockingIO)`: An empty address fails with InvalidInput.
 - `fn bind(descriptor: isize, address: []const u8) !io.IoErr`
-- `fn accept(descriptor: isize) isize!io.IoErr`: Accepts one connection: its descriptor.
+- `fn accept(descriptor: isize) isize!io.IoErr #meta(vet.BlockingIO)`: Accepts one connection: its descriptor.
 - `fn multicast_join_ipv4(descriptor: isize, group: [4]u8, interface: [4]u8) !io.IoErr`: IPv4 multicast membership uses network-order octets for both addresses.
 - `fn multicast_leave_ipv4(descriptor: isize, group: [4]u8, interface: [4]u8) !io.IoErr`
 - `fn multicast_interface_ipv4(descriptor: isize, interface: [4]u8) !io.IoErr`
@@ -3916,7 +4247,7 @@ needs an operating system.
 - `struct Accepted { descriptor: isize, blocked: bool }`
 - `fn local_address(descriptor: isize, address: *Address) !io.IoErr`
 - `fn peer_address(descriptor: isize, address: *Address) !io.IoErr`
-- `fn send(descriptor: isize, bytes: []const u8, flags: usize) usize!io.IoErr`: Sends what the socket takes now, up to all of bytes;
+- `fn send(descriptor: isize, bytes: []const u8, flags: usize) usize!io.IoErr #meta(vet.BlockingIO)`: Sends what the socket takes now, up to all of bytes;
 - `fn receive(descriptor: isize, bytes: []u8, flags: usize) usize!io.IoErr`: Receives what is available, up to bytes;
 - `struct Attempt { count: usize, blocked: bool }`: For nonblocking sockets, where a socket that is not ready is no failure: count is 0 and blocked is true.
 - `fn try_send(descriptor: isize, bytes: []const u8, flags: usize) Attempt!io.IoErr`
@@ -4642,8 +4973,8 @@ needs an operating system.
 - `fn output_str(captured: *const Captured) str`
 - `fn errors_str(captured: *const Captured) str`
 - `fn check_spawn(path: str, arguments: []const str, environment: []const str, directory: str) !io.IoErr`: Fails with InvalidInput for inputs spawn rejects: an empty path or argv, NUL in any text, or an environment entry without '=' (or starting ...
-- `fn spawn(path: str, arguments: []const str, configuration: Options) *Child!io.IoErr in region`: Starts path with arguments (argv[0] first).
-- `fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr`: Waits for child to end;
+- `fn spawn(path: str, arguments: []const str, configuration: Options) *Child!io.IoErr in region #meta(vet.BlockingIO)`: Starts path with arguments (argv[0] first).
+- `fn wait(child: *Child, nonblocking: bool) Exit!io.IoErr #meta(vet.BlockingIO)`: Waits for child to end;
 - `fn terminate(child: *Child) !io.IoErr`: Kills child.
 - `fn terminate_tree(child: *Child) !io.IoErr`: Kills child and every process in its tree: the process group it leads on Linux and macOS, the Job Object on Windows.
 - `fn close(child: *Child)`: Ends everything child owns, and never fails: a child spawned with Options.group has its whole tree killed (on Windows the Job Object is ...
@@ -4652,7 +4983,7 @@ needs an operating system.
 - `fn capture_text(path: str, arguments: []const str, configuration: Options, policy: CaptureOptions) CapturedText!io.IoErr in region`: Like capture, returning stdout and stderr as str views over the captured bytes.
 - `struct RunOptions { directory: str, environment: []const str, timeout: i64, output_limit: usize, error_limit: usize, group: bool, clear_environment: bool, input: []const u8, }`: Options for run_with.
 - `fn run_with(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region out`: Runs arguments (resolving arguments[0] on PATH when it contains no separator) and captures stdout and stderr as UTF-8 text views in the ...
-- `fn run(arguments: []const str) CapturedText!io.IoErr in region`: Runs arguments with default RunOptions (PATH lookup, inherited environment and working directory) and returns captured stdout/stderr text ...
+- `fn run(arguments: []const str) CapturedText!io.IoErr in region #meta(vet.BlockingIO)`: Runs arguments with default RunOptions (PATH lookup, inherited environment and working directory) and returns captured stdout/stderr text ...
 - `fn check_exit(captured: *const CapturedText) !io.IoErr`: Fails when a captured process timed out (WouldBlock), hit an output limit (Capacity), was terminated by a signal (Interrupted), or exited ...
 - `fn check_exit_bytes(captured: *const Captured) !io.IoErr`: Fails when a raw byte-captured process timed out, hit a limit, was signaled, or exited with a nonzero status code (parallel to check_exit).
 - `fn run_with_checked(arguments: []const str, options: RunOptions) CapturedText!io.IoErr in region`: Runs arguments like run_with() and fails if the child times out, hits an output limit, is signaled, or exits with a nonzero status code.
@@ -4723,9 +5054,9 @@ needs an operating system.
 - `fn wait_cancel_timeout(tok: *const CancelToken, timeout_ns: u64) bool`: Blocks until `tok` is cancelled or `timeout_ns` nanoseconds elapse.
 - `fn is_cancelled(tok: *const CancelToken) bool`: True if `tok` or any ancestor in its parent chain has been cancelled or passed its monotonic deadline.
 - `fn cancel_remaining_ns(tok: *const CancelToken) i64`: Remaining nanoseconds until the earliest deadline in the token chain, `0` if already cancelled or expired, or `-1` if no deadline is set.
-- `enum ChannelErr { Closed }`
+- `enum ChannelErr { Closed }`: Why a channel call did not move a value: the channel was closed (and, for a receive, is drained).
 - `nocopy struct Channel<T> { lock: Mutex, readable: Condition, writable: Condition, items: []T, head: usize, count: usize, closed: bool, }`: A bounded first-in first-out queue between threads.
-- `fn channel<T: Send>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
+- `fn channel<T #meta(sync_check.Send)>(capacity: usize) *Channel<T> in region`: A channel that holds up to capacity values.
 - `fn channel_borrowing<T>(capacity: usize) *Channel<T> in region`: Like channel, for values that point to memory the threads share, such as text in a region both can read.
 - `fn send<T>(ch: *const Channel<T>, value: T) !ChannelErr`: Queues value, waiting while the channel is full.
 - `fn try_send<T>(ch: *const Channel<T>, value: T) bool!ChannelErr`: As send, without waiting: whether value was queued;
@@ -4733,11 +5064,11 @@ needs an operating system.
 - `fn try_receive<T>(ch: *const Channel<T>, destination: *T) bool!ChannelErr`: As receive, without waiting: whether a value was taken into destination;
 - `fn close<T>(ch: *const Channel<T>)`: Stops further sends and wakes every waiting thread.
 - `fn channel_count<T>(ch: *const Channel<T>) usize`: Values queued right now.
-- `nocopy struct Locked<T> { lock: Mutex, value: T }`
+- `nocopy struct Locked<T> { lock: Mutex, value: T }`: A value and the mutex that guards it, so the value is only reached under its lock:  hits := sync.locked<u64>(0) count := ...
 - `fn locked<T>(value: T) Locked<T>`: A Locked holding value.
-- `fn acquire<T>(guarded: *const Locked<T>) *T`: Waits for the lock and returns the value's address.
+- `fn acquire<T>(guarded: *const Locked<T>) *T #meta(vet.Lock)`: Waits for the lock and returns the value's address.
 - `fn try_acquire<T>(guarded: *const Locked<T>) *T`: As acquire, without waiting: the value's address, or nil when another thread holds the lock.
-- `fn release<T>(guarded: *const Locked<T>)`: Gives the lock back.
+- `fn release<T>(guarded: *const Locked<T>) #meta(vet.Unlock)`: Gives the lock back.
 - `fn with_lock<T, R>(guarded: *const Locked<T>, body: fn(*T) R) R`: Runs body(&value) while holding guarded's lock and releases before returning.
 - `nocopy struct WaitGroup { state: atomic.AtomicU64, wake_seq: atomic.AtomicU32, }`: Waits for a collection of concurrent tasks to finish.
 - `fn wait_group() WaitGroup`
@@ -4747,25 +5078,25 @@ needs an operating system.
 - `fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool`: Blocks until the WaitGroup counter reaches zero or timeout_ns nanoseconds elapse.
 - `nocopy struct RwLock { state: atomic.AtomicU32, writer_waiters: atomic.AtomicU32, writer_wake: atomic.AtomicU32, writer_owner: atomic.AtomicU64, }`: Reader-writer lock allowing multiple concurrent readers or one exclusive writer.
 - `fn rwlock() RwLock`
-- `fn rlock(rw: *const RwLock)`
+- `fn rlock(rw: *const RwLock) #meta(vet.Lock)`
 - `fn try_rlock(rw: *const RwLock) bool`
-- `fn runlock(rw: *const RwLock)`
-- `fn wlock(rw: *const RwLock)`
+- `fn runlock(rw: *const RwLock) #meta(vet.Unlock)`
+- `fn wlock(rw: *const RwLock) #meta(vet.Lock)`
 - `fn try_wlock(rw: *const RwLock) bool`
-- `fn wunlock(rw: *const RwLock)`
+- `fn wunlock(rw: *const RwLock) #meta(vet.Unlock)`
 - `nocopy struct Barrier { lock: Mutex, cond: Condition, parties: usize, arrived: usize, generation: u64, }`: Synchronizes `parties` threads at a rendezvous point.
 - `fn barrier(count: usize) Barrier`
 - `fn barrier_wait(b: *const Barrier) bool`: Blocks until all `parties` threads have arrived.
 - `fn semaphore_acquire_timeout(s: *const Semaphore, timeout_ns: u64) bool`: Acquires a permit from `s`, waiting up to `timeout_ns` nanoseconds.
-- `fn send_timeout<T: Send>(ch: *const Channel<T>, value: T, timeout_ns: u64) !io.IoErr`: Queues `value` into `ch`, waiting up to `timeout_ns` nanoseconds if full.
-- `fn receive_timeout<T: Send>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr`: Receives a value from `ch`, waiting up to `timeout_ns` nanoseconds if empty.
-- `fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr`: Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is closed.
-- `fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr`: Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is ...
+- `fn send_timeout<T #meta(sync_check.Send)>(ch: *const Channel<T>, value: T, timeout_ns: u64) !io.IoErr`: Queues `value` into `ch`, waiting up to `timeout_ns` nanoseconds if full.
+- `fn receive_timeout<T #meta(sync_check.Send)>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr`: Receives a value from `ch`, waiting up to `timeout_ns` nanoseconds if empty.
+- `fn send_cancel<T #meta(sync_check.Send)>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr`: Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is closed.
+- `fn receive_cancel<T #meta(sync_check.Send)>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr`: Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or expires while waiting, or InvalidInput if the channel is ...
 - `nocopy struct Mutex { state: atomic.AtomicU32, owner: atomic.AtomicU64 }`
 - `fn mutex() Mutex`
 - `fn try_lock(value: *const Mutex) bool`
-- `fn lock(value: *const Mutex)`
-- `fn unlock(value: *const Mutex)`
+- `fn lock(value: *const Mutex) #meta(vet.Lock)`
+- `fn unlock(value: *const Mutex) #meta(vet.Unlock)`
 - `nocopy struct Condition { sequence: atomic.AtomicU32, waiters: atomic.AtomicU32 }`
 - `nocopy struct Semaphore { count: atomic.AtomicU32, waiters: atomic.AtomicU32 }`
 - `nocopy struct Once { state: atomic.AtomicU32 }`
@@ -4790,6 +5121,21 @@ needs an operating system.
 - `fn changed(shared: *Shared)`: Marks every worker's copy stale.
 - `fn stale(copy: *const Copy, shared: *Shared) u64`: Zero when copy is current;
 - `fn rebuilt(copy: *Copy, version: u64)`: Stamps copy with the version stale returned before the rebuild.
+
+## std/sync_check
+
+- `struct Send {}`
+- `struct Sync {}`
+- `struct TrustedSync {}`
+- `struct TrustedSyncContainer {}`
+
+## std/taint
+
+- `struct Untrusted {}`
+- `struct Sanitized {}`
+- `struct SqlSink {}`
+- `struct HtmlSink {}`
+- `type UserStr = str #meta(Untrusted)`: Ergonomic transparent type alias for untrusted string inputs.
 
 ## std/terminal
 
@@ -4816,10 +5162,10 @@ needs an operating system.
 
 ## std/testing
 
-- `fn check_property_with<C>( options: PropertyOptions, work: []u8, predicate: fn(*C, []const u8) bool, context: *C, ) PropertyResult`: Runs property-based testing with a typed context pointer (no #raw needed).
-- `fn check_property_stateless( options: PropertyOptions, work: []u8, predicate: fn([]const u8) bool, ) PropertyResult`: Runs property-based testing with a stateless predicate (no context or #raw needed).
-- `fn fuzz_with<C>( options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn(*C, []const u8) bool, context: *C, ) FuzzResult`: Runs coverage-guided fuzzing with a typed context pointer (no #raw needed).
-- `fn fuzz_stateless( options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn([]const u8) bool, ) FuzzResult`: Runs coverage-guided fuzzing with a stateless predicate (no context or #raw needed).
+- `fn check_property_with<C>( options: PropertyOptions, work: []u8, predicate: fn(*C, []const u8) bool, context: *C, ) PropertyResult`: Runs property-based testing with a typed context pointer (no #file(raw) needed).
+- `fn check_property_stateless( options: PropertyOptions, work: []u8, predicate: fn([]const u8) bool, ) PropertyResult`: Runs property-based testing with a stateless predicate (no context or #file(raw) needed).
+- `fn fuzz_with<C>( options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn(*C, []const u8) bool, context: *C, ) FuzzResult`: Runs coverage-guided fuzzing with a typed context pointer (no #file(raw) needed).
+- `fn fuzz_stateless( options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn([]const u8) bool, ) FuzzResult`: Runs coverage-guided fuzzing with a stateless predicate (no context or #file(raw) needed).
 - `struct FuzzOptions { seed: u64, cases: usize, shrink_checks: usize }`
 - `struct FuzzResult { passed: bool, seed: u64, iteration: usize, corpus_entry: usize, example: []const u8, checks: usize, shrink_exhausted: bool, }`: iteration counts corpus replays first, then generated cases.
 - `fn fuzz(options: FuzzOptions, corpus: []const []const u8, work: []u8, predicate: fn(rawptr, []const u8) bool, context: rawptr) FuzzResult`: Runs predicate over the corpus and then options.cases mutated inputs of at most work.len / 2 bytes.
@@ -4853,22 +5199,22 @@ needs an operating system.
 - `fn remove_temporary(directory: *TemporaryDirectory, frames: []fs.RemovalFrame, scratch: []u8) !io.IoErr`
 - `fn remove_temporary_in(directory: *TemporaryDirectory) !io.IoErr`: Removes a temporary directory using temporary traversal storage in a scratch region.
 - `fn temporary_path(prefix: str, suffix: str) str in region out`
-- `fn expect(condition: bool, message: str)`
-- `fn expect_false(condition: bool, message: str)`
-- `fn expect_equal<T>(actual, expected: T, message: str)`: Panics unless actual equals expected, with message and both values, as console.println prints them (text quoted).
-- `fn expect_not_equal<T>(actual, unexpected: T, message: str)`: Panics if actual equals unexpected.
-- `fn expect_contains(haystack: str, needle: str, message: str)`: Panics unless haystack contains needle.
-- `fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str)`: Panics unless raw haystack contains raw needle.
-- `fn expect_empty(text: str, message: str)`: Panics unless text is empty.
+- `fn expect(condition: bool, message: str) #meta(vet.TestAssert)`
+- `fn expect_false(condition: bool, message: str) #meta(vet.TestAssert)`
+- `fn expect_equal<T>(actual, expected: T, message: str) #meta(vet.TestAssert)`: Panics unless actual equals expected, with message and both values, as console.println prints them (text quoted).
+- `fn expect_not_equal<T>(actual, unexpected: T, message: str) #meta(vet.TestAssert)`: Panics if actual equals unexpected.
+- `fn expect_contains(haystack: str, needle: str, message: str) #meta(vet.TestAssert)`: Panics unless haystack contains needle.
+- `fn expect_bytes_contains(haystack: []const u8, needle: []const u8, message: str) #meta(vet.TestAssert)`: Panics unless raw haystack contains raw needle.
+- `fn expect_empty(text: str, message: str) #meta(vet.TestAssert)`: Panics unless text is empty.
 - `struct AllocMark { used: usize, allocs: u64, }`: Snapshot of the active region's used bytes and allocation count taken by alloc_begin for expect_no_alloc, expect_alloc_at_most, and ...
 - `fn alloc_begin() AllocMark in region out`: Captures the active region's current used bytes and allocation count.
 - `fn alloc_used(mark: AllocMark) usize in region out`: Bytes allocated in the active region since mark.
 - `fn alloc_count(mark: AllocMark) u64 in region out`: Number of allocations performed in the active region since mark.
-- `fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out`: Panics if more than max_bytes were allocated in the active region since mark.
-- `fn expect_alloc_count_at_most(mark: AllocMark, max_allocs: u64, message: str) in region out`: Panics if more than max_allocs allocations occurred in the active region since mark.
-- `fn expect_no_alloc(mark: AllocMark, message: str) in region out`: Panics if any bytes or allocations occurred in the active region since mark.
-- `fn expect_snapshot(path: str, actual: str)`: Compares actual against the snapshot file at path.
-- `fn expect_snapshot_named(name: str, actual: str)`: Like expect_snapshot, storing the snapshot under "snapshots/<name>.snap".
+- `fn expect_alloc_at_most(mark: AllocMark, max_bytes: usize, message: str) in region out #meta(vet.TestAssert)`: Panics if more than max_bytes were allocated in the active region since mark.
+- `fn expect_alloc_count_at_most(mark: AllocMark, max_allocs: u64, message: str) in region out #meta(vet.TestAssert)`: Panics if more than max_allocs allocations occurred in the active region since mark.
+- `fn expect_no_alloc(mark: AllocMark, message: str) in region out #meta(vet.TestAssert)`: Panics if any bytes or allocations occurred in the active region since mark.
+- `fn expect_snapshot(path: str, actual: str) #meta(vet.TestAssert)`: Compares actual against the snapshot file at path.
+- `fn expect_snapshot_named(name: str, actual: str) #meta(vet.TestAssert)`: Like expect_snapshot, storing the snapshot under "snapshots/<name>.snap".
 - `struct Benchmark { started: clock.Instant, iterations: usize }`
 - `fn benchmark_start(iterations: usize) Benchmark`
 - `fn benchmark_elapsed(benchmark: *Benchmark) i64`: Nanoseconds since benchmark_start.
@@ -4881,18 +5227,18 @@ needs an operating system.
 - `const DefaultStackSize: usize = 128 * 1024`: Stack size of a thread whose SpawnOptions leave both stack fields zero.
 - `struct SpawnOptions { stack_size: usize, stack: []u8, }`: How a thread gets its stack.
 - `struct Spawner { data: rawptr, spawn: fn(rawptr, usize, fn(rawptr) isize, rawptr) rawptr in region, join: fn(rawptr, rawptr) bool, }`: A thread creator chosen by the caller, for code that starts threads on someone else's behalf (servers, pools).
-- `fn spawn<C: Send>(entry: fn(C), job: C, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(job) on a new thread, moving a Send value by value so the caller cannot race on it afterwards.
-- `fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: SpawnOptions) *Thread!io.IoErr in region`: Starts entry(shared) on a new thread, sharing a *const S whose fields are compiler-proven Sync (internally synchronized via Locked ...
-- `fn spawn_raw(entry: fn(rawptr), context: rawptr, options: SpawnOptions) *Thread!io.IoErr in region`: Manual low-level thread spawn taking an untyped fn(rawptr) and rawptr.
+- `fn spawn<C #meta(sync_check.Send)>(entry: fn(C), job: C, options: SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region #meta(vet.LongLived)`: Starts entry(job) on a new thread, moving a Send value by value so the caller cannot race on it afterwards.
+- `fn spawn_shared<S #meta(sync_check.Sync)>(entry: fn(*const S), shared: *const S #meta(mem.TieReturn), options: SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region #meta(vet.LongLived)`: Starts entry(shared) on a new thread, sharing a *const S whose fields are compiler-proven Sync (internally synchronized via Locked ...
+- `fn spawn_raw(entry: fn(rawptr), context: rawptr #meta(mem.TieReturn), options: SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region`: Manual low-level thread spawn taking an untyped fn(rawptr) and rawptr.
 - `nocopy struct Scope { first: *ScopeThread, }`: Threads started through a scope are all joined by scope_join, so their contexts may live on the stack of the function that owns the scope:  ...
 - `fn scope() Scope`
-- `fn scope_spawn<C: Send>(scope: *Scope, entry: fn(C), job: C, options: SpawnOptions) !io.IoErr in region`: Starts entry(job) inside scope, moving a Send value by value.
-- `fn scope_spawn_shared<S: Sync>(scope: *Scope, entry: fn(*const S), shared: *const S, options: SpawnOptions) !io.IoErr in region`: Starts entry(shared) inside scope, sharing a Sync value until scope_join.
-- `fn scope_spawn_raw(scope: *Scope, entry: fn(rawptr), context: rawptr, options: SpawnOptions) !io.IoErr in region`: Manual low-level scoped spawn taking fn(rawptr) and rawptr.
+- `fn scope_spawn<C #meta(sync_check.Send)>(scope: *Scope, entry: fn(C), job: C, options: SpawnOptions #meta(mem.TieTo{ owner: "scope" })) !io.IoErr in region`: Starts entry(job) inside scope, moving a Send value by value.
+- `fn scope_spawn_shared<S #meta(sync_check.Sync)>(scope: *Scope, entry: fn(*const S), shared: *const S #meta(mem.TieTo{ owner: "scope" }), options: SpawnOptions #meta(mem.TieTo{ owner: "scope" })) !io.IoErr in region`: Starts entry(shared) inside scope, sharing a Sync value until scope_join.
+- `fn scope_spawn_raw(scope: *Scope, entry: fn(rawptr), context: rawptr #meta(mem.TieTo{ owner: "scope" }), options: SpawnOptions #meta(mem.TieTo{ owner: "scope" })) !io.IoErr in region`: Manual low-level scoped spawn taking fn(rawptr) and rawptr.
 - `fn scope_join(scope: *Scope)`: Waits for every thread the scope started, newest first.
 - `fn parallel_for_raw(count: usize, context: rawptr, body: fn(rawptr, usize, usize)) !io.IoErr`: Manual low-level parallel_for taking an untyped context and callback.
-- `fn parallel_for<S: Sync>(count: usize, shared: *const S, body: fn(*const S, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
-- `fn parallel_for_slice<T: Send, S: Sync>(items: []T, shared: *const S, body: fn(*const S, []T)) !io.IoErr`: Runs body(shared, chunk) over disjoint contiguous sub-slices of items, one part per core, waiting for all threads before returning.
+- `fn parallel_for<S #meta(sync_check.Sync)>(count: usize, shared: *const S, body: fn(*const S, usize, usize)) !io.IoErr`: Runs body over 0..count, split into one contiguous part per core, on threads that are all joined before parallel_for returns:  try ...
+- `fn parallel_for_slice<T #meta(sync_check.Send), S #meta(sync_check.Sync)>(items: []T, shared: *const S, body: fn(*const S, []T)) !io.IoErr`: Runs body(shared, chunk) over disjoint contiguous sub-slices of items, one part per core, waiting for all threads before returning.
 - `struct Thread { handle: rawptr, identifier: u32, entry: fn(rawptr) isize, context: rawptr, ready: atomic.AtomicU32 }`
 - `fn join(thread: *Thread) !io.IoErr`: Ownership: success ends worker access and clears the native owner.
 - `fn id(thread: *const Thread) u32`: Mach thread identifier while unjoined;
@@ -4907,8 +5253,8 @@ needs an operating system.
 - `struct Options { workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner, }`: Options for open.
 - `fn open(options: Options) *Pool!io.IoErr in region`: Opens a thread pool using options with defaults for any zero fields.
 - `nocopy struct Pool { lock: sync.Mutex, ready: sync.Condition, idle: sync.Condition, tasks: []Task, head: usize, count: usize, running: usize, waiting: usize, stopping: bool, workers: []*thread.Thread, // Handles from spawner instead of workers, when started by start_spawned. natives: []rawptr, spawner: *const thread.Spawner, started: usize, }`: Pools live in the active region and must not move.
-- `fn submit<S: Sync>(pool: *Pool, work: fn(*const S), shared: *const S) bool`: Queues work(shared) to run on a worker thread with zero allocation.
-- `fn submit_raw(pool: *Pool, work: fn(rawptr), context: rawptr) bool`: Manual low-level zero-allocation submit taking fn(rawptr) and rawptr.
+- `fn submit<S #meta(sync_check.Sync)>(pool: *Pool, work: fn(*const S), shared: *const S #meta(mem.TieTo{ owner: "pool" })) bool`: Queues work(shared) to run on a worker thread with zero allocation.
+- `fn submit_raw(pool: *Pool, work: fn(rawptr), context: rawptr #meta(mem.TieTo{ owner: "pool" })) bool`: Manual low-level zero-allocation submit taking fn(rawptr) and rawptr.
 - `fn wait(pool: *Pool)`: Blocks until every queued task has finished, including tasks submitted by running tasks.
 - `fn start_spawned(workers: usize, capacity: usize, stack_size: usize, spawner: *const thread.Spawner) *Pool!io.IoErr in region`: Like start, with threads from spawner, such as std/thread/posix spawner() for tasks that call C libraries.
 - `fn stop(pool: *Pool) !io.IoErr`: Finishes queued tasks, then joins every worker.
@@ -4917,17 +5263,17 @@ needs an operating system.
 - `fn group_done(group: *const Group)`: Marks one unit finished.
 - `fn group_wait(group: *const Group)`
 - `fn parallel_for_raw(pool: *Pool, count: usize, chunk: usize, ctx: rawptr, body: fn(rawptr, usize, usize))`: Manual low-level parallel_for taking an untyped context and callback.
-- `fn parallel_for<S: Sync>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize))`: Runs `body(shared, start, end)` across `[0, count)` in contiguous chunks using `pool`'s worker threads plus the calling thread, waiting for ...
+- `fn parallel_for<S #meta(sync_check.Sync)>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize))`: Runs `body(shared, start, end)` across `[0, count)` in contiguous chunks using `pool`'s worker threads plus the calling thread, waiting for ...
 - `fn parallel_for_indexed_raw(pool: *Pool, count: usize, chunk: usize, ctx: rawptr, body: fn(rawptr, usize, usize, usize))`: Manual low-level parallel_for_indexed taking an untyped context and callback.
-- `fn parallel_for_indexed<S: Sync>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize, usize))`: Runs `body(shared, worker_id, start, end)` across `[0, count)` with a unique per-worker index in `0..=workers` (0 for the calling thread).
-- `fn parallel_for_slice<T: Send, S: Sync>(pool: *Pool, items: []T, chunk: usize, shared: *const S, body: fn(*const S, []T))`: Convenience wrapper over `parallel_for_raw` that passes disjoint mutable sub-slices `items[start..end]` to `body(shared, subslice)` with ...
+- `fn parallel_for_indexed<S #meta(sync_check.Sync)>(pool: *Pool, count: usize, chunk: usize, shared: *const S, body: fn(*const S, usize, usize, usize))`: Runs `body(shared, worker_id, start, end)` across `[0, count)` with a unique per-worker index in `0..=workers` (0 for the calling thread).
+- `fn parallel_for_slice<T #meta(sync_check.Send), S #meta(sync_check.Sync)>(pool: *Pool, items: []T, chunk: usize, shared: *const S, body: fn(*const S, []T))`: Convenience wrapper over `parallel_for_raw` that passes disjoint mutable sub-slices `items[start..end]` to `body(shared, subslice)` with ...
 
 ## std/thread/posix
 
 - `struct Thread { handle: rawptr, entry: fn(rawptr) isize, context: rawptr, joined: bool }`: One shape on Linux and macOS.
-- `fn spawn<C: Send>(entry: fn(C), job: C, options: threading.SpawnOptions) *Thread!io.IoErr in region`: Starts entry(job) on a POSIX thread, moving a Send value by value.
-- `fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: threading.SpawnOptions) *Thread!io.IoErr in region`: Starts entry(shared) on a POSIX thread, sharing a Sync value until join.
-- `fn spawn_raw(entry: fn(rawptr), context: rawptr, options: threading.SpawnOptions) *Thread!io.IoErr in region`: Manual low-level POSIX thread spawn taking fn(rawptr) and rawptr.
+- `fn spawn<C #meta(sync_check.Send)>(entry: fn(C), job: C, options: threading.SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region`: Starts entry(job) on a POSIX thread, moving a Send value by value.
+- `fn spawn_shared<S #meta(sync_check.Sync)>(entry: fn(*const S), shared: *const S #meta(mem.TieReturn), options: threading.SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region`: Starts entry(shared) on a POSIX thread, sharing a Sync value until join.
+- `fn spawn_raw(entry: fn(rawptr), context: rawptr #meta(mem.TieReturn), options: threading.SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region`: Manual low-level POSIX thread spawn taking fn(rawptr) and rawptr.
 - `fn join(thread: *Thread) !io.IoErr`: Waits for the thread.
 - `fn spawner() threading.Spawner`: A std/thread Spawner that starts these threads, for servers and pools.
 
@@ -4952,7 +5298,7 @@ needs an operating system.
 - `fn now_utc() DateTime`: Current wall-clock time in UTC as a calendar DateTime.
 - `fn unix_seconds() i64`: Current Unix timestamp in whole seconds since 1970-01-01T00:00:00Z.
 - `fn monotonic_ns() i64`: The monotonic clock in nanoseconds, for timestamps that are only compared or subtracted, like the durations they give.
-- `fn sleep(duration: i64)`: Sleeps at least duration nanoseconds;
+- `fn sleep(duration: i64) #meta(vet.BlockingIO)`: Sleeps at least duration nanoseconds;
 - `fn sleep_ms(milliseconds: i64)`: Sleeps at least milliseconds;
 - `fn deadline_after(duration: i64) Deadline`: The deadline duration from now.
 - `fn deadline_expired(deadline: *const Deadline) bool`
@@ -4985,3 +5331,21 @@ needs an operating system.
 - `fn system() Zone!io.IoErr in region`: The system's local zone.
 - `fn format(pattern: str, value: *const Local) str in region out`: Formats a local time into the active region.
 - `fn format_rfc3339(value: *const Local) str in region`: RFC 3339 with the zone offset, such as 2026-10-26T14:05:09+01:00, or "".
+
+## std/units
+
+- `struct Unit { m: i64, s: i64, kg: i64, }`
+- `type Meters = f64 #meta(Unit{ m: 1, s: 0, kg: 0 })`
+- `type Seconds = f64 #meta(Unit{ m: 0, s: 1, kg: 0 })`
+- `type Kilograms = f64 #meta(Unit{ m: 0, s: 0, kg: 1 })`
+- `type SquareMeters = f64 #meta(Unit{ m: 2, s: 0, kg: 0 })`
+- `type MetersPerSec = f64 #meta(Unit{ m: 1, s: -1, kg: 0 })`
+- `type Newtons = f64 #meta(Unit{ m: 1, s: -2, kg: 1 })`
+
+## std/vet
+
+- `struct BlockingIO {}`: Marks a function that performs blocking I/O or sleeps (flagged if called while holding a lock).
+- `struct Lock {}`: Marks a mutex / lock acquisition function.
+- `struct Unlock {}`: Marks a mutex / lock release function.
+- `struct TestAssert {}`: Marks a test assertion helper whose diagnostic arguments may allocate in test loops.
+- `struct LongLived {}`: Marks a long-lived / process-lifetime entry point (e.g.

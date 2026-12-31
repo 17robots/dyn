@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """TLS portable results and complete subjects, with independent libcrypto oracle."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import json
 import os
 from pathlib import Path
@@ -83,8 +83,8 @@ fn provider_code(err: io.IoErr) bool {
 }
 '''
 REAL = COMMON + r'''
-#raw
-#link("crypto")
+#file(raw)
+#file(link("crypto"))
 extern fn bio_new "BIO_new_mem_buf"(data: *const u8, length: i32) rawptr
 extern fn bio_free "BIO_free"(bio: rawptr) i32
 extern fn read_cert "PEM_read_bio_X509"(bio: rawptr, output: rawptr, password: rawptr, data: rawptr) rawptr
@@ -149,7 +149,7 @@ fn main() {
 # Copy the actual provider, replacing only its operation bodies with injected
 # results. This keeps all type declarations and unused API signatures exact.
 MOCK = COMMON.replace('"vendor/openssl/tls"', '"tls"') + r'''
-#raw
+#file(raw)
 // A want is no failure; the others are: PermissionDenied, or System with the
 // provider's code.
 struct Outcome { want: tls.Want, count: usize, err: io.IoErr, failed: bool }

@@ -187,6 +187,8 @@ uint64_t ast_owner_key_value(const char *owner_key);
 void ast_compact_report_unknown_type(CompactNode n, const DynSource *s, unsigned *errors, const char *fallback);
 bool ast_compact_flag(CompactNode n, unsigned flag);
 DynType ast_compact_type(CompactNode n, const DynSource *s, DynAstProgram *a);
+void ast_compact_record_type_arg_aliases(CompactNode n, const DynSource *s, DynAstProgram *a,
+                                         uint8_t target_kind, uint32_t target_id);
 DynType ast_compact_type_for_init(CompactNode type_node, CompactNode init_node, bool has_init,
                                   const DynSource *s, DynAstProgram *a, unsigned *errors, bool *reported);
 DynExprId ast_compact_expr(CompactNode node, const DynSource *s, DynAstProgram *a, unsigned *errors);
@@ -221,6 +223,7 @@ bool ast_compact_add_alias_names(const DynSource *s, DynAstProgram *a, unsigned 
 bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a, unsigned *errors);
 bool ast_compact_add_enum_variants(const DynSource *s, DynAstProgram *a, unsigned *errors);
 bool ast_compact_add_globals(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *globals);
+bool ast_compact_collect_file_metas(const DynSource *s, DynAstProgram *a, unsigned *errors);
 bool ast_compact_add_asserts(const DynSource *s, DynAstProgram *a, unsigned *errors);
 bool ast_compact_add_function_signatures(const DynSource *s, DynAstProgram *a, unsigned *errors, DynNameIndex *index, DynNameIndex *globals);
 void ast_compact_lower_function_bodies(const DynSource *s, DynAstProgram *a, unsigned *errors, const char *owner_key, DynNameIndex *index, bool lazy);

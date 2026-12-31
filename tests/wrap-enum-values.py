@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Wrapping arithmetic and dense enums: behaviour and diagnostics, debug/release."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import subprocess

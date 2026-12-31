@@ -1,5 +1,6 @@
-#raw
+#file(raw)
 use "core/unicode/utf8"
+use taint "std/taint"
 
 extern fn sqlite_db_handle "sqlite3_db_handle"(statement: rawptr) rawptr
 extern fn sqlite_errcode "sqlite3_errcode"(database: rawptr) i32
@@ -23,7 +24,7 @@ pub const Overflow: i32 = -3
 // Compiles the first statement, reporting bytes consumed. Call again with the
 // remaining SQL to process a script. Empty/comment-only input succeeds with empty=true.
 // SQL is borrowed only during this call and needs no terminating NUL or scratch.
-pub fn prepare(database: Database, sql: []const u8) Prepared!io.IoErr {
+pub fn prepare(database: Database, sql: []const u8 #meta(taint.SqlSink)) Prepared!io.IoErr {
   if database == nil { fail .InvalidInput }
   if sql.len > 2147483647 { fail .Capacity }
   for byte in sql {
@@ -60,7 +61,7 @@ pub fn prepare(database: Database, sql: []const u8) Prepared!io.IoErr {
   }
   return Prepared{ statement: Statement{ handle: handle, columns: columns }, consumed: consumed, empty: handle == nil }
 }
-pub fn prepare_str(database: Database, sql: str) Prepared!io.IoErr {
+pub fn prepare_str(database: Database, sql: str #meta(taint.SqlSink)) Prepared!io.IoErr {
   return try prepare(database, #cast([]const u8, sql))
 }
 

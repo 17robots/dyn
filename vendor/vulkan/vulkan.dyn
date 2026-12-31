@@ -1,7 +1,6 @@
-#raw
+#file(raw, link("vulkan"))
 use io "core/io"
 use "core/c"
-#link("vulkan")
 
 // Vulkan deliberately exposes one stable loader seam. Applications generate typed
 // commands/structures for the header version they target instead of coupling SDK releases.

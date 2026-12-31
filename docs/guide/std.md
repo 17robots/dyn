@@ -412,9 +412,9 @@ Five rules keep threads from reaching the same memory by accident, as the
 5. **Lock only what is left,** with the lock next to its data.
 
 `thread.parallel_for(count, &shared, body)` runs `body(shared, start, end)` over one
-part of `0..count` per core, requiring `S: Sync` on `shared` (`*const S`), and joins
+part of `0..count` per core, requiring `S #meta(sync_check.Sync)` on `shared` (`*const S`), and joins
 them all before it returns. `thread.parallel_for_slice(items, &shared, body)` hands
-each core its own disjoint sub-slice `[]T` (`T: Send`, `S: Sync`) with zero locking
+each core its own disjoint sub-slice `[]T` (`T #meta(sync_check.Send)`, `S #meta(sync_check.Sync)`) with zero locking
 inside the loop. For shared mutable state, `sync.Locked<T>` keeps a value
 behind its mutex, so it is reachable only through `sync.acquire`:
 
@@ -427,8 +427,8 @@ count.* += 1
 
 `sync.Mutex` stays as the building block for `Locked` and condition waits.
 
-`thread.scope()` collects the threads that `thread.scope_spawn` (`C: Send`, moves `job` by value)
-or `thread.scope_spawn_shared` (`S: Sync`, shares `*const S`) starts (`in region`),
+`thread.scope()` collects the threads that `thread.scope_spawn` (`C #meta(sync_check.Send)`, moves `job` by value)
+or `thread.scope_spawn_shared` (`S #meta(sync_check.Sync)`, shares `*const S`) starts (`in region`),
 and `thread.scope_join` waits for all of them. Defer the join right after
 making the scope: it then also runs when `try` or `fail` leaves early, so
 shared `Sync` contexts can live on the caller's stack.
@@ -455,7 +455,7 @@ sync.send(done, #take(&page)) catch {}
 ready := sync.receive(done) catch { return }
 ```
 
-Pick the narrowest primitive that fits (in multi-threaded programs, non-`#raw`
+Pick the narrowest primitive that fits (in multi-threaded programs, non-`#file(raw)`
 code requires mutable globals to be `Sync` or `thread_local`, and `dyn test --strict`
 runs under `--race`):
 
@@ -466,11 +466,11 @@ runs under `--race`):
 | One independent scalar counter or stop flag | `core/sync/atomic` (not for multi-field invariants) |
 | Shared struct, collection, or multi-field state | `sync.Locked<T>` (`acquire` + `defer release`) |
 | Many short jobs on reusable OS workers | `std/thread/pool` (`pool.open` / `pool.submit`) |
-| Manual lock-free / custom-synchronized threads (`#raw`) | `thread.spawn_raw`, `thread.scope_spawn_raw`, `pool.submit_raw` |
+| Manual lock-free / custom-synchronized threads (`#file(raw)`) | `thread.spawn_raw`, `thread.scope_spawn_raw`, `pool.submit_raw` |
 
 `pool.submit(pool, work, &shared)` queues `work(shared)` with zero allocation for
-any `S: Sync` (`work: fn(*const S)`); it returns false when the queue is full or
-the pool is stopping. Manual `#raw` callers can use `pool.submit_raw(pool, work, rawptr)`.
+any `S #meta(sync_check.Sync)` (`work: fn(*const S)`); it returns false when the queue is full or
+the pool is stopping. Manual `#file(raw)` callers can use `pool.submit_raw(pool, work, rawptr)`.
 
 `std/fiber` runs functions on stacks of their own. `fiber.alloc(size, work, &context)` (`in region`)
 makes a suspended fiber; `fiber.resume` runs it until

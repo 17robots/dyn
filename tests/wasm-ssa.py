@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DYN = os.environ.get('DYN', str(ROOT / 'build/dyn'))
 
 SOURCE = r'''
-#raw
+#file(raw)
 use "core/math"
 use "core/simd"
 
@@ -169,18 +169,18 @@ pub fn simd_ext_ops(x: f32) u32 {
   a: f32x4 = [ -x, x, 4.0, 9.0 ]
   b: f32x4 = [ 1.0, 2.0, 3.0, 10.0 ]
   ab := simd.abs_f32x4(a)
-  lo := #simd_min(ab, b)
-  hi := #simd_max(ab, b)
+  lo := #simd(.min, ab, b)
+  hi := #simd(.max, ab, b)
   sq := #sqrt(hi)
-  mask := #simd_lt(lo, sq)
+  mask := #simd(.lt, lo, sq)
   sel := simd.select_f32x4(mask, lo, sq)
-  m_f := #simd_movemask(#simd_lt(#cast(f32x4, 1.5), sel))
+  m_f := #simd(.movemask, #simd(.lt, #cast(f32x4, 1.5), sel))
   tbl: u8x16 = [ 10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160 ]
   idx: u8x16 = [ 3, 2, 1, 0, 128, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
-  sh := #simd_lookup(tbl, idx)
+  sh := #simd(.lookup, tbl, idx)
   exp: u8x16 = [ 40, 30, 20, 10, 0, 160, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10 ]
-  eq := #simd_eq(sh, exp)
-  m_b := #simd_movemask(eq)
+  eq := #simd(.eq, sh, exp)
+  m_b := #simd(.movemask, eq)
   return (m_f << 16) | m_b
 }
 

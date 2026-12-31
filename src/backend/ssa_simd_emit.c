@@ -351,6 +351,29 @@ void ssa_vop_emit_x64(SsaEmit *e, SsaValue *v) {
       ssa_put(e, v, d);
       return;
     }
+    if (sop == 21) { /* ROTL16_U32X4: swap 16-bit halves of each 32-bit lane */
+      if (ctx->avx2) {
+        x86_vex_reg(ctx, 1, false, 3, false, dr, 0, 0x70, ar); byte(ctx, 0xb1); /* vpshuflw dr, ar, 0xb1 */
+        x86_vex_reg(ctx, 1, false, 2, false, dr, 0, 0x70, dr); byte(ctx, 0xb1); /* vpshufhw dr, dr, 0xb1 */
+      } else {
+        x86_reg_op(ctx, 0xf2, false, OP2(0x0f, 0x70), dr, ar, false); byte(ctx, 0xb1); /* pshuflw dr, ar, 0xb1 */
+        x86_reg_op(ctx, 0xf3, false, OP2(0x0f, 0x70), dr, dr, false); byte(ctx, 0xb1); /* pshufhw dr, dr, 0xb1 */
+      }
+      ssa_put(e, v, d);
+      return;
+    }
+    if (sop == 19 || sop == 20) { /* SHL_IMM / SHR_IMM (psll/psrl/psra {w,d,q} imm8) */
+      uint8_t opc = ebytes == 2 ? 0x71 : ebytes == 4 ? 0x72 : 0x73;
+      unsigned ext = sop == 19 ? 6u : (dyn_simd_is_signed(vtype) ? 4u : 2u);
+      if (ctx->avx2) {
+        x86_vex_reg(ctx, 1, false, 1, false, ext, dr, opc, ar); byte(ctx, shuf_imm);
+      } else {
+        if (dr != ar) x86_reg_op(ctx, 0x66, false, OP2(0x0f, 0x6f), dr, ar, false);
+        x86_reg_op(ctx, 0x66, false, OP2(0x0f, opc), ext, dr, false); byte(ctx, shuf_imm);
+      }
+      ssa_put(e, v, d);
+      return;
+    }
     if (sop == 14) { /* SHUFPS (two-vector constant shuffle) */
       if (ctx->avx2) {
         x86_vex_reg(ctx, 1, false, 0, false, dr, ar, 0xc6, br); byte(ctx, shuf_imm);

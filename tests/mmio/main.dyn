@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // core/embedded/mmio performs each access; repeated stores are all kept.
 use "core/embedded/mmio"
 

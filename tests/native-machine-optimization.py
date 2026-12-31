@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Qualify real register allocation and SIMD lowering against scalar O2."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import platform

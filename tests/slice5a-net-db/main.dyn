@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use bytes "core/bytes"
 use ed "core/crypto/ed25519"
 use slice "core/slice"

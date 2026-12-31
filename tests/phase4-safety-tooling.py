@@ -249,7 +249,7 @@ res = run_dyn(region_active_clear_src, expect_rc=101)
 assert "borrowed by an active scope" in res.stderr, res.stderr
 
 # 5. Dynamic Data-Race Detector (--race)
-race_bad_src = """#raw
+race_bad_src = """#file(raw)
 use "std/thread"
 
 shared_counter: u64 = 0
@@ -277,7 +277,7 @@ fn main() {
 res = run_dyn(race_bad_src, extra_args=("--race",), expect_rc=101)
 assert "DATA RACE" in res.stderr, res.stderr
 
-race_good_src = """#raw
+race_good_src = """#file(raw)
 use "std/thread"
 use "std/sync"
 
@@ -312,7 +312,7 @@ fn main() {
 """
 run_dyn(race_good_src, extra_args=("--race",), expect_rc=0)
 
-posix_race_good_src = """#raw
+posix_race_good_src = """#file(raw)
 use "std/thread"
 use "std/thread/posix"
 

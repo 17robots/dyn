@@ -27,6 +27,26 @@ LAYERS = [
 # Curated, concise idiomatic examples for headline modules and modules without
 # standalone tests in the repository.
 CURATED_EXAMPLES = {
+    'std/region_check': '''use "core/mem"
+
+fn greet(name: str) str in region {
+  return mem.clone(name)
+}
+
+fn main() {
+  region {
+    _ = greet("dyn")
+  }
+}
+''',
+    'std/vet': '''use "std/vet"
+
+pub fn wait_for_reply() #meta(vet.BlockingIO) {}
+
+fn main() {
+  wait_for_reply()
+}
+''',
     'core/math/linalg': '''use "core/math/linalg"
 use "std/console"
 

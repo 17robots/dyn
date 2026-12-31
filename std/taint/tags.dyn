@@ -1,0 +1,10 @@
+// Compile-time taint-tracking tags (0 runtime overhead; erased before codegen).
+// Importing any tag here automatically activates `taint_checker.dyn`.
+
+pub struct Untrusted {}
+pub struct Sanitized {}
+pub struct SqlSink {}
+pub struct HtmlSink {}
+
+// Ergonomic transparent type alias for untrusted string inputs.
+pub type UserStr = str #meta(Untrusted)

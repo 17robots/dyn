@@ -1,4 +1,4 @@
-#raw
+#file(raw, no_race_check)
 // Lock-free atomics for every native target, bare metal included: load,
 // store, exchange, compare-exchange and fetch-add on u32 and u64 cells, each
 // with an explicit memory ordering, plus a spin lock.
@@ -17,7 +17,6 @@
 
 // A memory ordering. Name one of the constants below: atomic.Relaxed,
 // atomic.Acquire, atomic.Release, atomic.AcqRel or atomic.SeqCst.
-#no_race_check
 pub struct Ordering { kind: u32 }
 
 // No ordering beyond the operation's own atomicity.

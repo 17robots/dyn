@@ -1,5 +1,4 @@
-#raw
-#target(arch: aarch64)
+#file(raw, target(arch: aarch64))
 // No instruction orders device accesses with memory here; see mmio.dyn.
 
 pub fn load_u8(address: usize) u8 {

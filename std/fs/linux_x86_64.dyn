@@ -1,5 +1,4 @@
-#target(kernel: linux, arch: x86_64)
-
+#file(target(kernel: linux, arch: x86_64))
 // O_DIRECTORY and O_NOFOLLOW.
 const directory_flag: usize = 65536
 const no_follow_flag: usize = 131072

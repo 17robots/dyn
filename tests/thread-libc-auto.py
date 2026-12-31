@@ -17,7 +17,7 @@ def main():
         # 1. Pure static freestanding binary -> uses raw clone (!is_pthread)
         stat_dir = base / 'stat'
         stat_dir.mkdir()
-        (stat_dir / 'main.dyn').write_text('''#raw
+        (stat_dir / 'main.dyn').write_text('''#file(raw)
 use "core/panic"
 use "std/console"
 use "std/thread"
@@ -42,8 +42,8 @@ fn main() {
         libc_dir = base / 'libc'
         libc_dir.mkdir()
         (libc_dir / 'main.dyn').write_text('''
-#raw
-#link("c")
+#file(raw)
+#file(link("c"))
 use "core/panic"
 use "std/console"
 use "std/thread"

@@ -1,6 +1,5 @@
-#raw
+#file(raw, link("vulkan"))
 use io "core/io"
-#link("vulkan")
 // Vulkan compute on the system loader (libvulkan): an instance and the
 // first device with a compute queue, host-visible storage buffers mapped
 // for the program, and kernels (a compute pipeline from SPIR-V words with

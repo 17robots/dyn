@@ -791,7 +791,7 @@ bool dyn_format_syntax_ok(const DynSource *s, bool report) {
 /* Batch tools parse with the handwritten parser only; loading reports a
    syntax error itself. */
 static int tooling_load_ex(const char *directory, DynSources *sources, bool include_tests) {
-  DynContext context = {.strict_syntax = true, .include_tests = include_tests};
+  DynContext context = {.strict_syntax = true, .include_tests = include_tests, .include_checkers = include_tests};
   int result = dyn_sources_load(&context, directory, sources);
   return result == 1 ? 1 : result ? 2 : 0;
 }
@@ -1318,15 +1318,18 @@ int dyn_docs_directory(const char *directory, bool json) {
     } else
       fprintf(out, "## Source: %s\n\n", source->path);
     bool gate_comma = false;
-    for (uint32_t gate = nodes[tree->root].first; gate != UINT32_MAX; gate = nodes[gate].next) {
-      if (nodes[gate].kind != SRC_TARGET) continue;
-      uint32_t at = nodes[gate].start, end = nodes[gate].end;
-      if (json) {
-        if (gate_comma) fputc(',', out);
-        docs_quote(out, source->text + at, end - at);
-        gate_comma = true;
-      } else
-        fprintf(out, "Target gate: `%.*s`\n\n", (int)(end - at), source->text + at);
+    for (uint32_t fd = nodes[tree->root].first; fd != UINT32_MAX; fd = nodes[fd].next) {
+      if (nodes[fd].kind != SRC_FILE_DIRECTIVE) continue;
+      for (uint32_t gate = nodes[fd].first; gate != UINT32_MAX; gate = nodes[gate].next) {
+        if (nodes[gate].kind != SRC_TARGET) continue;
+        uint32_t at = nodes[gate].start, end = nodes[gate].end;
+        if (json) {
+          if (gate_comma) fputc(',', out);
+          docs_quote(out, source->text + at, end - at);
+          gate_comma = true;
+        } else
+          fprintf(out, "Target gate: `%.*s`\n\n", (int)(end - at), source->text + at);
+      }
     }
     if (json) fputs("],\"declarations\":[", out);
     bool declaration_comma = false;
@@ -1447,7 +1450,8 @@ static void docs_collect_modules(const char *fs_dir, const char *mod_path, DocsM
     if (ent->d_name[0] == '.') continue;
     size_t nlen = strlen(ent->d_name);
     if (nlen > 4 && !strcmp(ent->d_name + nlen - 4, ".dyn") &&
-        !(nlen > 9 && !strcmp(ent->d_name + nlen - 9, "_test.dyn"))) {
+        !(nlen > 9 && !strcmp(ent->d_name + nlen - 9, "_test.dyn")) &&
+        !(nlen > 12 && !strcmp(ent->d_name + nlen - 12, "_checker.dyn"))) {
       has_dyn = true;
       continue;
     }

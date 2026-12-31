@@ -1,10 +1,8 @@
-#raw
-#target(kernel: darwin, arch: aarch64)
+#file(raw, target(kernel: darwin, arch: aarch64), no_race_check)
 // The BSD system call: x16 holds the number with class 2 (0x2000000),
 // arguments in x0-x5. Each function's parameters arrive in x0-x6 (number
 // in x0), so it moves them down one register.
 
-#no_race_check
 fn raw0(number: u64) isize {
   #asm({
     "mov x16, x0"

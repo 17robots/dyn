@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Address-overlap checks for fast-path HTML escaping into fmt.Buffer.
 use fmt "core/fmt"
 

@@ -83,7 +83,7 @@ dyn build . --release --target x86_64-windows --output myapp.exe
 dyn check --all-targets .
 ```
 
-> Tip: When upgrading to a new Dyn preview release, run `dyn fix --all-targets DIR` until it applies zero fixes. Every release teaches `dyn fix` its automated API rewrites, and `--all-targets` makes sure `#target(...)` platform files are updated in the same pass.
+> Tip: When upgrading to a new Dyn preview release, run `dyn fix --all-targets DIR` until it applies zero fixes. Every release teaches `dyn fix` its automated API rewrites, and `--all-targets` makes sure `#file(target(...))` platform files are updated in the same pass.
 
 # Try it
 - Add a `test_reverse_empty` and `test_reverse_single` function to the sample above and run `dyn test`.

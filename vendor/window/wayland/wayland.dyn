@@ -1,5 +1,5 @@
+#file(target(kernel: linux))
 use io "core/io"
-#target(kernel: linux)
 use native "vendor/window/native"
 use box "core/ui/box"
 // Explicit native Wayland/EGL backend. Build native bridge with build.py.

@@ -44,7 +44,7 @@ fn secret() u32 {
   return 40
 }
 '''
-ASM_MAIN = '''#raw
+ASM_MAIN = '''#file(raw)
 use "std/console"
 use "parts/greet"
 

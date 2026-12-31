@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-builtins-') as temporary:
         main = listing.split('<main>:', 1)[1].split('\n\n', 1)[0]
         assert 'sqrtsd' in main and 'call' in main and 'dyn_builtin_floor' in main, main
     for index, (text, message) in enumerate((
-            ('fn main() {\n  _ = #sqrt\n}\n', "expected '(' after a math builtin"),
+            ('fn main() {\n  _ = #sqrt\n}\n', "expected '(' after a math/SIMD builtin"),
             ('fn main() {\n  x: i32 = 4\n  _ = #sqrt(x)\n}\n', 'main.dyn:3:7: error: #sqrt takes f32 or f64'),
             ('fn dyn_builtin_sqrt(x: f64) f64 {\n  return x\n}\n\nfn main() {\n}\n', 'belong to the compiler'),
             ('struct DynBuiltinThing { x: i32 }\n\nfn main() {\n}\n', 'belong to the compiler'))):

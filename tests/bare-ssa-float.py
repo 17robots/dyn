@@ -14,7 +14,7 @@ range. Local/global memory is supported; checked arbitrary-pointer memory
 remains covered by fallback guards in bare-ssa.py.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import importlib.util
 import os
 from pathlib import Path

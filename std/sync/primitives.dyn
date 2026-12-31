@@ -1,9 +1,7 @@
-#raw
+#file(raw, target(pointer_bits: 64), no_race_check)
 // High-level cloud concurrency primitives: WaitGroup, RwLock, Barrier,
 // timed semaphore acquisition, and timeout/cancel-aware channel operations.
 
-#target(pointer_bits: 64)
-#no_race_check
 
 fn clamp_timeout_ns(timeout_ns: u64) i64 {
   if timeout_ns >= 9223372036854775807 { return 9223372036854775807 }
@@ -35,7 +33,7 @@ pub fn wg_add(wg: *const WaitGroup, delta: i64) {
   if delta > 2147483647 { #panic("sync.WaitGroup counter overflow") }
   cell := #cast(*WaitGroup, wg)
   if delta < 0 {
-    #race_sync()
+    atomic.race_sync()
   }
   add_bits := #wrapping(#bitcast(u64, delta) << 32)
   old := atomic.fetch_add_u64(&cell.state, add_bits, atomic.SeqCst)
@@ -65,7 +63,7 @@ pub fn wg_wait(wg: *const WaitGroup) {
   for {
     s := atomic.load_u64(&cell.state, atomic.Acquire)
     if (s >> 32) == 0 {
-      #race_sync()
+      atomic.race_sync()
       return
     }
     seq := atomic.load_u32(&cell.wake_seq, atomic.SeqCst)
@@ -83,7 +81,7 @@ pub fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool {
   cell := #cast(*WaitGroup, wg)
   s := atomic.load_u64(&cell.state, atomic.Acquire)
   if (s >> 32) == 0 {
-    #race_sync()
+    atomic.race_sync()
     return true
   }
   if timeout_ns == 0 { return false }
@@ -91,7 +89,7 @@ pub fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool {
   for {
     s = atomic.load_u64(&cell.state, atomic.Acquire)
     if (s >> 32) == 0 {
-      #race_sync()
+      atomic.race_sync()
       return true
     }
     rem := time.deadline_remaining(&deadline)
@@ -103,7 +101,7 @@ pub fn wg_wait_timeout(wg: *const WaitGroup, timeout_ns: u64) bool {
     _ = atomic.fetch_sub_u64(&cell.state, 1, atomic.Relaxed)
     if code != 0 && code != 1 && !native_wait_interrupted(code) {
       if (atomic.load_u64(&cell.state, atomic.Acquire) >> 32) == 0 {
-        #race_sync()
+        atomic.race_sync()
         return true
       }
       return false
@@ -153,7 +151,7 @@ fn rlock_slow(cell: *RwLock) {
         #panic("sync.RwLock reader count overflow")
       }
       if atomic.compare_exchange_u32(&cell.state, s, s + 1, atomic.Acquire) {
-        #race_sync()
+        atomic.race_sync()
         return
       }
       continue
@@ -171,14 +169,14 @@ fn rlock_slow(cell: *RwLock) {
   }
 }
 
-pub fn rlock(rw: *const RwLock) {
+pub fn rlock(rw: *const RwLock) #meta(vet.Lock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
   s := atomic.load_u32(&cell.state, atomic.Relaxed)
   if (s & (RW_WRITER_ACTIVE | RW_WRITER_WAITING)) == 0 && (s & RW_READER_MASK) < RW_MAX_READERS {
     old := atomic.fetch_add_u32(&cell.state, 1, atomic.Acquire)
     if (old & (RW_WRITER_ACTIVE | RW_WRITER_WAITING)) == 0 && (old & RW_READER_MASK) < RW_MAX_READERS {
-      #race_sync()
+      atomic.race_sync()
       return
     }
     prev := atomic.fetch_sub_u32(&cell.state, 1, atomic.AcqRel)
@@ -197,17 +195,17 @@ pub fn try_rlock(rw: *const RwLock) bool {
     if (s & (RW_WRITER_ACTIVE | RW_WRITER_WAITING)) != 0 { return false }
     if (s & RW_READER_MASK) >= RW_MAX_READERS { return false }
     if atomic.compare_exchange_u32(&cell.state, s, s + 1, atomic.Acquire) {
-      #race_sync()
+      atomic.race_sync()
       return true
     }
     s = atomic.load_u32(&cell.state, atomic.Relaxed)
   }
 }
 
-pub fn runlock(rw: *const RwLock) {
+pub fn runlock(rw: *const RwLock) #meta(vet.Unlock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
-  #race_sync()
+  atomic.race_sync()
   old := atomic.fetch_sub_u32(&cell.state, 1, atomic.AcqRel)
   if (old & RW_READER_MASK) == 0 || (old & RW_WRITER_ACTIVE) != 0 {
     #panic("sync.RwLock runlock without rlock")
@@ -231,7 +229,7 @@ fn wlock_slow(cell: *RwLock, tid: u64) {
       if atomic.compare_exchange_u32(&cell.state, s, next, atomic.SeqCst) {
         _ = atomic.fetch_sub_u32(&cell.writer_waiters, 1, atomic.SeqCst)
         atomic.store_u64(&cell.writer_owner, tid, atomic.Release)
-        #race_sync()
+        atomic.race_sync()
         return
       }
       continue
@@ -245,13 +243,13 @@ fn wlock_slow(cell: *RwLock, tid: u64) {
   }
 }
 
-pub fn wlock(rw: *const RwLock) {
+pub fn wlock(rw: *const RwLock) #meta(vet.Lock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
   tid := owner_thread_id()
   if atomic.compare_exchange_u32(&cell.state, 0, RW_WRITER_ACTIVE, atomic.Acquire) {
     atomic.store_u64(&cell.writer_owner, tid, atomic.Release)
-    #race_sync()
+    atomic.race_sync()
     return
   }
   wlock_slow(cell, tid)
@@ -262,7 +260,7 @@ pub fn try_wlock(rw: *const RwLock) bool {
   cell := #cast(*RwLock, rw)
   if !atomic.compare_exchange_u32(&cell.state, 0, RW_WRITER_ACTIVE, atomic.Acquire) { return false }
   atomic.store_u64(&cell.writer_owner, owner_thread_id(), atomic.Release)
-  #race_sync()
+  atomic.race_sync()
   return true
 }
 
@@ -285,14 +283,14 @@ fn wunlock_slow(cell: *RwLock) {
   }
 }
 
-pub fn wunlock(rw: *const RwLock) {
+pub fn wunlock(rw: *const RwLock) #meta(vet.Unlock) {
   if rw == nil { #panic("sync.RwLock operation on nil") }
   cell := #cast(*RwLock, rw)
   if (atomic.load_u32(&cell.state, atomic.Relaxed) & RW_WRITER_ACTIVE) == 0 {
     #panic("sync.RwLock wunlock without wlock")
   }
   atomic.store_u64(&cell.writer_owner, 0, atomic.Release)
-  #race_sync()
+  atomic.race_sync()
   if atomic.compare_exchange_u32(&cell.state, RW_WRITER_ACTIVE, 0, atomic.SeqCst) {
     if atomic.load_u32(&cell.writer_waiters, atomic.SeqCst) > 0 {
       rwlock_wake_writer(cell)
@@ -371,7 +369,7 @@ pub fn semaphore_acquire_timeout(s: *const Semaphore, timeout_ns: u64) bool {
 
 // Queues `value` into `ch`, waiting up to `timeout_ns` nanoseconds if full.
 // Fails with WouldBlock on timeout or InvalidInput if the channel is closed.
-pub fn send_timeout<T: Send>(ch: *const Channel<T>, value: T, timeout_ns: u64) !io.IoErr {
+pub fn send_timeout<T #meta(sync_check.Send)>(ch: *const Channel<T>, value: T, timeout_ns: u64) !io.IoErr {
   c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
@@ -410,7 +408,7 @@ pub fn send_timeout<T: Send>(ch: *const Channel<T>, value: T, timeout_ns: u64) !
 
 // Receives a value from `ch`, waiting up to `timeout_ns` nanoseconds if empty.
 // Fails with WouldBlock on timeout or InvalidInput if the channel is closed and drained.
-pub fn receive_timeout<T: Send>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr {
+pub fn receive_timeout<T #meta(sync_check.Send)>(ch: *const Channel<T>, timeout_ns: u64) T!io.IoErr {
   c := #cast(*Channel<T>, ch)
   channel_check(c)
   lock(&c.lock)
@@ -460,7 +458,7 @@ fn wake_channel_on_cancel(ctx: rawptr) {
   unlock(w.lock)
 }
 
-fn send_cancel_slow<T: Send>(c: *Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
+fn send_cancel_slow<T #meta(sync_check.Send)>(c: *Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
   wake := ChannelWake{ lock: &c.lock, cond: &c.writable }
   hooks: [32]CancelHook
   registered: usize = 0
@@ -517,7 +515,7 @@ fn send_cancel_slow<T: Send>(c: *Channel<T>, value: T, tok: *const CancelToken) 
 
 // Queues `value` into `ch`, failing with Interrupted if `tok` is cancelled or
 // expires while waiting, or InvalidInput if the channel is closed.
-pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
+pub fn send_cancel<T #meta(sync_check.Send)>(ch: *const Channel<T>, value: T, tok: *const CancelToken) !io.IoErr {
   c := #cast(*Channel<T>, ch)
   channel_check(c)
   if tok != nil && is_cancelled(tok) { fail .Interrupted }
@@ -547,7 +545,7 @@ pub fn send_cancel<T: Send>(ch: *const Channel<T>, value: T, tok: *const CancelT
   try send_cancel_slow(c, #take(&value), tok)
 }
 
-fn receive_cancel_slow<T: Send>(c: *Channel<T>, tok: *const CancelToken) T!io.IoErr {
+fn receive_cancel_slow<T #meta(sync_check.Send)>(c: *Channel<T>, tok: *const CancelToken) T!io.IoErr {
   wake := ChannelWake{ lock: &c.lock, cond: &c.readable }
   hooks: [32]CancelHook
   registered: usize = 0
@@ -605,7 +603,7 @@ fn receive_cancel_slow<T: Send>(c: *Channel<T>, tok: *const CancelToken) T!io.Io
 
 // Receives a value from `ch`, failing with Interrupted if `tok` is cancelled or
 // expires while waiting, or InvalidInput if the channel is closed and drained.
-pub fn receive_cancel<T: Send>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr {
+pub fn receive_cancel<T #meta(sync_check.Send)>(ch: *const Channel<T>, tok: *const CancelToken) T!io.IoErr {
   c := #cast(*Channel<T>, ch)
   channel_check(c)
   if tok != nil && is_cancelled(tok) { fail .Interrupted }

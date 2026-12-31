@@ -1,0 +1,17 @@
+// Pluggable vet annotations — attach with `#meta(...)` to functions in std or user libraries.
+// Enforced by `std/vet/vet_checker.dyn` during `dyn vet` and correctness checks.
+
+// Marks a function that performs blocking I/O or sleeps (flagged if called while holding a lock).
+pub struct BlockingIO {}
+
+// Marks a mutex / lock acquisition function.
+pub struct Lock {}
+
+// Marks a mutex / lock release function.
+pub struct Unlock {}
+
+// Marks a test assertion helper whose diagnostic arguments may allocate in test loops.
+pub struct TestAssert {}
+
+// Marks a long-lived / process-lifetime entry point (e.g. server loop or thread spawn).
+pub struct LongLived {}

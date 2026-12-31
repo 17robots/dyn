@@ -403,7 +403,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
       if (pass != 4) ssa_resolve_all(s);
       uint8_t fwd_bit = s->region_count ? 1u : 0u;
       if (pass <= 1) needed = fwd_bit | 0x1eu;
-      else if (pass == 2) needed |= fwd_bit | (1u << 1) | (1u << 3) | (1u << 4);
+      else if (pass == 2) needed |= (1u << 1) | (1u << 3) | (1u << 4);
       else if (pass == 3) needed |= fwd_bit | (1u << 1) | (1u << 2) | (1u << 4);
       else needed |= (1u << 1) | (1u << 2);
     }
@@ -468,12 +468,13 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
   ssa_resolve_all(s);
   if (n > 1) ssa_mark_cold(s, order, n);
   if (!opt_o1 && s->has_loops && ssa_pass_on("hoist") && ssa_hoist(s, order, n)) {
-    order = ssa_order(s, &n);
-    if (!order || s->failed) goto done;
+    if (s->cfg_dirty) {
+      order = ssa_order(s, &n);
+      if (!order || s->failed) goto done;
+    }
     /* Hoisted copies of one computation meet in the same preheader. */
-    ssa_dominators(s, order, n);
-    ssa_cse(s, order, n);
-    ssa_resolve_all(s);
+    if (!s->dom_valid) ssa_dominators(s, order, n);
+    if (ssa_cse(s, order, n)) ssa_resolve_all(s);
   }
   if (!opt_o1 && s->has_loops && ssa_zero_loops(s, order, n)) {
     order = ssa_order(s, &n);
@@ -559,11 +560,12 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     for (unsigned hr = 0; hr < 5 && s->has_loops && !s->failed && ssa_pass_on("hoist"); ++hr) {
       if (!ssa_hoist(s, order, n)) break;
       ssa_resolve_all(s);
-      order = ssa_order(s, &n);
-      if (!order || s->failed) goto done;
-      ssa_dominators(s, order, n);
-      ssa_cse(s, order, n);
-      ssa_resolve_all(s);
+      if (s->cfg_dirty) {
+        order = ssa_order(s, &n);
+        if (!order || s->failed) goto done;
+      }
+      if (!s->dom_valid) ssa_dominators(s, order, n);
+      if (ssa_cse(s, order, n)) ssa_resolve_all(s);
       if (ssa_pass_on("reuse_loads") && ssa_reuse_loads(s, order, n)) ssa_resolve_all(s);
       if (ssa_pass_on("fold") && ssa_fold(s, order, n)) ssa_resolve_all(s);
       if (ssa_pass_on("prove") && ssa_prove(s, order, n)) {
@@ -630,8 +632,7 @@ static void ssa_prepare_built(SsaPrepared *p, BackendContext *ctx, const DynSour
     }
   }
   /* AArch64 addressing makes element addresses values of their own. */
-  ssa_addressing(s, order, n);
-  ssa_addressing(s, order, n);
+  if (ssa_addressing(s, order, n)) ssa_addressing(s, order, n);
   ssa_dead_zeromem(s, order, n);
   if (!opt_o1 && ssa_pass_on("dse")) ssa_dse(s, order, n);
   if (s->cfg_dirty) {
@@ -864,7 +865,7 @@ bool ssa_prepare_wasm(Ssa *s, const DynSource *source, uint32_t **order_out, uin
       if (pass != 4) ssa_resolve_all(s);
       uint8_t fwd_bit = s->region_count ? 1u : 0u;
       if (pass <= 1) needed = fwd_bit | 0x1eu;
-      else if (pass == 2) needed |= fwd_bit | (1u << 1) | (1u << 3) | (1u << 4);
+      else if (pass == 2) needed |= (1u << 1) | (1u << 3) | (1u << 4);
       else if (pass == 3) needed |= fwd_bit | (1u << 1) | (1u << 2) | (1u << 4);
       else needed |= (1u << 1) | (1u << 2);
     }

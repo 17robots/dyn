@@ -8,10 +8,10 @@ import sys
 import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 DYN=str(Path(os.environ.get('DYN',ROOT/'build/dyn-release')).resolve())
-SOURCE=r'''#raw
+SOURCE=r'''#file(raw)
 use "std/sync"
 use "std/time"
-#link("sync_timeout_probe")
+#file(link("sync_timeout_probe"))
 extern fn start "probe_start"(entry: fn(rawptr) rawptr, context: rawptr) i32
 extern fn join "probe_join"() i32
 extern fn interrupts "probe_interrupts"() i32
@@ -145,7 +145,7 @@ fn main() {
     subprocess.run([str(work/'error')],check=True,timeout=10)
     # Compile the actual Windows backend against address-wait fault stubs on
     # Linux. Native error 4 is not EINTR on Windows and must remain visible.
-    windows=(ROOT/'std/sync/windows.dyn').read_text().replace('#target(kernel: windows)','#target(kernel: linux)')
+    windows=(ROOT/'std/sync/windows.dyn').read_text().replace('target(kernel: windows)','target(kernel: linux)')
     windows=windows.replace('extern fn wait_address "dyn_sync_wait"(address: *u32, expected: *const u32, size: usize, milliseconds: u32) i32',
         'fn wait_address(address: *u32, expected: *const u32, size: usize, milliseconds: u32) i32 {\n _ = address\n _ = expected\n _ = size\n _ = milliseconds\n return 0\n}')
     windows=windows.replace('extern fn wake_single "dyn_sync_single"(address: *u32)','fn wake_single(address: *u32) { _ = address }')

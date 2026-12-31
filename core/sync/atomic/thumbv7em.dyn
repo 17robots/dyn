@@ -1,5 +1,4 @@
-#raw
-#target(arch: thumbv7em)
+#file(raw, target(arch: thumbv7em), no_race_check)
 // ARMv7-M: ldrex/strex loops for read-modify-writes, with dmb sy before
 // a releasing operation and after an acquiring one (and on both sides of
 // a SeqCst load or store). A case on the ordering folds once a release
@@ -8,7 +7,6 @@
 // ARMv7-M has no 64-bit exclusive access: a 64-bit cell masks interrupts
 // (PRIMASK) around a two-word access, which is atomic on a single core.
 
-#no_race_check
 fn before(order: Ordering) {
   case order.kind {
     0, 1 => {}

@@ -561,6 +561,8 @@ static int lsp_load_root_sources(LspDocument *documents, size_t count,
     if (!context.include_tests && n >= 9 &&
         strcmp(entry->d_name + n - 9, "_test.dyn") == 0)
       continue;
+    if (n >= 12 && strcmp(entry->d_name + n - 12, "_checker.dyn") == 0)
+      continue;
     char *joined = dyn_path_join(root, entry->d_name);
     if (!joined) { rc = 2; break; }
     if (roots->count == cap) {
@@ -732,6 +734,7 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
                              .diagnostic = lsp_collect_diagnostic,
                              .diagnostic_data = &all->diagnostics,
                              .vet = true,
+                             .is_lsp = true,
                              .vet_casts = &no_casts,
                              .syntax_cache = &cache->syntax};
   if (lsp_load_semantic_project(documents, count, requested, requested->text,
@@ -819,6 +822,7 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
         .diagnostic_data = &module_diags,
         .vet = true,
         .vet_casts = &no_casts,
+        .is_lsp = true,
         .syntax_cache = &cache->syntax};
     DynAnalysisResult result = dyn_analyze(&semantic->source, &semantic->ast,
         (DynAnalysisOptions){.recover = true, .owner_key = owner, .main_path = entry,
@@ -1465,6 +1469,7 @@ LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
                         .diagnostic = lsp_ignore_diagnostic,
                         .vet = true,
                         .vet_casts = &no_casts,
+                        .is_lsp = true,
                         .syntax_cache = &cache->syntax};
   if (lsp_load_semantic_project(documents, count, requested, requested->text,
                                 root, context, &project) == 0 &&
@@ -1528,6 +1533,7 @@ LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
                 .diagnostic_data = &module_diags,
                 .vet = true,
                 .vet_casts = &no_casts,
+                .is_lsp = true,
                 .syntax_cache = &cache->syntax};
             DynAnalysisResult analysis = dyn_analyze(
                 &semantic.source, &semantic.ast,
@@ -1646,6 +1652,7 @@ static LspSemantic lsp_semantic_project_with_loaded(
                         .diagnostic = cacheable ? lsp_collect_diagnostic : lsp_ignore_diagnostic,
                         .diagnostic_data = cacheable ? &diagnostics : NULL,
                         .vet = cacheable, .vet_casts = &no_casts,
+                        .is_lsp = true,
                         .syntax_cache = requested->analysis_cache
                             ? &requested->analysis_cache->syntax : NULL,
                         .syntax_cache_readonly = !cacheable};

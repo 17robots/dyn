@@ -1,5 +1,4 @@
-#target(family: unix)
-
+#file(target(family: unix))
 use sync "std/sync"
 
 // Linux and macOS read the TZif database; the kernel files supply read_link.

@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory() as directory:
     project = work / 'app'
     project.mkdir()
     (project / 'blob.bin').write_bytes(b'Dyn!')
-    (project / 'main.dyn').write_text('''#raw
+    (project / 'main.dyn').write_text('''#file(raw)
 use "std/console"
 
 extern fn twice "asm_twice"(x: u64) u64

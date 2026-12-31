@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Production GLX swap-control dispatch and native drawable qualification."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -185,7 +185,7 @@ fn main(){
  restored()
 }
 '''
-NATIVE=r'''#raw
+NATIVE=r'''#file(raw)
 use window "vendor/window/x11"
 use errors "core/io"
 use io "core/io"
@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-swap-interval-') as directory:
  work=Path(directory)
  mock=work/'mock';mock.mkdir()
  source=(ROOT/'vendor/window/x11/swap_interval.dyn').read_text()
- source=source.replace('#raw\nextern fn swap_extensions "glXQueryExtensionsString"(display: rawptr, screen: i32) *const u8','')
+ source=source.replace('#file(raw)\nextern fn swap_extensions "glXQueryExtensionsString"(display: rawptr, screen: i32) *const u8','')
  (mock/'production.dyn').write_text(_with_raw(source))
  (mock/'main.dyn').write_text(_with_raw(MOCK))
  for flags in (['--debug'],['--release'],['--release','--opt-level','3']):

@@ -1,4 +1,4 @@
-#target(arch: riscv64, kernel: none)
+#file(target(arch: riscv64, kernel: none))
 // Calls from a supervisor-mode kernel to the SBI firmware (OpenSBI): the
 // timer, the console, hart state management and system reset. Each call is
 // one arch.ecall (a0-a5 the arguments, a6 the function, a7 the

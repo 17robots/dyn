@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 use "std/os/linux/sys"
 
 // readlinkat(AT_FDCWD, path, storage); path ends in a zero byte.

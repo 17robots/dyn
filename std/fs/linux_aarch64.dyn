@@ -1,5 +1,4 @@
-#target(kernel: linux, arch: aarch64)
-
+#file(target(kernel: linux, arch: aarch64))
 // O_DIRECTORY and O_NOFOLLOW; AArch64 does not use the generic values.
 const directory_flag: usize = 16384
 const no_follow_flag: usize = 32768

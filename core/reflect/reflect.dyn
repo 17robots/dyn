@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Reflection helpers over the builtin TypeInfo: #typeof describes a type,
 // and its kind is the builtin TypeKind.
 

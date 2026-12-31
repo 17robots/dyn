@@ -1,7 +1,6 @@
-#raw
+#file(raw, link("SDL3_mixer"))
 use io "core/io"
 use "vendor/sdl3"
-#link("SDL3_mixer")
 // SDL_mixer 3.2.4. Balance init/quit after destroying mixers and audio.
 // SDL owns these allocations. Destroy tracks before mixers; destroying a mixer
 // also destroys its remaining tracks. Track pointers then become invalid.

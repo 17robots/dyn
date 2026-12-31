@@ -1,5 +1,4 @@
-#raw
-#target(kernel: windows)
+#file(raw, target(kernel: windows))
 use c "core/c"
 use "std/net/socket"
 use win "std/os/windows"

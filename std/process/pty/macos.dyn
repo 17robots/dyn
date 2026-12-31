@@ -1,6 +1,4 @@
-#raw
-#target(kernel: darwin, processes: yes)
-#link("System")
+#file(raw, target(kernel: darwin, processes: yes), link("System"))
 use io "core/io"
 use "std/os/macos/sys"
 

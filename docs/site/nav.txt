@@ -56,6 +56,7 @@ Platforms & Native
   docs/guide/vendor.md  Vendor packages
   docs/guide/target-abi-notes.md  Target ABI notes
 Tooling & Policy
+  docs/guide/checkers.md  Pluggable type checkers
   docs/guide/tools.md  Tools
   docs/guide/packages.md  Packages
   docs/guide/debugging.md  Debugging

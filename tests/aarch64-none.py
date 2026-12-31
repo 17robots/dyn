@@ -79,7 +79,7 @@ def boot(image, *machine, semihosting=True):
 
 
 PROGRAMS = {
-    'hello': '''#raw
+    'hello': '''#file(raw)
 use "std/console"
 extern boot_dtb "dyn_boot_dtb": usize
 fn fib(n: u64) u64 {
@@ -121,7 +121,7 @@ fn main() {
   console.println("deep {}", deep(0))
 }
 ''',
-    'fault': '''#raw
+    'fault': '''#file(raw)
 use "std/console"
 fn main() {
   console.println("fault next")
@@ -130,7 +130,7 @@ fn main() {
   console.println("{}", p.*)
 }
 ''',
-    'status': '''#raw
+    'status': '''#file(raw)
 use "std/console"
 extern fn exit "dyn_exit"(status: i32)
 fn main() {
@@ -138,7 +138,7 @@ fn main() {
   exit(7)
 }
 ''',
-    'boot': '''#raw
+    'boot': '''#file(raw)
 use "std/console"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
@@ -156,7 +156,7 @@ fn main() {
   }
 }
 ''',
-    'hooks': '''#raw
+    'hooks': '''#file(raw)
 use "std/console"
 use arch "core/arch/aarch64"
 use stack "core/embedded/stack"

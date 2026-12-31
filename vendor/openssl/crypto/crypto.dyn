@@ -1,6 +1,4 @@
-#raw
-#target(kernel: linux)
-#link("crypto")
+#file(raw, target(kernel: linux), link("crypto"))
 use bytes "core/bytes"
 use core "core/crypto/core"
 

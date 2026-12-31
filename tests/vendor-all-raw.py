@@ -222,9 +222,9 @@ try:
             wav.writeframes(bytes([1,0,2,0,3,0,4,0]))
         for name, body in cases.items():
             module = manifest[name]['module']
-            imports = '#raw\nuse raw "vendor/' + module + '"\nuse "core/c"\n'
+            imports = '#file(raw)\nuse raw "vendor/' + module + '"\nuse "core/c"\n'
             if name in ('vulkan', 'opengl'):
-                imports += 'use "std/dynlib"\n#link("c")\n'
+                imports += 'use "std/dynlib"\n#file(link("c"))\n'
             if name == 'sdl3':
                 imports += 'fn event_filter(data: rawptr, event: *raw.SDL_Event) bool {\n_ = event\nreturn data != nil\n}\n'
             if name == 'opengl':

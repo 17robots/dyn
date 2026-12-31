@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-contextual-keywords-') as temporary
                         '--output', str(program)] + (['--release'] if release else []), check=True, timeout=120)
         result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
         assert result.returncode == 0 and result.stdout == 'ok\n', result
-    for word in ('packed', 'union'):
+    for word in ('packed', 'union', 'yield'):
         for source in (f'fn main() {{\n  {word} := 1\n  _ = {word}\n}}\n', f'struct S {{ {word}: i32 }}\nfn main() {{}}\n',
                        f'fn {word}() {{}}\nfn main() {{}}\n'):
             module = root / 'bad'

@@ -1,4 +1,4 @@
-#target(arch: aarch64, kernel: none)
+#file(target(arch: aarch64, kernel: none))
 // The basics of an Arm GICv2 interrupt controller: its distributor routes
 // and enables interrupts, each core's CPU interface signals them, and a
 // handler acknowledges an interrupt (its ID) and ends it. QEMU virt has a

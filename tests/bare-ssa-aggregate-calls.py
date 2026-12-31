@@ -13,7 +13,7 @@ TemporaryDirectory respects TMPDIR and removes fixtures even on failure.
 Missing executables explicitly SKIP; compilation/execution failures fail.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import importlib.util
 import os
 from pathlib import Path
@@ -55,7 +55,7 @@ for n in range(0,11):
    c+=f'{typ} c{name}({cp}{typ} x) {{ x.a+=1; return x; }}\nextern {typ} {name}({cp}{typ});\n'
    checks.append('{'+f'{typ} x={{0}},r={name}('+','.join([val]*n+['x'])+');if(r.a!=1)return 100;}')
 source+=r'''
-#raw
+#file(raw)
 state:Large
 extern fn checkcopy(x:Large,y:u32) u32
 pub fn changestate() u32 { state.a=999
@@ -73,7 +73,7 @@ names+=['changestate','isolation','rawid','rawsum','rawnest','rawtest']
 c+='extern unsigned isolation(void),rawtest(void);unsigned checkcopy(Large x,unsigned y){return x.a==11 && x.e==55 && y==3 ? 0:999;}\n'
 checks+=['if(isolation()!=0)return 101;','if(rawtest()!=66)return 102;']
 source+=r'''
-#raw
+#file(raw)
 extern fn craw_addr() rawptr
 pub fn rawforeign(x:[3]u32) [3]u32 { return #cast(fn([3]u32) [3]u32,craw_addr())(x) }
 extern fn touch(p:rawptr)
@@ -99,7 +99,7 @@ source+=f'pub fn capacitycallee({pars}) Large {{ return Large{{a:#cast(u64,a0),b
 names+=['capacitycallee','capacitycall']
 c+='extern unsigned long long capacitycall(void*);extern void capacitycallee(void);\n'
 checks+=['if(capacitycall((void*)capacitycallee)!=510)return 107;']
-source+='#raw\nextern fn oracle() u32\nfn main() { n:=oracle()\nif n!=0 { console.println("BAD {}",n)\n#panic("oracle") }\nconsole.print("ABI OK\\n") }\n'
+source+='#file(raw)\nextern fn oracle() u32\nfn main() { n:=oracle()\nif n!=0 { console.println("BAD {}",n)\n#panic("oracle") }\nconsole.print("ABI OK\\n") }\n'
 c+='unsigned oracle(void){'+''.join(checks)+'return 0;}\n'
 
 

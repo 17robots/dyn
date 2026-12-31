@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Reflection memory-read helpers for core/fmt.
 
 struct ReflectedSliceHeader {

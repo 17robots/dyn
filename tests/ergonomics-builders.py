@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use "core/fmt"
 use "core/strings"
 use json "core/encoding/json"

@@ -1,3 +1,3 @@
-#target(kernel: windows)
+#file(target(kernel: windows))
 const library_path: str = "kernel32.dll"
 const symbol_name: str = "lstrlenA"

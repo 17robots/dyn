@@ -1,6 +1,4 @@
-#raw
-#target(family: unix, arch: aarch64)
-
+#file(raw, target(family: unix, arch: aarch64))
 extern fn fiber_boot "dyn_fiber_boot"()
 
 // The frame dyn_fiber_switch loads first: x19 = fiber_main, x20 = f,

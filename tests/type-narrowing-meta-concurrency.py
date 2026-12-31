@@ -17,11 +17,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
 
-GOOD_SOURCE = '''#raw
+GOOD_SOURCE = '''#file(raw)
 use "core/math"
 use "core/sync/atomic"
 use "std/console"
 use "std/sync"
+use "std/sync_check"
 use "std/thread"
 
 // --- Phase 1: Generic narrowing & exhaustive case T ---
@@ -96,9 +97,33 @@ const BOSS_PACKET_ID: u16 = #metaof(Boss, Packet).id
 const BOSS_TAG: str = #metaof(Boss, Packet).tag
 const HEALTH_MAX: i32 = #metaof(Health, Range).max
 
-fn send_packet<T: struct & Send & #meta(Packet)>(pkt: T) u16 {
+fn send_packet<T: struct & #has_meta(Packet) & #has_meta(Replicated) #meta(sync_check.Send)>(pkt: T) u16 {
   #assert(#metaof(T, Packet).reliable)
   return #metaof(pkt, Packet).id
+}
+
+struct ItemTag { weight: i32 }
+struct FieldNote { label: str }
+struct Payload #meta(ItemTag{ weight: 42 }) { id: u64 }
+struct Wrapped<T: #has_meta(ItemTag) #meta(sync_check.Send)> #meta(Packet{ id: 11, reliable: true, tag: "wrap", scale: 2.0 }, Replicated) {
+  val: T #meta(FieldNote{ label: "inner" }),
+}
+
+fn inspect_wrapped<T: struct & #has_meta(Packet) & #has_meta(Replicated)>(x: T) i32 {
+  total: i32 = #cast(i32, #metaof(T, Packet).id)
+  #if #has_meta(x.val, ItemTag) {
+    total += #metaof(x.val, ItemTag).weight
+  }
+  #for f in #typeof(T).fields {
+    #if #has_meta(f, FieldNote) {
+      #assert(#metaof(f, FieldNote).label == "inner")
+    }
+    type FieldT = #type(f.type_id)
+    #if #has_meta(FieldT, ItemTag) {
+      total += #metaof(FieldT, ItemTag).weight
+    }
+  }
+  return total
 }
 
 fn add_i32<T: math.Int>(a, b: T) T {
@@ -158,31 +183,26 @@ fn main() {
     sum_hp,
     HEALTH_MAX)
 
-  // Runtime reflection via lazy TypeInfo.meta
-  info := #typeof(Boss)
-  struct_metas: i32 = 0
+  // Compile-time metadata inspection via #has_meta / #metaof (the one reflection path)
   hp_max: i32 = -1
   armor_max: i32 = -1
-  zero_size_tags: i32 = 0
-  for m in info.meta {
-    if m.field_index == -1 {
-      struct_metas += 1
+  replicated_fields: i32 = 0
+  #for f in #typeof(Boss).fields {
+    #if #has_meta(f, Replicated) {
+      replicated_fields += 1
     }
-    if m.type_id == #typeof(Replicated).id {
-      if m.ptr == nil {
-        zero_size_tags += 1
-      }
-    }
-    if m.type_id == #typeof(Range).id {
-      r := (#cast(*const Range, m.ptr)).*
-      if m.field_index == 0 {
-        hp_max = r.max
-      } else if m.field_index == 1 {
-        armor_max = r.max
+    #if #has_meta(f, Range) {
+      #if f.name == "hp" {
+        hp_max = #metaof(f, Range).max
+      } else #if f.name == "armor" {
+        armor_max = #metaof(f, Range).max
       }
     }
   }
-  console.println("meta: {} {} {} {}", struct_metas, hp_max, armor_max, zero_size_tags)
+  console.println("meta: {} {} {} {}",
+    if #has_meta(Boss, Packet) && #has_meta(Boss, Replicated) { 2 } else { 0 },
+    hp_max, armor_max,
+    replicated_fields + (if #has_meta(Boss, Replicated) { 1 } else { 0 }))
 
   // Phase 2 checks: spawn_owned + spawn_shared + channel<T: Send> + with_lock
   region r {
@@ -202,7 +222,8 @@ fn main() {
     thread.join(s2) catch { return }
     c_val := atomic.load_u64(&shared.counter, atomic.Acquire)
     t_val := sync.with_lock(&shared.total, read_total)
-    console.println("p2: {} {} {}", got, c_val, t_val)
+    w_val := inspect_wrapped(Wrapped<Payload>{ val: Payload{ id: 1 } })
+    console.println("p2: {} {} {} {}", got, c_val, t_val, w_val)
   }
 }
 '''
@@ -211,7 +232,7 @@ EXPECTED = (
     'p1: 42 12.5 4 42 99 3 3\n'
     'p3: 7 boss 1.5 7 105 100\n'
     'meta: 2 100 50 3\n'
-    'p2: 42 2 20\n'
+    'p2: 42 2 20 95\n'
 )
 
 NEGATIVE_CASES = [
@@ -245,10 +266,25 @@ NEGATIVE_CASES = [
         'use "std/thread"\nstruct BadShared { count: i32 }\nfn work(s: *const BadShared) {}\nfn main() {\n  region r {\n    s := BadShared{ count: 0 }\n    _ = thread.spawn_shared(work, &s, thread.SpawnOptions{}) catch { return }\n  }\n}\n',
         'is not Sync',
     ),
-    # 7. #meta constraint rejects struct missing required metadata
+    # 7. #has_meta constraint rejects struct missing required metadata
     (
-        'struct Tag {}\nstruct Plain { x: i32 }\nfn need<T: struct & #meta(Tag)>(v: T) {}\nfn main() { need(Plain{ x: 1 }) }\n',
+        'struct Tag {}\nstruct Plain { x: i32 }\nfn need<T: struct & #has_meta(Tag)>(v: T) {}\nfn main() { need(Plain{ x: 1 }) }\n',
         '#meta',
+    ),
+    # 7b. old #meta(...) in type constraints gives clear migration error
+    (
+        'struct Tag {}\nfn need<T: #meta(Tag)>(v: T) {}\nfn main() {}\n',
+        'replaced by #has_meta',
+    ),
+    # 7c. #meta(...) before ':' on a type parameter is rejected in favor of trailing position
+    (
+        'struct Tag {}\nfn need<T #meta(Tag): struct>(v: T) {}\nfn main() {}\n',
+        'put type constraints before `#meta(...)`',
+    ),
+    # 7d. comma-separated #has_meta(A, B) in type constraints is rejected in favor of `&`
+    (
+        'struct A {}\nstruct B {}\nfn need<T: #has_meta(A, B)>(v: T) {}\nfn main() {}\n',
+        'combine multiple with `&`',
     ),
     # 8. Smart hint when accessing metadata field directly on value (s.id -> #metaof)
     (
@@ -295,8 +331,10 @@ with tempfile.TemporaryDirectory(prefix='dyn-p123-') as temporary:
         assert checked.returncode != 0, f'case {idx} unexpectedly succeeded:\n{src}'
         assert expected_msg in checked.stderr, f'case {idx} expected {expected_msg!r} in:\n{checked.stderr}'
 
-    # Verify LSP support for #meta/#metaof, <T: Send>, and clean inlay hints
-    lsp_src = '''struct Range {
+    # Verify LSP support for #meta/#metaof, <T: struct>, and clean inlay hints
+    lsp_src = '''use "std/sync_check"
+
+struct Range {
   min: f32,
   max: f32,
 }
@@ -308,7 +346,7 @@ struct Particle #meta(Range{ min: 0.0, max: 10.0 }) {
   hp: Health #meta(Range{ min: 0.0, max: 1.0 }),
 }
 
-fn check_send<T: Send>(x: T) T {
+fn check_send<T: struct #meta(sync_check.Send)>(x: T) T {
   return x
 }
 
@@ -319,7 +357,7 @@ fn main() {
     r := #metaof(Health, Range)
     _ = xs.len
     _ = r.max
-    _ = check_send(42)
+    _ = check_send(Particle{ x: 1.0, hp: 1.0 })
   }
 }
 '''
@@ -346,7 +384,7 @@ fn main() {
         {'jsonrpc': '2.0', 'id': 4, 'method': 'textDocument/hover', 'params': {'textDocument': {'uri': uri}, 'position': fpos('struct Particle', 'Particle')}},
         {'jsonrpc': '2.0', 'id': 5, 'method': 'textDocument/hover', 'params': {'textDocument': {'uri': uri}, 'position': fpos('type Health', 'Health')}},
         {'jsonrpc': '2.0', 'id': 6, 'method': 'textDocument/hover', 'params': {'textDocument': {'uri': uri}, 'position': fpos('r := #metaof', 'r')}},
-        {'jsonrpc': '2.0', 'id': 7, 'method': 'textDocument/completion', 'params': {'textDocument': {'uri': uri}, 'position': {'line': fpos('fn check_send')['line'], 'character': lines[fpos('fn check_send')['line']].index('Send')}}},
+        {'jsonrpc': '2.0', 'id': 7, 'method': 'textDocument/completion', 'params': {'textDocument': {'uri': uri}, 'position': {'line': fpos('fn check_send')['line'], 'character': lines[fpos('fn check_send')['line']].index('struct')}}},
         {'jsonrpc': '2.0', 'id': 8, 'method': 'textDocument/inlayHint', 'params': {'textDocument': {'uri': uri}, 'range': {'start': {'line': 0, 'character': 0}, 'end': {'line': len(lines), 'character': 0}}}},
         {'jsonrpc': '2.0', 'id': 999, 'method': 'shutdown'},
         {'jsonrpc': '2.0', 'method': 'exit'},
@@ -367,7 +405,7 @@ fn main() {
     assert 'variable r: Range' in resps[6]['contents']['value'], resps[6]
     c_items = resps[7]['items'] if isinstance(resps[7], dict) else resps[7]
     c_labels = {it['label'] for it in c_items}
-    assert {'Send', 'Sync', 'struct', 'enum', '#meta'}.issubset(c_labels), c_labels
+    assert {'struct', 'enum', '#has_meta'}.issubset(c_labels), c_labels
     hint_labels = [h['label'] for h in resps[8]]
     assert ': Range' in hint_labels, hint_labels
     assert 'hdr:' not in hint_labels and 'old_ptr:' not in hint_labels, hint_labels

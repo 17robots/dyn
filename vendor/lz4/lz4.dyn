@@ -1,8 +1,7 @@
-#raw
+#file(raw, link("lz4"))
 use bytes "core/bytes"
 use io "core/io"
 use parse "core/parse"
-#link("lz4")
 // Raw LZ4 blocks, not the framed format. Caller supplies the decompressed bound.
 // Buffers must not overlap. Failure may modify destination; discard its contents.
 // The library gives no reason beyond its return code, which is dropped.

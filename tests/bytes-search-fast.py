@@ -7,7 +7,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn')).resolve())
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use sys "std/os/linux/sys"
 use bytes "core/bytes"
 fn expect(ok: bool) { if !ok { #panic("byte search differential") } }

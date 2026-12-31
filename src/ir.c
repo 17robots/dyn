@@ -446,7 +446,7 @@ static bool validate_ir_range(const DynIrProgram *ir, size_t e0, size_t e1, size
     size_t range_limit = ((e->kind == DYN_EXPR_CATCH && e->boolean) ||
                           e->kind == DYN_EXPR_IF || e->kind == DYN_EXPR_CASE)
                              ? ir->child_count : ir->item_count;
-    if (e->type == DYN_TYPE_INFER || e->type == DYN_TYPE_ERROR || !valid_expr_id(ir, e->left) || !valid_expr_id(ir, e->right) || (size_t)e->item_start + e->item_count > range_limit) return false;
+    if (e->type == DYN_TYPE_INFER || e->type == DYN_TYPE_ERROR || !valid_expr_id(ir, e->left) || !valid_expr_id(ir, e->right) || (e->item_count && (size_t)e->item_start + e->item_count > range_limit)) return false;
     if (e->kind == DYN_EXPR_NAME && e->integer >= ir->local_count) return false;
     if (e->kind == DYN_EXPR_GLOBAL && e->integer >= ir->global_count) return false;
     if (e->kind == DYN_EXPR_CALL && e->integer >= ir->function_count) return false;
@@ -1295,6 +1295,36 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->functions[i].variadic_type = lower_type(a, a->functions[i].variadic_type);
     ir->functions[i].math_intrinsic = proofs ? math_identity(source, ir, &ir->functions[i]) : DYN_MATH_INTRINSIC_NONE;
     uint32_t fn_mod = dyn_source_module_at(source, a->functions[i].name.start_byte);
+    {
+      const char *chk_sym = getenv("DYN_CHECKER_SYMBOL");
+      if (chk_sym && chk_sym[0]) {
+        bool in_root = source->modules.count == 0 ||
+                       (fn_mod < source->modules.count && source->modules.modules[fn_mod].is_root);
+        if (in_root && a->functions[i].is_public &&
+            !a->functions[i].foreign && !a->functions[i].is_generic) {
+          const char *suffix = NULL;
+          if (a->functions[i].param_count == 1 && strcmp(ir->functions[i].name, "check") == 0)
+            suffix = "";
+          else if (a->functions[i].param_count == 1 && strcmp(ir->functions[i].name, "vet") == 0)
+            suffix = "_vet";
+          else if (a->functions[i].param_count == 0 && strcmp(ir->functions[i].name, "triggers") == 0)
+            suffix = "_triggers";
+          if (suffix) {
+            size_t slen = strlen(chk_sym) + strlen(suffix);
+            char *lsym = ir_arena_alloc(ir, slen + 1);
+            if (lsym) {
+              snprintf(lsym, slen + 1, "%s%s", chk_sym, suffix);
+              ir->functions[i].link_name = lsym;
+              ir->functions[i].exported = true;
+            }
+          }
+        }
+        /* Localize every non-exported, non-foreign function so pre-linked checker
+           objects export only their checker entry points with zero symbol collisions. */
+        if (!ir->functions[i].exported && !ir->functions[i].foreign)
+          ir->functions[i].is_public = false;
+      }
+    }
     if (!(ir->functions[i].symbol = ir_symbol(ir, source, fn_mod, ir->functions[i].name, ir->functions[i].link_name,
                                               ir->functions[i].foreign || ir->functions[i].exported))) {
       free(instance_names.slots);
@@ -1347,6 +1377,11 @@ static bool lower_ir(const DynAstProgram *a, const DynSource *source, DynIrProgr
     ir->globals[i].is_const = a->globals[i].is_const;
     ir->globals[i].foreign = a->globals[i].foreign;
     ir->globals[i].is_public = a->globals[i].is_public;
+    {
+      const char *chk_sym = getenv("DYN_CHECKER_SYMBOL");
+      if (chk_sym && chk_sym[0] && !ir->globals[i].foreign)
+        ir->globals[i].is_public = false;
+    }
     ir->globals[i].is_thread_local = a->globals[i].is_thread_local;
     ir->globals[i].module_owner = a->globals[i].module_owner;
     ir->globals[i].alignment = a->globals[i].explicit_align;

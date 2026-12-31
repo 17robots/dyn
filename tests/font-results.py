@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic TrueType outlines and independent coverage/metadata oracles."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import shutil
@@ -51,7 +51,7 @@ def fixture(long_loca=False, cmap12=False):
         body += data; offset += len(data)
     return u32(0x10000)+u16(len(tables))+b'\0'*6+directory+body,positions
 
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use font "core/font"
 use ui_font "core/ui/font"
 use ui "core/ui"

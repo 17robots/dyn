@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Independent search oracles, arena retention and release optimization controls."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os, random, subprocess, tempfile, platform, shutil
 from pathlib import Path
 DYN = str(Path(os.environ.get('DYN', './build/dyn-release.exe' if os.name == 'nt' else './build/dyn-release')).resolve())
@@ -12,7 +12,7 @@ def run(*args, ok=True, **kwargs):
 with tempfile.TemporaryDirectory(prefix='dyn-performance-') as directory:
     root = Path(directory); src=root/'src'; src.mkdir()
     body=['use bytes "core/bytes"', 'use search "core/bytes/search"', 'use t "std/testing"',
-          '''#raw
+          '''#file(raw)
 use chain "core/container/chain"
 use hash "core/hash"
 use io "core/io"

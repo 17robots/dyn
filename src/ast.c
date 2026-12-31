@@ -794,7 +794,7 @@ bool ast_report_reserved_name(DynSpan name, const DynSource *s, unsigned *errors
   text += prefix;
   n -= prefix;
   char message[160];
-  static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind", "TypeMeta"};
+  static const char *types[] = {"TypeInfo", "TypeMember", "TypeKind"};
   for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
     if (n == strlen(types[i]) && !memcmp(text, types[i], n)) {
       snprintf(message, sizeof(message), "%s is a builtin type, used by #typeof; choose another name", types[i]);
@@ -1232,9 +1232,12 @@ void dyn_ast_program_free(DynAstProgram *a) {
   free(a->fallible_cache);
   free(a->constraint_types);
   free(a->constraint_metas);
+  free(a->stmt_aliases);
+  free(a->type_arg_aliases);
   free(a->anon_fn_ids);
   free(a->type_set_members);
   free(a->metas);
+  free(a->file_metas);
   free(a->comptime_nodes);
   free(a->comptime_vets);
   memset(a, 0, sizeof(*a));
@@ -1351,7 +1354,6 @@ static void fill_instances(DynAstProgram *a) {
     a->structs[i].field_count = model.field_count;
     a->structs[i].meta_start = model.meta_start;
     a->structs[i].meta_count = model.meta_count;
-    a->structs[i].is_trusted_sync = model.is_trusted_sync;
   }
   a->instances_filled = (uint32_t)a->struct_count;
   }
@@ -1815,6 +1817,10 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
   fn.param_count = 0;
   fn.region_local_id = UINT32_MAX;
   fn.return_type = dyn_ast_substitute(a, g.return_pattern, args);
+  fn.return_alias = g.return_alias;
+  fn.meta_start = g.meta_start;
+  fn.meta_count = g.meta_count;
+  fn.metas_checked = false;
   if (g.variadic) {
     fn.variadic = true;
     fn.variadic_name = g.variadic_name;
@@ -1829,7 +1835,8 @@ uint32_t dyn_ast_instantiate(DynAstProgram *a, const DynSource *s, uint32_t gene
       return UINT32_MAX;
     a->params[a->param_count++] = (DynAstParam){
         .name = p.name, .type = dyn_ast_substitute(a, p.pattern, args),
-        .local_id = UINT32_MAX};
+        .local_id = UINT32_MAX, .meta_start = p.meta_start, .meta_count = p.meta_count,
+        .source_alias = p.source_alias};
     ++fn.param_count;
   }
   DynAstInstance instance = {.generic = generic, .function = (uint32_t)a->function_count,
@@ -2109,6 +2116,7 @@ static bool lower_declarations(DynSpan root, const DynSource *s, DynAstProgram *
   a->instance_source = s;
   bool declarations_ok = ast_compact_add_enum_names(s, a, errors) &&
       ast_compact_add_struct_names(s, a, errors) && ast_compact_add_alias_names(s, a, errors) &&
+      ast_compact_collect_file_metas(s, a, errors) &&
       ast_compact_add_struct_fields(s, a, errors) && ast_compact_add_enum_variants(s, a, errors) &&
       compact_close_structs(a) &&
       compute_layouts_v2(a, s, errors) && compact_open_late_instances(a) && ast_compact_add_globals(s, a, errors, &globals) &&

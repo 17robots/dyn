@@ -1,6 +1,6 @@
+#file(target(kernel: linux))
 use io "core/io"
 use "std/os/linux/sys"
-#target(kernel: linux)
 
 // A descriptor, or a negative code: -36 for a path that cannot be passed.
 fn open_flags_long(path: []const u8, flags: usize, mode: usize) isize {

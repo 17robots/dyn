@@ -7,7 +7,7 @@ import sys
 import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT/'build'/('dyn-release.exe' if os.name == 'nt' else 'dyn-release'))).resolve())
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use "std/sync"
 use "std/thread"
 struct Shared {

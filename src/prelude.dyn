@@ -14,9 +14,8 @@
 // has_region_ptr: a value holds a borrowed '*region' / '[]region' handle at
 // any depth (distinct from an owned 'mem: region' field movable with '#take').
 enum TypeKind { Invalid, Void, Bool, Integer, Float, Pointer, Array, Slice, Struct, Enum, Function, Rawptr, Any, String, DynArray, Map, Region, Union, Simd }
-struct TypeMeta { field_index: i32, type_id: u64, ptr: rawptr }
 struct TypeMember { name: str, type_id: u64, value: u64 }
-struct TypeInfo { id: u64, kind: TypeKind, name: str, size: usize, alignment: usize, signed: bool, element_id: u64, key_id: u64, length: usize, is_const: bool, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool, unique_bytes: bool, has_region_ptr: bool, meta: []const TypeMeta }
+struct TypeInfo { id: u64, kind: TypeKind, name: str, size: usize, alignment: usize, signed: bool, element_id: u64, key_id: u64, length: usize, is_const: bool, fields: []const TypeMember, variants: []const TypeMember, arguments: []const TypeMember, has_pointers: bool, nocopy: bool, unique_bytes: bool, has_region_ptr: bool }
 
 // The TypeInfo of every type the program boxes into any, and of the types
 // inside them, sorted by id. The compiler fills it in after checking the
@@ -589,9 +588,9 @@ fn dyn_builtin_round_wide(dyn_builtin_negative: bool, dyn_builtin_high_value: u6
   return dyn_builtin_result
 }
 
-// Hardware SIMD builtins (#simd_min, #simd_max, #simd_shuffle, #simd_lookup,
-// #simd_eq, #simd_lt, #simd_movemask). Native x86-64/AArch64 emit hardware
-// vector instructions directly; these bodies run everywhere else.
+// Hardware SIMD builtin (#simd(.min | .max | .shuffle | .lookup | .eq | .lt |
+// .movemask, ...)). Native x86-64/AArch64 emit hardware vector instructions
+// directly; these bodies run everywhere else.
 fn dyn_builtin_simd_min<T>(dyn_builtin_a, dyn_builtin_b: T) T {
   #case T {
     f32x4, i32x4, u32x4 => {
@@ -622,7 +621,7 @@ fn dyn_builtin_simd_min<T>(dyn_builtin_a, dyn_builtin_b: T) T {
       }
       return dyn_builtin_out
     }
-    _ => { #assert(false, "#simd_min requires a 128-bit SIMD vector type") }
+    _ => { #assert(false, "#simd(.min, ...) requires a 128-bit SIMD vector type") }
   }
 }
 
@@ -656,7 +655,7 @@ fn dyn_builtin_simd_max<T>(dyn_builtin_a, dyn_builtin_b: T) T {
       }
       return dyn_builtin_out
     }
-    _ => { #assert(false, "#simd_max requires a 128-bit SIMD vector type") }
+    _ => { #assert(false, "#simd(.max, ...) requires a 128-bit SIMD vector type") }
   }
 }
 
@@ -671,7 +670,7 @@ fn dyn_builtin_simd_shuffle<T>(dyn_builtin_a, dyn_builtin_b: T, dyn_builtin_i0, 
       }
       return dyn_builtin_out
     }
-    _ => { #assert(false, "#simd_shuffle requires f32x4, i32x4 or u32x4") }
+    _ => { #assert(false, "#simd(.shuffle, ...) requires f32x4, i32x4 or u32x4") }
   }
 }
 
@@ -684,7 +683,7 @@ fn dyn_builtin_simd_eq<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
       }
       return dyn_builtin_out
     }
-    _ => { #assert(false, "#simd_eq requires a 128-bit SIMD vector type") }
+    _ => { #assert(false, "#simd(.eq, ...) requires a 128-bit SIMD vector type") }
   }
 }
 
@@ -697,7 +696,7 @@ fn dyn_builtin_simd_lt<T>(dyn_builtin_a, dyn_builtin_b: T) u32x4 {
       }
       return dyn_builtin_out
     }
-    _ => { #assert(false, "#simd_lt requires a 128-bit SIMD vector type") }
+    _ => { #assert(false, "#simd(.lt, ...) requires a 128-bit SIMD vector type") }
   }
 }
 
@@ -832,7 +831,7 @@ fn dyn_builtin_simd_movemask<T>(dyn_builtin_v: T) u32 {
       if (#bitcast(u64, dyn_builtin_v[1]) & 0x8000000000000000) != 0 { dyn_builtin_bits = dyn_builtin_bits | 2 }
       return dyn_builtin_bits
     }
-    _ => { #assert(false, "#simd_movemask requires a 128-bit SIMD vector type") }
+    _ => { #assert(false, "#simd(.movemask, ...) requires a 128-bit SIMD vector type") }
   }
 }
 

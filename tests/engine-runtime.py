@@ -10,7 +10,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DYN = os.environ.get('DYN', str(ROOT / 'build/dyn-release'))
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
 
-SRC = r'''#raw
+SRC = r'''#file(raw)
 use "std/thread/pool"
 use "std/profile"
 use "std/sync"

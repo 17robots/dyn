@@ -1,5 +1,4 @@
-#target(arch: aarch64, float: none)
-
+#file(target(arch: aarch64, float: none))
 // --no-float: the AES instructions use vector registers; aesgcm.dyn computes
 // every block.
 fn accelerated() bool {

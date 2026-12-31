@@ -1,4 +1,4 @@
-#target(kernel: browser)
+#file(target(kernel: browser))
 fn native_clock(_monotonic: bool) Instant {
   return Instant{}
 }

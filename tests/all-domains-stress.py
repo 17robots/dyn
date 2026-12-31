@@ -7,7 +7,7 @@
 - std/dynlib/reload recursive abi_hash + core/encoding/json #meta(Skip/Name/OmitEmpty)
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 import pathlib
 import subprocess
@@ -38,7 +38,7 @@ typedef struct EngineEvent {
 } EngineEvent;
 '''
 
-MAIN_SRC = r'''#raw
+MAIN_SRC = r'''#file(raw)
 use "core/math"
 use "core/math/complex"
 use "core/math/decimal"

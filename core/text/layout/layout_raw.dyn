@@ -1,7 +1,7 @@
-#raw
-// Typed generic constructor for layout.Font without requiring #raw at call sites.
+#file(raw)
+// Typed generic constructor for layout.Font without requiring #file(raw) at call sites.
 
-// Constructs a layout Font from a typed state pointer and metric callbacks without #raw.
+// Constructs a layout Font from a typed state pointer and metric callbacks without #file(raw).
 pub fn font<C>(
   data: *C,
   advance: fn(*C, u32) f64,

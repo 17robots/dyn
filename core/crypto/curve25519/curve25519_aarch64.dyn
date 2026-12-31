@@ -1,6 +1,4 @@
-#raw
-#target(arch: aarch64)
-
+#file(raw, target(arch: aarch64))
 // Each product: mul and umulh give its low and high words; adds and cset add
 // the low word to the column's with its carry, and two adds the high words.
 // The sums go to p and q first: an #asm instruction does not read a variable

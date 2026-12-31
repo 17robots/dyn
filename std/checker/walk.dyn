@@ -1,0 +1,161 @@
+// Reusable AST view, slice accessors, walker, and per-function local state helpers for pluggable checkers.
+
+// Bundled flat read-only AST views (built lazily once per compilation, shared across threads).
+pub struct AstView {
+  fns: []const FnInfo,
+  locals: []const LocalInfo,
+  stmts: []const StmtInfo,
+  exprs: []const ExprInfo,
+  children: []const u32,
+  item_exprs: []const u32,
+}
+
+pub fn ast_view(ctx: *const Context) AstView {
+  return AstView{
+    fns: fns(ctx),
+    locals: locals(ctx),
+    stmts: stmts(ctx),
+    exprs: exprs(ctx),
+    children: children(ctx),
+    item_exprs: item_exprs(ctx),
+  }
+}
+
+pub fn fn_body(v: *const AstView, fid: u32) []const u32 {
+  if #cast(usize, fid) >= v.fns.len { return v.children[0..0] }
+  fi := v.fns[fid]
+  if fi.body_count == 0 { return v.children[0..0] }
+  return v.children[fi.body_start..fi.body_start + fi.body_count]
+}
+
+pub fn stmt_body(v: *const AstView, sid: u32) []const u32 {
+  if #cast(usize, sid) >= v.stmts.len { return v.children[0..0] }
+  st := v.stmts[sid]
+  if st.body_count == 0 { return v.children[0..0] }
+  return v.children[st.body_start..st.body_start + st.body_count]
+}
+
+pub fn stmt_else(v: *const AstView, sid: u32) []const u32 {
+  if #cast(usize, sid) >= v.stmts.len { return v.children[0..0] }
+  st := v.stmts[sid]
+  if st.else_count == 0 { return v.children[0..0] }
+  return v.children[st.else_start..st.else_start + st.else_count]
+}
+
+pub fn expr_args(v: *const AstView, eid: u32) []const u32 {
+  if eid == NO_EXPR || #cast(usize, eid) >= v.exprs.len { return v.item_exprs[0..0] }
+  e := v.exprs[eid]
+  if e.extra2 == 0 || (e.flags & EXPR_FLAG_HAS_BLOCK) != 0 { return v.item_exprs[0..0] }
+  return v.item_exprs[e.item_start..e.item_start + e.extra2]
+}
+
+pub fn expr_root_local(v: *const AstView, eid: u32) u32 {
+  cur := eid
+  for _ in 0..64 {
+    if cur == NO_EXPR || #cast(usize, cur) >= v.exprs.len { return NO_EXPR }
+    e := v.exprs[cur]
+    if e.kind == EXPR_LOCAL { return e.extra }
+    if e.kind == EXPR_FIELD || e.kind == EXPR_INDEX || e.kind == EXPR_SLICE ||
+      e.kind == EXPR_CONVERT || e.kind == EXPR_CAST || e.kind == EXPR_TRY || e.kind == EXPR_CATCH {
+      cur = e.left
+      continue
+    }
+    if e.kind == EXPR_UNARY && (e.op == OP_ADDR || e.op == OP_DEREF) {
+      cur = e.left
+      continue
+    }
+    return NO_EXPR
+  }
+  return NO_EXPR
+}
+
+pub fn bytes_eq_str(data: []const u8, s: str) bool {
+  sb := #cast([]const u8, s)
+  if data.len != sb.len { return false }
+  for i in 0..data.len {
+    if data[i] != sb[i] { return false }
+  }
+  return true
+}
+
+pub fn meta_str_eq(ctx: *const Context, kind: u32, id: u32, sub_idx: u32,
+  tag_id: u32, field_idx: u32, expected: str) bool {
+  buf: [128]u8
+  n := meta_str_field_nth_to(ctx, kind, id, sub_idx, tag_id, 0, field_idx, buf[0..128])
+  if n == NO_EXPR || n > 128 { return false }
+  return bytes_eq_str(buf[0..n], expected)
+}
+
+// Per-function local state slice indexed by (local_id - start), preventing O(N^2) whole-program snapshots.
+pub struct LocalMap<T> {
+  start: u32,
+  count: u32,
+  items: []T,
+}
+
+pub fn local_map<T>(finfo: *const FnInfo, backing: []T, init_val: T) LocalMap<T> {
+  slice := backing[0..#cast(usize, finfo.local_count)]
+  for i in 0..slice.len { slice[i] = init_val }
+  return LocalMap<T>{ start: finfo.local_start, count: finfo.local_count, items: slice }
+}
+
+pub fn local_slot<T>(m: *const LocalMap<T>, local_id: u32) u32 {
+  if local_id < m.start { return NO_EXPR }
+  idx := local_id - m.start
+  if idx >= m.count { return NO_EXPR }
+  return idx
+}
+
+pub fn local_get<T>(m: *const LocalMap<T>, local_id: u32, fallback: T) T {
+  slot := local_slot(m, local_id)
+  if slot == NO_EXPR { return fallback }
+  return m.items[slot]
+}
+
+pub fn local_set<T>(m: *LocalMap<T>, local_id: u32, val: T) {
+  slot := local_slot(m, local_id)
+  if slot != NO_EXPR { m.items[slot] = val }
+}
+
+// Generic AST walkers: pass any typed state pointer and callbacks (return false to skip children).
+pub fn walk_expr<S>(ctx: *const Context, eid: u32, state: *S,
+  on_expr: fn(*S, *const Context, u32, *const ExprInfo) bool) {
+  if eid == NO_EXPR { return }
+  e := expr_info(ctx, eid)
+  if !on_expr(state, ctx, eid, &e) { return }
+  if e.left != NO_EXPR { walk_expr(ctx, e.left, state, on_expr) }
+  if e.right != NO_EXPR { walk_expr(ctx, e.right, state, on_expr) }
+  for i in 0..item_count(&e) {
+    walk_expr(ctx, expr_item(ctx, eid, i), state, on_expr)
+  }
+}
+
+pub fn walk_stmt<S>(ctx: *const Context, sid: u32, state: *S,
+  on_stmt: fn(*S, *const Context, u32, *const StmtInfo) bool,
+  on_expr: fn(*S, *const Context, u32, *const ExprInfo) bool) {
+  st := stmt_info(ctx, sid)
+  if !on_stmt(state, ctx, sid, &st) { return }
+  if st.expr != NO_EXPR { walk_expr(ctx, st.expr, state, on_expr) }
+  if st.target != NO_EXPR { walk_expr(ctx, st.target, state, on_expr) }
+  for i in 0..st.body_count {
+    walk_stmt(ctx, stmt_body_child(ctx, sid, i), state, on_stmt, on_expr)
+  }
+  for i in 0..st.else_count {
+    walk_stmt(ctx, stmt_else_child(ctx, sid, i), state, on_stmt, on_expr)
+  }
+  for a in 0..st.case_arm_count {
+    bc := stmt_case_arm_body_count(ctx, sid, a)
+    for j in 0..bc {
+      walk_stmt(ctx, stmt_case_arm_body_child(ctx, sid, a, j), state, on_stmt, on_expr)
+    }
+  }
+}
+
+pub fn walk_fn<S>(ctx: *const Context, fid: u32, state: *S,
+  on_stmt: fn(*S, *const Context, u32, *const StmtInfo) bool,
+  on_expr: fn(*S, *const Context, u32, *const ExprInfo) bool) {
+  finfo := fn_info(ctx, fid)
+  for i in 0..finfo.body_count {
+    walk_stmt(ctx, fn_body_stmt(ctx, fid, i), state, on_stmt, on_expr)
+  }
+}

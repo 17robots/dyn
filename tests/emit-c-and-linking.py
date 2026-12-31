@@ -4,7 +4,7 @@
 - --emit-header generates a valid C11 header for export fn & structs/enums
 - Windows MSVC .lib resolution and macOS .framework bundle resolution"""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import shutil

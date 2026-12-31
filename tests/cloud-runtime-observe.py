@@ -21,7 +21,7 @@ if not Path(DYN).exists():
     DYN = str(Path(ROOT / 'build/dyn-release').resolve())
 ENV = {**os.environ, 'DYN_SDK': str(ROOT)}
 
-MAIN_SRC = r'''#raw
+MAIN_SRC = r'''#file(raw)
 use atomic "core/sync/atomic"
 use fmt "core/fmt"
 use io "core/io"

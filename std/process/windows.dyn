@@ -1,5 +1,4 @@
-#raw
-#target(kernel: windows)
+#file(raw, target(kernel: windows))
 use c "core/c"
 use io "core/io"
 use "std/console"

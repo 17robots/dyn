@@ -1,5 +1,4 @@
-#raw
-#target(kernel: windows)
+#file(raw, target(kernel: windows))
 use "core/io"
 
 pub extern fn standard_handle "dyn_stdio_handle"(kind: u32) rawptr

@@ -30,7 +30,7 @@ Use `blocking_client_open`, `blocking_client_reader`, `blocking_client_writer`, 
 `blocking_client_close` from `vendor/openssl/tls`:
 
 ```dyn
-#raw
+#file(raw)
 use io "core/io"
 use net "std/net"
 use http "std/net/http"

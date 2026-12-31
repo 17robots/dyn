@@ -1,4 +1,4 @@
-#target(kernel: browser)
+#file(target(kernel: browser))
 // wasm32 Basic C ABI.
 pub type long = i32
 pub type unsigned_long = u32

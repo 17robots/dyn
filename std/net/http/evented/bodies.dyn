@@ -1,4 +1,4 @@
-#target(pointer_bits: 64)
+#file(target(pointer_bits: 64))
 // Large request bodies, read in pieces as they arrive (Config.large_body).
 
 // In Config.large_body: reads the request body as it arrives instead of

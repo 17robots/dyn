@@ -19,7 +19,7 @@ with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as archive:
 data = buffer.getvalue()
 literal = '"' + "".join(f"\\x{byte:02x}" for byte in data) + '"'
 
-SOURCE = r'''#raw
+SOURCE = r'''#file(raw)
 use zip "core/archive/zip"
 use io "core/io"
 use bytes "core/bytes"

@@ -1,6 +1,8 @@
-#raw
-#no_race_check
+#file(raw, no_race_check)
 use io "core/io"
+use "core/mem"
+use "std/sync_check"
+use "std/vet"
 
 pub type IoErr = io.IoErr
 
@@ -46,8 +48,7 @@ pub struct Spawner {
 //
 //   t := try thread.spawn(work, job, thread.SpawnOptions{})
 //   defer thread.join(t) catch {}
-pub fn spawn<C: Send>(entry: fn(C), job: C, options: SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, options)
+pub fn spawn<C #meta(sync_check.Send)>(entry: fn(C), job: C, options: SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region #meta(vet.LongLived) {
   if entry == nil { fail .InvalidInput }
   box := #alloc(OwnedEntry<C>)
   box.run = entry
@@ -69,9 +70,7 @@ fn run_owned_entry<C>(entry: *OwnedEntry<C>) isize {
 
 // Starts entry(shared) on a new thread, sharing a *const S whose fields are
 // compiler-proven Sync (internally synchronized via Locked, Channel, or atomics).
-pub fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, shared)
-  #tie(return, options)
+pub fn spawn_shared<S #meta(sync_check.Sync)>(entry: fn(*const S), shared: *const S #meta(mem.TieReturn), options: SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region #meta(vet.LongLived) {
   if entry == nil { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
@@ -84,9 +83,7 @@ pub fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: Spa
 // Manual low-level thread spawn taking an untyped fn(rawptr) and rawptr.
 // Casting to/from typed pointers or function pointers requires `#raw` in the
 // caller. context must stay alive and unmoved until join succeeds.
-pub fn spawn_raw(entry: fn(rawptr), context: rawptr, options: SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, context)
-  #tie(return, options)
+pub fn spawn_raw(entry: fn(rawptr), context: rawptr #meta(mem.TieReturn), options: SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region {
   if entry == nil { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = entry
@@ -126,25 +123,20 @@ fn scope_push(scope: *Scope, started: *Thread) in region {
 }
 
 // Starts entry(job) inside scope, moving a Send value by value.
-pub fn scope_spawn<C: Send>(scope: *Scope, entry: fn(C), job: C, options: SpawnOptions) !io.IoErr in region {
-  #tie(scope, options)
+pub fn scope_spawn<C #meta(sync_check.Send)>(scope: *Scope, entry: fn(C), job: C, options: SpawnOptions #meta(mem.TieTo{ owner: "scope" })) !io.IoErr in region {
   started := try spawn(entry, #take(&job), options)
   scope_push(scope, started)
 }
 
 // Starts entry(shared) inside scope, sharing a Sync value until scope_join.
-pub fn scope_spawn_shared<S: Sync>(scope: *Scope, entry: fn(*const S), shared: *const S, options: SpawnOptions) !io.IoErr in region {
-  #tie(scope, shared)
-  #tie(scope, options)
+pub fn scope_spawn_shared<S #meta(sync_check.Sync)>(scope: *Scope, entry: fn(*const S), shared: *const S #meta(mem.TieTo{ owner: "scope" }), options: SpawnOptions #meta(mem.TieTo{ owner: "scope" })) !io.IoErr in region {
   started := try spawn_shared(entry, shared, options)
   scope_push(scope, started)
 }
 
 // Manual low-level scoped spawn taking fn(rawptr) and rawptr. context must stay
 // alive and unmoved until scope_join.
-pub fn scope_spawn_raw(scope: *Scope, entry: fn(rawptr), context: rawptr, options: SpawnOptions) !io.IoErr in region {
-  #tie(scope, context)
-  #tie(scope, options)
+pub fn scope_spawn_raw(scope: *Scope, entry: fn(rawptr), context: rawptr #meta(mem.TieTo{ owner: "scope" }), options: SpawnOptions #meta(mem.TieTo{ owner: "scope" })) !io.IoErr in region {
   started := try spawn_raw(entry, context, options)
   scope_push(scope, started)
 }
@@ -195,7 +187,7 @@ pub fn parallel_for_raw(count: usize, context: rawptr, body: fn(rawptr, usize, u
 //
 // shared must be Sync (internally synchronized via sync.Locked, sync.Channel,
 // or atomics). The calling thread runs the last part. A count of 0 does nothing.
-pub fn parallel_for<S: Sync>(count: usize, shared: *const S, body: fn(*const S, usize, usize)) !io.IoErr {
+pub fn parallel_for<S #meta(sync_check.Sync)>(count: usize, shared: *const S, body: fn(*const S, usize, usize)) !io.IoErr {
   try parallel_for_raw(count, #cast(rawptr, shared), #cast(fn(rawptr, usize, usize), body))
 }
 
@@ -213,7 +205,7 @@ fn parallel_slice_part<T, S>(raw: rawptr, start: usize, end: usize) {
 // Runs body(shared, chunk) over disjoint contiguous sub-slices of items, one
 // part per core, waiting for all threads before returning. Each worker gets
 // exclusive access to its own sub-slice; shared state must be Sync.
-pub fn parallel_for_slice<T: Send, S: Sync>(items: []T, shared: *const S, body: fn(*const S, []T)) !io.IoErr {
+pub fn parallel_for_slice<T #meta(sync_check.Send), S #meta(sync_check.Sync)>(items: []T, shared: *const S, body: fn(*const S, []T)) !io.IoErr {
   if items.len == 0 || body == nil { return }
   ctx := ParallelSliceCtx<T, S>{ items: items, shared: shared, body: body }
   try parallel_for_raw(items.len, &ctx, parallel_slice_part<T, S>)

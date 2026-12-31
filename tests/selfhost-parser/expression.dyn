@@ -53,17 +53,15 @@ const ExpTryReserve: u16 = 50
 const ExpMapType: u16 = 51
 const ExpGet: u16 = 52
 const ExpSet: u16 = 53
-const ExpTie: u16 = 54
-const ExpRaceSync: u16 = 55
-const ExpTypeConstraint: u16 = 56
-const ExpConstraintAnd: u16 = 57
-const ExpMeta: u16 = 58
-const ExpHasMeta: u16 = 59
-const ExpMetaof: u16 = 60
-const ExpFnLiteral: u16 = 61
-const ExpTypeFromId: u16 = 62
-const ExpIf: u16 = 63
-const ExpCase: u16 = 64
+const ExpTypeConstraint: u16 = 54
+const ExpConstraintAnd: u16 = 55
+const ExpMeta: u16 = 56
+const ExpHasMeta: u16 = 57
+const ExpMetaof: u16 = 58
+const ExpFnLiteral: u16 = 59
+const ExpTypeFromId: u16 = 60
+const ExpIf: u16 = 61
+const ExpCase: u16 = 62
 
 const FlagConst: u16 = 1
 const FlagPublic: u16 = 2
@@ -199,7 +197,7 @@ fn parse_name(p: *Parser) u32 {
     fail(p, token.start, "expected identifier")
     return None
   }
-  if token_is(p, "packed") || token_is(p, "union") {
+  if token_is(p, "packed") || token_is(p, "union") || token_is(p, "yield") {
     fail(p, token.start, "reserved keyword cannot be a name")
     return None
   }
@@ -1070,13 +1068,11 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     left = mark(p, add_node(p, ExpCall, token.start, end, generic), FlagPrimary)
     primary = true
   } else if token_is(p, "#simd_le") {
-    fail(p, token.start, "#simd_le was removed: use #simd_lt(a, b) | #simd_eq(a, b) instead")
+    fail(p, token.start, "#simd_le was removed: use #simd(.lt, a, b) | #simd(.eq, a, b) instead")
     return None
   } else if token_is(p, "#sqrt") || token_is(p, "#floor") || token_is(p, "#ceil") || token_is(p, "#trunc") ||
     token_is(p, "#round") || token_is(p, "#fma") || token_is(p, "#clz") || token_is(p, "#ctz") ||
-    token_is(p, "#popcnt") || token_is(p, "#simd_min") || token_is(p, "#simd_max") ||
-    token_is(p, "#simd_shuffle") || token_is(p, "#simd_lookup") || token_is(p, "#simd_eq") || token_is(p, "#simd_lt") ||
-    token_is(p, "#simd_movemask") {
+    token_is(p, "#popcnt") || token_is(p, "#simd") {
     // A math builtin names a function of the compiler's prelude, so
     // #sqrt(x) parses as a call.
     lex(p)
@@ -1155,36 +1151,11 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     }
     primary = true
   } else if token_is(p, "#tie") {
-    lex(p)
-    expect(p, "(")
-    prev_no_struct := p.no_struct_literal
-    p.no_struct_literal = false
-    p.bracket_depth += 1
-    first := None
-    if token_is(p, "return") {
-      lex(p)
-      expect(p, ",")
-      first = expression(p, 0)
-    } else {
-      first = expression(p, 0)
-      if !p.tree.failed && take(p, ",") {
-        second := expression(p, 0)
-        if first != None && !p.tree.failed {
-          p.tree.nodes[first].next = second
-        }
-      }
-    }
-    p.bracket_depth -= 1
-    p.no_struct_literal = prev_no_struct
-    end := p.token.end
-    expect(p, ")")
-    left = add_node(p, ExpTie, token.start, end, first)
+    fail(p, token.start, "#tie was removed: use #meta(mem.TieReturn), #meta(mem.TieTo{ owner: \"...\" }), or #meta(mem.TieGlobal) from core/mem on parameters instead")
+    return None
   } else if token_is(p, "#race_sync") {
-    lex(p)
-    expect(p, "(")
-    end := p.token.end
-    expect(p, ")")
-    left = add_node(p, ExpRaceSync, token.start, end, None)
+    fail(p, token.start, "#race_sync was removed: use atomic.race_sync() from core/sync/atomic instead")
+    return None
   } else if token_is(p, "#clone") {
     fail(p, token.start, "#clone was removed: use mem.clone(val) (or mem.clone_array(&xs) / mem.clone_map(&m)) from core/mem instead")
     return None
@@ -1292,7 +1263,7 @@ fn parse_operand(p: *Parser, minimum: i32) u32 {
     } else if token.kind == .Name && token_is(p, "nil") {
       kind = ExpNil
     } else if token.kind == .Name {
-      if token_is(p, "packed") || token_is(p, "union") {
+      if token_is(p, "packed") || token_is(p, "union") || token_is(p, "yield") {
         fail(p, token.start, "reserved keyword cannot be a name")
         return None
       }

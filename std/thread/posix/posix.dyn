@@ -1,4 +1,4 @@
-#raw
+#file(raw, target(family: unix), no_race_check)
 // POSIX threads, for threads that call into C libraries. On Linux they come
 // from libc: std/thread starts raw kernel threads that have no libc thread
 // state, so C code that keeps per-thread state (malloc caches, errno,
@@ -6,12 +6,13 @@
 // links libc there. On macOS std/thread's threads already are pthreads from
 // libSystem; these are the same kind. Use these threads, or posix.spawner(),
 // when threads call into C libraries.
-#target(family: unix)
-#no_race_check
 
 use io "core/io"
+use "core/mem"
+use atomic "core/sync/atomic"
 use threading "std/thread"
 use "core/math"
+use "std/sync_check"
 
 const MinimumStack: usize = 16384
 
@@ -51,8 +52,7 @@ fn run_owned_entry<C>(entry: *OwnedEntry<C>) isize {
 // The system owns the stack: options.stack_size bytes, or
 // threading.DefaultStackSize when 0; a borrowed options.stack is not
 // supported. A stack under 16 KiB or a nil entry fails with InvalidInput.
-pub fn spawn<C: Send>(entry: fn(C), job: C, options: threading.SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, options)
+pub fn spawn<C #meta(sync_check.Send)>(entry: fn(C), job: C, options: threading.SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region {
   if entry == nil || options.stack.len != 0 { fail .InvalidInput }
   box := #alloc(OwnedEntry<C>)
   box.run = entry
@@ -63,9 +63,7 @@ pub fn spawn<C: Send>(entry: fn(C), job: C, options: threading.SpawnOptions) *Th
 }
 
 // Starts entry(shared) on a POSIX thread, sharing a Sync value until join.
-pub fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: threading.SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, shared)
-  #tie(return, options)
+pub fn spawn_shared<S #meta(sync_check.Sync)>(entry: fn(*const S), shared: *const S #meta(mem.TieReturn), options: threading.SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region {
   if entry == nil || options.stack.len != 0 { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = #cast(fn(rawptr), entry)
@@ -77,9 +75,7 @@ pub fn spawn_shared<S: Sync>(entry: fn(*const S), shared: *const S, options: thr
 
 // Manual low-level POSIX thread spawn taking fn(rawptr) and rawptr.
 // context must stay alive and unmoved until join succeeds.
-pub fn spawn_raw(entry: fn(rawptr), context: rawptr, options: threading.SpawnOptions) *Thread!io.IoErr in region {
-  #tie(return, context)
-  #tie(return, options)
+pub fn spawn_raw(entry: fn(rawptr), context: rawptr #meta(mem.TieReturn), options: threading.SpawnOptions #meta(mem.TieReturn)) *Thread!io.IoErr in region {
   if entry == nil || options.stack.len != 0 { fail .InvalidInput }
   box := #alloc(VoidEntry)
   box.run = entry
@@ -112,7 +108,7 @@ fn spawn_untyped(stack_size: usize, entry: fn(rawptr) isize, context: rawptr) *T
   thread := #alloc(Thread)
   thread.entry = entry
   thread.context = context
-  #race_sync()
+  atomic.race_sync()
   signals := block_signals()
   error = create(&thread.handle, &attributes, trampoline, thread)
   restore_signals(signals)
@@ -126,7 +122,7 @@ pub fn join(thread: *Thread) !io.IoErr {
   value: rawptr = nil
   error := wait(thread.handle, &value)
   if error != 0 { fail native_err(error) }
-  #race_sync()
+  atomic.race_sync()
   thread.joined = true
 }
 

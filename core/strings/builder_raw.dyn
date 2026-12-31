@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 // Region-handle stashing bridge for strings.Builder's io.Writer adapter.
 use io "core/io"
 

@@ -1,5 +1,4 @@
-#target(pointer_bits: 32)
-
+#file(target(pointer_bits: 32))
 // 32-bit targets use core.multiply_add's 32-bit products.
 
 // r = a * b.

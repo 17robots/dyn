@@ -2,7 +2,7 @@
 """Execute the shared POSIX spawn setup (std/os/unix) with bounded host mocks;
 cross-check the Darwin ABIs."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import subprocess

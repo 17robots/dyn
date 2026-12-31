@@ -1,4 +1,4 @@
-#target(kernel: windows)
+#file(target(kernel: windows))
 // The process id and temporary root on Windows.
 use platform "std/os/windows"
 use proc "std/process"

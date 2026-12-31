@@ -1,4 +1,4 @@
-#target(kernel: wasi)
+#file(target(kernel: wasi))
 use wasi "std/os/wasi"
 fn native_clock(monotonic: bool) Instant {
   value: u64 = 0

@@ -1,6 +1,4 @@
-#raw
-#target(kernel: darwin)
-#link("System")
+#file(raw, target(kernel: darwin), link("System"))
 // Native Darwin adapter: pipes through libSystem, the environment through
 // std/os/macos and the arguments through the runtime.
 use c "core/c"

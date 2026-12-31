@@ -295,6 +295,21 @@ with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
             '#simd_shuffle_bytes was removed',
         ),
         (
+            'replaced_simd_min',
+            'fn f(a, b: f32x4) f32x4 { return #simd_min(a, b) }\nfn main() {}\n',
+            '#simd_min was replaced by #simd(.min, a, b)',
+        ),
+        (
+            'bad_simd_op',
+            'fn f(a, b: f32x4) f32x4 { return #simd(.bogus, a, b) }\nfn main() {}\n',
+            "unknown #simd op '.bogus'",
+        ),
+        (
+            'missing_simd_op_tag',
+            'fn f(a, b: f32x4) f32x4 { return #simd(a, b) }\nfn main() {}\n',
+            '#simd expects an op tag first',
+        ),
+        (
             'removed_dot_paren_field',
             'struct P { x: i32 }\nfn f(p: P) i32 {\n  #for fld in #typeof(P).fields {\n    return p.(fld)\n  }\n  return 0\n}\nfn main() {}\n',
             "'.(f)' / '.(v)' syntax was removed; use #field(x, f) or #variant(E, v)",
@@ -546,9 +561,9 @@ with tempfile.TemporaryDirectory(prefix='dyn-smart-comptime-') as tmp:
     items = resps[2]['result']
     items = items['items'] if isinstance(items, dict) else items
     labels = {it['label'] for it in items}
-    for want in ('#if', '#for', '#case'):
+    for want in ('#if', '#for', '#case', '#simd'):
         assert want in labels, (want, sorted(labels))
-    for removed in ('#simd_dot', '#simd_gt', '#simd_ge', '#simd_shuffle_bytes'):
+    for removed in ('#simd_dot', '#simd_gt', '#simd_ge', '#simd_shuffle_bytes', '#simd_min', '#simd_max', '#simd_shuffle', '#simd_lookup', '#simd_movemask', '#simd_eq', '#simd_lt'):
         assert removed not in labels, (removed, sorted(labels))
     hover = json.dumps(resps[3]['result'])
     assert '#if condition' in hover, hover

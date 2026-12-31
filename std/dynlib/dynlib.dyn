@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use cabi "core/c"
 use io "core/io"
 // Dynamic-loader adapter for Linux, macOS and Windows. Handles own loader

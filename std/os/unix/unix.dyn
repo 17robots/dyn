@@ -1,6 +1,4 @@
-#raw
-#target(family: unix)
-#no_race_check
+#file(raw, target(family: unix), no_race_check)
 use c "core/c"
 use io "core/io"
 

@@ -47,8 +47,8 @@ def run(*command, timeout=120):
     return subprocess.run([str(c) for c in command], capture_output=True, text=True, timeout=timeout)
 
 
-BOOT = """#raw
-#target(kernel: none)
+BOOT = """#file(raw)
+#file(target(kernel: none))
 use "std/console"
 extern boot_dtb "dyn_boot_dtb": usize
 struct Named {
@@ -66,7 +66,7 @@ fn main() {
   }
 }
 """
-PANIC = """#target(kernel: none)
+PANIC = """#file(target(kernel: none))
 use "std/console"
 fn inner(x: u64) {
   if x > 2 { #panic("boom") }

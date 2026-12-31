@@ -1,10 +1,9 @@
-#raw
+#file(raw, target(kernel: windows))
 use native_windows "std/os/windows"
 use io "core/io"
 use "std/console"
 use utf16 "core/unicode/utf16"
 use "core/reflect"
-#target(kernel: windows)
 
 extern fn get_mode "dyn_terminal_get_mode"(handle: rawptr, mode: *u32) i32
 extern fn set_mode "dyn_terminal_set_mode"(handle: rawptr, mode: u32) i32

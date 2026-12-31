@@ -1,4 +1,4 @@
-#target(arch: riscv64, kernel: none)
+#file(target(arch: riscv64, kernel: none))
 use arch "core/arch/riscv64"
 use sbi "core/arch/riscv64/sbi"
 // A supervisor-mode kernel cannot reach the CLINT's mtime and mtimecmp

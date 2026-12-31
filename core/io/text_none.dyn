@@ -1,5 +1,4 @@
-#target(kernel: none)
-
+#file(target(kernel: none))
 fn system_text(code: isize) str {
   return linux_text(code)
 }

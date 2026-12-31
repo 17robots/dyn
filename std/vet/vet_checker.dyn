@@ -1,0 +1,2683 @@
+// Built-in correctness & `dyn vet` static analyzer in pure safe Dyn
+// (replaces the entire C `src/sema_vet.c` — ~1,945 LOC deleted from Core Dyn!).
+//
+// Always-on correctness checks (when user code uses `#take` or `nocopy` handles):
+//   1. Unreleased `nocopy` handles never moved or passed by mutable pointer.
+//   2. Definite use-after-`#take` before reassignment.
+//
+// `dyn vet` passes (when `checker.is_vet_mode(ctx)`):
+//   3. Unused locals.
+//   4. Copied struct handles passed to the same release function.
+//   5. Unread output-state structs, `#len(res) == 0` checks, and overwrite-before-read.
+//   6. Region, allocation, performance, and mutex-contention guards
+//      (using `#meta(vet.BlockingIO)`, `#meta(vet.Lock)`, `#meta(vet.Unlock)`,
+//      `#meta(vet.TestAssert)`, `#meta(vet.LongLived)`).
+//   7. Non-const `#typeof(...)` local advisory with `const ` fix-it.
+//   8. `--raw` advisories (size multiplication wrap, pointer casts).
+use "std/checker"
+
+struct VetTags {
+  blocking_io: u32,
+  lock_fn: u32,
+  unlock_fn: u32,
+  test_assert: u32,
+  long_lived: u32,
+}
+
+pub fn triggers() u32 {
+  return checker.TRIG_VET | checker.TRIG_TAKE | checker.TRIG_NOCOPY
+}
+
+pub fn check(ctx: *const checker.Context) {
+  if checker.has_user_nocopy(ctx) {
+    check_unreleased_nocopy(ctx)
+  }
+  if checker.has_user_take(ctx) {
+    check_use_after_take(ctx)
+  }
+}
+
+struct AstViews {
+  fns: []const checker.FnInfo,
+  locals: []const checker.LocalInfo,
+  stmts: []const checker.StmtInfo,
+  exprs: []const checker.ExprInfo,
+  children: []const u32,
+  item_exprs: []const u32,
+  has_region_config: bool,
+}
+
+pub fn vet(ctx: *const checker.Context) {
+  tags := VetTags{
+    blocking_io: checker.tag_in(ctx, "std/vet", "BlockingIO"),
+    lock_fn:     checker.tag_in(ctx, "std/vet", "Lock"),
+    unlock_fn:   checker.tag_in(ctx, "std/vet", "Unlock"),
+    test_assert: checker.tag_in(ctx, "std/vet", "TestAssert"),
+    long_lived:  checker.tag_in(ctx, "std/vet", "LongLived"),
+  }
+
+  v := AstViews{
+    fns: checker.fns(ctx),
+    locals: checker.locals(ctx),
+    stmts: checker.stmts(ctx),
+    exprs: checker.exprs(ctx),
+    children: checker.children(ctx),
+    item_exprs: checker.item_exprs(ctx),
+    has_region_config: false,
+  }
+
+  scanned_exprs := check_locals_handles_and_state(ctx, &v)
+  if !scanned_exprs {
+    for i in 0..v.exprs.len {
+      if v.exprs[i].kind == checker.EXPR_REGION_CONFIG {
+        v.has_region_config = true
+        break
+      }
+    }
+  }
+  check_regions(ctx, &v, &tags)
+  if checker.is_vet_raw(ctx) {
+    check_raw_vet(ctx, &v)
+  }
+}
+
+// ============================================================================
+// Common helpers
+// ============================================================================
+
+fn in_library(ctx: *const checker.Context, sp: checker.Span) bool {
+  return (checker.span_flags(ctx, sp) & checker.SPAN_IN_LIBRARY) != 0
+}
+
+fn vet_warn(ctx: *const checker.Context, sp: checker.Span, msg: str) u32 {
+  if in_library(ctx, sp) { return checker.NO_DIAG }
+  return checker.warn_at(ctx, sp, msg)
+}
+
+fn is_discard_name(ctx: *const checker.Context, sp: checker.Span) bool {
+  return sp.end - sp.start == 1 && checker.span_eq(ctx, sp, "_")
+}
+
+fn bytes_eq_str(data: []const u8, s: str) bool {
+  sb := #cast([]const u8, s)
+  if data.len != sb.len { return false }
+  for i in 0..data.len {
+    if data[i] != sb[i] { return false }
+  }
+  return true
+}
+
+fn bytes_eq(a: []const u8, b: []const u8) bool {
+  if a.len != b.len { return false }
+  for i in 0..a.len {
+    if a[i] != b[i] { return false }
+  }
+  return true
+}
+
+fn expr_root_local_v(exprs: []const checker.ExprInfo, id: u32) u32 {
+  cur := id
+  for _ in 0..64 {
+    if cur == checker.NO_EXPR || #cast(usize, cur) >= exprs.len { return 0xFFFF_FFFF }
+    e := exprs[cur]
+    if e.kind == checker.EXPR_LOCAL { return e.extra }
+    if e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX ||
+      e.kind == checker.EXPR_SLICE || e.kind == checker.EXPR_CONVERT {
+      cur = e.left
+      continue
+    }
+    if e.kind == checker.EXPR_UNARY && (e.op == checker.OP_ADDR || e.op == checker.OP_DEREF) {
+      cur = e.left
+      continue
+    }
+    return 0xFFFF_FFFF
+  }
+  return 0xFFFF_FFFF
+}
+
+fn expr_root_local(ctx: *const checker.Context, id: u32) u32 {
+  cur := id
+  for _ in 0..64 {
+    if cur == checker.NO_EXPR { return 0xFFFF_FFFF }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_LOCAL { return e.extra }
+    if e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX ||
+      e.kind == checker.EXPR_SLICE || e.kind == checker.EXPR_CONVERT {
+      cur = e.left
+      continue
+    }
+    if e.kind == checker.EXPR_UNARY && (e.op == checker.OP_ADDR || e.op == checker.OP_DEREF) {
+      cur = e.left
+      continue
+    }
+    return 0xFFFF_FFFF
+  }
+  return 0xFFFF_FFFF
+}
+
+fn base_local_no_deref(ctx: *const checker.Context, id: u32, n_locals: u32, out_loc: *u32) bool {
+  cur := id
+  for _ in 0..32 {
+    if cur == checker.NO_EXPR { return false }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_LOCAL && e.extra < n_locals {
+      out_loc.* = e.extra
+      return true
+    }
+    if e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX || e.kind == checker.EXPR_CONVERT ||
+      (e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR) {
+      cur = e.left
+      continue
+    }
+    return false
+  }
+  return false
+}
+
+fn expr_from_call(ctx: *const checker.Context, id: u32) bool {
+  cur := id
+  for _ in 0..16 {
+    if cur == checker.NO_EXPR { return false }
+    e := checker.expr_info(ctx, cur)
+    if e.kind == checker.EXPR_CALL || e.kind == checker.EXPR_CALL_PTR { return true }
+    if e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_TRY || e.kind == checker.EXPR_CATCH {
+      cur = e.left
+      continue
+    }
+    return false
+  }
+  return false
+}
+
+fn type_has_pointers(ctx: *const checker.Context, tid: u32, depth: u32) bool {
+  if depth > 32 || tid == checker.NO_TYPE { return false }
+  td := checker.type_info(ctx, tid)
+  if td.kind == checker.TYPE_PTR || td.kind == checker.TYPE_SLICE ||
+    td.kind == checker.TYPE_STR || td.kind == checker.TYPE_CSTR ||
+    td.kind == checker.TYPE_RAWPTR || td.kind == checker.TYPE_ANY {
+    return true
+  }
+  if td.kind == checker.TYPE_ARRAY { return type_has_pointers(ctx, td.elem, depth + 1) }
+  if td.kind == checker.TYPE_STRUCT {
+    if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 { return true }
+    for f in 0..td.count {
+      fld := checker.struct_field(ctx, tid, f)
+      if type_has_pointers(ctx, fld.type_id, depth + 1) { return true }
+    }
+    return false
+  }
+  if td.kind == checker.TYPE_ENUM {
+    for v in 0..td.count {
+      vi := checker.enum_variant(ctx, tid, v)
+      if vi.has_payload != 0 && type_has_pointers(ctx, vi.payload_type, depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn type_needs_manual_release(ctx: *const checker.Context, tid: u32, depth: u32) bool {
+  if depth > 64 || tid == checker.NO_TYPE { return false }
+  td := checker.type_info(ctx, tid)
+  if td.kind == checker.TYPE_ERROR || td.kind == checker.TYPE_VOID || td.kind == checker.TYPE_REGION {
+    return false
+  }
+  if td.kind == checker.TYPE_STRUCT {
+    if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 { return false }
+    has_reg := false
+    for f in 0..td.count {
+      fld := checker.struct_field(ctx, tid, f)
+      ftd := checker.type_info(ctx, fld.type_id)
+      if ftd.kind == checker.TYPE_REGION {
+        has_reg = true
+      } else if type_needs_manual_release(ctx, fld.type_id, depth + 1) { return true }
+    }
+    return (td.flags & checker.TYPE_FLAG_NOCOPY) != 0 && !has_reg
+  }
+  if td.kind == checker.TYPE_ARRAY { return type_needs_manual_release(ctx, td.elem, depth + 1) }
+  if td.kind == checker.TYPE_ENUM {
+    if (td.flags & checker.TYPE_FLAG_NOCOPY) != 0 { return true }
+    for v in 0..td.count {
+      vi := checker.enum_variant(ctx, tid, v)
+      if vi.has_payload != 0 && type_needs_manual_release(ctx, vi.payload_type, depth + 1) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+// ============================================================================
+// Pass 1: Unreleased nocopy handles
+// ============================================================================
+
+fn check_unreleased_nocopy(ctx: *const checker.Context) {
+  n_locals := checker.local_count(ctx)
+  if n_locals == 0 { return }
+  n_stmts := checker.stmt_count(ctx)
+  any_cand := false
+  for i in 0..n_stmts {
+    st := checker.stmt_info(ctx, i)
+    if st.kind != checker.STMT_LOCAL || st.local_id >= n_locals { continue }
+    loc := checker.local_info(ctx, st.local_id)
+    if (loc.flags & checker.LOCAL_USED) == 0 || is_discard_name(ctx, st.name) { continue }
+    if st.expr == checker.NO_EXPR || !expr_from_call(ctx, st.expr) { continue }
+    if !type_needs_manual_release(ctx, loc.type_id, 0) { continue }
+    if in_library(ctx, st.name) { continue }
+    any_cand = true
+    break
+  }
+  if !any_cand { return }
+
+  n_exprs := checker.expr_count(ctx)
+  region scratch {
+    ebuf_len := #cast(usize, n_exprs)
+    if ebuf_len == 0 { ebuf_len = 1 }
+    const_only_addr := #alloc_many(u8, ebuf_len)
+    handled := #alloc_many(u8, #cast(usize, n_locals))
+
+    for i in 0..n_exprs {
+      e := checker.expr_info(ctx, i)
+      if e.kind == checker.EXPR_CONVERT && e.left < n_exprs {
+        td := checker.type_info(ctx, e.type_id)
+        if td.kind == checker.TYPE_PTR && (td.flags & checker.TYPE_FLAG_CONST) != 0 {
+          inner := checker.expr_info(ctx, e.left)
+          if inner.kind == checker.EXPR_UNARY && inner.op == checker.OP_ADDR {
+            const_only_addr[e.left] = 1
+          }
+        }
+      }
+    }
+
+    for i in 0..n_exprs {
+      e := checker.expr_info(ctx, i)
+      loc: u32 = 0
+      if e.kind == checker.EXPR_TAKE && base_local_no_deref(ctx, e.left, n_locals, &loc) {
+        handled[loc] = 1
+      } else if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR &&
+        const_only_addr[i] == 0 && base_local_no_deref(ctx, e.left, n_locals, &loc) {
+        handled[loc] = 1
+      }
+    }
+
+    for i in 0..n_stmts {
+      st := checker.stmt_info(ctx, i)
+      if st.kind != checker.STMT_LOCAL || st.local_id >= n_locals { continue }
+      if handled[st.local_id] != 0 { continue }
+      loc := checker.local_info(ctx, st.local_id)
+      if (loc.flags & checker.LOCAL_USED) == 0 || is_discard_name(ctx, st.name) { continue }
+      if st.expr == checker.NO_EXPR || !expr_from_call(ctx, st.expr) { continue }
+      if !type_needs_manual_release(ctx, loc.type_id, 0) { continue }
+      if in_library(ctx, st.name) { continue }
+
+      buf: [256]u8
+      mb := checker.msg_buf(buf[0..256])
+      checker.msg_push(&mb, "'")
+      checker.msg_push_span(&mb, ctx, st.name)
+      checker.msg_push(&mb, "' is a nocopy value that is never moved or passed by mutable pointer; it may never be released")
+      _ = vet_warn(ctx, st.name, checker.msg_str(&mb))
+    }
+  }
+}
+
+// ============================================================================
+// Pass 2: Definite use after `#take(&x)`
+// ============================================================================
+
+struct TakeState {
+  local_start: u32,
+  local_count: u32,
+  n_locals: u32,
+  taken: []u8,
+  take_span: []checker.Span,
+}
+
+fn take_direct_local(ctx: *const checker.Context, id: u32, n_locals: u32, out_loc: *u32) bool {
+  if id == checker.NO_EXPR { return false }
+  e := checker.expr_info(ctx, id)
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR && e.left != checker.NO_EXPR {
+    inner := checker.expr_info(ctx, e.left)
+    if inner.kind == checker.EXPR_LOCAL && inner.extra < n_locals {
+      out_loc.* = inner.extra
+      return true
+    }
+  }
+  return false
+}
+
+fn take_expr_has_take(ctx: *const checker.Context, id: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 64 { return false }
+  e := checker.expr_info(ctx, id)
+  if e.kind == checker.EXPR_TAKE { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) != 0 {
+    if take_expr_has_take(ctx, e.left, depth + 1) { return true }
+    cnt := checker.expr_catch_body_count(ctx, id)
+    for i in 0..cnt {
+      if take_stmt_has_take(ctx, checker.expr_catch_body_child(ctx, id, i), depth + 1) { return true }
+    }
+    return false
+  }
+  if take_expr_has_take(ctx, e.left, depth + 1) { return true }
+  if take_expr_has_take(ctx, e.right, depth + 1) { return true }
+  if e.kind == checker.EXPR_SLICE && take_expr_has_take(ctx, e.extra, depth + 1) { return true }
+  for i in 0..e.extra2 {
+    if take_expr_has_take(ctx, checker.expr_item(ctx, id, i), depth + 1) { return true }
+  }
+  return false
+}
+
+fn take_stmt_has_take(ctx: *const checker.Context, sid: u32, depth: u32) bool {
+  if depth > 64 { return false }
+  st := checker.stmt_info(ctx, sid)
+  if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER { return false }
+  if take_expr_has_take(ctx, st.expr, depth + 1) { return true }
+  if take_expr_has_take(ctx, st.target, depth + 1) { return true }
+  if st.kind == checker.STMT_IF {
+    for i in 0..st.body_count {
+      if take_stmt_has_take(ctx, checker.stmt_body_child(ctx, sid, i), depth + 1) { return true }
+    }
+    for i in 0..st.else_count {
+      if take_stmt_has_take(ctx, checker.stmt_else_child(ctx, sid, i), depth + 1) { return true }
+    }
+  } else if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        if take_stmt_has_take(ctx, checker.stmt_case_arm_body_child(ctx, sid, a, i), depth + 1) { return true }
+      }
+    }
+  } else if st.kind == checker.STMT_FOR || st.kind == checker.STMT_REGION || st.kind == checker.STMT_IN {
+    for i in 0..st.body_count {
+      if take_stmt_has_take(ctx, checker.stmt_body_child(ctx, sid, i), depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn take_fn_has_take(ctx: *const checker.Context, fid: u32, body_count: u32) bool {
+  for i in 0..body_count {
+    if take_stmt_has_take(ctx, checker.fn_body_stmt(ctx, fid, i), 0) { return true }
+  }
+  return false
+}
+
+fn copy_take_state(dst_t: []u8, dst_s: []checker.Span, src_t: []const u8, src_s: []const checker.Span, n: usize) {
+  for i in 0..n {
+    dst_t[i] = src_t[i]
+    dst_s[i] = src_s[i]
+  }
+}
+
+fn take_walk_expr(ctx: *const checker.Context, ts: *TakeState, id: u32, depth: u32) {
+  if id == checker.NO_EXPR || depth > 64 { return }
+  e := checker.expr_info(ctx, id)
+  if e.kind == checker.EXPR_TAKE {
+    loc: u32 = 0
+    if take_direct_local(ctx, e.left, ts.n_locals, &loc) &&
+      loc >= ts.local_start && loc < ts.local_start + ts.local_count {
+      rel := loc - ts.local_start
+      if ts.taken[rel] != 0 {
+        li := checker.local_info(ctx, loc)
+        buf: [256]u8
+        mb := checker.msg_buf(buf[0..256])
+        checker.msg_push(&mb, "'")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, "' was already moved by '#take(&")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, ")' and is now zeroed")
+        did := vet_warn(ctx, e.span, checker.msg_str(&mb))
+        if did != checker.NO_DIAG {
+          checker.diag_note(ctx, did, ts.take_span[rel], "previously moved here")
+        }
+      }
+      ts.taken[rel] = 1
+      ts.take_span[rel] = e.span
+      return
+    }
+    take_walk_expr(ctx, ts, e.left, depth + 1)
+    return
+  }
+  if e.kind == checker.EXPR_LOCAL {
+    loc := e.extra
+    if loc >= ts.local_start && loc < ts.local_start + ts.local_count {
+      rel := loc - ts.local_start
+      if ts.taken[rel] != 0 {
+        li := checker.local_info(ctx, loc)
+        buf: [256]u8
+        mb := checker.msg_buf(buf[0..256])
+        checker.msg_push(&mb, "use of '")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, "' after '#take(&")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, ")' moved and zeroed it; reassign before reading")
+        did := vet_warn(ctx, e.span, checker.msg_str(&mb))
+        if did != checker.NO_DIAG {
+          checker.diag_note(ctx, did, ts.take_span[rel], "moved and zeroed here")
+        }
+        ts.taken[rel] = 0
+      }
+    }
+    return
+  }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) != 0 {
+    take_walk_expr(ctx, ts, e.left, depth + 1)
+    n := #cast(usize, ts.local_count)
+    region tmp {
+      saved_t := #alloc_many(u8, n)
+      saved_s := #alloc_many(checker.Span, n)
+      copy_take_state(saved_t, saved_s, ts.taken, ts.take_span, n)
+      cnt := checker.expr_catch_body_count(ctx, id)
+      for i in 0..cnt {
+        if !take_walk_stmt(ctx, ts, checker.expr_catch_body_child(ctx, id, i), depth + 1) { break }
+      }
+      if e.kind == checker.EXPR_CATCH {
+        copy_take_state(ts.taken, ts.take_span, saved_t, saved_s, n)
+      }
+    }
+    return
+  }
+  take_walk_expr(ctx, ts, e.left, depth + 1)
+  take_walk_expr(ctx, ts, e.right, depth + 1)
+  if e.kind == checker.EXPR_SLICE {
+    take_walk_expr(ctx, ts, e.extra, depth + 1)
+  }
+  for i in 0..e.extra2 {
+    take_walk_expr(ctx, ts, checker.expr_item(ctx, id, i), depth + 1)
+  }
+}
+
+fn take_walk_stmt(ctx: *const checker.Context, ts: *TakeState, sid: u32, depth: u32) bool {
+  if depth > 64 { return true }
+  st := checker.stmt_info(ctx, sid)
+  if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER { return true }
+
+  if st.kind == checker.STMT_LOCAL {
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    if st.local_id >= ts.local_start && st.local_id < ts.local_start + ts.local_count {
+      ts.taken[st.local_id - ts.local_start] = 0
+    }
+    return true
+  }
+  if st.kind == checker.STMT_ASSIGN {
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    loc: u32 = 0xFFFF_FFFF
+    if st.target == checker.NO_EXPR {
+      loc = st.local_id
+    } else {
+      te := checker.expr_info(ctx, st.target)
+      if te.kind == checker.EXPR_LOCAL {
+        loc = te.extra
+      } else if te.kind == checker.EXPR_UNARY && te.op == checker.OP_DEREF {
+        _ = take_direct_local(ctx, te.left, ts.n_locals, &loc)
+      }
+    }
+    if loc != 0xFFFF_FFFF && st.op == checker.OP_NONE &&
+      loc >= ts.local_start && loc < ts.local_start + ts.local_count {
+      ts.taken[loc - ts.local_start] = 0
+    } else {
+      take_walk_expr(ctx, ts, st.target, depth + 1)
+    }
+    return true
+  }
+  if st.kind == checker.STMT_IF {
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    n := #cast(usize, ts.local_count)
+    ft := true
+    region tmp {
+      base_t := #alloc_many(u8, n)
+      base_s := #alloc_many(checker.Span, n)
+      then_t := #alloc_many(u8, n)
+      then_s := #alloc_many(checker.Span, n)
+      copy_take_state(base_t, base_s, ts.taken, ts.take_span, n)
+      then_ft := true
+      for i in 0..st.body_count {
+        if !take_walk_stmt(ctx, ts, checker.stmt_body_child(ctx, sid, i), depth + 1) {
+          then_ft = false
+          break
+        }
+      }
+      copy_take_state(then_t, then_s, ts.taken, ts.take_span, n)
+      copy_take_state(ts.taken, ts.take_span, base_t, base_s, n)
+      else_ft := true
+      for i in 0..st.else_count {
+        if !take_walk_stmt(ctx, ts, checker.stmt_else_child(ctx, sid, i), depth + 1) {
+          else_ft = false
+          break
+        }
+      }
+      if then_ft && else_ft {
+        for k in 0..n {
+          if then_t[k] != 0 && ts.taken[k] != 0 {
+            ts.taken[k] = 1
+            if ts.take_span[k].end == 0 { ts.take_span[k] = then_s[k] }
+          } else {
+            ts.taken[k] = 0
+          }
+        }
+      } else if then_ft {
+        copy_take_state(ts.taken, ts.take_span, then_t, then_s, n)
+      } else if !else_ft {
+        ft = false
+      }
+    }
+    return ft
+  }
+  if st.kind == checker.STMT_CASE {
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    n := #cast(usize, ts.local_count)
+    region tmp {
+      base_t := #alloc_many(u8, n)
+      base_s := #alloc_many(checker.Span, n)
+      join_t := #alloc_many(u8, n)
+      join_s := #alloc_many(checker.Span, n)
+      copy_take_state(base_t, base_s, ts.taken, ts.take_span, n)
+      any_ft := false
+      for a in 0..st.case_arm_count {
+        copy_take_state(ts.taken, ts.take_span, base_t, base_s, n)
+        ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+        arm_ft := true
+        for i in 0..ac {
+          if !take_walk_stmt(ctx, ts, checker.stmt_case_arm_body_child(ctx, sid, a, i), depth + 1) {
+            arm_ft = false
+            break
+          }
+        }
+        if arm_ft {
+          if !any_ft {
+            copy_take_state(join_t, join_s, ts.taken, ts.take_span, n)
+            any_ft = true
+          } else {
+            for k in 0..n {
+              if join_t[k] == 0 || ts.taken[k] == 0 { join_t[k] = 0 }
+            }
+          }
+        }
+      }
+      if any_ft {
+        copy_take_state(ts.taken, ts.take_span, join_t, join_s, n)
+      } else {
+        copy_take_state(ts.taken, ts.take_span, base_t, base_s, n)
+      }
+    }
+    return true
+  }
+  if st.kind == checker.STMT_FOR {
+    take_walk_expr(ctx, ts, st.target, depth + 1)
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    n := #cast(usize, ts.local_count)
+    region tmp {
+      base_t := #alloc_many(u8, n)
+      base_s := #alloc_many(checker.Span, n)
+      copy_take_state(base_t, base_s, ts.taken, ts.take_span, n)
+      for i in 0..st.body_count {
+        if !take_walk_stmt(ctx, ts, checker.stmt_body_child(ctx, sid, i), depth + 1) { break }
+      }
+      for k in 0..n {
+        if base_t[k] != 0 && ts.taken[k] != 0 {
+          ts.taken[k] = 1
+          ts.take_span[k] = base_s[k]
+        } else {
+          ts.taken[k] = 0
+        }
+      }
+    }
+    return true
+  }
+  if st.kind == checker.STMT_REGION || st.kind == checker.STMT_IN {
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    for i in 0..st.body_count {
+      if !take_walk_stmt(ctx, ts, checker.stmt_body_child(ctx, sid, i), depth + 1) { return false }
+    }
+    return true
+  }
+  if st.kind == checker.STMT_RETURN || st.kind == checker.STMT_FAIL ||
+    st.kind == checker.STMT_BREAK || st.kind == checker.STMT_YIELD ||
+    st.kind == checker.STMT_CONTINUE || st.kind == checker.STMT_PANIC {
+    take_walk_expr(ctx, ts, st.expr, depth + 1)
+    return false
+  }
+  take_walk_expr(ctx, ts, st.expr, depth + 1)
+  return true
+}
+
+fn check_use_after_take(ctx: *const checker.Context) {
+  n_fns := checker.fn_count(ctx)
+  n_locals := checker.local_count(ctx)
+  for fi in 0..n_fns {
+    fn_i := checker.fn_info(ctx, fi)
+    if (fn_i.flags & (checker.FN_FOREIGN | checker.FN_INTERFACE_ONLY | checker.FN_INSTANCE)) != 0 { continue }
+    if fn_i.local_count == 0 { continue }
+    if in_library(ctx, fn_i.name) { continue }
+    if !take_fn_has_take(ctx, fi, fn_i.body_count) { continue }
+
+    region fn_tmp {
+      cnt := #cast(usize, fn_i.local_count)
+      taken := #alloc_many(u8, cnt)
+      take_span := #alloc_many(checker.Span, cnt)
+      ts := TakeState{
+        local_start: fn_i.local_start,
+        local_count: fn_i.local_count,
+        n_locals: n_locals,
+        taken: taken,
+        take_span: take_span,
+      }
+      for s in 0..fn_i.body_count {
+        if !take_walk_stmt(ctx, &ts, checker.fn_body_stmt(ctx, fi, s), 0) { break }
+      }
+    }
+  }
+}
+
+// ============================================================================
+// Fused Passes 3, 4, 5, 7: Unused locals, copied handles, unread output-state,
+// and non-const `#typeof(...)` advisories (single statement sweep + lazy expr sweep)
+// ============================================================================
+
+struct PassedCall {
+  callee: u32,
+  local: u32,
+  span: checker.Span,
+}
+
+struct CopyPair {
+  copy: u32,
+  orig: u32,
+}
+
+struct CallInitStmt {
+  local_id: u32,
+  expr: u32,
+}
+
+struct DirectAssignStmt {
+  local_id: u32,
+  span: checker.Span,
+}
+
+struct TypeofStmt {
+  local_id: u32,
+  name: checker.Span,
+  span: checker.Span,
+}
+
+fn span_in_for_spans(for_spans: []const checker.Span, sp: checker.Span) bool {
+  for i in 0..for_spans.len {
+    if for_spans[i].start <= sp.start && sp.end <= for_spans[i].end { return true }
+  }
+  return false
+}
+
+fn mark_mutated_root_v(exprs: []const checker.ExprInfo, root_id: u32, n_locals: u32, mutated: []u8) {
+  root := root_id
+  for _ in 0..32 {
+    if root == checker.NO_EXPR || #cast(usize, root) >= exprs.len { return }
+    re := exprs[root]
+    if re.kind == checker.EXPR_FIELD || re.kind == checker.EXPR_INDEX || re.kind == checker.EXPR_SLICE {
+      root = re.left
+    } else {
+      if re.kind == checker.EXPR_LOCAL && re.extra < n_locals {
+        mutated[re.extra] = 1
+      }
+      return
+    }
+  }
+}
+
+fn check_locals_handles_and_state(ctx: *const checker.Context, v: *AstViews) bool {
+  locals := v.locals
+  stmts := v.stmts
+  exprs := v.exprs
+  fns := v.fns
+  item_exprs := v.item_exprs
+  n_locals := #cast(u32, locals.len)
+  n_stmts := #cast(u32, stmts.len)
+  if n_locals == 0 || n_stmts == 0 { return false }
+
+  // 1. Cheap O(n_locals) pre-scan: detect whether unused locals or non-const #typeof locals exist.
+  any_unused := false
+  any_typeof_const := false
+  for i in 0..n_locals {
+    flags := locals[i].flags
+    if (flags & checker.LOCAL_USED) == 0 {
+      any_unused = true
+    } else if (flags & checker.LOCAL_FROM_STATIC_TYPEOF) != 0 &&
+      (flags & checker.LOCAL_CONST) == 0 &&
+      (flags & checker.LOCAL_LOOP_VAR) == 0 {
+      any_typeof_const = true
+    }
+  }
+
+  region scratch {
+    n_loc_sz := #cast(usize, n_locals)
+    zero_decl := #alloc_many(u8, n_loc_sz)
+    copy_cand := #alloc_many(u8, n_loc_sz)
+    mut_len: usize = 1
+    if any_typeof_const { mut_len = n_loc_sz }
+    mutated := #alloc_many(u8, mut_len)
+
+    copy_pairs: [..]CopyPair
+    call_inits: [..]CallInitStmt
+    direct_assigns: [..]DirectAssignStmt
+    for_spans: [..]checker.Span
+    typeof_stmts: [..]TypeofStmt
+
+    any_zero_decl := false
+    any_struct_copy := false
+
+    // 2. Single fused O(n_stmts) scan across the whole program (direct flat-slice reads).
+    for i in 0..n_stmts {
+      st := stmts[i]
+      if st.kind == checker.STMT_LOCAL && st.local_id < n_locals {
+        if any_unused || any_typeof_const {
+          li := locals[st.local_id]
+          if any_unused && (li.flags & checker.LOCAL_USED) == 0 && !is_discard_name(ctx, st.name) {
+            _ = vet_warn(ctx, st.name, "local is never used")
+          }
+          if any_typeof_const &&
+            (li.flags & checker.LOCAL_FROM_STATIC_TYPEOF) != 0 &&
+            (li.flags & checker.LOCAL_CONST) == 0 &&
+            (li.flags & checker.LOCAL_USED) != 0 &&
+            (li.flags & checker.LOCAL_LOOP_VAR) == 0 {
+            #push(&typeof_stmts, TypeofStmt{ local_id: st.local_id, name: st.name, span: st.span })
+          }
+        }
+        if st.expr == checker.NO_EXPR {
+          td := checker.type_info(ctx, locals[st.local_id].type_id)
+          if td.kind == checker.TYPE_STRUCT {
+            zero_decl[st.local_id] = 1
+            any_zero_decl = true
+          }
+        } else if #cast(usize, st.expr) < exprs.len {
+          src_e := exprs[st.expr]
+          if src_e.kind == checker.EXPR_LOCAL && src_e.extra < n_locals {
+            copy := st.local_id
+            orig := src_e.extra
+            copy_t := locals[copy].type_id
+            if copy_t == locals[orig].type_id {
+              ctd := checker.type_info(ctx, copy_t)
+              if ctd.kind == checker.TYPE_STRUCT {
+                copy_cand[copy] = 1
+                copy_cand[orig] = 1
+                #push(&copy_pairs, CopyPair{ copy: copy, orig: orig })
+                any_struct_copy = true
+              }
+            }
+          } else if src_e.kind == checker.EXPR_CALL || src_e.kind == checker.EXPR_CALL_PTR {
+            #push(&call_inits, CallInitStmt{ local_id: st.local_id, expr: st.expr })
+          }
+        }
+      } else if st.kind == checker.STMT_ASSIGN {
+        if any_typeof_const {
+          if st.target == checker.NO_EXPR {
+            if st.local_id < n_locals { mutated[st.local_id] = 1 }
+          } else {
+            mark_mutated_root_v(exprs, st.target, n_locals, mutated)
+          }
+        }
+        if st.op == checker.OP_NONE && st.target == checker.NO_EXPR && st.local_id < n_locals {
+          #push(&direct_assigns, DirectAssignStmt{ local_id: st.local_id, span: st.span })
+        }
+      } else if st.kind == checker.STMT_FOR {
+        #push(&for_spans, st.span)
+      }
+    }
+
+    // Fast exit: if no struct copies, no zero-decl structs, and no #typeof candidates, skip ALL expr scans!
+    if !any_struct_copy && !any_zero_decl && !any_typeof_const { return false }
+
+    n_exprs := #cast(u32, exprs.len)
+    n_fns := #cast(u32, fns.len)
+
+    passed_calls: [..]PassedCall
+    zd_len: usize = 1
+    if any_zero_decl { zd_len = n_loc_sz }
+    pn_len: usize = 1
+    if any_zero_decl && n_exprs > 0 { pn_len = #cast(usize, n_exprs) }
+    passed_cnt := #alloc_many(u32, zd_len)
+    passed_at := #alloc_many(checker.Span, zd_len)
+    reads := #alloc_many(u32, zd_len)
+    passed_name := #alloc_many(u8, pn_len)
+    any_zero_passed := false
+
+    // 3. Single fused O(n_exprs) scan collecting calls passing candidate locals, `&local` mutations, and region configs.
+    for i in 0..n_exprs {
+      e := exprs[i]
+      if e.kind == checker.EXPR_REGION_CONFIG {
+        v.has_region_config = true
+      } else if (any_struct_copy || any_zero_decl) &&
+        (e.kind == checker.EXPR_CALL || e.kind == checker.EXPR_CALL_PTR) {
+        if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+          for k in 0..e.extra2 {
+            item := item_exprs[e.item_start + k]
+            if item == checker.NO_EXPR || #cast(usize, item) >= exprs.len { continue }
+            addr := exprs[item]
+            if addr.kind != checker.EXPR_UNARY || addr.op != checker.OP_ADDR ||
+              addr.left == checker.NO_EXPR || #cast(usize, addr.left) >= exprs.len {
+              continue
+            }
+            le := exprs[addr.left]
+            if le.kind != checker.EXPR_LOCAL || le.extra >= n_locals { continue }
+            if any_struct_copy && e.kind == checker.EXPR_CALL && e.extra < n_fns && copy_cand[le.extra] != 0 {
+              #push(&passed_calls, PassedCall{ callee: e.extra, local: le.extra, span: e.span })
+            }
+            if any_zero_decl && zero_decl[le.extra] != 0 {
+              passed_name[addr.left] = 1
+              passed_cnt[le.extra] += 1
+              passed_at[le.extra] = e.span
+              any_zero_passed = true
+            }
+          }
+        }
+      } else if any_typeof_const && e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR {
+        mark_mutated_root_v(exprs, e.left, n_locals, mutated)
+      }
+    }
+
+    // 4. Copied struct handles check (only when both copy_pairs and passed_calls are non-empty).
+    if any_struct_copy && passed_calls.len > 0 {
+      offsets := #alloc_many(u32, n_loc_sz + 1)
+      by_local := #alloc_many(PassedCall, passed_calls.len)
+      cursor := #alloc_many(u32, n_loc_sz)
+      for i in 0..passed_calls.len {
+        offsets[passed_calls[i].local + 1] += 1
+      }
+      for i in 0..n_locals {
+        offsets[i + 1] += offsets[i]
+        cursor[i] = offsets[i]
+      }
+      for i in 0..passed_calls.len {
+        l := passed_calls[i].local
+        by_local[cursor[l]] = passed_calls[i]
+        cursor[l] += 1
+      }
+      for pi in 0..copy_pairs.len {
+        copy := copy_pairs[pi].copy
+        orig := copy_pairs[pi].orig
+        c_start := offsets[copy]
+        c_end := offsets[copy + 1]
+        o_start := offsets[orig]
+        o_end := offsets[orig + 1]
+        if c_start == c_end || o_start == o_end { continue }
+
+        matched := false
+        for x in c_start..c_end {
+          if matched { break }
+          for y in o_start..o_end {
+            if by_local[y].callee != by_local[x].callee { continue }
+            callee_i := fns[by_local[x].callee]
+            copy_li := locals[copy]
+            orig_li := locals[orig]
+            cname_buf: [128]u8
+            cn := checker.span_strip_name_to(ctx, callee_i.name, cname_buf[0..128])
+            msg_buf: [320]u8
+            mb := checker.msg_buf(msg_buf[0..320])
+            checker.msg_push(&mb, "'")
+            checker.msg_push_span(&mb, ctx, copy_li.name)
+            checker.msg_push(&mb, "' is a copy of '")
+            checker.msg_push_span(&mb, ctx, orig_li.name)
+            checker.msg_push(&mb, "', and both are passed to ")
+            checker.msg_push_bytes(&mb, cname_buf[0..cn])
+            checker.msg_push(&mb, "; what it releases is released twice")
+            later := by_local[y].span
+            if by_local[x].span.start > by_local[y].span.start { later = by_local[x].span }
+            _ = vet_warn(ctx, later, checker.msg_str(&mb))
+            matched = true
+            break
+          }
+        }
+      }
+    }
+
+    // 5. Unread output-state structs, `#len(res) == 0`, overwrite before read (only when zero_decl structs were passed).
+    if any_zero_decl && any_zero_passed {
+      filled_by := #alloc_many(u32, n_loc_sz)
+      filled_at := #alloc_many(checker.Span, n_loc_sz)
+      for i in 0..n_locals { filled_by[i] = 0xFFFF_FFFF }
+      any_filled_by := false
+
+      for ci in 0..call_inits.len {
+        call := exprs[call_inits[ci].expr]
+        if (call.flags & checker.EXPR_FLAG_HAS_BLOCK) != 0 { continue }
+        for k in 0..call.extra2 {
+          item := item_exprs[call.item_start + k]
+          if item == checker.NO_EXPR || #cast(usize, item) >= exprs.len { continue }
+          addr := exprs[item]
+          if addr.kind != checker.EXPR_UNARY || addr.op != checker.OP_ADDR ||
+            addr.left == checker.NO_EXPR || #cast(usize, addr.left) >= exprs.len {
+            continue
+          }
+          le := exprs[addr.left]
+          if le.kind != checker.EXPR_LOCAL || le.extra >= n_locals || zero_decl[le.extra] == 0 { continue }
+          filled_by[call_inits[ci].local_id] = le.extra
+          filled_at[call_inits[ci].local_id] = call.span
+          any_filled_by = true
+          break
+        }
+      }
+
+      for i in 0..n_exprs {
+        if passed_name[i] != 0 { continue }
+        e := exprs[i]
+        if e.kind == checker.EXPR_LOCAL && e.extra < n_locals && zero_decl[e.extra] != 0 {
+          reads[e.extra] += 1
+        }
+      }
+
+      for local in 0..n_locals {
+        if zero_decl[local] == 0 || passed_cnt[local] == 0 || reads[local] != 0 { continue }
+        if passed_cnt[local] > 1 || span_in_for_spans(for_spans[0..for_spans.len], passed_at[local]) { continue }
+        li := locals[local]
+        buf: [320]u8
+        mb := checker.msg_buf(buf[0..320])
+        checker.msg_push(&mb, "'")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, "' is only ever passed by pointer and never read, so what the calls record in it is lost; read it, or write `_ = ")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, "` to drop it on purpose")
+        _ = vet_warn(ctx, li.name, checker.msg_str(&mb))
+      }
+
+      if any_filled_by {
+        for i in 0..n_exprs {
+          e := exprs[i]
+          if e.kind != checker.EXPR_BINARY { continue }
+          if e.op != checker.OP_EQ && e.op != checker.OP_NE && e.op != checker.OP_GT { continue }
+          len_id := e.left
+          r_zero := false
+          if e.right != checker.NO_EXPR && #cast(usize, e.right) < exprs.len {
+            re0 := exprs[e.right]
+            r_zero = re0.kind == checker.EXPR_INT && re0.int_val == 0
+          }
+          if !r_zero {
+            l_zero := false
+            if e.left != checker.NO_EXPR && #cast(usize, e.left) < exprs.len {
+              le0 := exprs[e.left]
+              l_zero = le0.kind == checker.EXPR_INT && le0.int_val == 0
+            }
+            if e.op == checker.OP_GT || !l_zero { continue }
+            len_id = e.right
+          }
+          if len_id == checker.NO_EXPR || #cast(usize, len_id) >= exprs.len { continue }
+          le := exprs[len_id]
+          if le.kind != checker.EXPR_LEN || le.left == checker.NO_EXPR || #cast(usize, le.left) >= exprs.len {
+            continue
+          }
+          re := exprs[le.left]
+          if re.kind != checker.EXPR_LOCAL || re.extra >= n_locals { continue }
+          res := re.extra
+          if filled_by[res] == 0xFFFF_FFFF { continue }
+          state := filled_by[res]
+          checked := false
+          for j in 0..n_exprs {
+            if passed_name[j] != 0 { continue }
+            je := exprs[j]
+            if je.kind != checker.EXPR_LOCAL || je.extra != state { continue }
+            if je.span.start > filled_at[res].start && je.span.start < e.span.start {
+              checked = true
+              break
+            }
+          }
+          if checked { continue }
+          res_li := locals[res]
+          st_li := locals[state]
+          buf: [320]u8
+          mb := checker.msg_buf(buf[0..320])
+          checker.msg_push(&mb, "an empty '")
+          checker.msg_push_span(&mb, ctx, res_li.name)
+          checker.msg_push(&mb, "' does not mean the call failed, since an empty result can be a success; test '")
+          checker.msg_push_span(&mb, ctx, st_li.name)
+          checker.msg_push(&mb, "' instead")
+          _ = vet_warn(ctx, e.span, checker.msg_str(&mb))
+        }
+      }
+
+      for ai in 0..direct_assigns.len {
+        state := direct_assigns[ai].local_id
+        if zero_decl[state] == 0 || passed_cnt[state] == 0 { continue }
+        at := direct_assigns[ai].span.start
+        last_pass: u32 = 0
+        any_pass := false
+        for j in 0..n_exprs {
+          if passed_name[j] == 0 { continue }
+          je := exprs[j]
+          if je.kind != checker.EXPR_LOCAL || je.extra != state { continue }
+          if je.span.start < at && (!any_pass || je.span.start > last_pass) {
+            last_pass = je.span.start
+            any_pass = true
+          }
+        }
+        if !any_pass { continue }
+        read_since := false
+        for j in 0..n_exprs {
+          if passed_name[j] != 0 { continue }
+          je := exprs[j]
+          if je.kind != checker.EXPR_LOCAL || je.extra != state { continue }
+          if je.span.start > last_pass && je.span.start < at {
+            read_since = true
+            break
+          }
+        }
+        if read_since { continue }
+        li := locals[state]
+        buf: [320]u8
+        mb := checker.msg_buf(buf[0..320])
+        checker.msg_push(&mb, "'")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, "' gets a new value before what the calls recorded in it is read, so that is lost; read it first, or write `_ = ")
+        checker.msg_push_span(&mb, ctx, li.name)
+        checker.msg_push(&mb, "` to drop it on purpose")
+        _ = vet_warn(ctx, direct_assigns[ai].span, checker.msg_str(&mb))
+      }
+    }
+
+    // 7. Non-const `#typeof(...)` advisories (zero extra stmt scan!).
+    if any_typeof_const && typeof_stmts.len > 0 {
+      reported: [64]u32
+      reported_count: usize = 0
+      for ti in 0..typeof_stmts.len {
+        ts := typeof_stmts[ti]
+        if mutated[ts.local_id] != 0 { continue }
+        dup := false
+        for r in 0..reported_count {
+          if reported[r] == ts.name.start {
+            dup = true
+            break
+          }
+        }
+        if dup { continue }
+        if reported_count < 64 {
+          reported[reported_count] = ts.name.start
+          reported_count += 1
+        }
+        did := vet_warn(ctx, ts.name,
+          "local initialized from #typeof(...) is never mutated; declare it 'const' to enable compile-time reflection and zero-cost dead-stripping")
+        if did != checker.NO_DIAG && ts.span.start == ts.name.start {
+          checker.diag_fix(ctx, did, checker.Span{ start: ts.name.start, end: ts.name.start }, "const ", true)
+        }
+      }
+    }
+  }
+  return true
+}
+
+// ============================================================================
+// Pass 6: Region, allocation, performance, and mutex-contention guards
+// ============================================================================
+
+fn eval_const_u64(ctx: *const checker.Context, v: *const AstViews, id: u32, out: *u64, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 64 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_INT {
+    out.* = #cast(u64, e.int_val)
+    return true
+  }
+  if e.kind == checker.EXPR_BOOL {
+    if (e.flags & checker.EXPR_FLAG_BOOLEAN) != 0 { out.* = 1 } else { out.* = 0 }
+    return true
+  }
+  if e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_CAST {
+    return eval_const_u64(ctx, v, e.left, out, depth + 1)
+  }
+  if e.kind == checker.EXPR_GLOBAL {
+    g := checker.global_info(ctx, e.extra)
+    if (g.flags & checker.GLOBAL_CONST) != 0 {
+      return eval_const_u64(ctx, v, g.init_expr, out, depth + 1)
+    }
+    return false
+  }
+  if e.kind == checker.EXPR_BINARY {
+    l: u64 = 0
+    r: u64 = 0
+    if !eval_const_u64(ctx, v, e.left, &l, depth + 1) || !eval_const_u64(ctx, v, e.right, &r, depth + 1) {
+      return false
+    }
+    if e.op == checker.OP_ADD {
+      if l > 0xFFFF_FFFF_FFFF_FFFF - r { return false }
+      out.* = l + r
+      return true
+    }
+    if e.op == checker.OP_SUB {
+      if l < r { return false }
+      out.* = l - r
+      return true
+    }
+    if e.op == checker.OP_MUL {
+      if r != 0 && l > 0xFFFF_FFFF_FFFF_FFFF / r { return false }
+      out.* = l * r
+      return true
+    }
+    if e.op == checker.OP_DIV {
+      if r == 0 { return false }
+      out.* = l / r
+      return true
+    }
+    if e.op == checker.OP_SHL {
+      if r >= 64 { return false }
+      out.* = l << r
+      return true
+    }
+    if e.op == checker.OP_SHR {
+      if r >= 64 { return false }
+      out.* = l >> r
+      return true
+    }
+    if e.op == checker.OP_BIT_OR {
+      out.* = l | r
+      return true
+    }
+    if e.op == checker.OP_BIT_AND {
+      out.* = l & r
+      return true
+    }
+    if e.op == checker.OP_BIT_XOR {
+      out.* = l ^ r
+      return true
+    }
+  }
+  return false
+}
+
+fn eval_const_bool(ctx: *const checker.Context, v: *const AstViews, id: u32, out: *bool, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 64 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_BOOL {
+    out.* = (e.flags & checker.EXPR_FLAG_BOOLEAN) != 0
+    return true
+  }
+  if e.kind == checker.EXPR_CONVERT { return eval_const_bool(ctx, v, e.left, out, depth + 1) }
+  if e.kind == checker.EXPR_GLOBAL {
+    g := checker.global_info(ctx, e.extra)
+    if (g.flags & checker.GLOBAL_CONST) != 0 {
+      return eval_const_bool(ctx, v, g.init_expr, out, depth + 1)
+    }
+  }
+  return false
+}
+
+fn check_region_config(ctx: *const checker.Context, v: *const AstViews, cfg_id: u32,
+  out_zoe: *bool, out_has_limit: *bool, out_limit: *u64) {
+  out_zoe.* = false
+  out_has_limit.* = false
+  out_limit.* = 0
+  if cfg_id == checker.NO_EXPR || #cast(usize, cfg_id) >= v.exprs.len { return }
+  cfg := v.exprs[cfg_id]
+  if cfg.kind != checker.EXPR_REGION_CONFIG { return }
+
+  has_block := false
+  has_limit := false
+  block_val: u64 = 0
+  limit_val: u64 = 0
+  zoe_true := false
+  block_span := cfg.span
+  zoe_span := cfg.span
+
+  for i in 0..cfg.extra2 {
+    iname := checker.expr_item_name(ctx, cfg_id, i)
+    iexpr := v.item_exprs[cfg.item_start + i]
+    ispan := cfg.span
+    if iname.end > iname.start { ispan = iname }
+    if checker.span_eq(ctx, iname, "block") {
+      has_block = eval_const_u64(ctx, v, iexpr, &block_val, 0)
+      block_span = ispan
+    } else if checker.span_eq(ctx, iname, "limit") {
+      has_limit = eval_const_u64(ctx, v, iexpr, &limit_val, 0)
+    } else if checker.span_eq(ctx, iname, "zero_on_exit") {
+      b := false
+      if eval_const_bool(ctx, v, iexpr, &b, 0) && b {
+        zoe_true = true
+        zoe_span = ispan
+      }
+    }
+  }
+  out_zoe.* = zoe_true
+  out_has_limit.* = has_limit
+  out_limit.* = limit_val
+
+  if zoe_true && ((has_limit && limit_val >= 1024 * 1024) || (has_block && block_val >= 1024 * 1024)) {
+    _ = vet_warn(ctx, zoe_span,
+      "'zero_on_exit: true' on a large region (>= 1 MiB) scrubs all touched bytes synchronously on exit and disables 64 MiB VA lanes; isolate secrets in a smaller nested 'zero_on_exit: true' region")
+  }
+  if has_block && has_limit && limit_val > 0 && block_val > limit_val {
+    _ = vet_warn(ctx, block_span,
+      "'block:' exceeds 'limit:' on this region; lower 'block:' or raise 'limit:' so reserved block memory is not wasted")
+  }
+}
+
+fn expr_mentions_local(ctx: *const checker.Context, v: *const AstViews, id: u32, lid: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 128 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_LOCAL && e.extra == lid { return true }
+  if expr_mentions_local(ctx, v, e.left, lid, depth + 1) { return true }
+  if expr_mentions_local(ctx, v, e.right, lid, depth + 1) { return true }
+  if e.kind == checker.EXPR_SLICE && expr_mentions_local(ctx, v, e.extra, lid, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) != 0 {
+    for i in 0..e.extra2 {
+      if stmt_mentions_local(ctx, v, v.children[e.item_start + i], lid, depth + 1) { return true }
+    }
+    return false
+  }
+  for i in 0..e.extra2 {
+    if expr_mentions_local(ctx, v, v.item_exprs[e.item_start + i], lid, depth + 1) { return true }
+  }
+  return false
+}
+
+fn stmt_mentions_local(ctx: *const checker.Context, v: *const AstViews, sid: u32, lid: u32, depth: u32) bool {
+  if depth > 128 || #cast(usize, sid) >= v.stmts.len { return false }
+  st := v.stmts[sid]
+  if expr_mentions_local(ctx, v, st.expr, lid, 0) || expr_mentions_local(ctx, v, st.target, lid, 0) {
+    return true
+  }
+  for i in 0..st.body_count {
+    if stmt_mentions_local(ctx, v, v.children[st.body_start + i], lid, depth + 1) { return true }
+  }
+  for i in 0..st.else_count {
+    if stmt_mentions_local(ctx, v, v.children[st.else_start + i], lid, depth + 1) { return true }
+  }
+  if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        if stmt_mentions_local(ctx, v, checker.stmt_case_arm_body_child(ctx, sid, a, i), lid, depth + 1) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+fn expr_uses_region(ctx: *const checker.Context, v: *const AstViews, id: u32, reg_local: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 128 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_ALLOC || e.kind == checker.EXPR_PUSH ||
+    e.kind == checker.EXPR_RESERVE || e.kind == checker.EXPR_SET {
+    return true
+  }
+  if e.kind == checker.EXPR_LOCAL && reg_local != 0xFFFF_FFFF && e.extra == reg_local { return true }
+  if (e.kind == checker.EXPR_CALL || e.kind == checker.EXPR_CALL_PTR) &&
+    (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 {
+    return true
+  }
+  if expr_uses_region(ctx, v, e.left, reg_local, depth + 1) { return true }
+  if expr_uses_region(ctx, v, e.right, reg_local, depth + 1) { return true }
+  if e.kind == checker.EXPR_SLICE && expr_uses_region(ctx, v, e.extra, reg_local, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) != 0 {
+    for i in 0..e.extra2 {
+      if stmt_uses_region(ctx, v, v.children[e.item_start + i], reg_local, depth + 1) { return true }
+    }
+    return false
+  }
+  for i in 0..e.extra2 {
+    if expr_uses_region(ctx, v, v.item_exprs[e.item_start + i], reg_local, depth + 1) { return true }
+  }
+  return false
+}
+
+fn stmt_uses_region(ctx: *const checker.Context, v: *const AstViews, sid: u32, reg_local: u32, depth: u32) bool {
+  if depth > 128 || #cast(usize, sid) >= v.stmts.len { return false }
+  st := v.stmts[sid]
+  if st.kind == checker.STMT_REGION || st.kind == checker.STMT_IN {
+    if expr_uses_region(ctx, v, st.expr, reg_local, 0) { return true }
+    if reg_local != 0xFFFF_FFFF {
+      for i in 0..st.body_count {
+        if stmt_mentions_local(ctx, v, v.children[st.body_start + i], reg_local, 0) { return true }
+      }
+    }
+    return false
+  }
+  if expr_uses_region(ctx, v, st.expr, reg_local, 0) || expr_uses_region(ctx, v, st.target, reg_local, 0) {
+    return true
+  }
+  for i in 0..st.body_count {
+    if stmt_uses_region(ctx, v, v.children[st.body_start + i], reg_local, depth + 1) { return true }
+  }
+  for i in 0..st.else_count {
+    if stmt_uses_region(ctx, v, v.children[st.else_start + i], reg_local, depth + 1) { return true }
+  }
+  if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        if stmt_uses_region(ctx, v, checker.stmt_case_arm_body_child(ctx, sid, a, i), reg_local, depth + 1) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+fn fn_uses_region(ctx: *const checker.Context, v: *const AstViews, fi: *const checker.FnInfo, reg_local: u32) bool {
+  for i in 0..fi.body_count {
+    if stmt_uses_region(ctx, v, v.children[fi.body_start + i], reg_local, 0) { return true }
+  }
+  return false
+}
+
+fn expr_allocates(v: *const AstViews, id: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 128 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_ALLOC { return true }
+  if (e.kind == checker.EXPR_CALL || e.kind == checker.EXPR_CALL_PTR) &&
+    (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 {
+    return true
+  }
+  if expr_allocates(v, e.left, depth + 1) { return true }
+  if expr_allocates(v, e.right, depth + 1) { return true }
+  if e.kind == checker.EXPR_SLICE && expr_allocates(v, e.extra, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) != 0 { return false }
+  for i in 0..e.extra2 {
+    if expr_allocates(v, v.item_exprs[e.item_start + i], depth + 1) { return true }
+  }
+  return false
+}
+
+fn expr_passes_mut_ptr(ctx: *const checker.Context, v: *const AstViews, id: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 128 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_CALL || e.kind == checker.EXPR_CALL_PTR {
+    if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+      for k in 0..e.extra2 {
+        arg := v.item_exprs[e.item_start + k]
+        if arg == checker.NO_EXPR || #cast(usize, arg) >= v.exprs.len { continue }
+        ae := v.exprs[arg]
+        atd := checker.type_info(ctx, ae.type_id)
+        if atd.kind == checker.TYPE_PTR && (atd.flags & checker.TYPE_FLAG_CONST) == 0 { return true }
+        if expr_passes_mut_ptr(ctx, v, arg, depth + 1) { return true }
+      }
+    }
+    return false
+  }
+  if expr_passes_mut_ptr(ctx, v, e.left, depth + 1) { return true }
+  if expr_passes_mut_ptr(ctx, v, e.right, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      if expr_passes_mut_ptr(ctx, v, v.item_exprs[e.item_start + i], depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn local_escapes_stmt(ctx: *const checker.Context, v: *const AstViews, sid: u32, loop_sid: u32,
+  lid: u32, loop_bdepth: u32, visited: []u32, vcount: usize, depth: u32) bool {
+  if depth > 128 || #cast(usize, sid) >= v.stmts.len { return true }
+  n_locals := #cast(u32, v.locals.len)
+  st := v.stmts[sid]
+  if st.kind == checker.STMT_RETURN && expr_mentions_local(ctx, v, st.expr, lid, 0) { return true }
+  if st.kind == checker.STMT_LOCAL && st.local_id != lid && st.local_id < n_locals &&
+    st.expr != checker.NO_EXPR && #cast(usize, st.expr) < v.exprs.len &&
+    type_has_pointers(ctx, v.exprs[st.expr].type_id, 0) &&
+    expr_mentions_local(ctx, v, st.expr, lid, 0) {
+    seen := false
+    for vi in 0..vcount {
+      if visited[vi] == st.local_id {
+        seen = true
+        break
+      }
+    }
+    if !seen && vcount < visited.len {
+      visited[vcount] = st.local_id
+      if local_escapes_loop(ctx, v, loop_sid, st.local_id, loop_bdepth, visited, vcount + 1, depth + 1) {
+        return true
+      }
+    }
+  }
+  if st.kind == checker.STMT_ASSIGN && st.expr != checker.NO_EXPR && #cast(usize, st.expr) < v.exprs.len &&
+    type_has_pointers(ctx, v.exprs[st.expr].type_id, 0) &&
+    expr_mentions_local(ctx, v, st.expr, lid, 0) {
+    tloc := st.local_id
+    if st.target != checker.NO_EXPR { tloc = expr_root_local_v(v.exprs, st.target) }
+    if tloc == 0xFFFF_FFFF || (tloc < n_locals && v.locals[tloc].depth <= loop_bdepth) {
+      return true
+    }
+    if tloc != lid && tloc < n_locals {
+      seen := false
+      for vi in 0..vcount {
+        if visited[vi] == tloc {
+          seen = true
+          break
+        }
+      }
+      if !seen && vcount < visited.len {
+        visited[vcount] = tloc
+        if local_escapes_loop(ctx, v, loop_sid, tloc, loop_bdepth, visited, vcount + 1, depth + 1) {
+          return true
+        }
+      }
+    }
+  }
+  if st.kind == checker.STMT_EXPR && st.expr != checker.NO_EXPR {
+    eid := st.expr
+    for _ in 0..16 {
+      if #cast(usize, eid) >= v.exprs.len { break }
+      ee := v.exprs[eid]
+      if ee.kind == checker.EXPR_TRY || ee.kind == checker.EXPR_CATCH {
+        if ee.left == checker.NO_EXPR { break }
+        eid = ee.left
+      } else {
+        break
+      }
+    }
+    if #cast(usize, eid) < v.exprs.len {
+      e := v.exprs[eid]
+      if (e.kind == checker.EXPR_PUSH || e.kind == checker.EXPR_SET) &&
+        (expr_mentions_local(ctx, v, e.right, lid, 0) ||
+          (e.extra2 > 0 && (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 &&
+          expr_mentions_local(ctx, v, v.item_exprs[e.item_start], lid, 0))) {
+        tloc := expr_root_local_v(v.exprs, e.left)
+        if tloc == 0xFFFF_FFFF || (tloc < n_locals && v.locals[tloc].depth <= loop_bdepth) {
+          return true
+        }
+        if tloc != lid && tloc < n_locals {
+          seen := false
+          for vi in 0..vcount {
+            if visited[vi] == tloc {
+              seen = true
+              break
+            }
+          }
+          if !seen && vcount < visited.len {
+            visited[vcount] = tloc
+            if local_escapes_loop(ctx, v, loop_sid, tloc, loop_bdepth, visited, vcount + 1, depth + 1) {
+              return true
+            }
+          }
+        }
+      }
+      if e.kind == checker.EXPR_CALL && e.extra2 >= 2 && (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 &&
+        expr_mentions_local(ctx, v, st.expr, lid, 0) {
+        for k in 0..e.extra2 {
+          arg := v.item_exprs[e.item_start + k]
+          if arg == checker.NO_EXPR || #cast(usize, arg) >= v.exprs.len { continue }
+          atd := checker.type_info(ctx, v.exprs[arg].type_id)
+          if atd.kind != checker.TYPE_PTR || (atd.flags & checker.TYPE_FLAG_CONST) != 0 { continue }
+          tloc := expr_root_local_v(v.exprs, arg)
+          if tloc != lid && (tloc == 0xFFFF_FFFF || (tloc < n_locals && v.locals[tloc].depth <= loop_bdepth)) {
+            return true
+          }
+          if tloc != lid && tloc < n_locals {
+            seen := false
+            for vi in 0..vcount {
+              if visited[vi] == tloc {
+                seen = true
+                break
+              }
+            }
+            if !seen && vcount < visited.len {
+              visited[vcount] = tloc
+              if local_escapes_loop(ctx, v, loop_sid, tloc, loop_bdepth, visited, vcount + 1, depth + 1) {
+                return true
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  for i in 0..st.body_count {
+    if local_escapes_stmt(ctx, v, v.children[st.body_start + i], loop_sid, lid, loop_bdepth, visited, vcount, depth + 1) {
+      return true
+    }
+  }
+  for i in 0..st.else_count {
+    if local_escapes_stmt(ctx, v, v.children[st.else_start + i], loop_sid, lid, loop_bdepth, visited, vcount, depth + 1) {
+      return true
+    }
+  }
+  return false
+}
+
+fn local_escapes_loop(ctx: *const checker.Context, v: *const AstViews, loop_sid: u32, lid: u32, loop_bdepth: u32,
+  visited: []u32, vcount: usize, depth: u32) bool {
+  if loop_sid == 0xFFFF_FFFF || depth > 128 || #cast(usize, loop_sid) >= v.stmts.len { return false }
+  lst := v.stmts[loop_sid]
+  for i in 0..lst.body_count {
+    if local_escapes_stmt(ctx, v, v.children[lst.body_start + i], loop_sid, lid, loop_bdepth, visited, vcount, depth) {
+      return true
+    }
+  }
+  return false
+}
+
+fn local_escapes(ctx: *const checker.Context, v: *const AstViews, loop_sid: u32, lid: u32, loop_bdepth: u32) bool {
+  visited: [16]u32
+  visited[0] = lid
+  return local_escapes_loop(ctx, v, loop_sid, lid, loop_bdepth, visited[0..16], 1, 0)
+}
+
+fn same_key(ctx: *const checker.Context, v: *const AstViews, x: u32, y: u32) bool {
+  if x == checker.NO_EXPR || y == checker.NO_EXPR ||
+    #cast(usize, x) >= v.exprs.len || #cast(usize, y) >= v.exprs.len {
+    return false
+  }
+  ex := v.exprs[x]
+  ey := v.exprs[y]
+  if ex.kind != ey.kind { return false }
+  if ex.kind == checker.EXPR_LOCAL { return ex.extra == ey.extra }
+  if ex.kind == checker.EXPR_INT { return ex.int_val == ey.int_val }
+  if ex.kind == checker.EXPR_STRING {
+    bx: [256]u8
+    by: [256]u8
+    nx := checker.span_text_to(ctx, ex.span, bx[0..256])
+    ny := checker.span_text_to(ctx, ey.span, by[0..256])
+    return bytes_eq(bx[0..nx], by[0..ny])
+  }
+  return false
+}
+
+fn expr_has_map_lookup(ctx: *const checker.Context, v: *const AstViews, id: u32, map_loc: u32, key_e: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 64 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_GET && e.left != checker.NO_EXPR &&
+    expr_root_local_v(v.exprs, e.left) == map_loc && same_key(ctx, v, e.right, key_e) {
+    return true
+  }
+  if expr_has_map_lookup(ctx, v, e.left, map_loc, key_e, depth + 1) { return true }
+  if expr_has_map_lookup(ctx, v, e.right, map_loc, key_e, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      if expr_has_map_lookup(ctx, v, v.item_exprs[e.item_start + i], map_loc, key_e, depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn stmt_has_map_lookup(ctx: *const checker.Context, v: *const AstViews, sid: u32, map_loc: u32, key_e: u32, depth: u32) bool {
+  if depth > 64 || #cast(usize, sid) >= v.stmts.len { return false }
+  st := v.stmts[sid]
+  if expr_has_map_lookup(ctx, v, st.expr, map_loc, key_e, 0) ||
+    expr_has_map_lookup(ctx, v, st.target, map_loc, key_e, 0) {
+    return true
+  }
+  for i in 0..st.body_count {
+    if stmt_has_map_lookup(ctx, v, v.children[st.body_start + i], map_loc, key_e, depth + 1) { return true }
+  }
+  for i in 0..st.else_count {
+    if stmt_has_map_lookup(ctx, v, v.children[st.else_start + i], map_loc, key_e, depth + 1) { return true }
+  }
+  return false
+}
+
+fn stmt_has_reserve(v: *const AstViews, sid: u32, arr_loc: u32, depth: u32) bool {
+  if depth > 64 || #cast(usize, sid) >= v.stmts.len { return false }
+  st := v.stmts[sid]
+  if st.kind == checker.STMT_EXPR && st.expr != checker.NO_EXPR {
+    eid := st.expr
+    for _ in 0..16 {
+      if #cast(usize, eid) >= v.exprs.len { break }
+      ee := v.exprs[eid]
+      if ee.kind == checker.EXPR_TRY || ee.kind == checker.EXPR_CATCH {
+        if ee.left == checker.NO_EXPR { break }
+        eid = ee.left
+      } else {
+        break
+      }
+    }
+    if #cast(usize, eid) < v.exprs.len {
+      e := v.exprs[eid]
+      if e.kind == checker.EXPR_RESERVE && expr_root_local_v(v.exprs, e.left) == arr_loc { return true }
+    }
+  }
+  if st.kind == checker.STMT_REGION || st.kind == checker.STMT_IN {
+    for i in 0..st.body_count {
+      if stmt_has_reserve(v, v.children[st.body_start + i], arr_loc, depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn check_loop_reserve(ctx: *const checker.Context, v: *const AstViews, outer_stmts: []const u32, for_sid: u32) {
+  for_st := v.stmts[for_sid]
+  bounded_cond := false
+  if for_st.expr != checker.NO_EXPR && #cast(usize, for_st.expr) < v.exprs.len {
+    ce := v.exprs[for_st.expr]
+    bounded_cond = ce.kind == checker.EXPR_BINARY && (ce.op == checker.OP_LT || ce.op == checker.OP_LE)
+  }
+  if (for_st.flags & (1 << 1)) == 0 && for_st.target == checker.NO_EXPR && !bounded_cond { return }
+
+  n_locals := #cast(u32, v.locals.len)
+  warned: [16]u32
+  warned_count: usize = 0
+  for i in 0..for_st.body_count {
+    bst := v.stmts[v.children[for_st.body_start + i]]
+    loc: u32 = 0xFFFF_FFFF
+    warn_span := bst.span
+    is_map := false
+    if bst.kind == checker.STMT_EXPR && bst.expr != checker.NO_EXPR {
+      eid := bst.expr
+      for _ in 0..16 {
+        if #cast(usize, eid) >= v.exprs.len { break }
+        ee := v.exprs[eid]
+        if ee.kind == checker.EXPR_TRY || ee.kind == checker.EXPR_CATCH {
+          if ee.left == checker.NO_EXPR { break }
+          eid = ee.left
+        } else {
+          break
+        }
+      }
+      if #cast(usize, eid) < v.exprs.len {
+        e := v.exprs[eid]
+        if e.kind == checker.EXPR_PUSH {
+          loc = expr_root_local_v(v.exprs, e.left)
+          warn_span = e.span
+        } else if e.kind == checker.EXPR_SET {
+          loc = expr_root_local_v(v.exprs, e.left)
+          warn_span = e.span
+          is_map = true
+        }
+      }
+    }
+    if loc == 0xFFFF_FFFF || loc >= n_locals { continue }
+    ltd := checker.type_info(ctx, v.locals[loc].type_id)
+    if is_map {
+      if (ltd.flags & checker.TYPE_FLAG_MAP) == 0 { continue }
+    } else {
+      if (ltd.flags & checker.TYPE_FLAG_DYN_ARRAY) == 0 { continue }
+    }
+    already := false
+    for w in 0..warned_count {
+      if warned[w] == loc {
+        already = true
+        break
+      }
+    }
+    if already { continue }
+
+    declared_here := false
+    for j in 0..outer_stmts.len {
+      osid := outer_stmts[j]
+      if osid == for_sid { break }
+      ost := v.stmts[osid]
+      if ost.kind == checker.STMT_LOCAL && ost.local_id == loc && ost.expr == checker.NO_EXPR {
+        declared_here = true
+        break
+      }
+    }
+    if !declared_here { continue }
+    has_res := false
+    for j in 0..outer_stmts.len {
+      if stmt_has_reserve(v, outer_stmts[j], loc, 0) {
+        has_res = true
+        break
+      }
+    }
+    if !has_res {
+      if warned_count < 16 {
+        warned[warned_count] = loc
+        warned_count += 1
+      }
+      if is_map {
+        _ = vet_warn(ctx, warn_span,
+          "unconditional map insert in a bounded loop without '#reserve'; call '#reserve(&m, count)' before the loop to avoid rehash copies")
+      } else {
+        _ = vet_warn(ctx, warn_span,
+          "unconditional '#push' in a bounded loop without '#reserve'; call '#reserve(&xs, count)' before the loop to avoid resize copies")
+      }
+    }
+  }
+}
+
+fn first_param_is_lock_type(ctx: *const checker.Context, fid: u32, fi: *const checker.FnInfo) bool {
+  if fi.param_count == 0 { return false }
+  pi := checker.param_info(ctx, fid, 0)
+  ptd := checker.type_info(ctx, pi.type_id)
+  if ptd.kind != checker.TYPE_PTR { return false }
+  ttd := checker.type_info(ctx, ptd.elem)
+  if ttd.kind != checker.TYPE_STRUCT { return false }
+  if (ttd.flags & checker.TYPE_FLAG_NOCOPY) == 0 { return false }
+  if (ttd.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) != 0 {
+    return false
+  }
+  return checker.type_is_no_race_check(ctx, ptd.elem)
+}
+
+struct RegionCtx {
+  v: *const AstViews,
+  tags: *const VetTags,
+  n_locals: u32,
+  n_fns: u32,
+  lock_kind: []const i8,
+  is_assert: []const u8,
+  is_blocking_io: []const u8,
+  is_long_lived: []const u8,
+  has_any_lock: bool,
+  has_any_assert: bool,
+  has_any_blocking_io: bool,
+}
+
+fn mutex_call_kind(rc: *const RegionCtx, e: *const checker.ExprInfo) i32 {
+  if !rc.has_any_lock || e.kind != checker.EXPR_CALL { return 0 }
+  fid := e.extra
+  if fid >= rc.n_fns { return 0 }
+  return #cast(i32, rc.lock_kind[fid])
+}
+
+fn is_test_assert_call(rc: *const RegionCtx, id: u32) bool {
+  if !rc.has_any_assert || id == checker.NO_EXPR || #cast(usize, id) >= rc.v.exprs.len { return false }
+  e := rc.v.exprs[id]
+  if e.kind != checker.EXPR_CALL || e.extra >= rc.n_fns { return false }
+  return rc.is_assert[e.extra] != 0
+}
+
+fn expr_has_blocking_io(rc: *const RegionCtx, id: u32, depth: u32) bool {
+  v := rc.v
+  if !rc.has_any_blocking_io || id == checker.NO_EXPR || depth > 128 || #cast(usize, id) >= v.exprs.len {
+    return false
+  }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_CALL && e.extra < rc.n_fns && rc.is_blocking_io[e.extra] != 0 {
+    return true
+  }
+  if expr_has_blocking_io(rc, e.left, depth + 1) { return true }
+  if expr_has_blocking_io(rc, e.right, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      if expr_has_blocking_io(rc, v.item_exprs[e.item_start + i], depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn walk_expr_region_guards_info(ctx: *const checker.Context, v: *const AstViews, fn_span: checker.Span,
+  id: u32, e: *const checker.ExprInfo, in_zoe: bool, depth: u32) {
+  if e.kind == checker.EXPR_REGION_CONFIG {
+    if e.span.start >= fn_span.start && e.span.end <= fn_span.end {
+      z := false
+      hl := false
+      lv: u64 = 0
+      check_region_config(ctx, v, id, &z, &hl, &lv)
+    }
+    return
+  }
+  if in_zoe && e.kind == checker.EXPR_RESERVE {
+    cnt: u64 = 0
+    if eval_const_u64(ctx, v, e.right, &cnt, 0) && cnt > 0 &&
+      e.left != checker.NO_EXPR && #cast(usize, e.left) < v.exprs.len {
+      ltd := checker.type_info(ctx, v.exprs[e.left].type_id)
+      if ltd.kind == checker.TYPE_PTR {
+        ptd := checker.type_info(ctx, ltd.elem)
+        elem_sz: u64 = 0
+        if (ptd.flags & checker.TYPE_FLAG_DYN_ARRAY) != 0 {
+          elem_sz = checker.type_size(ctx, ptd.elem)
+        } else if (ptd.flags & checker.TYPE_FLAG_MAP) != 0 {
+          elem_sz = checker.type_size(ctx, checker.type_map_entry(ctx, ltd.elem))
+        }
+        if elem_sz > 0 && cnt > 16384 / elem_sz {
+          _ = vet_warn(ctx, e.span,
+            "large '#reserve' (> 16 KiB) inside a 'zero_on_exit: true' region disables 64 MiB zero-copy VA lanes and volatile-scrubs buffers on resize/exit; keep large containers outside secret regions")
+        }
+      }
+    }
+  }
+  if e.left != checker.NO_EXPR {
+    walk_expr_region_guards(ctx, v, fn_span, e.left, in_zoe, depth + 1)
+  }
+  if e.right != checker.NO_EXPR {
+    walk_expr_region_guards(ctx, v, fn_span, e.right, in_zoe, depth + 1)
+  }
+  if e.kind == checker.EXPR_SLICE && e.extra != checker.NO_EXPR {
+    walk_expr_region_guards(ctx, v, fn_span, e.extra, in_zoe, depth + 1)
+  }
+  if e.extra2 > 0 && (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      item := v.item_exprs[e.item_start + i]
+      if item != checker.NO_EXPR {
+        walk_expr_region_guards(ctx, v, fn_span, item, in_zoe, depth + 1)
+      }
+    }
+  }
+}
+
+fn walk_expr_region_guards(ctx: *const checker.Context, v: *const AstViews, fn_span: checker.Span,
+  id: u32, in_zoe: bool, depth: u32) {
+  if id == checker.NO_EXPR || depth > 128 || #cast(usize, id) >= v.exprs.len { return }
+  e := v.exprs[id]
+  walk_expr_region_guards_info(ctx, v, fn_span, id, &e, in_zoe, depth)
+}
+
+fn collect_expr_locals(v: *const AstViews, id: u32, out: []u32, count: *usize, depth: u32) {
+  if id == checker.NO_EXPR || depth > 64 || count.* >= out.len || #cast(usize, id) >= v.exprs.len { return }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_LOCAL {
+    loc := e.extra
+    for i in 0..count.* {
+      if out[i] == loc { return }
+    }
+    if count.* < out.len {
+      out[count.*] = loc
+      count.* += 1
+    }
+    return
+  }
+  collect_expr_locals(v, e.left, out, count, depth + 1)
+  collect_expr_locals(v, e.right, out, count, depth + 1)
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      collect_expr_locals(v, v.item_exprs[e.item_start + i], out, count, depth + 1)
+    }
+  }
+}
+
+fn collect_stmt_locals(v: *const AstViews, sid: u32, out: []u32, count: *usize, depth: u32) {
+  if depth > 32 || count.* >= out.len || #cast(usize, sid) >= v.stmts.len { return }
+  st := v.stmts[sid]
+  collect_expr_locals(v, st.expr, out, count, 0)
+  collect_expr_locals(v, st.target, out, count, 0)
+  for i in 0..st.body_count {
+    collect_stmt_locals(v, v.children[st.body_start + i], out, count, depth + 1)
+  }
+  for i in 0..st.else_count {
+    collect_stmt_locals(v, v.children[st.else_start + i], out, count, depth + 1)
+  }
+}
+
+fn expr_takes_mut_addr_of(ctx: *const checker.Context, v: *const AstViews, id: u32, loc: u32, depth: u32) bool {
+  if id == checker.NO_EXPR || depth > 64 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_UNARY && e.op == checker.OP_ADDR &&
+    e.left != checker.NO_EXPR && #cast(usize, e.left) < v.exprs.len {
+    le := v.exprs[e.left]
+    if le.kind == checker.EXPR_LOCAL && le.extra == loc {
+      ptd := checker.type_info(ctx, e.type_id)
+      if ptd.kind == checker.TYPE_PTR && (ptd.flags & checker.TYPE_FLAG_CONST) == 0 { return true }
+    }
+  }
+  if expr_takes_mut_addr_of(ctx, v, e.left, loc, depth + 1) { return true }
+  if expr_takes_mut_addr_of(ctx, v, e.right, loc, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      if expr_takes_mut_addr_of(ctx, v, v.item_exprs[e.item_start + i], loc, depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn stmt_writes_local(ctx: *const checker.Context, v: *const AstViews, sid: u32, loc: u32, check_mut_addr: bool, depth: u32) bool {
+  if depth > 64 || #cast(usize, sid) >= v.stmts.len { return false }
+  st := v.stmts[sid]
+  if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER { return false }
+  if st.kind == checker.STMT_ASSIGN {
+    if st.target == checker.NO_EXPR && st.local_id == loc { return true }
+    if st.target != checker.NO_EXPR && #cast(usize, st.target) < v.exprs.len {
+      te := v.exprs[st.target]
+      if te.kind == checker.EXPR_LOCAL && te.extra == loc { return true }
+    }
+  }
+  if check_mut_addr && st.expr != checker.NO_EXPR && expr_takes_mut_addr_of(ctx, v, st.expr, loc, 0) {
+    return true
+  }
+  for i in 0..st.body_count {
+    if stmt_writes_local(ctx, v, v.children[st.body_start + i], loc, check_mut_addr, depth + 1) { return true }
+  }
+  for i in 0..st.else_count {
+    if stmt_writes_local(ctx, v, v.children[st.else_start + i], loc, check_mut_addr, depth + 1) { return true }
+  }
+  if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        if stmt_writes_local(ctx, v, checker.stmt_case_arm_body_child(ctx, sid, a, i), loc, check_mut_addr, depth + 1) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+fn expr_is_long_lived_call(ctx: *const checker.Context, rc: *const RegionCtx, id: u32, depth: u32) bool {
+  v := rc.v
+  if id == checker.NO_EXPR || depth > 64 || #cast(usize, id) >= v.exprs.len { return false }
+  e := v.exprs[id]
+  if e.kind == checker.EXPR_CALL && e.extra < rc.n_fns {
+    if rc.is_long_lived[e.extra] != 0 { return true }
+    fi := v.fns[e.extra]
+    nbuf: [64]u8
+    n := checker.span_strip_name_to(ctx, fi.name, nbuf[0..64])
+    nm := nbuf[0..n]
+    if bytes_eq_str(nm, "serve") || bytes_eq_str(nm, "listen_and_serve") ||
+      bytes_eq_str(nm, "run_server") || bytes_eq_str(nm, "event_loop") ||
+      bytes_eq_str(nm, "spawn") {
+      return true
+    }
+  }
+  if expr_is_long_lived_call(ctx, rc, e.left, depth + 1) { return true }
+  if expr_is_long_lived_call(ctx, rc, e.right, depth + 1) { return true }
+  if (e.flags & checker.EXPR_FLAG_HAS_BLOCK) == 0 {
+    for i in 0..e.extra2 {
+      if expr_is_long_lived_call(ctx, rc, v.item_exprs[e.item_start + i], depth + 1) { return true }
+    }
+  }
+  return false
+}
+
+fn stmt_is_process_lifetime(ctx: *const checker.Context, rc: *const RegionCtx,
+  sid: u32, uncapped: bool, depth: u32) bool {
+  v := rc.v
+  if depth > 64 || #cast(usize, sid) >= v.stmts.len { return false }
+  st := v.stmts[sid]
+  if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER { return false }
+  if st.kind == checker.STMT_FOR && (st.flags & (1 << 1)) == 0 &&
+    st.target == checker.NO_EXPR && st.expr == checker.NO_EXPR {
+    return true
+  }
+  if st.kind == checker.STMT_REGION && uncapped { return true }
+  if st.expr != checker.NO_EXPR && expr_is_long_lived_call(ctx, rc, st.expr, 0) { return true }
+  for i in 0..st.body_count {
+    if stmt_is_process_lifetime(ctx, rc, v.children[st.body_start + i], uncapped, depth + 1) { return true }
+  }
+  for i in 0..st.else_count {
+    if stmt_is_process_lifetime(ctx, rc, v.children[st.else_start + i], uncapped, depth + 1) { return true }
+  }
+  if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        if stmt_is_process_lifetime(ctx, rc, checker.stmt_case_arm_body_child(ctx, sid, a, i), uncapped, depth + 1) {
+          return true
+        }
+      }
+    }
+  }
+  return false
+}
+
+fn region_walk_case_arm(ctx: *const checker.Context, rc: *const RegionCtx,
+  fn_span: checker.Span, sid: u32, arm: u32, count: u32,
+  in_loop: bool, loop_bdepth: u32, loop_sid: u32,
+  init_lock_held: bool, in_zoe: bool, depth: u32) {
+  if count == 0 { return }
+  if count <= 32 {
+    sbuf: [32]u32
+    for b in 0..count { sbuf[b] = checker.stmt_case_arm_body_child(ctx, sid, arm, b) }
+    region_walk_stmts(ctx, rc, fn_span, sbuf[0..count], in_loop, loop_bdepth, loop_sid, init_lock_held, in_zoe, false, depth)
+    return
+  }
+  region tmp_arm {
+    children := #alloc_many(u32, #cast(usize, count))
+    for b in 0..count { children[b] = checker.stmt_case_arm_body_child(ctx, sid, arm, b) }
+    region_walk_stmts(ctx, rc, fn_span, children, in_loop, loop_bdepth, loop_sid, init_lock_held, in_zoe, false, depth)
+  }
+}
+
+fn region_walk_stmts(ctx: *const checker.Context, rc: *const RegionCtx,
+  fn_span: checker.Span, stmts: []const u32,
+  in_loop: bool, loop_bdepth: u32, loop_sid: u32,
+  init_lock_held: bool, in_zoe: bool, is_main_top: bool, depth: u32) {
+  if depth > 128 { return }
+  v := rc.v
+  n_locals := rc.n_locals
+  lock_held := init_lock_held
+
+  uninit_locs: [32]u32
+  uninit_count: usize = 0
+  deferred_locs: [32]u32
+  deferred_spans: [32]checker.Span
+  deferred_uninit: [32]u8
+  deferred_count: usize = 0
+
+  for i in 0..stmts.len {
+    sid := stmts[i]
+    st := v.stmts[sid]
+
+    if st.kind == checker.STMT_DEFER || st.kind == checker.STMT_ERRDEFER {
+      refs: [16]u32
+      ref_count: usize = 0
+      for b in 0..st.body_count {
+        collect_stmt_locals(v, v.children[st.body_start + b], refs[0..16], &ref_count, 0)
+      }
+      for r in 0..ref_count {
+        if deferred_count >= 32 { break }
+        dup := false
+        for d in 0..deferred_count {
+          if deferred_locs[d] == refs[r] {
+            dup = true
+            break
+          }
+        }
+        if dup { continue }
+        is_uninit: u8 = 0
+        for u in 0..uninit_count {
+          if uninit_locs[u] == refs[r] {
+            is_uninit = 1
+            break
+          }
+        }
+        deferred_locs[deferred_count] = refs[r]
+        deferred_spans[deferred_count] = st.span
+        deferred_uninit[deferred_count] = is_uninit
+        deferred_count += 1
+      }
+      continue
+    }
+
+    if st.kind == checker.STMT_LOCAL && st.local_id < n_locals && st.expr == checker.NO_EXPR {
+      if uninit_count < 32 {
+        uninit_locs[uninit_count] = st.local_id
+        uninit_count += 1
+      }
+    } else if st.kind == checker.STMT_ASSIGN && uninit_count > 0 {
+      tloc := st.local_id
+      if st.target != checker.NO_EXPR { tloc = expr_root_local_v(v.exprs, st.target) }
+      for u in 0..uninit_count {
+        if uninit_locs[u] == tloc {
+          uninit_count -= 1
+          uninit_locs[u] = uninit_locs[uninit_count]
+          break
+        }
+      }
+    }
+
+    if st.kind == checker.STMT_REGION {
+      if lock_held {
+        _ = vet_warn(ctx, st.span,
+          "allocating inside a mutex lock increases contention; create regions or build values outside the lock")
+      }
+      reg_zoe := false
+      reg_has_limit := false
+      reg_limit: u64 = 0
+      is_fixed := false
+      raw_buf := checker.NO_EXPR
+      if st.expr != checker.NO_EXPR && #cast(usize, st.expr) < v.exprs.len {
+        re := v.exprs[st.expr]
+        if re.kind == checker.EXPR_REGION_CONFIG {
+          check_region_config(ctx, v, st.expr, &reg_zoe, &reg_has_limit, &reg_limit)
+          if re.left != checker.NO_EXPR {
+            is_fixed = true
+            raw_buf = re.left
+          }
+        } else {
+          is_fixed = true
+          raw_buf = st.expr
+        }
+      }
+
+      if is_fixed && raw_buf != checker.NO_EXPR {
+        b := raw_buf
+        for _ in 0..16 {
+          if #cast(usize, b) >= v.exprs.len { break }
+          be := v.exprs[b]
+          if be.kind == checker.EXPR_SLICE || be.kind == checker.EXPR_CONVERT {
+            b = be.left
+          } else {
+            break
+          }
+        }
+        if b != checker.NO_EXPR && #cast(usize, b) < v.exprs.len {
+          be := v.exprs[b]
+          if be.kind == checker.EXPR_LOCAL && be.extra < n_locals {
+            bt := v.locals[be.extra].type_id
+            btd := checker.type_info(ctx, bt)
+            if btd.kind == checker.TYPE_ARRAY {
+              bsz := checker.type_size(ctx, bt)
+              if bsz >= 64 * 1024 {
+                buf: [256]u8
+                mb := checker.msg_buf(buf[0..256])
+                checker.msg_push(&mb, "oversized stack buffer (")
+                checker.msg_push_u64(&mb, bsz / 1024)
+                checker.msg_push(&mb, " KiB) backing a fixed region risks stack overflow; use a heap-backed 'region(limit: ...)' instead")
+                _ = vet_warn(ctx, st.span, checker.msg_str(&mb))
+              }
+            }
+          }
+        }
+      }
+
+      for d in 0..deferred_count {
+        writes := false
+        for b in 0..st.body_count {
+          if stmt_writes_local(ctx, v, v.children[st.body_start + b], deferred_locs[d], deferred_uninit[d] != 0, 0) {
+            writes = true
+            break
+          }
+        }
+        if writes {
+          _ = vet_warn(ctx, deferred_spans[d],
+            "'defer' registered before this 'region' references a local initialized inside the region; in LIFO order the region frees memory before 'defer' runs — register 'defer' inside the 'region' instead")
+        }
+      }
+
+      if is_main_top && reg_zoe {
+        uncapped := !reg_has_limit || reg_limit == 0
+        proc_life := false
+        for b in 0..st.body_count {
+          if stmt_is_process_lifetime(ctx, rc, v.children[st.body_start + b], uncapped, 0) {
+            proc_life = true
+            break
+          }
+        }
+        if proc_life {
+          _ = vet_warn(ctx, st.span,
+            "'zero_on_exit: true' on a process-lifetime region in 'main' keeps secrets in RAM until exit and scrubs the entire app arena on shutdown; move secrets into a short-lived 'region boot' or per-operation secret region")
+        }
+      }
+
+      if st.body_count > 0 {
+        region_walk_stmts(ctx, rc, fn_span, v.children[st.body_start..st.body_start + st.body_count],
+          false, 0, 0xFFFF_FFFF, lock_held, reg_zoe, false, depth + 1)
+      }
+      continue
+    }
+
+    if st.kind == checker.STMT_IN {
+      if st.body_count > 0 {
+        region_walk_stmts(ctx, rc, fn_span, v.children[st.body_start..st.body_start + st.body_count],
+          in_loop, loop_bdepth, loop_sid, lock_held, false, false, depth + 1)
+      }
+      continue
+    }
+
+    has_expr := st.expr != checker.NO_EXPR && #cast(usize, st.expr) < v.exprs.len
+    st_e := checker.ExprInfo{}
+    if has_expr {
+      st_e = v.exprs[st.expr]
+      if rc.has_any_lock && (st.kind == checker.STMT_EXPR || st.kind == checker.STMT_LOCAL) {
+        lk := mutex_call_kind(rc, &st_e)
+        if lk == 1 {
+          lock_held = true
+          continue
+        }
+        if lk == -1 {
+          lock_held = false
+          continue
+        }
+      }
+    }
+
+    if lock_held && has_expr {
+      if expr_has_blocking_io(rc, st.expr, 0) {
+        _ = vet_warn(ctx, st.span,
+          "blocking I/O or sleep while holding a mutex lock stalls other threads; release the lock before network, HTTP, file, subprocess, or sleep calls")
+      } else if expr_uses_region(ctx, v, st.expr, 0xFFFF_FFFF, 0) {
+        _ = vet_warn(ctx, st.span,
+          "allocating inside a mutex lock increases contention; build values outside the lock or keep the critical section allocation-free")
+      }
+    }
+
+    if in_zoe || v.has_region_config {
+      if has_expr {
+        walk_expr_region_guards_info(ctx, v, fn_span, st.expr, &st_e, in_zoe, 0)
+      }
+      if st.target != checker.NO_EXPR {
+        walk_expr_region_guards(ctx, v, fn_span, st.target, in_zoe, 0)
+      }
+    }
+
+    if st.kind == checker.STMT_FOR {
+      check_loop_reserve(ctx, v, stmts, sid)
+      bdepth := loop_bdepth
+      if st.local_id < n_locals {
+        li := v.locals[st.local_id]
+        if li.depth > 0 { bdepth = li.depth - 1 }
+      } else {
+        for k in 0..st.body_count {
+          bst := v.stmts[v.children[st.body_start + k]]
+          if bst.kind == checker.STMT_LOCAL && bst.local_id < n_locals {
+            li := v.locals[bst.local_id]
+            if li.depth > 0 {
+              bdepth = li.depth - 1
+              break
+            }
+          }
+        }
+      }
+      if st.body_count > 0 {
+        region_walk_stmts(ctx, rc, fn_span, v.children[st.body_start..st.body_start + st.body_count],
+          true, bdepth, sid, lock_held, in_zoe, false, depth + 1)
+      }
+      continue
+    }
+
+    if in_loop && st.kind == checker.STMT_LOCAL && st.local_id < n_locals {
+      if has_expr {
+        if expr_allocates(v, st.expr, 0) && !local_escapes(ctx, v, loop_sid, st.local_id, loop_bdepth) {
+          _ = vet_warn(ctx, st.span,
+            "loop-local allocation lives in an outer region and grows every iteration; wrap loop work in 'region scratch { ... }'")
+        }
+      } else {
+        ltd := checker.type_info(ctx, v.locals[st.local_id].type_id)
+        if (ltd.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 &&
+          !local_escapes(ctx, v, loop_sid, st.local_id, loop_bdepth) {
+          _ = vet_warn(ctx, st.span,
+            "loop-local container allocates in an outer region every iteration; wrap loop work in 'region scratch { ... }' or hoist outside the loop with '#clear'")
+        }
+      }
+    }
+
+    if in_loop && st.kind == checker.STMT_ASSIGN && has_expr {
+      tloc := st.local_id
+      if st.target != checker.NO_EXPR { tloc = expr_root_local_v(v.exprs, st.target) }
+      if tloc != 0xFFFF_FFFF && tloc < n_locals {
+        tli := v.locals[tloc]
+        ttd := checker.type_info(ctx, tli.type_id)
+        target_ok := st.target == checker.NO_EXPR ||
+          (#cast(usize, st.target) < v.exprs.len && v.exprs[st.target].kind == checker.EXPR_LOCAL)
+        if tli.depth <= loop_bdepth && target_ok && ttd.kind == checker.TYPE_STR &&
+          expr_allocates(v, st.expr, 0) && expr_mentions_local(ctx, v, st.expr, tloc, 0) {
+          _ = vet_warn(ctx, st.span,
+            "O(N^2) string growth in a loop: reassigning an outer 'str' from an allocating expression copies the whole string every iteration; use 'strings.Builder' (or '[..]u8' with '#reserve')")
+        }
+      }
+    }
+
+    if in_loop && st.kind == checker.STMT_EXPR && has_expr {
+      eid := st.expr
+      ee := st_e
+      for _ in 0..16 {
+        if ee.kind == checker.EXPR_TRY || ee.kind == checker.EXPR_CATCH {
+          if ee.left == checker.NO_EXPR || #cast(usize, ee.left) >= v.exprs.len { break }
+          eid = ee.left
+          ee = v.exprs[eid]
+        } else {
+          break
+        }
+      }
+      if ee.kind != checker.EXPR_PUSH && ee.kind != checker.EXPR_SET && ee.kind != checker.EXPR_RESERVE &&
+        !is_test_assert_call(rc, st.expr) &&
+        expr_allocates(v, st.expr, 0) && !expr_passes_mut_ptr(ctx, v, st.expr, 0) {
+        _ = vet_warn(ctx, st.span,
+          "loop statement allocates in an outer region every iteration; wrap loop work in 'region scratch { ... }'")
+      }
+    }
+
+    if st.kind == checker.STMT_IF && has_expr {
+      if st_e.kind == checker.EXPR_BINARY && st_e.op == checker.OP_IN {
+        mloc := expr_root_local_v(v.exprs, st_e.right)
+        if mloc != 0xFFFF_FFFF {
+          found_get := false
+          for b in 0..st.body_count {
+            if stmt_has_map_lookup(ctx, v, v.children[st.body_start + b], mloc, st_e.left, 0) {
+              found_get = true
+              break
+            }
+          }
+          if found_get {
+            _ = vet_warn(ctx, st_e.span,
+              "redundant map lookup: 'k in m' followed by '#get(&m, k)' hashes twice; use '#get(&m, k) catch ...' directly")
+          }
+        }
+      }
+    }
+
+    if st.body_count > 0 {
+      region_walk_stmts(ctx, rc, fn_span, v.children[st.body_start..st.body_start + st.body_count],
+        in_loop, loop_bdepth, loop_sid, lock_held, in_zoe, false, depth + 1)
+    }
+    if st.else_count > 0 {
+      region_walk_stmts(ctx, rc, fn_span, v.children[st.else_start..st.else_start + st.else_count],
+        in_loop, loop_bdepth, loop_sid, lock_held, in_zoe, false, depth + 1)
+    }
+    if st.kind == checker.STMT_CASE {
+      for a in 0..st.case_arm_count {
+        ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+        if ac == 0 { continue }
+        region_walk_case_arm(ctx, rc, fn_span, sid, a, ac, in_loop, loop_bdepth, loop_sid, lock_held, in_zoe, depth + 1)
+      }
+    }
+  }
+}
+
+fn is_tiny_region_struct(ctx: *const checker.Context, tid: u32) bool {
+  td := checker.type_info(ctx, tid)
+  if td.kind != checker.TYPE_STRUCT { return false }
+  if (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) != 0 {
+    return false
+  }
+  has_reg := false
+  non_reg: u32 = 0
+  for f in 0..td.count {
+    fld := checker.struct_field(ctx, tid, f)
+    ftd := checker.type_info(ctx, fld.type_id)
+    if ftd.kind == checker.TYPE_REGION {
+      has_reg = true
+      continue
+    }
+    if (ftd.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP)) != 0 { return false }
+    non_reg += 1
+  }
+  return has_reg && non_reg > 0 && non_reg <= 2
+}
+
+fn expr_is_region_alloc_local(v: *const AstViews, eid: u32,
+  local_start: u32, reg_locals: []const u8, depth: u32) bool {
+  if eid == checker.NO_EXPR || depth > 24 || #cast(usize, eid) >= v.exprs.len { return false }
+  e := v.exprs[eid]
+  if e.kind == checker.EXPR_ALLOC { return true }
+  if (e.kind == checker.EXPR_CALL || e.kind == checker.EXPR_CALL_PTR) &&
+    (e.flags & checker.EXPR_FLAG_IN_REGION_CALL) != 0 {
+    return true
+  }
+  if e.kind == checker.EXPR_LOCAL && e.extra >= local_start {
+    idx := #cast(usize, e.extra - local_start)
+    if idx < reg_locals.len && reg_locals[idx] != 0 { return true }
+  }
+  if e.kind == checker.EXPR_CONVERT || e.kind == checker.EXPR_CAST ||
+    e.kind == checker.EXPR_TRY || e.kind == checker.EXPR_CATCH ||
+    e.kind == checker.EXPR_FIELD || e.kind == checker.EXPR_INDEX || e.kind == checker.EXPR_SLICE {
+    return expr_is_region_alloc_local(v, e.left, local_start, reg_locals, depth + 1)
+  }
+  return false
+}
+
+fn shallow_struct_copy_stmt(ctx: *const checker.Context, v: *const AstViews, fid: u32, fi: *const checker.FnInfo,
+  sid: u32, reg_locals: []u8, depth: u32) {
+  if depth > 128 || #cast(usize, sid) >= v.stmts.len { return }
+  st := v.stmts[sid]
+  if st.kind == checker.STMT_LOCAL && st.expr != checker.NO_EXPR && st.local_id >= fi.local_start {
+    idx := #cast(usize, st.local_id - fi.local_start)
+    if idx < reg_locals.len && expr_is_region_alloc_local(v, st.expr, fi.local_start, reg_locals, 0) {
+      reg_locals[idx] = 1
+    }
+  }
+  if st.kind == checker.STMT_ASSIGN && st.op == checker.OP_NONE &&
+    st.target == checker.NO_EXPR && st.expr != checker.NO_EXPR && st.local_id >= fi.local_start {
+    idx := #cast(usize, st.local_id - fi.local_start)
+    if idx < reg_locals.len && expr_is_region_alloc_local(v, st.expr, fi.local_start, reg_locals, 0) {
+      reg_locals[idx] = 1
+    }
+  }
+  if st.kind == checker.STMT_ASSIGN && st.op == checker.OP_NONE &&
+    st.target != checker.NO_EXPR && st.expr != checker.NO_EXPR &&
+    #cast(usize, st.target) < v.exprs.len && #cast(usize, st.expr) < v.exprs.len {
+    te := v.exprs[st.target]
+    re := v.exprs[st.expr]
+    if te.kind == checker.EXPR_UNARY && te.op == checker.OP_DEREF &&
+      (re.kind == checker.EXPR_LOCAL || (re.kind == checker.EXPR_UNARY && re.op == checker.OP_DEREF)) {
+      ttd := checker.type_info(ctx, te.type_id)
+      if ttd.kind == checker.TYPE_STRUCT &&
+        (ttd.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) == 0 &&
+        type_has_pointers(ctx, te.type_id, 0) {
+        rloc := expr_root_local_v(v.exprs, st.expr)
+        tloc := expr_root_local_v(v.exprs, st.target)
+        rhs_is_param := false
+        for k in 0..fi.param_count {
+          if checker.param_info(ctx, fid, k).local_id == rloc {
+            rhs_is_param = true
+            break
+          }
+        }
+        tloc_is_reg := false
+        if tloc != 0xFFFF_FFFF && tloc >= fi.local_start {
+          tidx := #cast(usize, tloc - fi.local_start)
+          if tidx < reg_locals.len && reg_locals[tidx] != 0 { tloc_is_reg = true }
+        }
+        if rhs_is_param && tloc != 0xFFFF_FFFF && tloc != rloc && tloc_is_reg {
+          _ = vet_warn(ctx, st.span,
+            "shallow-copying struct with pointer/slice/str fields from a parameter into a region allocation is fragile; construct an explicit struct literal and 'mem.clone(...)' owned fields")
+        }
+      }
+    }
+  }
+  for i in 0..st.body_count {
+    shallow_struct_copy_stmt(ctx, v, fid, fi, v.children[st.body_start + i], reg_locals, depth + 1)
+  }
+  for i in 0..st.else_count {
+    shallow_struct_copy_stmt(ctx, v, fid, fi, v.children[st.else_start + i], reg_locals, depth + 1)
+  }
+  if st.kind == checker.STMT_CASE {
+    for a in 0..st.case_arm_count {
+      ac := checker.stmt_case_arm_body_count(ctx, sid, a)
+      for i in 0..ac {
+        shallow_struct_copy_stmt(ctx, v, fid, fi, checker.stmt_case_arm_body_child(ctx, sid, a, i), reg_locals, depth + 1)
+      }
+    }
+  }
+}
+
+fn check_region_fn_range(ctx: *const checker.Context, rc: *const RegionCtx, start: u32, end: u32) {
+  v := rc.v
+  for f in start..end {
+    fi := v.fns[f]
+    if (fi.flags & (checker.FN_FOREIGN | checker.FN_INTERFACE_ONLY | checker.FN_GENERIC |
+        checker.FN_INSTANCE | checker.FN_IN_LIBRARY)) != 0 {
+      continue
+    }
+    if (fi.flags & checker.FN_IN_REGION) != 0 {
+      if !fn_uses_region(ctx, v, &fi, fi.region_local_id) {
+        _ = vet_warn(ctx, fi.name,
+          "function is marked 'in region' but never allocates in the caller's region; remove 'in region'")
+      }
+      if fi.local_count <= 64 {
+        rlbuf: [64]u8
+        for b in 0..fi.body_count {
+          shallow_struct_copy_stmt(ctx, v, f, &fi, v.children[fi.body_start + b], rlbuf[0..fi.local_count], 0)
+        }
+      } else {
+        region sc_r {
+          rls := #alloc_many(u8, #cast(usize, fi.local_count))
+          for b in 0..fi.body_count {
+            shallow_struct_copy_stmt(ctx, v, f, &fi, v.children[fi.body_start + b], rls, 0)
+          }
+        }
+      }
+    }
+    if fi.body_count > 0 {
+      is_main_top := fi.name.end - fi.name.start == 4 && checker.span_eq(ctx, fi.name, "main")
+      region_walk_stmts(ctx, rc, fi.span, v.children[fi.body_start..fi.body_start + fi.body_count],
+        false, 0, 0xFFFF_FFFF, false, false, is_main_top, 0)
+    }
+  }
+}
+
+fn check_regions(ctx: *const checker.Context, v: *const AstViews, tags: *const VetTags) {
+  // 0. Large static globals (>= 1 MiB)
+  n_globals := checker.global_count(ctx)
+  for i in 0..n_globals {
+    g := checker.global_info(ctx, i)
+    if (g.flags & (checker.GLOBAL_CONST | checker.GLOBAL_FOREIGN)) != 0 { continue }
+    if g.name.end <= g.name.start || in_library(ctx, g.name) { continue }
+    sz := checker.type_size(ctx, g.type_id)
+    if sz >= 1024 * 1024 {
+      buf: [256]u8
+      mb := checker.msg_buf(buf[0..256])
+      checker.msg_push(&mb, "large static global (")
+      checker.msg_push_u64(&mb, sz / 1024)
+      checker.msg_push(&mb, " KiB) bloats '.bss' and process memory; allocate on demand in a 'region' or store pointers '[N]*T' instead of inline '[N]T'")
+      _ = vet_warn(ctx, g.name, checker.msg_str(&mb))
+    }
+  }
+
+  // 1. Structs: dead `mem: region` fields, field region defaults, tiny region structs in collections
+  n_structs := checker.struct_count(ctx)
+  has_nocopy_lock_struct := false
+  for i in 0..n_structs {
+    tid := checker.struct_type(ctx, i)
+    td := checker.type_info(ctx, tid)
+    if (td.flags & checker.TYPE_FLAG_NOCOPY) != 0 &&
+      (td.flags & (checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) == 0 &&
+      checker.type_is_no_race_check(ctx, tid) {
+      has_nocopy_lock_struct = true
+    }
+    if (td.flags & (checker.TYPE_FLAG_TEMPLATE | checker.TYPE_FLAG_OPEN_INSTANCE | checker.TYPE_FLAG_INSTANCE |
+        checker.TYPE_FLAG_DYN_ARRAY | checker.TYPE_FLAG_MAP | checker.TYPE_FLAG_MAP_ENTRY)) != 0 {
+      continue
+    }
+    sp := checker.type_span(ctx, tid)
+    if sp.end <= sp.start || in_library(ctx, sp) { continue }
+
+    rfield: u32 = 0xFFFF_FFFF
+    has_other_ptr := false
+    for f in 0..td.count {
+      fld := checker.struct_field(ctx, tid, f)
+      ftd := checker.type_info(ctx, fld.type_id)
+      if ftd.kind == checker.TYPE_REGION {
+        rfield = f
+        if fld.default_expr != checker.NO_EXPR {
+          z := false
+          hl := false
+          lv: u64 = 0
+          check_region_config(ctx, v, fld.default_expr, &z, &hl, &lv)
+        }
+      } else if type_has_pointers(ctx, fld.type_id, 0) {
+        has_other_ptr = true
+      }
+      if ((ftd.flags & checker.TYPE_FLAG_DYN_ARRAY) != 0 && is_tiny_region_struct(ctx, ftd.elem)) ||
+        ((ftd.flags & checker.TYPE_FLAG_MAP) != 0 && is_tiny_region_struct(ctx, ftd.elem)) {
+        _ = vet_warn(ctx, fld.name,
+          "tiny struct owning a 'region' stored in a collection; allocate in the parent region unless individual deletes must reclaim large RAM")
+      }
+    }
+    if rfield != 0xFFFF_FFFF && !has_other_ptr {
+      rf := checker.struct_field(ctx, tid, rfield)
+      _ = vet_warn(ctx, rf.name,
+        "struct has a 'region' field but no pointer, slice, str, or container fields; drop the 'region' field")
+    }
+  }
+
+  // 2. Functions: precompute read-only tag/lock caches, then run per-function checks in parallel!
+  n_fns := #cast(u32, v.fns.len)
+  if n_fns == 0 { return }
+  region reg_scratch {
+    n_fns_sz := #cast(usize, n_fns)
+    lock_kind := #alloc_many(i8, n_fns_sz)
+    is_assert := #alloc_many(u8, n_fns_sz)
+    is_blocking_io := #alloc_many(u8, n_fns_sz)
+    is_long_lived := #alloc_many(u8, n_fns_sz)
+
+    has_any_lock := false
+    has_any_assert := false
+    has_any_blocking_io := false
+
+    if tags.lock_fn != checker.NO_TYPE {
+      cnt := checker.tagged_fn_count(ctx, tags.lock_fn)
+      for i in 0..cnt {
+        fid := checker.tagged_fn(ctx, tags.lock_fn, i)
+        if fid < n_fns {
+          lock_kind[fid] = 1
+          has_any_lock = true
+        }
+      }
+    }
+    if tags.unlock_fn != checker.NO_TYPE {
+      cnt := checker.tagged_fn_count(ctx, tags.unlock_fn)
+      for i in 0..cnt {
+        fid := checker.tagged_fn(ctx, tags.unlock_fn, i)
+        if fid < n_fns {
+          lock_kind[fid] = -1
+          has_any_lock = true
+        }
+      }
+    }
+    if tags.test_assert != checker.NO_TYPE {
+      cnt := checker.tagged_fn_count(ctx, tags.test_assert)
+      for i in 0..cnt {
+        fid := checker.tagged_fn(ctx, tags.test_assert, i)
+        if fid < n_fns {
+          is_assert[fid] = 1
+          has_any_assert = true
+        }
+      }
+    }
+    if tags.blocking_io != checker.NO_TYPE {
+      cnt := checker.tagged_fn_count(ctx, tags.blocking_io)
+      for i in 0..cnt {
+        fid := checker.tagged_fn(ctx, tags.blocking_io, i)
+        if fid < n_fns {
+          is_blocking_io[fid] = 1
+          has_any_blocking_io = true
+        }
+      }
+    }
+    if tags.long_lived != checker.NO_TYPE {
+      cnt := checker.tagged_fn_count(ctx, tags.long_lived)
+      for i in 0..cnt {
+        fid := checker.tagged_fn(ctx, tags.long_lived, i)
+        if fid < n_fns { is_long_lived[fid] = 1 }
+      }
+    }
+
+    // Shape fallback for user-defined `#no_race_check` nocopy lock structs without `#meta(vet.Lock)`.
+    // Only scan when the program actually defines a `#no_race_check` nocopy struct.
+    if has_nocopy_lock_struct {
+      for f in 0..n_fns {
+        if lock_kind[f] != 0 { continue }
+        fi := v.fns[f]
+        if fi.param_count == 0 || fi.name.end <= fi.name.start { continue }
+        nbuf: [64]u8
+        n := checker.span_strip_name_to(ctx, fi.name, nbuf[0..64])
+        if n < 4 || n > 12 { continue }
+        nm := nbuf[0..n]
+        cand: i8 = 0
+        if bytes_eq_str(nm, "lock") || bytes_eq_str(nm, "acquire") ||
+          bytes_eq_str(nm, "read_lock") || bytes_eq_str(nm, "write_lock") ||
+          bytes_eq_str(nm, "rlock") || bytes_eq_str(nm, "wlock") {
+          cand = 1
+        } else if bytes_eq_str(nm, "unlock") || bytes_eq_str(nm, "release") ||
+          bytes_eq_str(nm, "read_unlock") || bytes_eq_str(nm, "write_unlock") ||
+          bytes_eq_str(nm, "runlock") || bytes_eq_str(nm, "wunlock") {
+          cand = -1
+        }
+        if cand != 0 && first_param_is_lock_type(ctx, f, &fi) {
+          lock_kind[f] = cand
+          has_any_lock = true
+        }
+      }
+    }
+
+    rc := RegionCtx{
+      v: v,
+      tags: tags,
+      n_locals: #cast(u32, v.locals.len),
+      n_fns: n_fns,
+      lock_kind: lock_kind,
+      is_assert: is_assert,
+      is_blocking_io: is_blocking_io,
+      is_long_lived: is_long_lived,
+      has_any_lock: has_any_lock,
+      has_any_assert: has_any_assert,
+      has_any_blocking_io: has_any_blocking_io,
+    }
+    checker.parallel_for(ctx, n_fns, &rc, check_region_fn_range)
+  }
+}
+
+// (Pass 7 fused into check_locals_handles_and_state above)
+
+// ============================================================================
+// Pass 8: `--raw` advisories (size multiplication wrap & pointer casts)
+// ============================================================================
+
+fn is_typeof_size_expr(ctx: *const checker.Context, sp: checker.Span) bool {
+  len := sp.end - sp.start
+  if len > 12 {
+    head: [8]u8
+    tail: [5]u8
+    nh := checker.span_text_to(ctx, checker.Span{ start: sp.start, end: sp.start + 8 }, head[0..8])
+    nt := checker.span_text_to(ctx, checker.Span{ start: sp.end - 5, end: sp.end }, tail[0..5])
+    if bytes_eq_str(head[0..nh], "#typeof(") && bytes_eq_str(tail[0..nt], ".size") { return true }
+  }
+  if len == 4 && sp.start >= 2 && checker.span_eq(ctx, sp, "size") {
+    prev: [2]u8
+    np := checker.span_text_to(ctx, checker.Span{ start: sp.start - 2, end: sp.start }, prev[0..2])
+    if np == 2 && prev[0] == ')' && prev[1] == '.' { return true }
+  }
+  return false
+}
+
+fn is_ptr_like_type(ctx: *const checker.Context, tid: u32) bool {
+  td := checker.type_info(ctx, tid)
+  return td.kind == checker.TYPE_PTR || td.kind == checker.TYPE_RAWPTR || td.kind == checker.TYPE_CSTR
+}
+
+fn check_raw_vet(ctx: *const checker.Context, v: *const AstViews) {
+  exprs := v.exprs
+  for i in 0..exprs.len {
+    e := exprs[i]
+    if e.kind == checker.EXPR_BINARY && e.op == checker.OP_MUL &&
+      e.left != checker.NO_EXPR && e.right != checker.NO_EXPR &&
+      #cast(usize, e.left) < exprs.len && #cast(usize, e.right) < exprs.len {
+      l := exprs[e.left]
+      r := exprs[e.right]
+      l_sz := is_typeof_size_expr(ctx, l.span)
+      r_sz := is_typeof_size_expr(ctx, r.span)
+      if (l_sz && r.kind != checker.EXPR_INT) || (r_sz && l.kind != checker.EXPR_INT) {
+        _ = vet_warn(ctx, e.span, "raw: size multiplication wraps; check the count")
+      }
+    } else if e.kind == checker.EXPR_CAST && e.left != checker.NO_EXPR && #cast(usize, e.left) < exprs.len {
+      from_t := exprs[e.left].type_id
+      if is_ptr_like_type(ctx, e.type_id) || is_ptr_like_type(ctx, from_t) {
+        _ = vet_warn(ctx, e.span, "raw: pointer cast")
+      }
+    }
+  }
+}

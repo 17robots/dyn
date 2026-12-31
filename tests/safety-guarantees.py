@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify safe-by-default #raw boundaries, call-site exclusivity, and safe thread sharing."""
+"""Verify safe-by-default #file(raw) boundaries, call-site exclusivity, and safe thread sharing."""
 import os
 from pathlib import Path
 import subprocess
@@ -25,7 +25,7 @@ def check_src(src, expect_ok, expect_err=None):
                 assert expect_err in out, f'expected {expect_err!r} in:\n{out}'
 
 
-# 1. Safe heap allocation, regions, collections, ptr->usize, and opaque rawptr/cstr need NO #raw
+# 1. Safe heap allocation, regions, collections, ptr->usize, and opaque rawptr/cstr need NO #file(raw)
 check_src('''
 struct Player { hp: i32 }
 nocopy struct World {
@@ -52,18 +52,18 @@ fn main() ! {
 }
 ''', expect_ok=True)
 
-# 2. Raw constructs rejected without #raw, accepted with #raw
+# 2. Raw constructs rejected without #file(raw), accepted with #file(raw)
 RAW_CASES = [
-    ('fn main() {\n  x: i32 = 1\n  p := #cast(*u32, &x)\n  _ = p\n}\n', 'pointer #cast requires `#raw`'),
-    ('fn main() {\n  buf: [4]u8\n  s := #slice(&buf[0], 4)\n  _ = s\n}\n', '#slice requires `#raw`'),
-    ('union U { a: u32, b: f32 }\nfn main() {\n  u := U{ a: 1 }\n  _ = u.b\n}\n', 'untagged union field access requires `#raw`'),
-    ('extern fn puts(s: cstr) i32\nfn main() { _ = puts("hi") }\n', 'extern fn requires `#raw`'),
-    ('#link("c")\nfn main() {}\n', '#link requires `#raw`'),
-    ('fn main() {\n  #asm("nop")\n}\n', '#asm requires `#raw`'),
+    ('fn main() {\n  x: i32 = 1\n  p := #cast(*u32, &x)\n  _ = p\n}\n', 'pointer #cast requires `#file(raw)`'),
+    ('fn main() {\n  buf: [4]u8\n  s := #slice(&buf[0], 4)\n  _ = s\n}\n', '#slice requires `#file(raw)`'),
+    ('union U { a: u32, b: f32 }\nfn main() {\n  u := U{ a: 1 }\n  _ = u.b\n}\n', 'untagged union field access requires `#file(raw)`'),
+    ('extern fn puts(s: cstr) i32\nfn main() { _ = puts("hi") }\n', 'extern fn requires `#file(raw)`'),
+    ('#file(link("c"))\nfn main() {}\n', '#file(link(...)) requires #file(raw)'),
+    ('fn main() {\n  #asm("nop")\n}\n', '#asm requires `#file(raw)`'),
 ]
 for src, msg in RAW_CASES:
     check_src(src, expect_ok=False, expect_err=msg)
-    check_src('#raw\n' + src, expect_ok=True)
+    check_src('#file(raw)\n' + src, expect_ok=True)
 
 # 3. Call-site exclusivity: reject aliasing mutable container / region / payload enum
 check_src('''
@@ -262,7 +262,7 @@ fn main() {
 }
 ''', expect_ok=False, expect_err='is not Send')
 
-# Manual spawn_raw requires #raw to cast rawptr -> *i64 or fn(*i64) -> fn(rawptr)
+# Manual spawn_raw requires #file(raw) to cast rawptr -> *i64 or fn(*i64) -> fn(rawptr)
 check_src('''
 use "std/thread"
 fn worker(p: rawptr) {
@@ -276,9 +276,9 @@ fn main() {
     thread.join(t) catch {}
   }
 }
-''', expect_ok=False, expect_err='requires `#raw`')
+''', expect_ok=False, expect_err='requires `#file(raw)`')
 
-check_src('''#raw
+check_src('''#file(raw)
 use "std/thread"
 fn worker(p: rawptr) {
   x := #cast(*i64, p)
@@ -412,23 +412,23 @@ fn main() {
 
 # 8. Additional Rule 26/14/8/2/15/28/30 enforcement checks
 
-# #volatile_load / #volatile_store require #raw
+# #volatile_load / #volatile_store require #file(raw)
 check_src('''
 fn main() {
   x: u64 = 1
   _ = #volatile_load(u64, #cast(usize, &x))
 }
-''', expect_ok=False, expect_err='#volatile_load requires `#raw`')
+''', expect_ok=False, expect_err='#volatile_load requires `#file(raw)`')
 
 check_src('''
 fn main() {
   x: u64 = 1
   #volatile_store(u64, #cast(usize, &x), 9)
 }
-''', expect_ok=False, expect_err='#volatile_store requires `#raw`')
+''', expect_ok=False, expect_err='#volatile_store requires `#file(raw)`')
 
 check_src('''
-#raw
+#file(raw)
 fn main() {
   x: u64 = 1
   #volatile_store(u64, #cast(usize, &x), 9)
@@ -436,26 +436,26 @@ fn main() {
 }
 ''', expect_ok=True)
 
-# #no_race_check requires #raw
+# #file(no_race_check) requires #file(raw)
 check_src('''
-#no_race_check
+#file(no_race_check)
 fn main() {}
-''', expect_ok=False, expect_err='#no_race_check requires `#raw`')
+''', expect_ok=False, expect_err='#file(no_race_check) requires #file(raw)')
 
 check_src('''
-#raw
-#no_race_check
+#file(raw)
+#file(no_race_check)
 fn main() {}
 ''', expect_ok=True)
 
-# #cast(rawptr, *const T) requires #raw (Rule 14)
+# #cast(rawptr, *const T) requires #file(raw) (Rule 14)
 check_src('''
 fn main() {
   x: i32 = 1
   p: *const i32 = &x
   _ = #cast(rawptr, p)
 }
-''', expect_ok=False, expect_err='pointer #cast requires `#raw`')
+''', expect_ok=False, expect_err='pointer #cast requires `#file(raw)`')
 
 # #cast(str, bytes) works on []const u8 and []u8 as a shallow read-only view (Rule 8 & Rule 14)
 check_src('''
@@ -465,14 +465,14 @@ fn main() {
 }
 ''', expect_ok=True)
 
-# export fn requires #raw
+# export fn requires #file(raw)
 check_src('''
 export fn foo "my_test_sym"() i32 { return 1 }
 fn main() { _ = foo() }
-''', expect_ok=False, expect_err='export fn requires `#raw`')
+''', expect_ok=False, expect_err='export fn requires `#file(raw)`')
 
 check_src('''
-#raw
+#file(raw)
 export fn foo "my_test_sym"() i32 { return 1 }
 fn main() { _ = foo() }
 ''', expect_ok=True)
@@ -516,7 +516,7 @@ fn main() {
 with tempfile.TemporaryDirectory(prefix='dyn-init-region-') as tmp:
     p = Path(tmp) / 'main.dyn'
     p.write_text('''
-#raw
+#file(raw)
 use "core/slice"
 struct Holder { mem: region, xs: []u8 }
 fn main() {
@@ -538,11 +538,11 @@ with tempfile.TemporaryDirectory(prefix='dyn-fp-contract-') as tmp:
     fp_res = subprocess.run([DYN, 'build', str(p), '--fp-contract=fast', '--output', str(Path(tmp) / 'out')], capture_output=True, text=True, env=ENV)
     assert fp_res.returncode != 0 and '--release' in (fp_res.stdout + fp_res.stderr), f'expected --fp-contract=fast to require --release:\n{fp_res.stdout}{fp_res.stderr}'
 
-# Rule 28: custom user #raw pthread_create wrapper triggers multi-threaded safe global enforcement
+# Rule 28: custom user #file(raw) pthread_create wrapper triggers multi-threaded safe global enforcement
 with tempfile.TemporaryDirectory(prefix='dyn-rule28-mt-') as tmp:
     d = Path(tmp)
     (d / 'raw_thr.dyn').write_text('''
-#raw
+#file(raw)
 extern fn raw_create "pthread_create"(t: rawptr, attr: rawptr, entry: fn(rawptr) rawptr, arg: rawptr) i32
 pub fn launch(entry: fn(rawptr) rawptr) {
   _ = raw_create(nil, nil, entry, nil)
@@ -562,7 +562,7 @@ fn main() {
     mt_res = subprocess.run([DYN, 'check', str(d), '--no-cache'], capture_output=True, text=True, env=ENV)
     assert mt_res.returncode != 0 and 'unsynchronized access to mutable global' in (mt_res.stdout + mt_res.stderr), f'expected custom pthread_create to trigger MT global check:\n{mt_res.stdout}{mt_res.stderr}'
 
-# Safe io.reader<T> / io.writer<T>: custom streams require no #raw and enforce matching T
+# Safe io.reader<T> / io.writer<T>: custom streams require no #file(raw) and enforce matching T
 with tempfile.TemporaryDirectory(prefix='dyn-safe-io-adapters-') as tmp:
     ok_p = Path(tmp) / 'ok.dyn'
     ok_p.write_text('''
@@ -606,4 +606,4 @@ fn main() {
     bad_res = subprocess.run([DYN, 'check', str(bad_p)], capture_output=True, text=True, env=ENV)
     assert bad_res.returncode != 0, f'expected mismatched io.reader<T> to fail typecheck:\n{bad_res.stdout}{bad_res.stderr}'
 
-print('PASS safety-guarantees: #raw opt-in, exclusivity, stashed borrows, global aliasing, safe/raw threading, rule enforcement')
+print('PASS safety-guarantees: #file(raw) opt-in, exclusivity, stashed borrows, global aliasing, safe/raw threading, rule enforcement')

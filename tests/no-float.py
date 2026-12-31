@@ -9,7 +9,7 @@ for x87/SSE, AArch64 V/Q/D/S and RISC-V F registers, and no SIMD runtime
 routine is referenced. The same program without the flag does use SSE, so
 the scan sees something. The hosted output is unchanged."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import re

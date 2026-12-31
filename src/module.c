@@ -905,14 +905,12 @@ static size_t use_insert_offset(const DynSource *s) {
     if (use != UINT32_MAX && tree->nodes[use].kind == SRC_USE) at = tree->nodes[use].end;
   }
   if (!at) {
-    /* No use yet: after leading file directives (#target, #raw, #no_race_check). */
+    /* No use yet: after leading #file(...) directives. */
     size_t pos = 0;
     while (pos < s->length) {
       size_t trim = pos;
       while (trim < s->length && (s->text[trim] == ' ' || s->text[trim] == '\t' || s->text[trim] == '\r')) ++trim;
-      if ((trim + 7 <= s->length && !memcmp(s->text + trim, "#target", 7)) ||
-          (trim + 4 <= s->length && !memcmp(s->text + trim, "#raw", 4)) ||
-          (trim + 14 <= s->length && !memcmp(s->text + trim, "#no_race_check", 14))) {
+      if (trim + 5 <= s->length && !memcmp(s->text + trim, "#file", 5)) {
         while (pos < s->length && s->text[pos] != '\n') ++pos;
         if (pos < s->length) ++pos;
         at = pos;
@@ -2267,7 +2265,7 @@ static int visit(Resolver *r, const char *directory,
             snprintf(message, sizeof(message),
                      "module '%s' not found in the selected Dyn SDK; install a "
                      "matching SDK or set DYN_SDK to the SDK root containing "
-                     "core/, heap/, std/ and vendor/", path);
+                     "core/, std/ and vendor/", path);
           else
             snprintf(message, sizeof(message),
                      "import '%s' does not resolve inside project root", path);

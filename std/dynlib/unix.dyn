@@ -1,5 +1,4 @@
-#raw
-#target(family: unix)
+#file(raw, target(family: unix))
 // The POSIX loader: dlopen, dlsym and dlclose, from libc on Linux and
 // libSystem on macOS.
 

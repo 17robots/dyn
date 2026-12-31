@@ -1,5 +1,6 @@
 use "core/enums"
 use parse "core/parse"
+use "std/vet"
 pub const Nanosecond: i64 = 1
 pub const Microsecond: i64 = 1000
 pub const Millisecond: i64 = 1000000
@@ -80,7 +81,7 @@ pub fn monotonic_ns() i64 {
 }
 // Sleeps at least duration nanoseconds; zero or negative returns at once.
 // A target that cannot sleep (the browser, WASI) returns at once.
-pub fn sleep(duration: i64) {
+pub fn sleep(duration: i64) #meta(vet.BlockingIO) {
   if duration <= 0 { return }
   native_sleep(duration)
 }

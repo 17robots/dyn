@@ -7,7 +7,7 @@ its identical host path and bound their own guest lifetime. No frontend bypass.
 The separate internal sanitized preflight harness is not part of this suite.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import importlib.util
 import os
 from pathlib import Path
@@ -72,11 +72,11 @@ fn('nestedcall','','u32','return ints(ints(1,2),ints(3,4))');checks.append('nest
 for n,ret in [(510,'u32'),(509,'Big')]:
  name=f'cap{n}fullcall';args=','.join(['1']*n+['7'])
  fn(name,'','u32',f'return '+(f'cap{n}({args})' if ret=='u32' else f'#cast(u32,cap{n}({args}).a)'));checks.append(name+'()!=3')
-src+='#raw\nextern fn inspect(p:rawptr,n:usize) u32\n'
+src+='#file(raw)\nextern fn inspect(p:rawptr,n:usize) u32\n'
 fn('anypack','x:...any','u32','return inspect(#cast(rawptr,&x[0]),x.len)')
 fn('anycall','x:any','u32','return anypack(#cast(i32,17),#cast(f64,3.5),"ok",x)');
 # Caller supplies an actual any; the packed fourth entry must box its descriptor.
-src+='#raw\nextern fn anyoracle() u32\n'
+src+='#file(raw)\nextern fn anyoracle() u32\n'
 checks.append('anyoracle()!=0')
 src+='pub fn anydebug() { console.println("any={}",anyoracle()) }\n'
 c='''typedef unsigned W; typedef unsigned long long U;
@@ -176,7 +176,7 @@ def main():
                     if rv:
                         bd = board + ['-cpu', 'sifive-e31']
                     else:
-                        source = '#raw\nextern fn cpacr() u32\n' + source.replace('fn main() {',
+                        source = '#file(raw)\nextern fn cpacr() u32\n' + source.replace('fn main() {',
                             'fn main() { if (cpacr() & 0x00f00000) != 0 { #panic("FPU") }').replace(
                             '_ = io.write_all', 'if (cpacr() & 0x00f00000) != 0 { #panic("FPU exit") }\n_ = io.write_all')
                 (project/'main.dyn').write_text(_with_raw(source))

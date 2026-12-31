@@ -1,4 +1,4 @@
-#target(streams: yes)
+#file(target(streams: yes))
 use "core/fmt"
 use "core/io"
 use builder "core/strings"

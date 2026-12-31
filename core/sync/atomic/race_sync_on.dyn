@@ -1,0 +1,8 @@
+#file(target(race: yes), raw, no_race_check)
+
+extern fn dyn_race_sync "dyn_race_sync"()
+
+// Signals a synchronization edge to the --race detector; zero-cost no-op otherwise.
+pub fn race_sync() {
+  dyn_race_sync()
+}

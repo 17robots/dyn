@@ -32,7 +32,7 @@ S_THREAD_LOCAL_REGULAR = 0x11
 S_THREAD_LOCAL_ZEROFILL = 0x12
 S_THREAD_LOCAL_VARIABLES = 0x13
 
-CASE_BOTH = r'''#raw
+CASE_BOTH = r'''#file(raw)
 thread_local tl_init: u64 = 0x123456789abcdef0
 thread_local tl_init2: u64 = 0x0fedcba987654321
 thread_local tl_tag: []const u8 = "dyn-tlv"
@@ -46,7 +46,7 @@ fn main() {
 }
 '''
 
-CASE_TBSS_ONLY = r'''#raw
+CASE_TBSS_ONLY = r'''#file(raw)
 struct ErrSlot {
   code: i32,
   buf: [64]u8,
@@ -75,7 +75,7 @@ fn main() {
 }
 '''
 
-CASE_TDATA_ONLY = r'''#raw
+CASE_TDATA_ONLY = r'''#file(raw)
 thread_local tl_init: u64 = 0xdeadbeefcafebabe
 thread_local tl_init2: u64 = 0x1122334455667788
 thread_local tl_init3: u64 = 0x0102030405060708
@@ -89,11 +89,11 @@ fn main() {
 }
 '''
 
-CASE_NO_TLS = r'''#raw
+CASE_NO_TLS = r'''#file(raw)
 fn main() {}
 '''
 
-RUNTIME_TBSS_ONLY = r'''#raw
+RUNTIME_TBSS_ONLY = r'''#file(raw)
 use "std/thread"
 
 struct ErrSlot {
@@ -168,7 +168,7 @@ fn main() {
 }
 '''
 
-RUNTIME_FULL = r'''#raw
+RUNTIME_FULL = r'''#file(raw)
 use "core/bytes"
 use "core/fmt"
 use "std/net"
@@ -314,7 +314,7 @@ fn main() {
 }
 '''
 
-APPLE_LD_BOTH = r'''#raw
+APPLE_LD_BOTH = r'''#file(raw)
 thread_local tl_init_a: u64 = 0x123456789abcdef0
 thread_local tl_init_b: u64 = 0x0fedcba987654321
 thread_local tl_bss_a: u64
@@ -343,7 +343,7 @@ export fn check_tlv "check_tlv_both"(tid: u64) i32 {
 }
 '''
 
-APPLE_LD_TBSS = r'''#raw
+APPLE_LD_TBSS = r'''#file(raw)
 thread_local bss_first: [8]u64
 thread_local bss_second: u64
 align(64) thread_local bss_third: [4]u64

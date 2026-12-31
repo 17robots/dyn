@@ -3,6 +3,7 @@ use "core/slice"
 use "core/math"
 use "core/mem"
 use csprng "std/crypto/random"
+use "std/vet"
 pub type IoErr = io.IoErr
 
 // Files and directories. Every call that can fail returns T!io.IoErr.
@@ -105,15 +106,15 @@ fn opened(path: str, mode: u8) File!io.IoErr {
   return try opened_op("fs.open", path, mode)
 }
 // Opens path for reading.
-pub fn open(path: str) File!io.IoErr {
+pub fn open(path: str) File!io.IoErr #meta(vet.BlockingIO) {
   return try opened_op("fs.open", path, 0)
 }
 // Creates path for writing, or empties it when it exists.
-pub fn create(path: str) File!io.IoErr {
+pub fn create(path: str) File!io.IoErr #meta(vet.BlockingIO) {
   return try opened_op("fs.create", path, 1)
 }
 // Opens path for writing at its end, creating it when missing.
-pub fn append(path: str) File!io.IoErr {
+pub fn append(path: str) File!io.IoErr #meta(vet.BlockingIO) {
   return try opened_op("fs.append", path, 2)
 }
 // Creates path for writing; fails with AlreadyExists when it exists.
@@ -139,7 +140,7 @@ pub fn close(file: *File) {
 
 // Reads into destination and returns the byte count: 0 at the end of the
 // file, which also sets file.ended.
-pub fn read(file: *File, destination: []u8) usize!io.IoErr {
+pub fn read(file: *File, destination: []u8) usize!io.IoErr #meta(vet.BlockingIO) {
   try usable(file)
   if destination.len == 0 { return 0 }
   value := native_read(file.descriptor, destination)
@@ -158,7 +159,7 @@ pub fn read(file: *File, destination: []u8) usize!io.IoErr {
 }
 
 // Writes all of source.
-pub fn write(file: *File, source: []const u8) !io.IoErr {
+pub fn write(file: *File, source: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   try usable(file)
   written: usize = 0
   for written < source.len {
@@ -214,13 +215,13 @@ pub fn seek(file: *File, offset: isize, origin: usize) usize!io.IoErr {
   return #cast(usize, value)
 }
 // Makes written data durable.
-pub fn sync(file: *File) !io.IoErr {
+pub fn sync(file: *File) !io.IoErr #meta(vet.BlockingIO) {
   try usable(file)
   try check_op("fs.sync", file.path, native_sync(file.descriptor))
 }
 
 // Reads one complete file into the active region, bounded by maximum.
-pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region {
+pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region #meta(vet.BlockingIO) {
   file := open(path) catch err {
     code := last_error_code()
     record_error("fs.read_all", path, err, code)
@@ -234,12 +235,12 @@ pub fn read_all(path: str, maximum: usize) []u8!io.IoErr in region {
   }
 }
 // Reads one complete file into the active region as `str`, bounded by maximum.
-pub fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region {
+pub fn read_text_bounded(path: str, maximum: usize) str!io.IoErr in region #meta(vet.BlockingIO) {
   return #cast(str, try read_all(path, maximum))
 }
 // Reads a complete file into the active region as `str` (default bound: 64 MiB).
 // Use read_text_bounded for an explicit size limit or read_all for raw mutable bytes.
-pub fn read_text(path: str) str!io.IoErr in region {
+pub fn read_text(path: str) str!io.IoErr in region #meta(vet.BlockingIO) {
   return try read_text_bounded(path, 64 * 1024 * 1024)
 }
 // Reads a complete file into the active region as mutable `[]u8` (default bound: 64 MiB).
@@ -248,7 +249,7 @@ pub fn read_bytes(path: str) []u8!io.IoErr in region {
 }
 // Reads the rest of file into the active region, bounded by maximum. Fails with
 // Capacity if the file is larger than maximum.
-pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
+pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out #meta(vet.BlockingIO) {
   try usable(file)
   unknown: Metadata
   info := file_metadata(file) catch unknown
@@ -364,7 +365,7 @@ pub fn read_contents(file: *File, maximum: usize) []u8!io.IoErr in region out {
 
 // Creates or replaces path with source. A failed close is not reported: use
 // write_atomic, or create, write and sync, when the write must be durable.
-pub fn write_all(path: str, source: []const u8) !io.IoErr {
+pub fn write_all(path: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   file := create(path) catch err {
     code := last_error_code()
     record_error("fs.write_all", path, err, code)
@@ -379,17 +380,17 @@ pub fn write_all(path: str, source: []const u8) !io.IoErr {
 }
 
 // Creates or replaces path with text.
-pub fn write_text(path: str, text: str) !io.IoErr {
+pub fn write_text(path: str, text: str) !io.IoErr #meta(vet.BlockingIO) {
   try write_all(path, text)
 }
 
 // Writes text directly to an open file.
-pub fn write_str(file: *File, text: str) !io.IoErr {
+pub fn write_str(file: *File, text: str) !io.IoErr #meta(vet.BlockingIO) {
   try write(file, text)
 }
 
 // Appends source bytes to path, creating the file if it does not exist.
-pub fn append_all(path: str, source: []const u8) !io.IoErr {
+pub fn append_all(path: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   file := append(path) catch err {
     code := last_error_code()
     record_error("fs.append_all", path, err, code)
@@ -404,12 +405,12 @@ pub fn append_all(path: str, source: []const u8) !io.IoErr {
 }
 
 // Appends text to path, creating the file if it does not exist.
-pub fn append_text(path: str, text: str) !io.IoErr {
+pub fn append_text(path: str, text: str) !io.IoErr #meta(vet.BlockingIO) {
   try append_all(path, text)
 }
 
 // Metadata for path, following symbolic links.
-pub fn metadata(path: str) Metadata!io.IoErr {
+pub fn metadata(path: str) Metadata!io.IoErr #meta(vet.BlockingIO) {
   info: Metadata
   code := native_metadata(path, &info)
   if code < 0 {
@@ -478,7 +479,7 @@ pub fn unchanged(before: Metadata, after: Metadata) bool {
 }
 
 // Removes the file at path.
-pub fn remove(path: str) !io.IoErr {
+pub fn remove(path: str) !io.IoErr #meta(vet.BlockingIO) {
   code := native_remove(path)
   if code < 0 {
     err := native_err(code)
@@ -487,7 +488,7 @@ pub fn remove(path: str) !io.IoErr {
   }
 }
 // Renames old_path to new_path, replacing new_path when it exists.
-pub fn rename(old_path: str, new_path: str) !io.IoErr {
+pub fn rename(old_path: str, new_path: str) !io.IoErr #meta(vet.BlockingIO) {
   code := native_rename(old_path, new_path)
   if code < 0 {
     err := native_err(code)
@@ -498,12 +499,12 @@ pub fn rename(old_path: str, new_path: str) !io.IoErr {
 // Creates the directory path, readable by everyone and writable by its
 // owner (0o755). An existing directory is not a failure; an existing file
 // fails with AlreadyExists.
-pub fn make_directory(path: str) !io.IoErr {
+pub fn make_directory(path: str) !io.IoErr #meta(vet.BlockingIO) {
   try make_directory_mode(path, 0o755)
 }
 // Creates the directory path and any missing parent directories (mode 0o755).
 // An existing directory is not a failure; an existing file fails with AlreadyExists.
-pub fn make_directory_all(path: str) !io.IoErr {
+pub fn make_directory_all(path: str) !io.IoErr #meta(vet.BlockingIO) {
   if path.len == 0 {
     record_error("fs.make_directory_all", path, .InvalidInput, 0)
     fail .InvalidInput
@@ -626,7 +627,7 @@ pub fn list(path: str) []DirectoryEntry!io.IoErr in region out {
 // Metadata for path itself: a symbolic link is described as a link (see
 // is_symbolic_link), not as what it points at. Windows counts symbolic links
 // and junctions as links.
-pub fn link_metadata(path: str) Metadata!io.IoErr {
+pub fn link_metadata(path: str) Metadata!io.IoErr #meta(vet.BlockingIO) {
   info: Metadata
   try check_op("fs.link_metadata", path, native_link_metadata(path, &info))
   return info
@@ -838,7 +839,7 @@ pub fn symbolic_link(target: str, link: str) !io.IoErr {
 
 // The target of the symbolic link at path, in the active region. On Windows a
 // junction's target reads as a link's does, as an extended path (\\?\C:\...).
-pub fn read_link(path: str) str!io.IoErr in region out {
+pub fn read_link(path: str) str!io.IoErr in region out #meta(vet.BlockingIO) {
   buf_size: usize = 4096
   for buf_size <= 65536 {
     region scratch {
@@ -941,7 +942,7 @@ pub fn atomic_abort(transaction: *AtomicFile) {
 
 // Writes source to destination through the sibling temporary file and renames
 // it into place, so destination is either the old file or all of source.
-pub fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr {
+pub fn write_atomic(destination: str, temporary: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   transaction := try atomic_begin(destination, temporary)
   defer atomic_abort(&transaction)
   try write(&transaction.file, source)
@@ -949,7 +950,7 @@ pub fn write_atomic(destination: str, temporary: str, source: []const u8) !io.Io
 }
 
 // Writes text to destination atomically through temporary.
-pub fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr {
+pub fn write_atomic_text(destination: str, temporary: str, text: str) !io.IoErr #meta(vet.BlockingIO) {
   try write_atomic(destination, temporary, text)
 }
 
@@ -957,7 +958,7 @@ const AtomicHexDigits: []const u8 = "0123456789abcdef"
 
 // Writes source to destination atomically through an auto-generated random
 // sibling temporary file (retrying on collision) and renames it into place.
-pub fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr {
+pub fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr #meta(vet.BlockingIO) {
   if destination.len == 0 {
     record_error("fs.write_atomic_auto", destination, .InvalidInput, 0)
     fail .InvalidInput
@@ -965,7 +966,7 @@ pub fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr {
   const suffix_len: usize = 21 // ".tmp." + 16 hex digits
   region scratch {
     buf := #alloc_many(u8, destination.len + suffix_len)
-    _ = slice.copy(buf[..destination.len], #cast([]const u8, destination))
+    _ = slice.copy(buf[..destination.len], destination)
     buf[destination.len] = '.'
     buf[destination.len + 1] = 't'
     buf[destination.len + 2] = 'm'
@@ -1001,7 +1002,7 @@ pub fn write_atomic_auto(destination: str, source: []const u8) !io.IoErr {
 
 // Writes text to destination atomically through an auto-generated random
 // sibling temporary file.
-pub fn write_atomic_text_auto(destination: str, text: str) !io.IoErr {
+pub fn write_atomic_text_auto(destination: str, text: str) !io.IoErr #meta(vet.BlockingIO) {
   try write_atomic_auto(destination, text)
 }
 

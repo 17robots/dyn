@@ -111,7 +111,7 @@ call and adds no heap allocation. The named pack is the only native variadic sou
 source value in current stack storage and the `any` points to that copy. Copying an `any` is shallow: it
 copies both words, not the referenced value. Globals and direct function results of type `any` are
 rejected, and the compiler also rejects returning a locally-boxed `any` (directly or inside a struct/array/enum),
-storing one in a global, pushing/setting one into an outer container, or retaining one via `#tie` / thread spawn.
+storing one in a global, pushing/setting one into an outer container, or retaining one via `#meta(mem.Tie*)` / thread spawn.
 Type cases are the only checked unboxing operation.
 
 ## Generic functions
@@ -169,23 +169,50 @@ fn width<T>() usize {
 ```
 
 Type parameters may declare optional **signature constraints** checked at the call site before
-instantiation: `struct`, `enum`, `Send` (safe to move across threads), `Sync` (safe to share as
-`*const T` across threads), `#meta(M)` (requires a `#meta(M)` attachment on `T`), or concrete type
-unions (`f32 | f64`), composable with `&` and `|`:
+instantiation: `struct`, `enum`, `#has_meta(M)` (requires `#meta(M)` attached on `T`), or concrete
+type unions (`f32 | f64`), composable with `&` and `|`. Type parameters may also carry attached
+`#meta(...)` tags for pluggable checkers such as `<T #meta(sync_check.Send)>` or
+`<T #meta(sync_check.Sync)>`:
 
 ```dyn
+use "std/sync_check"
+
 pub fn lerp<T: f32 | f64>(a: T, b: T, t: T) T {
   return a + (b - a) * t
 }
-pub struct Box<T: Send> {
+pub struct Box<T #meta(sync_check.Send)> {
   value: T,
 }
 ```
 
-Use signature constraints for public API contracts—especially `Send`, `Sync`, `#meta(M)`, and
-bounds on generic `struct`/`enum` types (which have no function body). Use `#assert(#typeof(T)...)`
-in a function body for implementation-level layout or numeric invariants (`#typeof(T).size`, `unique_bytes`,
+Use signature constraints and `#meta(...)` tags for public API contracts—especially
+`#meta(sync_check.Send)`, `#meta(sync_check.Sync)`, `#has_meta(M)`, and bounds on generic
+`struct`/`enum` types (which have no function body). Use `#assert(#typeof(T)...)` in a function
+body for implementation-level layout or numeric invariants (`#typeof(T).size`, `unique_bytes`,
 `has_pointers`, `signed`, etc.):
+
+Pluggable checkers (`*_checker.dyn`) inspect the typed AST read-only after core type checking
+through `std/checker` (erased before codegen: zero runtime or binary overhead). The standard library
+pre-links `std/region_check` (region escape, active-region `#clear`/`#take`, and interprocedural tie
+verification), `std/sync_check` (`Send`/`Sync` + multi-threaded global safety), `std/vet`
+(`dyn vet` and correctness checks), `core/fmt` (format-template validation), `std/taint`
+(CFG flow-sensitive taint), `std/effects` (`NoPanic`/`NoAlloc`), and `std/units` (SI dimensions).
+
+Writing a custom checker:
+- Place `*_checker.dyn` next to the module defining your `#meta(...)` tags, or list a project-wide
+  checker directory under `checkers = ["./rules"]` in `dyn.dcf` (with optional per-module
+  `modules { "path" { allow = ["ns:cap"] } }` policies read via `checker.module_has_allow`).
+- Checkers must be pure safe Dyn (no `#file(raw)`, `extern`, `export`, or ambient OS imports) and
+  export `pub fn check(ctx: *const checker.Context)` (for `dyn check`/`build`/`run`), optional
+  `pub fn vet(ctx: *const checker.Context)` (for `dyn vet`), and optional `pub fn triggers() u32`.
+- Use `checker.ast_view(ctx)` for zero-copy flat slices (`fns`, `locals`, `stmts`, `exprs`,
+  `children`), `checker.parallel_for` for deterministic multi-core scanning, `checker.build_cfg_with`
+  + `checker.cfg_run_forward` (with indexed `join_slot`) for dataflow, and `checker.error_at` /
+  `diag_note` / `diag_fix` for multi-span diagnostics.
+- Declaration metadata goes in the declaration header (`fn f() #meta(...) {}`, `struct S #meta(...) {}`,
+  `x: T #meta(...)`); file-level `#meta(...)` applies to every declaration in a file and must appear
+  at the top of the file before any declarations.
+- Third-party dependency checkers require explicit `allow = ["check"]` in `dyn.dcf`.
 
 `#assert` also works in a function body, where it is checked when the body is: in a generic
 function, once per instance. With `#typeof`, whose scalar fields (`kind`, `size`, `id`,
@@ -246,7 +273,7 @@ they take any expected integer type the value fits, and default to `u32`.
 A backtick string, `` `C:\temp\n` ``, is raw: no escape is processed and it may span lines, so
 `` `a\nb` `` is four bytes and a multi-line template keeps its newlines.
 
-`packed`, `union`, `nocopy`, `align`, `thread_local`, `type`, `region`, and `map` are reserved keywords and cannot be names.
+`packed`, `union`, `nocopy`, `align`, `thread_local`, `type`, `region`, `map`, and `yield` are reserved keywords and cannot be names.
 
 Untagged `union Name { a: T, b: U }` lays all fields at byte offset 0 with size and alignment equal to the maximum across members; reading or writing union fields is flagged by `dyn vet --raw` (for tagged sum types, prefer a payload `enum`; for single-scalar bit reinterpretation, `#bitcast`; the error-enum union `A | B` is written with `|`, see [errors](#errors)).
 
@@ -768,13 +795,13 @@ algorithms belong in libraries.
 - Representation and pointers: `#slice`.
 - Ownership: `#take(&value)` moves a `nocopy` value out and resets `value` to a fresh value (zero, then any struct field defaults).
 - Regions and built-in collections: `#alloc(T) -> *T` (zeroed, then any struct field defaults) and `#alloc_many(T, n) -> []T` (zeroed bulk memory) allocate into the active `region` (panicking safely on OOM or region limit); `#try_alloc(T) -> *T!` and `#try_alloc_many(T, n) -> []T!` return `!` instead for bounded regions or untrusted sizes; `#clear` resets a `region`, `[..]T`, or `map[K]V`; `#push`, `#pop`, `#remove`, `#get`, `#set`, `#delete`, `#reserve`, and `#try_reserve` operate on built-in `[..]T` dynamic arrays and `map[K]V` hash maps (`#push`, `#set`, and `#reserve` panic on OOM or region limit; use `#try_reserve` up front to handle exhaustion). Deep cloning lives in `core/mem` (`mem.clone`, `mem.clone_array`, `mem.clone_map`, plus `try_*` variants).
-- Concurrency & lifetime contracts: `#tie(owner, dep)` / `#tie(return, dep)` / `#tie(dep)` declares pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `#race_sync()` marks a synchronization edge for `--race` (zero cost otherwise).
+- Concurrency & lifetime contracts: `#meta(mem.TieTo{ owner: "..." })` / `#meta(mem.TieReturn)` / `#meta(mem.TieGlobal)` from `core/mem` declare pointer retention across FFI/thread/DMA boundaries so any library gets compile-time escape checking; `atomic.race_sync()` from `core/sync/atomic` marks a synchronization edge for `--race` (zero cost otherwise).
 - Validation and termination: compile-time `#assert` and runtime `#panic`.
 - Build input: `#load`.
-- Floating-point, bit-scan, and SIMD operations the hardware has: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_lookup`, `#simd_movemask`, `#simd_eq`, and `#simd_lt`.
+- Portable hardware intrinsics (floating-point, bit-scan, and 128-bit SIMD): `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`, and `#simd(.min | .max | .shuffle | .lookup | .movemask | .eq | .lt, ...)`.
 - Device registers: `#volatile_load(T, address)` and `#volatile_store(T, address, value)`.
 - Instructions: `#asm`, below.
-- Module directives: `#target`, `#link`, `#no_race_check` (exempts a low-level synchronization/syscall file from `--race` read/write instrumentation), and `#raw` (opts a file into raw memory/FFI operations: pointer `#cast`, `#slice`, untagged `union` fields, `extern`, `#link`, and `#asm`).
+- File directive: `#file(...)` combines `target(...)`, `raw` (pointer `#cast`, `#slice`, untagged `union` fields, `extern`, `link`, `#asm`), `link("...")`, and `no_race_check` (exempts a low-level sync/syscall file from `--race` instrumentation). File-level `#meta(...)` (at the top of a file, before any declarations) applies checker tags across every declaration in that file.
 
 `#typeof(T).size` and `#typeof(T).alignment` give a type's compile-time size and alignment; `reflect.field_offset<T>("field")` (`core/reflect`) gives a field's byte offset, `math.min_value<T>()` / `math.max_value<T>()` (`core/math`) give integer limits, and `enums.all<E>()` (`core/enums`) gives every variant of a tag-only enum in read-only data.
 
@@ -868,7 +895,7 @@ leaves the stack pointer alone (std/os/linux/sys's system call stubs): the
 arguments go into their argument registers, and only the registers the
 block writes are clobbered. Debug stack traces skip these frames.
 
-`#target(key: value)` at the top of a file keeps that file only for matching targets. The keys
+`#file(target(key: value))` at the top of a file keeps that file only for matching targets. The keys
 are `arch`, `kernel` (`linux`, `darwin`, `windows`, `wasi`, `none`, `browser`), `os` (the kernel
 name, except that Darwin is `macos` or `ios`, for iOS devices and the simulator, and Linux with
 bionic is `android`; code macOS and iOS share stays `kernel: darwin`), `family` (`unix`
@@ -903,7 +930,7 @@ of the build's architecture (`sys.Openat` is 257 on x86_64 and 56 on aarch64), a
 architecture lacks has no constant there, so using it is a compile error on that architecture.
 `reflect.field_offset<Type>("field")` (`core/reflect`) gives a field's byte offset as a `usize` CTFE constant.
 `#take(&value)` returns `value` and resets `value` in place to a fresh value (zero, then any struct field defaults); it is how a `nocopy` value changes owner.
-`#sizeof`, `#alignof`, `#offsetof`, `#min`, `#max`, `#variants`, `#init`, `#clone`, `#upsert`, `#simd_le`, `#len`, and `#instance` were removed; use `#typeof(T).size`, `#typeof(T).alignment`, `reflect.field_offset`, `math.min_value`/`max_value`, `enums.all`, `p.* = .{}` (or a fresh local), `core/mem` (`mem.clone`), `#get`/`#set`, `#simd_lt | #simd_eq`, `x.len`, and `f<T>`.
+`#sizeof`, `#alignof`, `#offsetof`, `#min`, `#max`, `#variants`, `#init`, `#clone`, `#upsert`, `#simd_le`, `#len`, and `#instance` were removed; use `#typeof(T).size`, `#typeof(T).alignment`, `reflect.field_offset`, `math.min_value`/`max_value`, `enums.all`, `p.* = .{}` (or a fresh local), `core/mem` (`mem.clone`), `#get`/`#set`, `#simd(.lt, ...) | #simd(.eq, ...)`, `x.len`, and `f<T>`.
 `#assert(condition, "message")` fails compilation when a constant condition is false, at top level
 or in a function body.
 `#load("file")` embeds a file's bytes as a `[]const u8`; the path is relative to the module directory and may not contain `..`.
@@ -929,7 +956,7 @@ enums without payloads, and arrays and structs of them with no padding) fold to 
 Struct fields, enum variants, and function arguments expose immutable name/type-ID descriptors
 (`TypeMember`); its `value` is a field's byte offset or a variant's tag;
 recursive relationships use IDs rather than nested metadata.
-`TypeInfo`, `TypeMember`, `TypeKind`, and `TypeMeta` are builtin type names: no module may declare
+`TypeInfo`, `TypeMember`, and `TypeKind` are builtin type names: no module may declare
 a type with one of them.
 
 `#type(type_id)` resolves a compile-time `u64` type ID (such as `info.element_id`, `info.key_id`,

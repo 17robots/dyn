@@ -1,4 +1,4 @@
-#raw
+#file(raw, no_race_check)
 // Wait-free single-writer, optimistic multi-reader sequence lock (SeqLock<T>).
 // Ideal for high-frequency sensor/telemetry snapshots where a single writer
 // (e.g., an IMU ISR or control loop) updates state without ever blocking on readers.
@@ -6,7 +6,6 @@
 
 use atomic "core/sync/atomic"
 
-#no_race_check
 pub nocopy struct SeqLock<T> {
   seq: atomic.AtomicU32,
   value: T,

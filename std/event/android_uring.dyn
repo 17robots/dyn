@@ -1,5 +1,4 @@
-#target(os: android)
-
+#file(target(os: android))
 // Android's app seccomp filter forbids io_uring_setup/io_uring_enter; Android
 // uses epoll directly via linux.dyn.
 fn uring_try_init(_queue: *Queue) bool in region {

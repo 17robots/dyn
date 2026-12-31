@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 use "std/os/linux/sys"
 // Linux getrandom, filling all of destination; fails when the source fails.
 fn native_fill(destination: []u8) ! {

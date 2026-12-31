@@ -565,7 +565,8 @@ static bool wasm_ops_supported(Ssa *s, const uint32_t *order, uint32_t n) {
           break;
         }
         if (op_raw >= 64) {
-          int sop = (int)(op_raw - 64);
+          int sop = ((int)op_raw & 0xff) - 64;
+          if ((sop == 19 || sop == 20) && v->op == SO_VOP) break; /* i*x*.shl/shr_{s,u} */
           if (sop == 10 && v->op == SO_VOP) break; /* v128.bitselect */
           if (sop == 12 && v->op == SO_VOP && vt == DYN_TYPE_U8X16) break; /* i8x16.swizzle */
           if (sop == 11 && v->op == SO_VOP) {
@@ -2419,7 +2420,17 @@ static void we_emit_compute(WasmEmit *e, uint32_t id) {
       return;
     }
     if (op_raw >= 64) {
-      int sop = (int)(op_raw - 64);
+      int sop = ((int)op_raw & 0xff) - 64;
+      if (sop == 19 || sop == 20) { /* SHL_IMM / SHR_IMM */
+        uint32_t shift_imm = (uint32_t)(((uint64_t)op_raw >> 8) & 0xffu);
+        unsigned ebytes = dyn_simd_bytes(vt) / dyn_simd_lanes(vt);
+        unsigned base = ebytes == 1 ? 107u : ebytes == 2 ? 139u : ebytes == 4 ? 171u : 203u;
+        unsigned sub = sop == 19 ? base : (dyn_simd_is_signed(vt) ? base + 1u : base + 2u);
+        we_push_value(e, v->a);
+        we_i32_const(e, (int32_t)shift_imm);
+        we_simd_op(e, sub);
+        return;
+      }
       if (sop == 10) { /* #simd_select(mask, t, f) -> v128.bitselect(t, f, mask) */
         we_push_value(e, v->b);
         we_push_value(e, v->c);

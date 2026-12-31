@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use "core/reflect"
 use "std/testing"
 

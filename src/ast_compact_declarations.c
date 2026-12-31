@@ -75,6 +75,8 @@ bool ast_compact_add_enum_names(const DynSource *s, DynAstProgram *a,
   }
   return true;
 }
+static void ast_compact_attach_file_metas(const DynSource *s, DynAstProgram *a, DynSpan decl_span,
+                                          uint32_t *meta_start, uint32_t *meta_count);
 bool ast_compact_add_struct_names(const DynSource *s, DynAstProgram *a,
                              unsigned *errors) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
@@ -155,7 +157,13 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
     DynType declared = ast_scope_type(a, pname, s, true);
     if (declared == DYN_TYPE_ERROR) continue;
     a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
+    CompactNode tp_meta = {0};
     CompactNode next = compact_next(c);
+    if (!compact_null(next) && compact_kind(next) == EXP_META && ast_compact_flag(next, EXP_PRIMARY)) {
+      tp_meta = next;
+      c = next;
+      next = compact_next(c);
+    }
     if (!compact_null(next) && compact_kind(next) == EXP_TYPE_CONSTRAINT) {
       DynAstTypeConstraint tc;
       ast_compact_type_constraint(next, s, a, errors, &tc);
@@ -163,6 +171,21 @@ void ast_compact_resolve_template_defaults(DynAstProgram *a, uint32_t id,
       else a->structs[id].type_constraints[param_index] = tc;
       c = next;
       next = compact_next(c);
+    }
+    if (compact_null(tp_meta) && !compact_null(next) &&
+        compact_kind(next) == EXP_META && ast_compact_flag(next, EXP_PRIMARY)) {
+      tp_meta = next;
+      c = next;
+      next = compact_next(c);
+    }
+    if (!compact_null(tp_meta) && compact_kind(tp_meta) == EXP_META) {
+      uint32_t ms = 0, mc = 0;
+      ast_compact_meta_list(tp_meta, s, a, errors, &ms, &mc);
+      DynAstTypeConstraint *tc = enumeration ? &a->enums[id].type_constraints[param_index]
+                                             : &a->structs[id].type_constraints[param_index];
+      tc->attach_meta_start = ms;
+      tc->attach_meta_count = mc;
+      if (tc->span.end_byte == 0) tc->span = compact_span(tp_meta);
     }
     if (!compact_null(next) && compact_kind(next) == EXP_TYPE_DEFAULT) {
       saw_default = true;
@@ -260,6 +283,7 @@ bool ast_compact_add_alias_names(const DynSource *s, DynAstProgram *a,
       ast_compact_meta_list(third, s, a, errors, &ms, &mc);
       a->aliases[alias_id].meta_start = ms;
       a->aliases[alias_id].meta_count = mc;
+      if (mc > 0) a->has_meta_alias = true;
     }
   }
   return true;
@@ -286,7 +310,7 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
           compact_report(m, s, errors, "duplicate or too many type parameters");
         else
           a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
-      } else if (compact_kind(m) == EXP_META) {
+      } else if (compact_kind(m) == EXP_META && !ast_compact_flag(m, EXP_PRIMARY)) {
         uint32_t ms = 0, mc = 0;
         ast_compact_meta_list(m, s, a, errors, &ms, &mc);
         st = &a->structs[struct_id];
@@ -311,7 +335,7 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
       a->type_param_error = NULL;
       CompactNode ftype_node = compact_null(tq) ? tq : compact_child(tq, 0);
       uint32_t field_source_alias = 0;
-      if (!compact_null(ftype_node)) {
+      if (a->has_meta_alias && !compact_null(ftype_node)) {
         CompactNode inner_ft = ftype_node;
         while (compact_kind(inner_ft) == EXP_TYPE) inner_ft = compact_first(inner_ft);
         uint16_t ifk = compact_kind(inner_ft);
@@ -355,6 +379,8 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
         DynAstField field = {.name = name, .type = type, .default_value = DYN_NO_EXPR,
                              .meta_start = fmeta_start, .meta_count = fmeta_count,
                              .source_alias = field_source_alias};
+        if (a->has_meta_alias && !compact_null(ftype_node))
+          ast_compact_record_type_arg_aliases(ftype_node, s, a, 1, (uint32_t)a->field_count);
         if (!compact_null(init)) {
           if (st->is_union) {
             compact_report(init, s, errors, "union fields cannot have default values");
@@ -368,8 +394,84 @@ bool ast_compact_add_struct_fields(const DynSource *s, DynAstProgram *a,
         ++st->field_count;
       }
     }
+    if (a->file_meta_count) {
+      st = &a->structs[struct_id];
+      uint32_t ms = st->meta_start, mc = st->meta_count;
+      ast_compact_attach_file_metas(s, a, st->span, &ms, &mc);
+      st = &a->structs[struct_id];
+      st->meta_start = ms;
+      st->meta_count = mc;
+    }
     a->scope_count = 0;
     a->declaring_generic = false;
+  }
+  return true;
+}
+static void ast_compact_attach_file_metas(const DynSource *s, DynAstProgram *a, DynSpan decl_span,
+                                          uint32_t *meta_start, uint32_t *meta_count) {
+  if (!a->file_meta_count) return;
+  size_t mi = s->map_count ? dyn_source_map_index(s, decl_span.start_byte) : 0;
+  uint32_t match_count = 0, single_idx = 0;
+  for (size_t k = 0; k < a->file_meta_count; ++k) {
+    if (a->file_metas[k].map_idx == mi) {
+      single_idx = (uint32_t)k;
+      ++match_count;
+    }
+  }
+  if (!match_count) return;
+  if (*meta_count == 0 && match_count == 1) {
+    *meta_start = a->file_metas[single_idx].start;
+    *meta_count = a->file_metas[single_idx].count;
+    return;
+  }
+  DynAstMeta merged[32];
+  uint32_t mcount = 0;
+  for (uint32_t j = 0; j < *meta_count && mcount < 32; ++j)
+    merged[mcount++] = a->metas[*meta_start + j];
+  for (size_t k = 0; k < a->file_meta_count; ++k) {
+    if (a->file_metas[k].map_idx != mi) continue;
+    uint32_t fms = a->file_metas[k].start, fmc = a->file_metas[k].count;
+    for (uint32_t j = 0; j < fmc && mcount < 32; ++j) {
+      DynAstMeta fm = a->metas[fms + j];
+      bool dup = false;
+      if (fm.bare_tag && fm.value != DYN_NO_EXPR && fm.value < a->expression_count) {
+        DynType ft = a->expressions[fm.value].type;
+        for (uint32_t p = 0; p < mcount; ++p) {
+          if (merged[p].bare_tag && merged[p].value != DYN_NO_EXPR &&
+              merged[p].value < a->expression_count && a->expressions[merged[p].value].type == ft) {
+            dup = true;
+            break;
+          }
+        }
+      }
+      if (!dup) merged[mcount++] = fm;
+    }
+  }
+  uint32_t new_start = (uint32_t)a->meta_count;
+  for (uint32_t j = 0; j < mcount; ++j) {
+    if (!ast_reserve_meta(a)) break;
+    a->metas[a->meta_count++] = merged[j];
+  }
+  *meta_start = new_start;
+  *meta_count = (uint32_t)a->meta_count - new_start;
+}
+bool ast_compact_collect_file_metas(const DynSource *s, DynAstProgram *a, unsigned *errors) {
+  for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
+    CompactNode wrapper = compact_declaration(a, i);
+    if (compact_kind(wrapper) != EXP_META) continue;
+    uint32_t ms = 0, mc = 0;
+    ast_compact_meta_list(wrapper, s, a, errors, &ms, &mc);
+    if (!mc) continue;
+    if (a->file_meta_count == a->file_meta_capacity) {
+      size_t nc = a->file_meta_capacity ? a->file_meta_capacity * 2 : 8;
+      void *p = realloc(a->file_metas, nc * sizeof(*a->file_metas));
+      if (!p) { a->allocation_failed = true; return false; }
+      a->file_metas = p;
+      a->file_meta_capacity = nc;
+    }
+    DynSpan sp = compact_span(wrapper);
+    size_t mi = s->map_count ? dyn_source_map_index(s, sp.start_byte) : 0;
+    a->file_metas[a->file_meta_count++] = (struct DynAstFileMeta){.map_idx = mi, .start = ms, .count = mc};
   }
   return true;
 }
@@ -412,7 +514,7 @@ bool ast_compact_add_enum_variants(const DynSource *s, DynAstProgram *a,
           a->scope_explicit[declared - DYN_TYPE_PARAM_BASE] = true;
         continue;
       }
-      if (k == EXP_META) {
+      if (k == EXP_META && !ast_compact_flag(c, EXP_PRIMARY)) {
         uint32_t ms = 0, mc = 0;
         ast_compact_meta_list(c, s, a, errors, &ms, &mc);
         en = &a->enums[enum_id];
@@ -494,6 +596,14 @@ bool ast_compact_add_enum_variants(const DynSource *s, DynAstProgram *a,
     }
     en->variant_count = vcount;
     if (vbuf != local_variants) free(vbuf);
+    if (a->file_meta_count) {
+      en = &a->enums[enum_id];
+      uint32_t ms = en->meta_start, mc = en->meta_count;
+      ast_compact_attach_file_metas(s, a, en->span, &ms, &mc);
+      en = &a->enums[enum_id];
+      en->meta_start = ms;
+      en->meta_count = mc;
+    }
     a->scope_count = 0;
     a->declaring_generic = false;
     if (!en->variant_count)
@@ -641,18 +751,22 @@ static bool compact_add_globals_with(const DynSource *s, DynAstProgram *a, unsig
 bool ast_compact_add_asserts(const DynSource *s, DynAstProgram *a, unsigned *errors) {
   for (uint32_t i = 0; i < a->compact_declaration_count && dyn_work_step(&s->context, 1); ++i) {
     CompactNode wrapper = compact_declaration(a, i);
-    if (compact_kind(wrapper) == SRC_LINK) {
-      DynSpan sp = compact_span(wrapper);
-      if (!dyn_source_span_is_raw(s, sp.start_byte, sp.end_byte))
-        compact_report(wrapper, s, errors, "#link requires `#raw` at the top of this file");
+    if (compact_kind(wrapper) == SRC_FILE_DIRECTIVE) {
+      for (CompactNode item = compact_first(wrapper); !compact_null(item); item = compact_next(item)) {
+        uint16_t ik = compact_kind(item);
+        if (ik == SRC_LINK) {
+          DynSpan sp = compact_span(item);
+          if (!dyn_source_span_is_raw(s, sp.start_byte, sp.end_byte))
+            compact_report(item, s, errors, "#file(link(...)) requires #file(raw) at the top of this file");
+        } else if (ik == SRC_NO_RACE_CHECK) {
+          DynSpan sp = compact_span(item);
+          if (!dyn_source_span_is_raw(s, sp.start_byte, sp.end_byte))
+            compact_report(item, s, errors, "#file(no_race_check) requires #file(raw) at the top of this file");
+        }
+      }
       continue;
     }
-    if (compact_kind(wrapper) == SRC_NO_RACE_CHECK) {
-      DynSpan sp = compact_span(wrapper);
-      if (!dyn_source_span_is_raw(s, sp.start_byte, sp.end_byte))
-        compact_report(wrapper, s, errors, "#no_race_check requires `#raw` at the top of this file");
-      continue;
-    }
+    if (compact_kind(wrapper) == EXP_META) continue;
     CompactNode d = compact_first(wrapper);
     if ((compact_kind(d) != SRC_ASSERT))
       continue;
@@ -686,97 +800,6 @@ static bool compact_has_type_parameter(CompactNode n, const DynSource *s) {
   }
   return false;
 }
-static int compact_tie_param_index(CompactNode n, const DynSource *s,
-                                   const DynSpan *pnames, uint32_t pcount) {
-  for (unsigned step = 0; !compact_null(n) && step < 16; ++step) {
-    unsigned k = compact_kind(n);
-    if (k == EXP_NAME) {
-      DynSpan sp = compact_span(n);
-      size_t len = sp.end_byte - sp.start_byte;
-      for (uint32_t i = 0; i < pcount; ++i) {
-        size_t plen = pnames[i].end_byte - pnames[i].start_byte;
-        if (plen == len && !memcmp(s->text + pnames[i].start_byte, s->text + sp.start_byte, len))
-          return (int)i;
-      }
-      return -1;
-    }
-    if (k == EXP_FIELD || k == EXP_INDEX || k == EXP_SLICE || k == EXP_DEREF ||
-        k == EXP_GROUP || k == EXP_PREFIX || k == EXP_CAST) {
-      n = compact_child(n, k == EXP_CAST ? 1 : 0);
-      continue;
-    }
-    break;
-  }
-  return -1;
-}
-static void compact_scan_ties_walk(CompactNode node, const DynSource *s,
-                                   const DynSpan *pnames, uint32_t pcount,
-                                   DynAstFn *fn, unsigned depth) {
-  if (compact_null(node) || depth > 64 || fn->tie_count >= 16) return;
-  if (compact_kind(node) == EXP_TIE) {
-    const ExpNode *en = &node.tree->nodes[node.id];
-    bool is_ret = en->operator_length > 0;
-    CompactNode c0 = compact_child(node, 0);
-    CompactNode c1 = compact_child(node, 1);
-    if (is_ret) {
-      int dep = compact_tie_param_index(c0, s, pnames, pcount);
-      if (dep >= 0 && dep < 255) {
-        fn->ties[fn->tie_count].kind = 1;
-        fn->ties[fn->tie_count].owner_param = 0;
-        fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
-        fn->ties[fn->tie_count].flags = 0;
-        ++fn->tie_count;
-      }
-    } else if (!compact_null(c1)) {
-      int own = compact_tie_param_index(c0, s, pnames, pcount);
-      int dep = compact_tie_param_index(c1, s, pnames, pcount);
-      if (own >= 0 && own < 255 && dep >= 0 && dep < 255) {
-        fn->ties[fn->tie_count].kind = 2;
-        fn->ties[fn->tie_count].owner_param = (uint8_t)own;
-        fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
-        fn->ties[fn->tie_count].flags = 0;
-        ++fn->tie_count;
-      }
-    } else {
-      int dep = compact_tie_param_index(c0, s, pnames, pcount);
-      if (dep >= 0 && dep < 255) {
-        fn->ties[fn->tie_count].kind = 0;
-        fn->ties[fn->tie_count].owner_param = 0;
-        fn->ties[fn->tie_count].dep_param = (uint8_t)dep;
-        fn->ties[fn->tie_count].flags = 0;
-        ++fn->tie_count;
-      }
-    }
-    return;
-  }
-  for (CompactNode c = compact_first(node); !compact_null(c); c = compact_next(c))
-    compact_scan_ties_walk(c, s, pnames, pcount, fn, depth + 1);
-}
-static bool span_mentions_tie(const DynSource *s, DynSpan span) {
-  if (!s || !s->text || span.end_byte <= span.start_byte + 3 || span.end_byte > s->length)
-    return false;
-  const char *p = s->text + span.start_byte;
-  size_t rem = (size_t)(span.end_byte - span.start_byte);
-  while (rem >= 4) {
-    const char *hit = memchr(p, '#', rem - 3);
-    if (!hit) return false;
-    if (hit[1] == 't' && hit[2] == 'i' && hit[3] == 'e') return true;
-    rem -= (size_t)(hit - p) + 1;
-    p = hit + 1;
-  }
-  return false;
-}
-static void compact_scan_fn_ties(CompactNode fn_node, const DynSource *s,
-                                 const DynSpan *pnames, uint32_t pcount, DynAstFn *fn) {
-  if (!pcount) return;
-  for (CompactNode c = compact_child(fn_node, 0); !compact_null(c); c = compact_next(c)) {
-    if (compact_kind(c) == SRC_BLOCK) {
-      if (span_mentions_tie(s, compact_span(c)))
-        compact_scan_ties_walk(c, s, pnames, pcount, fn, 0);
-      break;
-    }
-  }
-}
 static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *errors,
                         CompactNode d, DynSpan ns, bool is_public, uint32_t explicit_align) {
   size_t parameter_capacity = 0;
@@ -804,11 +827,31 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       } else {
         uint32_t pidx = param - DYN_TYPE_PARAM_BASE;
         a->scope_explicit[pidx] = true;
+        CompactNode tp_meta = {0};
         CompactNode next = compact_next(c);
+        if (!compact_null(next) && compact_kind(next) == EXP_META && ast_compact_flag(next, EXP_PRIMARY)) {
+          tp_meta = next;
+          c = next;
+          next = compact_next(c);
+        }
         if (!compact_null(next) && compact_kind(next) == EXP_TYPE_CONSTRAINT) {
           ast_compact_type_constraint(next, s, a, errors, &g.type_constraints[pidx]);
           c = next;
           next = compact_next(c);
+        }
+        if (compact_null(tp_meta) && !compact_null(next) &&
+            compact_kind(next) == EXP_META && ast_compact_flag(next, EXP_PRIMARY)) {
+          tp_meta = next;
+          c = next;
+          next = compact_next(c);
+        }
+        if (!compact_null(tp_meta) && compact_kind(tp_meta) == EXP_META) {
+          uint32_t ms = 0, mc = 0;
+          ast_compact_meta_list(tp_meta, s, a, errors, &ms, &mc);
+          g.type_constraints[pidx].attach_meta_start = ms;
+          g.type_constraints[pidx].attach_meta_count = mc;
+          if (g.type_constraints[pidx].span.end_byte == 0)
+            g.type_constraints[pidx].span = compact_span(tp_meta);
         }
         if (!compact_null(next) && compact_kind(next) == EXP_TYPE_DEFAULT) {
           uint32_t cur_scope = a->scope_count;
@@ -846,10 +889,26 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       g.variadic_name = compact_span(compact_field(c, EXP_ROLE_NAME));
       g.variadic_pattern = type;
     } else if (!(kind != SRC_FN_PARAM)) {
-      CompactNode qualifier = compact_last(c);
-      CompactNode written_type = compact_child(qualifier, 0);
+      CompactNode qualifier = {0}, meta_node = {0};
+      for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q)) {
+        uint16_t qk = compact_kind(q);
+        if (qk == SRC_QUALIFIER) qualifier = q;
+        else if (qk == EXP_META) meta_node = q;
+      }
+      CompactNode written_type = compact_null(qualifier) ? qualifier : compact_child(qualifier, 0);
+      uint32_t param_source_alias = 0;
+      if (a->has_meta_alias && !compact_null(written_type)) {
+        CompactNode inner_pt = written_type;
+        while (compact_kind(inner_pt) == EXP_TYPE) inner_pt = compact_first(inner_pt);
+        uint16_t ipk = compact_kind(inner_pt);
+        if (ipk == EXP_NAME || ipk == EXP_FIELD || ipk == EXP_FIELD_TYPE) {
+          uint32_t aid = ast_find_alias(a, compact_span(inner_pt), s);
+          if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0)
+            param_source_alias = aid + 1;
+        }
+      }
       a->type_param_error = NULL;
-      DynType type = ast_compact_type(written_type, s, a);
+      DynType type = compact_null(qualifier) ? DYN_TYPE_ERROR : ast_compact_type(written_type, s, a);
       if (type == DYN_TYPE_ERROR) {
         if (a->type_param_error)
           compact_report(written_type, s, errors, a->type_param_error);
@@ -857,14 +916,29 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
           ast_compact_report_unknown_type(written_type, s, errors, "unknown type in parameter");
         ok = false;
       }
+      uint32_t pmeta_start = 0, pmeta_count = 0;
+      if (!compact_null(meta_node))
+        ast_compact_meta_list(meta_node, s, a, errors, &pmeta_start, &pmeta_count);
       for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q)) {
         if ((compact_kind(q) != EXP_NAME))
           continue;
         a->generic_params[a->generic_param_count++] =
-            (DynAstGenericParam){.name = compact_span(q), .pattern = type};
+            (DynAstGenericParam){.name = compact_span(q), .pattern = type,
+                                 .meta_start = pmeta_start, .meta_count = pmeta_count,
+                                 .source_alias = param_source_alias};
         ++g.param_count;
       }
     } else if (!(kind != EXP_TYPE)) {
+      if (a->has_meta_alias) {
+        CompactNode inner_rt = c;
+        while (compact_kind(inner_rt) == EXP_TYPE) inner_rt = compact_first(inner_rt);
+        uint16_t irk = compact_kind(inner_rt);
+        if (irk == EXP_NAME || irk == EXP_FIELD || irk == EXP_FIELD_TYPE) {
+          uint32_t aid = ast_find_alias(a, compact_span(inner_rt), s);
+          if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0)
+            g.return_alias = aid + 1;
+        }
+      }
       a->type_param_error = NULL;
       g.return_pattern = ast_compact_type(c, s, a);
       if (g.return_pattern == DYN_TYPE_ERROR) {
@@ -874,6 +948,11 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
           ast_compact_report_unknown_type(c, s, errors, "unknown type in return signature");
         ok = false;
       }
+    } else if (kind == EXP_META && !ast_compact_flag(c, EXP_PRIMARY)) {
+      uint32_t fms = 0, fmc = 0;
+      ast_compact_meta_list(c, s, a, errors, &fms, &fmc);
+      g.meta_start = fms;
+      g.meta_count = fmc;
     } else if (kind == SRC_REGION_CLAUSE) {
       /* recorded below on the template DynAstFn */
     }
@@ -893,6 +972,8 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
   a->declaring_generic = false;
   if (!ok)
     g.param_count = 0;
+  if (a->file_meta_count)
+    ast_compact_attach_file_metas(s, a, compact_span(d), &g.meta_start, &g.meta_count);
   a->generics[a->generic_count] = g;
   DynAstFn gfn = (DynAstFn){
       .span = compact_span(d), .name = ns, .link_name = ns,
@@ -901,16 +982,9 @@ static bool compact_add_generic(const DynSource *s, DynAstProgram *a, unsigned *
       .is_public = is_public, .interface_only = true, .is_generic = true,
       .generic = (uint32_t)a->generic_count++,
       .module_owner = ast_declaration_owner(ns, s),
-      .explicit_align = explicit_align};
-  if (g.param_count > 0 && g.param_count <= 64) {
-    DynSpan gpnames[64];
-    uint32_t gpcount = 0;
-    for (uint32_t pi = 0; pi < g.param_count; ++pi) {
-      if (!a->generic_params[g.param_start + pi].is_type)
-        gpnames[gpcount++] = a->generic_params[g.param_start + pi].name;
-    }
-    compact_scan_fn_ties(d, s, gpnames, gpcount, &gfn);
-  }
+      .explicit_align = explicit_align,
+      .meta_start = g.meta_start, .meta_count = g.meta_count,
+      .return_alias = g.return_alias};
   a->functions[a->function_count++] = gfn;
   return ok;
 }
@@ -957,6 +1031,18 @@ bool ast_compact_add_function_signatures(const DynSource *s,
                        ? ns
                        : (DynSpan){compact_span(link_name).start_byte + 1,
                                    compact_span(link_name).end_byte - 1};
+    if (foreign) {
+      size_t ln = fn.link_name.end_byte - fn.link_name.start_byte;
+      const char *lp = s->text + fn.link_name.start_byte;
+      if ((ln == 14 && !memcmp(lp, "pthread_create", 14)) ||
+          (ln == 11 && !memcmp(lp, "thrd_create", 11)) ||
+          (ln == 12 && !memcmp(lp, "CreateThread", 12)) ||
+          (ln == 14 && !memcmp(lp, "_beginthreadex", 14)) ||
+          (ln == 16 && !memcmp(lp, "bsdthread_create", 16)) ||
+          (ln == 16 && !memcmp(lp, "dyn_thread_spawn", 16)) ||
+          (ln == 20 && !memcmp(lp, "dyn_win_thread_spawn", 20)))
+        a->has_os_thread_fn = true;
+    }
     fn.exported = ast_compact_flag(d, EXP_EXPORT);
     fn.is_main = !foreign && ns.end_byte - ns.start_byte == 4 &&
                  !memcmp(s->text + ns.start_byte, "main", 4);
@@ -974,10 +1060,22 @@ bool ast_compact_add_function_signatures(const DynSource *s,
     }
     for (CompactNode c = compact_child(d, 0); !compact_null(c); c = compact_next(c)) {
       if (!(compact_kind(c) != SRC_FN_PARAM)) {
-        CompactNode tq = {0};
+        CompactNode tq = {0}, meta_node = {0};
         for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q)) {
-          if (!(compact_kind(q) != SRC_QUALIFIER))
-            tq = q;
+          uint16_t qk = compact_kind(q);
+          if (qk == SRC_QUALIFIER) tq = q;
+          else if (qk == EXP_META) meta_node = q;
+        }
+        uint32_t param_source_alias = 0;
+        if (a->has_meta_alias && !compact_null(tq)) {
+          CompactNode inner_pt = compact_child(tq, 0);
+          while (compact_kind(inner_pt) == EXP_TYPE) inner_pt = compact_first(inner_pt);
+          uint16_t ipk = compact_kind(inner_pt);
+          if (ipk == EXP_NAME || ipk == EXP_FIELD || ipk == EXP_FIELD_TYPE) {
+            uint32_t aid = ast_find_alias(a, compact_span(inner_pt), s);
+            if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0)
+              param_source_alias = aid + 1;
+          }
         }
         a->type_param_error = NULL;
         DynType type = compact_null(tq)
@@ -991,6 +1089,9 @@ bool ast_compact_add_function_signatures(const DynSource *s,
                                         "unknown type in parameter");
         } else if (type == DYN_TYPE_VOID)
           compact_report(tq, s, errors, "parameter requires a non-void type");
+        uint32_t pmeta_start = 0, pmeta_count = 0;
+        if (!compact_null(meta_node))
+          ast_compact_meta_list(meta_node, s, a, errors, &pmeta_start, &pmeta_count);
         for (CompactNode q = compact_child(c, 0); !compact_null(q); q = compact_next(q)) {
           if ((compact_kind(q) != EXP_NAME))
             continue;
@@ -998,8 +1099,12 @@ bool ast_compact_add_function_signatures(const DynSource *s,
             compact_report(q, s, errors, "out of memory");
             return false;
           }
+          if (a->has_meta_alias && !compact_null(tq))
+            ast_compact_record_type_arg_aliases(compact_child(tq, 0), s, a, 0, (uint32_t)a->param_count);
           a->params[a->param_count++] = (DynAstParam){
-              .name = compact_span(q), .type = type, .local_id = UINT32_MAX};
+              .name = compact_span(q), .type = type, .local_id = UINT32_MAX,
+              .meta_start = pmeta_start, .meta_count = pmeta_count,
+              .source_alias = param_source_alias};
           ++fn.param_count;
         }
       } else if (!(compact_kind(c) != SRC_VARIADIC_PARAM)) {
@@ -1011,6 +1116,17 @@ bool ast_compact_add_function_signatures(const DynSource *s,
       } else if (!(compact_kind(c) != SRC_VARIADIC))
         fn.variadic = true;
       else if (!(compact_kind(c) != EXP_TYPE)) {
+        if (a->has_meta_alias) {
+          CompactNode inner_rt = c;
+          while (compact_kind(inner_rt) == EXP_TYPE) inner_rt = compact_first(inner_rt);
+          uint16_t irk = compact_kind(inner_rt);
+          if (irk == EXP_NAME || irk == EXP_FIELD || irk == EXP_FIELD_TYPE) {
+            uint32_t aid = ast_find_alias(a, compact_span(inner_rt), s);
+            if (aid != UINT32_MAX && a->aliases[aid].meta_count > 0)
+              fn.return_alias = aid + 1;
+          }
+          ast_compact_record_type_arg_aliases(c, s, a, 2, (uint32_t)a->function_count);
+        }
         a->type_param_error = NULL;
         fn.return_type = ast_compact_type(c, s, a);
         if (fn.return_type == DYN_TYPE_ERROR) {
@@ -1019,19 +1135,20 @@ bool ast_compact_add_function_signatures(const DynSource *s,
           else
             ast_compact_report_unknown_type(c, s, errors, "unknown type in return signature");
         }
+      } else if (compact_kind(c) == EXP_META && !ast_compact_flag(c, EXP_PRIMARY)) {
+        uint32_t fms = 0, fmc = 0;
+        ast_compact_meta_list(c, s, a, errors, &fms, &fmc);
+        fn.meta_start = fms;
+        fn.meta_count = fmc;
       } else if (compact_kind(c) == SRC_REGION_CLAUSE) {
         fn.in_region = true;
         CompactNode rn = compact_first(c);
         if (!compact_null(rn)) fn.region_name = compact_span(rn);
       }
     }
+    if (a->file_meta_count)
+      ast_compact_attach_file_metas(s, a, fn.span, &fn.meta_start, &fn.meta_count);
     fn.region_local_id = UINT32_MAX;
-    if (fn.param_count > 0 && fn.param_count <= 64) {
-      DynSpan pnames[64];
-      for (uint32_t pi = 0; pi < fn.param_count; ++pi)
-        pnames[pi] = a->params[fn.param_start + pi].name;
-      compact_scan_fn_ties(d, s, pnames, fn.param_count, &fn);
-    }
     a->functions[a->function_count++] = fn;
   }
   return true;
@@ -1100,12 +1217,6 @@ uint32_t ast_compact_register_fn_literal(CompactNode node, const DynSource *s, D
       block = c;
     }
   }
-  if (fn.param_count > 0 && fn.param_count <= 64) {
-    DynSpan pnames[64];
-    for (uint32_t pi = 0; pi < fn.param_count; ++pi)
-      pnames[pi] = a->params[fn.param_start + pi].name;
-    compact_scan_fn_ties(node, s, pnames, fn.param_count, &fn);
-  }
   uint32_t fn_id = (uint32_t)a->function_count;
   a->functions[a->function_count++] = fn;
   if (out_block) *out_block = block;
@@ -1172,6 +1283,8 @@ static bool body_run_open(BodyRun *r, const DynAstProgram *a, const DynSource *s
   w->arrays = NULL; w->slices = NULL; w->fn_types = NULL; w->fn_type_params = NULL;
   w->comptime_nodes = NULL; w->comptime_node_count = w->comptime_node_capacity = 0;
   w->comptime_vets = NULL; w->comptime_vet_count = w->comptime_vet_capacity = 0;
+  w->stmt_aliases = NULL; w->stmt_alias_count = w->stmt_alias_capacity = 0;
+  w->type_arg_aliases = NULL; w->type_arg_alias_count = w->type_arg_alias_capacity = 0;
   w->local_alias_count = 0; w->local_typeof_count = 0;
   w->expression_count = w->item_count = w->statement_count = w->child_count = 0;
   w->expression_capacity = w->item_capacity = w->statement_capacity = w->child_capacity = 0;
@@ -1196,6 +1309,7 @@ static void body_run_close(BodyRun *r, const BodyBase *base) {
   free(w->patterns); free(w->case_arms); free(w->strings); free(w->int128s); free(w->pointers);
   free(w->arrays); free(w->slices); free(w->fn_types); free(w->fn_type_params);
   free(w->comptime_nodes); free(w->comptime_vets);
+  free(w->stmt_aliases); free(w->type_arg_aliases);
   free(r->jobs);
 }
 /* Whether lowering n could create a generic, union or fallible instance,
@@ -1333,9 +1447,9 @@ typedef struct {
   DynType sp[64], sa[64], ss[64], sf[64];
   bool hp, ha, hs, hf;
   bool remap_types;
-  size_t dst_e, dst_i, dst_st, dst_c, dst_p, dst_ar, dst_str, dst_i128, dst_cn;
+  size_t dst_e, dst_i, dst_st, dst_c, dst_p, dst_ar, dst_str, dst_i128, dst_cn, dst_sa, dst_taa;
   uint32_t dst_loop;
-  size_t ne, ni, nst, nc, npt, nar, nstr, ni128, ncn;
+  size_t ne, ni, nst, nc, npt, nar, nstr, ni128, ncn, nsa, ntaa;
 } BodyMergePlan;
 static void body_merge_plan_free(BodyMergePlan *p) {
   if (p->hp) free(p->types.pointers);
@@ -1376,6 +1490,8 @@ static bool body_merge_plan_init(DynAstProgram *a, BodyRun *r, const BodyBase *b
   p->nstr = w->string_count - b->strings;
   p->ni128 = w->int128_count - b->int128s;
   p->ncn = w->comptime_node_count;
+  p->nsa = w->stmt_alias_count;
+  p->ntaa = w->type_arg_alias_count;
   p->dst_e = a->expression_count; a->expression_count += p->ne;
   p->dst_i = a->item_count; a->item_count += p->ni;
   p->dst_st = a->statement_count; a->statement_count += p->nst;
@@ -1385,6 +1501,9 @@ static bool body_merge_plan_init(DynAstProgram *a, BodyRun *r, const BodyBase *b
   p->dst_str = a->string_count; a->string_count += p->nstr;
   p->dst_i128 = a->int128_count; a->int128_count += p->ni128;
   p->dst_cn = a->comptime_node_count; a->comptime_node_count += p->ncn;
+  p->dst_sa = a->stmt_alias_count; a->stmt_alias_count += p->nsa;
+  p->dst_taa = a->type_arg_alias_count; a->type_arg_alias_count += p->ntaa;
+  if (w->has_local_type_arg_alias) a->has_local_type_arg_alias = true;
   p->dst_loop = a->loop_count; a->loop_count += w->loop_count - b->loops;
   if (w->string_chunks) {
     DynAstStringChunk *tail = w->string_chunks;
@@ -1478,6 +1597,16 @@ static void body_merge_copy(DynAstProgram *a, BodyRun *r, const BodyBase *b, con
     out_ar[k] = arm;
   }
   if (p->ncn) memcpy(a->comptime_nodes + p->dst_cn, w->comptime_nodes, p->ncn * sizeof(*a->comptime_nodes));
+  for (size_t k = 0; k < p->nsa; ++k) {
+    struct DynAstStmtAlias sa = w->stmt_aliases[k];
+    sa.stmt_id = BODY_SHIFT(sa.stmt_id, bs, ds);
+    a->stmt_aliases[p->dst_sa + k] = sa;
+  }
+  for (size_t k = 0; k < p->ntaa; ++k) {
+    struct DynAstTypeArgAlias taa = w->type_arg_aliases[k];
+    if (taa.target_kind == 4) taa.target_id = BODY_SHIFT(taa.target_id, bs, ds);
+    a->type_arg_aliases[p->dst_taa + k] = taa;
+  }
   if (p->nstr) memcpy(a->strings + p->dst_str, w->strings + b->strings, p->nstr * sizeof(*a->strings));
   w->string_count = b->strings; /* ownership moved */
   if (p->ni128) memcpy(a->int128s + p->dst_i128, w->int128s + b->int128s, p->ni128 * sizeof(*a->int128s));
@@ -1504,7 +1633,9 @@ static bool body_merge(DynAstProgram *a, BodyRun *r, const BodyBase *b) {
       body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + nar, sizeof(*a->case_arms)) &&
       body_grow((void **)&a->strings, &a->string_capacity, a->string_count + nstr, sizeof(*a->strings)) &&
       body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + ni128, sizeof(*a->int128s)) &&
-      body_grow((void **)&a->comptime_nodes, &a->comptime_node_capacity, a->comptime_node_count + w->comptime_node_count, sizeof(*a->comptime_nodes));
+      body_grow((void **)&a->comptime_nodes, &a->comptime_node_capacity, a->comptime_node_count + w->comptime_node_count, sizeof(*a->comptime_nodes)) &&
+      body_grow((void **)&a->stmt_aliases, &a->stmt_alias_capacity, a->stmt_alias_count + w->stmt_alias_count, sizeof(*a->stmt_aliases)) &&
+      body_grow((void **)&a->type_arg_aliases, &a->type_arg_alias_capacity, a->type_arg_alias_count + w->type_arg_alias_count, sizeof(*a->type_arg_aliases));
   if (!ok) {
     a->allocation_failed = true;
     return false;
@@ -1583,10 +1714,10 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     used = r + 1;
   }
   /* Merging only appends; a run reporting a diagnostic truncates back. */
-  size_t before[14] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
+  size_t before[16] = {a->expression_count, a->item_count, a->statement_count, a->child_count,
                        a->pattern_count, a->case_arm_count, a->string_count, a->pointer_count,
                        a->array_count, a->slice_count, a->fn_type_count, a->fn_type_param_count,
-                       a->int128_count, a->comptime_node_count};
+                       a->int128_count, a->comptime_node_count, a->stmt_alias_count, a->type_arg_alias_count};
   uint32_t loops = a->loop_count;
   BodyPool pool = {.runs = runs, .a = a, .s = s, .count = used};
   atomic_init(&pool.next, 0);
@@ -1597,7 +1728,7 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
 #else
     body_worker(&pool);
 #endif
-    size_t sum_e = 0, sum_i = 0, sum_st = 0, sum_c = 0, sum_p = 0, sum_ar = 0, sum_str = 0, sum_i128 = 0, sum_cn = 0;
+    size_t sum_e = 0, sum_i = 0, sum_st = 0, sum_c = 0, sum_p = 0, sum_ar = 0, sum_str = 0, sum_i128 = 0, sum_cn = 0, sum_sa = 0, sum_taa = 0;
     for (size_t r = 0; r < used && merged; ++r) {
       bool clean = !runs[r].errors && !runs[r].w.allocation_failed && !runs[r].w.type_capacity_exceeded &&
                    !runs[r].w.invalid_array_extent.end_byte;
@@ -1611,6 +1742,8 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
       sum_str += runs[r].w.string_count;
       sum_i128 += runs[r].w.int128_count;
       sum_cn += runs[r].w.comptime_node_count;
+      sum_sa += runs[r].w.stmt_alias_count;
+      sum_taa += runs[r].w.type_arg_alias_count;
     }
     if (merged) {
       bool grew =
@@ -1622,7 +1755,9 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
           body_grow((void **)&a->case_arms, &a->case_arm_capacity, a->case_arm_count + sum_ar, sizeof(*a->case_arms)) &&
           body_grow((void **)&a->strings, &a->string_capacity, a->string_count + sum_str, sizeof(*a->strings)) &&
           body_grow((void **)&a->int128s, &a->int128_capacity, a->int128_count + sum_i128, sizeof(*a->int128s)) &&
-          body_grow((void **)&a->comptime_nodes, &a->comptime_node_capacity, a->comptime_node_count + sum_cn, sizeof(*a->comptime_nodes));
+          body_grow((void **)&a->comptime_nodes, &a->comptime_node_capacity, a->comptime_node_count + sum_cn, sizeof(*a->comptime_nodes)) &&
+          body_grow((void **)&a->stmt_aliases, &a->stmt_alias_capacity, a->stmt_alias_count + sum_sa, sizeof(*a->stmt_aliases)) &&
+          body_grow((void **)&a->type_arg_aliases, &a->type_arg_alias_capacity, a->type_arg_alias_count + sum_taa, sizeof(*a->type_arg_aliases));
       if (!grew) {
         a->allocation_failed = true;
         merged = false;
@@ -1665,6 +1800,8 @@ static bool body_parallel(const DynSource *s, DynAstProgram *a, BodyJob *jobs, s
     a->slice_count = before[9]; a->fn_type_count = before[10]; a->fn_type_param_count = before[11];
     a->int128_count = before[12];
     a->comptime_node_count = before[13];
+    a->stmt_alias_count = before[14];
+    a->type_arg_alias_count = before[15];
     a->loop_count = loops;
   }
   /* A failed merge already changed the program; it reports out of memory. */

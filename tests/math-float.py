@@ -43,7 +43,7 @@ correct-rounding guarantee. NaN payloads/exception flags are not tested.
 The library uses no external dependency or runtime libm; only this test does.
 """
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import os
 from pathlib import Path
 import shlex
@@ -214,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-math-float-') as tmp:
     # Copy only the owned implementation; use the existing std integer helper.
     (source / 'float.dyn').write_text((ROOT / 'core/math/float.dyn').read_text())
     driver = ['use integer "core/math"', 'fn leading_zeros(x:u64) u32 { return integer.leading_zeros(x) }',
-              '#raw\nextern fn run_oracle(f:fn(u64,u64,u64,u64) u64,count:u64,seed:u64) i32',
+              '#file(raw)\nextern fn run_oracle(f:fn(u64,u64,u64,u64) u64,count:u64,seed:u64) i32',
               'fn dispatch(op:u64,a:u64,b:u64,c:u64) u64 { case op {']
     for wide in (False, True):
         width = 64 if wide else 32

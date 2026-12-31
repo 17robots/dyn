@@ -1,5 +1,4 @@
-#raw
-#target(kernel: browser)
+#file(raw, target(kernel: browser))
 // The browser as a host for wasm32-browser programs: the console, timers,
 // animation frames and the listener table every callback goes through.
 // std/browser/dom, std/browser/fetch and std/browser/canvas build on it.

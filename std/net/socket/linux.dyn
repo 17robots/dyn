@@ -1,4 +1,4 @@
-#target(kernel: linux)
+#file(target(kernel: linux))
 use "std/os/linux/sys"
 pub const AddressFamilyIpv6: usize = 10
 const UnixPathLimit: usize = 107

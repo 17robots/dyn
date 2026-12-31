@@ -1,5 +1,4 @@
-#target(arch: thumbv7em)
-
+#file(target(arch: thumbv7em))
 // No AES instructions are used on thumbv7em; aesgcm.dyn computes every block.
 fn accelerated() bool {
   return false

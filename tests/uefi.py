@@ -63,7 +63,7 @@ def expect(condition, message):
         print('FAIL', message)
 
 
-APP = '''#raw
+APP = '''#file(raw)
 use "std/console"
 use arch "core/arch/x86_64"
 use uefi "core/arch/x86_64/uefi"
@@ -210,7 +210,7 @@ fn main() {
 }
 '''
 
-AARCH64_APP = '''#raw
+AARCH64_APP = '''#file(raw)
 use "std/console"
 use uefi "core/arch/aarch64/uefi"
 

@@ -22,7 +22,7 @@ import tempfile
 # changed.
 ROOT = Path(__file__).resolve().parents[1]
 DYN = str(Path(os.environ.get('DYN', ROOT / 'build/dyn-release')).resolve())
-SOURCE = '''#raw
+SOURCE = '''#file(raw)
 use "std/console"
 
 export fn decide "decide"(a: u64, b: u64) u64 {

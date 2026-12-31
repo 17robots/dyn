@@ -1,2 +1,2 @@
-#target(kernel: windows)
+#file(target(kernel: windows))
 fn executable() str { return ".\\windows-process.exe" }

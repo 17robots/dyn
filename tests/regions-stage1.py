@@ -232,7 +232,7 @@ fn main() {
 ''', expect_stdout='fixed_failed=true\n', label='fallible-fixed-overflow')
 print('PASS fallible-fixed-overflow')
 
-run_dyn(r'''#raw
+run_dyn(r'''#file(raw)
 use "core/mem"
 struct Doc {
   title: str,
@@ -319,7 +319,7 @@ NEGATIVES = [
      'returned value escapes its enclosing region'),
     ('borrow-doc-outer-escape', 'use "core/mem"\nstruct Doc {\n  title: str,\n  mem: region,\n}\nfn main() {\n  outer: str = ""\n  if true {\n    d: Doc\n    in d.mem { d.title = mem.clone("x") }\n    s := d.title\n    outer = s\n  }\n  _ = outer\n}\n',
      'escapes its enclosing region'),
-    ('thread-spawn-inner-region-ctx', '''#raw
+    ('thread-spawn-inner-region-ctx', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -335,7 +335,7 @@ fn main() {
   }
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('thread-spawn-inner-block-stack-ctx', '''#raw
+    ('thread-spawn-inner-block-stack-ctx', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -349,7 +349,7 @@ fn main() {
   }
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('thread-spawn-inner-stack-buf', '''#raw
+    ('thread-spawn-inner-stack-buf', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p }
 fn main() {
@@ -365,7 +365,7 @@ fn main() {
   }
 }
 ''', 'retained argument escapes its enclosing region'),
-    ('thread-spawn-struct-region-ctx', '''#raw
+    ('thread-spawn-struct-region-ctx', '''#file(raw)
 use "std/thread"
 struct Doc { mem: region, job: *i64 }
 fn worker(p: *i64) { _ = p.* }
@@ -381,7 +381,7 @@ fn main() {
   }
 }
 ''', 'retained argument borrows from a struct-owned region'),
-    ('thread-spawn-return-local-ctx', '''#raw
+    ('thread-spawn-return-local-ctx', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn launch() *thread.Thread!thread.IoErr in region {
@@ -394,7 +394,7 @@ fn main() {
   }
 }
 ''', 'escapes its enclosing region'),
-    ('thread-scope-spawn-inner-region', '''#raw
+    ('thread-scope-spawn-inner-region', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -408,7 +408,7 @@ fn main() {
   }
 }
 ''', 'cannot call retaining function inside a shorter-lived inner region'),
-    ('thread-scope-spawn-inner-block-ctx', '''#raw
+    ('thread-scope-spawn-inner-block-ctx', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn main() {
@@ -422,7 +422,7 @@ fn main() {
   }
 }
 ''', 'retained argument escapes its enclosing region or block into an outer owner'),
-    ('thread-scope-spawn-param-local-ctx', '''#raw
+    ('thread-scope-spawn-param-local-ctx', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn helper(scope: *thread.Scope) in region {
@@ -508,7 +508,7 @@ fn main() {
   }
 }
 ''', 'cannot call retaining function inside a shorter-lived inner region'),
-    ('inferred-tie-thread-wrapper-escape', '''#raw
+    ('inferred-tie-thread-wrapper-escape', '''#file(raw)
 use "std/thread"
 fn worker(p: *i64) { _ = p.* }
 fn spawn_wrap(p: *i64) *thread.Thread!thread.IoErr in region {

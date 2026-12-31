@@ -87,7 +87,7 @@ fn main() {
         # Link the WASI variant: accidental heap/io -> std/os/wasi -> heap/io cycles
         # and missing runtime imports must fail this check.
         # Both public APIs must share one declaration for each runtime symbol.
-        (project/'wasi.dyn').write_text('''#target(kernel: wasi)
+        (project/'wasi.dyn').write_text('''#file(target(kernel: wasi))
 use "std/os/wasi"
 fn check_descriptors() {
   bytes: [1]u8

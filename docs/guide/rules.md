@@ -8,7 +8,7 @@ behavior (std, vendor) is not language and is documented with each module.
 
 1. **One namespace per module.** Functions, globals, types and constants share it. Struct
    fields and enum variants have their own scope. The compiler prelude defines the reflection
-   types `TypeInfo`, `TypeKind`, `TypeMember` and `TypeMeta`.
+   types `TypeInfo`, `TypeKind` and `TypeMember`.
 2. **No shadowing.** A local cannot reuse the name of a local, parameter or loop variable that
    is still in scope, or of a global, function, type or module. A name is free again once its
    block or loop ends.
@@ -26,11 +26,12 @@ behavior (std, vendor) is not language and is documented with each module.
    assignment), `.Variant` names an enum variant and `.{ field: value }` builds a struct literal
    (named fields only).
 6. **Generics take `<T>`.** Functions, structs and enums declare type parameters in angle
-   brackets, with optional constraints (`struct`, `enum`, `Send`, `Sync`, `#meta(M)`, or concrete
-   type sets like `f32 | f64`, combined with `&` or `|`) and optional default types such as
-   `<T, E = io.IoErr>`; a call checks constraints at the call site, infers type arguments from its
-   arguments, fills remaining defaults, or writes them explicitly (`_` leaves a position to be
-   inferred or filled from its default), `pool.make<Enemy>(64)`.
+   brackets, with optional constraints (`struct`, `enum`, `#has_meta(M)`, or concrete
+   type sets like `f32 | f64`, combined with `&` or `|`), optional `#meta(...)` tags for pluggable
+   checkers (such as `<T #meta(sync_check.Send)>` / `<T #meta(sync_check.Sync)>`), and optional
+   default types such as `<T, E = io.IoErr>`; a call checks constraints at the call site, infers
+   type arguments from its arguments, fills remaining defaults, or writes them explicitly (`_`
+   leaves a position to be inferred or filled from its default), `pool.make<Enemy>(64)`.
    Arguments that give one parameter different types meet at the type the others widen to.
 
 ## Values and conversions
@@ -112,8 +113,8 @@ behavior (std, vendor) is not language and is documented with each module.
     address in a global is a compile error.
 26. **Safe by default; bounds, nil and alignment are always checked.** Files default to safe Dyn:
     raw pointer `#cast`, `#slice(pointer, count)`, `#volatile_load`/`#volatile_store`,
-    untagged `union` field access, `extern`/`export` declarations, `#link`, `#no_race_check`,
-    and `#asm` require `#raw` at the top of the file, and in multi-threaded programs non-`#raw`
+    untagged `union` field access, `extern`/`export` declarations, `#file(link(...))`, `#file(no_race_check)`,
+    and `#asm` require `#file(raw)` at the top of the file, and in multi-threaded programs non-`#file(raw)`
     code requires mutable globals to be `Sync` (`sync.Locked<T>`, `core/sync/atomic`) or
     `thread_local`. `#slice` makes a pointer range you vouch for, and indexing it is checked
     against that count; prefer `bytes.at`, `bytes.view` and `c.array`, which check the range too.
@@ -126,17 +127,15 @@ behavior (std, vendor) is not language and is documented with each module.
 
 28. **No code is special.** The compiler treats every module the same, whatever its name or path.
     `core/` and `std/` are ordinary Dyn code that anyone could write.
-29. **Builtins start with `#`** and exist only for what the compiler must provide: `#cast`,
-    `#bitcast`, `#wrapping`, `#typeof`, `#type`, `#field`,
-    `#variant`, `#meta`, `#has_meta`, `#metaof`,
-    `#if`, `#for`, `#case`, `#slice`,
-    `#take`, `#alloc`, `#alloc_many`, `#try_alloc`, `#try_alloc_many`, `#clear`, `#push`, `#pop`, `#delete`, `#remove`, `#get`, `#set`, `#reserve`, `#try_reserve`,
-    `#tie`, `#race_sync`, `#assert`, `#panic`, `#load`,
-    `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`, `#ctz`, `#popcnt`,
-    `#simd_min`, `#simd_max`, `#simd_shuffle`, `#simd_lookup`,
-    `#simd_eq`, `#simd_lt`,
-    `#simd_movemask` where hardware has the
-    instruction, `#volatile_load`, `#volatile_store` for device registers, and `#asm` for
-    instructions. File directives: `#target`, `#link`, `#no_race_check`, and `#raw`.
+29. **Builtins start with `#`** and exist only for what the compiler must provide.
+    Core language builtins: `#cast`, `#bitcast`, `#wrapping`, `#typeof`, `#type`, `#field`,
+    `#variant`, `#meta`, `#has_meta`, `#metaof`, `#if`, `#for`, `#case`, `#target`, `#slice`,
+    `#take`, `#alloc`, `#alloc_many`, `#try_alloc`, `#try_alloc_many`, `#clear`, `#push`, `#pop`,
+    `#delete`, `#remove`, `#get`, `#set`, `#reserve`, `#try_reserve`, `#assert`, `#panic`, `#load`,
+    `#volatile_load`, `#volatile_store` for device registers, and `#asm` for instructions.
+    Portable hardware intrinsics: `#sqrt`, `#floor`, `#ceil`, `#trunc`, `#round`, `#fma`, `#clz`,
+    `#ctz`, `#popcnt`, and `#simd(.min | .max | .shuffle | .lookup | .movemask | .eq | .lt, ...)`
+    where hardware has the instruction.
+    File directives: `#file(target(...), raw, link("..."), no_race_check)`.
 30. **Debug and release run valid programs the same way.** Debug adds information for debuggers;
     neither mode changes the meaning of a program.

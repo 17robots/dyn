@@ -1,4 +1,4 @@
-#target(kernel: darwin)
+#file(target(kernel: darwin))
 // The process id and temporary root on macOS.
 use platform "std/os/macos"
 use proc "std/process"

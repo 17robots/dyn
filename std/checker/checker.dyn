@@ -1,0 +1,1195 @@
+// Read-only compiler inspection API for pluggable type checkers (`*_checker.dyn`).
+// Compiler-version-locked via `ABI_VERSION`; every checker is pure safe Dyn (no `#raw` needed!)
+// and exports at least one of:
+//   pub fn check(ctx: *const checker.Context) { ... }    // runs on check, build, vet, lsp
+//   pub fn vet(ctx: *const checker.Context) { ... }      // runs only on `dyn vet`
+// and optionally:
+//   pub fn triggers() u32 { ... }                        // activation trigger bitmask (default: TRIG_META)
+
+pub const ABI_VERSION: u32 = 12
+pub const NO_EXPR: u32 = 0xFFFF_FFFF
+pub const NO_TYPE: u32 = 1 // DYN_TYPE_ERROR
+pub const NO_DIAG: u32 = 0xFFFF_FFFF
+
+// Checker activation trigger bits (returned by optional `pub fn triggers() u32`)
+pub const TRIG_META: u32      = 1 << 0
+pub const TRIG_VET: u32       = 1 << 1
+pub const TRIG_TAKE: u32      = 1 << 2
+pub const TRIG_NOCOPY: u32    = 1 << 3
+pub const TRIG_OS_THREAD: u32 = 1 << 4
+pub const TRIG_ALWAYS: u32    = 1 << 5
+pub const TRIG_REGION: u32    = 1 << 6
+pub const TRIG_CORE: u32      = 1 << 30
+
+// Span & host flag bits
+pub const SPAN_IS_RAW: u32            = 1 << 0
+pub const SPAN_IS_NO_RACE_CHECK: u32  = 1 << 1
+pub const SPAN_IN_LIBRARY: u32        = 1 << 2
+pub const SPAN_IS_PRELUDE_GLOBAL: u32 = 1 << 3
+pub const HOST_VET_MODE: u32          = 1 << 0
+pub const HOST_VET_RAW: u32           = 1 << 1
+pub const HOST_USER_TAKE: u32         = 1 << 2
+pub const HOST_USER_NOCOPY: u32       = 1 << 3
+pub const HOST_OS_THREAD: u32         = 1 << 4
+pub const HOST_REGIONS: u32           = 1 << 5
+
+// Local flag bits
+pub const LOCAL_USED: u32               = 1 << 0
+pub const LOCAL_CONST: u32              = 1 << 1
+pub const LOCAL_FROM_STATIC_TYPEOF: u32 = 1 << 2
+pub const LOCAL_LOOP_VAR: u32           = 1 << 3
+
+// Type kinds (both raw u32 constants and typed enum)
+pub const TYPE_ERROR: u32  = 0
+pub const TYPE_VOID: u32   = 1
+pub const TYPE_BOOL: u32   = 2
+pub const TYPE_INT: u32    = 3
+pub const TYPE_FLOAT: u32  = 4
+pub const TYPE_STR: u32    = 5
+pub const TYPE_CSTR: u32   = 6
+pub const TYPE_RAWPTR: u32 = 7
+pub const TYPE_ANY: u32    = 8
+pub const TYPE_SIMD: u32   = 9
+pub const TYPE_REGION: u32 = 10
+pub const TYPE_STRUCT: u32 = 11
+pub const TYPE_ENUM: u32   = 12
+pub const TYPE_PTR: u32    = 13
+pub const TYPE_ARRAY: u32  = 14
+pub const TYPE_SLICE: u32  = 15
+pub const TYPE_FN: u32     = 16
+pub const TYPE_PARAM: u32  = 17
+
+pub enum AstTypeKind {
+  Error,
+  Void,
+  Bool,
+  Int,
+  Float,
+  Str,
+  CStr,
+  RawPtr,
+  Any,
+  Simd,
+  Region,
+  Struct,
+  Enum,
+  Ptr,
+  Array,
+  Slice,
+  Fn,
+  Param,
+}
+
+pub fn type_kind(k: u32) AstTypeKind {
+  case k {
+    TYPE_VOID   => { return AstTypeKind.Void }
+    TYPE_BOOL   => { return AstTypeKind.Bool }
+    TYPE_INT    => { return AstTypeKind.Int }
+    TYPE_FLOAT  => { return AstTypeKind.Float }
+    TYPE_STR    => { return AstTypeKind.Str }
+    TYPE_CSTR   => { return AstTypeKind.CStr }
+    TYPE_RAWPTR => { return AstTypeKind.RawPtr }
+    TYPE_ANY    => { return AstTypeKind.Any }
+    TYPE_SIMD   => { return AstTypeKind.Simd }
+    TYPE_REGION => { return AstTypeKind.Region }
+    TYPE_STRUCT => { return AstTypeKind.Struct }
+    TYPE_ENUM   => { return AstTypeKind.Enum }
+    TYPE_PTR    => { return AstTypeKind.Ptr }
+    TYPE_ARRAY  => { return AstTypeKind.Array }
+    TYPE_SLICE  => { return AstTypeKind.Slice }
+    TYPE_FN     => { return AstTypeKind.Fn }
+    TYPE_PARAM  => { return AstTypeKind.Param }
+    _           => { return AstTypeKind.Error }
+  }
+}
+
+// Statement kinds
+pub const STMT_INVALID: u32  = 0
+pub const STMT_LOCAL: u32    = 1
+pub const STMT_ASSIGN: u32   = 2
+pub const STMT_RETURN: u32   = 3
+pub const STMT_EXPR: u32     = 4
+pub const STMT_IF: u32       = 5
+pub const STMT_FOR: u32      = 6
+pub const STMT_BREAK: u32    = 7
+pub const STMT_CONTINUE: u32 = 8
+pub const STMT_CASE: u32     = 9
+pub const STMT_DEFER: u32    = 10
+pub const STMT_PANIC: u32    = 11
+pub const STMT_ASSERT: u32   = 12
+pub const STMT_FAIL: u32     = 13
+pub const STMT_ERRDEFER: u32 = 14
+pub const STMT_REGION: u32   = 15
+pub const STMT_IN: u32       = 16
+pub const STMT_YIELD: u32    = 17
+
+pub enum StmtKind {
+  Invalid,
+  Local,
+  Assign,
+  Return,
+  Expr,
+  If,
+  For,
+  Break,
+  Continue,
+  Case,
+  Defer,
+  Panic,
+  Assert,
+  Fail,
+  ErrDefer,
+  Region,
+  In,
+  Yield,
+}
+
+pub fn stmt_kind(k: u32) StmtKind {
+  case k {
+    STMT_LOCAL    => { return StmtKind.Local }
+    STMT_ASSIGN   => { return StmtKind.Assign }
+    STMT_RETURN   => { return StmtKind.Return }
+    STMT_EXPR     => { return StmtKind.Expr }
+    STMT_IF       => { return StmtKind.If }
+    STMT_FOR      => { return StmtKind.For }
+    STMT_BREAK    => { return StmtKind.Break }
+    STMT_CONTINUE => { return StmtKind.Continue }
+    STMT_CASE     => { return StmtKind.Case }
+    STMT_DEFER    => { return StmtKind.Defer }
+    STMT_PANIC    => { return StmtKind.Panic }
+    STMT_ASSERT   => { return StmtKind.Assert }
+    STMT_FAIL     => { return StmtKind.Fail }
+    STMT_ERRDEFER => { return StmtKind.ErrDefer }
+    STMT_REGION   => { return StmtKind.Region }
+    STMT_IN       => { return StmtKind.In }
+    STMT_YIELD    => { return StmtKind.Yield }
+    _             => { return StmtKind.Invalid }
+  }
+}
+
+// Expression kinds
+pub const EXPR_OTHER: u32    = 0
+pub const EXPR_INT: u32      = 1
+pub const EXPR_FLOAT: u32    = 2
+pub const EXPR_BOOL: u32     = 3
+pub const EXPR_STRING: u32   = 4
+pub const EXPR_LOCAL: u32    = 5
+pub const EXPR_GLOBAL: u32   = 6
+pub const EXPR_UNARY: u32    = 7
+pub const EXPR_BINARY: u32   = 8
+pub const EXPR_CONVERT: u32  = 9
+pub const EXPR_CAST: u32     = 10
+pub const EXPR_STRUCT: u32   = 11
+pub const EXPR_ARRAY: u32    = 12
+pub const EXPR_FIELD: u32    = 13
+pub const EXPR_INDEX: u32    = 14
+pub const EXPR_SLICE: u32    = 15
+pub const EXPR_CALL: u32     = 16
+pub const EXPR_CALL_PTR: u32 = 17
+pub const EXPR_ALLOC: u32    = 18
+pub const EXPR_TRY: u32      = 19
+pub const EXPR_CATCH: u32    = 20
+pub const EXPR_FN_REF: u32        = 21
+pub const EXPR_ENUM: u32          = 22
+pub const EXPR_TAKE: u32          = 23
+pub const EXPR_PUSH: u32          = 24
+pub const EXPR_SET: u32           = 25
+pub const EXPR_GET: u32           = 26
+pub const EXPR_RESERVE: u32       = 27
+pub const EXPR_LEN: u32           = 28
+pub const EXPR_REGION_CONFIG: u32 = 29
+pub const EXPR_CLEAR: u32         = 30
+pub const EXPR_IF: u32            = 31
+pub const EXPR_CASE: u32          = 32
+
+pub enum ExprKind {
+  Other,
+  Int,
+  Float,
+  Bool,
+  String,
+  Local,
+  Global,
+  Unary,
+  Binary,
+  Convert,
+  Cast,
+  Struct,
+  Array,
+  Field,
+  Index,
+  Slice,
+  Call,
+  CallPtr,
+  Alloc,
+  Try,
+  Catch,
+  FnRef,
+  Enum,
+  Take,
+  Push,
+  Set,
+  Get,
+  Reserve,
+  Len,
+  RegionConfig,
+  Clear,
+  If,
+  Case,
+}
+
+pub fn expr_kind(k: u32) ExprKind {
+  case k {
+    EXPR_INT           => { return ExprKind.Int }
+    EXPR_FLOAT         => { return ExprKind.Float }
+    EXPR_BOOL          => { return ExprKind.Bool }
+    EXPR_STRING        => { return ExprKind.String }
+    EXPR_LOCAL         => { return ExprKind.Local }
+    EXPR_GLOBAL        => { return ExprKind.Global }
+    EXPR_UNARY         => { return ExprKind.Unary }
+    EXPR_BINARY        => { return ExprKind.Binary }
+    EXPR_CONVERT       => { return ExprKind.Convert }
+    EXPR_CAST          => { return ExprKind.Cast }
+    EXPR_STRUCT        => { return ExprKind.Struct }
+    EXPR_ARRAY         => { return ExprKind.Array }
+    EXPR_FIELD         => { return ExprKind.Field }
+    EXPR_INDEX         => { return ExprKind.Index }
+    EXPR_SLICE         => { return ExprKind.Slice }
+    EXPR_CALL          => { return ExprKind.Call }
+    EXPR_CALL_PTR      => { return ExprKind.CallPtr }
+    EXPR_ALLOC         => { return ExprKind.Alloc }
+    EXPR_TRY           => { return ExprKind.Try }
+    EXPR_CATCH         => { return ExprKind.Catch }
+    EXPR_FN_REF        => { return ExprKind.FnRef }
+    EXPR_ENUM          => { return ExprKind.Enum }
+    EXPR_TAKE          => { return ExprKind.Take }
+    EXPR_PUSH          => { return ExprKind.Push }
+    EXPR_SET           => { return ExprKind.Set }
+    EXPR_GET           => { return ExprKind.Get }
+    EXPR_RESERVE       => { return ExprKind.Reserve }
+    EXPR_LEN           => { return ExprKind.Len }
+    EXPR_REGION_CONFIG => { return ExprKind.RegionConfig }
+    EXPR_CLEAR         => { return ExprKind.Clear }
+    EXPR_IF            => { return ExprKind.If }
+    EXPR_CASE          => { return ExprKind.Case }
+    _                  => { return ExprKind.Other }
+  }
+}
+
+// Operators
+pub const OP_NONE: u32    = 0
+pub const OP_ADD: u32     = 1
+pub const OP_SUB: u32     = 2
+pub const OP_MUL: u32     = 3
+pub const OP_DIV: u32     = 4
+pub const OP_MOD: u32     = 5
+pub const OP_EQ: u32      = 6
+pub const OP_NE: u32      = 7
+pub const OP_LT: u32      = 8
+pub const OP_LE: u32      = 9
+pub const OP_GT: u32      = 10
+pub const OP_GE: u32      = 11
+pub const OP_ADDR: u32    = 12
+pub const OP_DEREF: u32   = 13
+pub const OP_OTHER: u32   = 14
+pub const OP_IN: u32      = 15
+pub const OP_SHL: u32     = 16
+pub const OP_SHR: u32     = 17
+pub const OP_BIT_OR: u32  = 18
+pub const OP_BIT_AND: u32 = 19
+pub const OP_BIT_XOR: u32 = 20
+
+pub enum Op {
+  None,
+  Add,
+  Sub,
+  Mul,
+  Div,
+  Mod,
+  Eq,
+  Ne,
+  Lt,
+  Le,
+  Gt,
+  Ge,
+  Addr,
+  Deref,
+  Other,
+  In,
+  Shl,
+  Shr,
+  BitOr,
+  BitAnd,
+  BitXor,
+}
+
+pub fn op_kind(o: u32) Op {
+  case o {
+    OP_ADD     => { return Op.Add }
+    OP_SUB     => { return Op.Sub }
+    OP_MUL     => { return Op.Mul }
+    OP_DIV     => { return Op.Div }
+    OP_MOD     => { return Op.Mod }
+    OP_EQ      => { return Op.Eq }
+    OP_NE      => { return Op.Ne }
+    OP_LT      => { return Op.Lt }
+    OP_LE      => { return Op.Le }
+    OP_GT      => { return Op.Gt }
+    OP_GE      => { return Op.Ge }
+    OP_ADDR    => { return Op.Addr }
+    OP_DEREF   => { return Op.Deref }
+    OP_OTHER   => { return Op.Other }
+    OP_IN      => { return Op.In }
+    OP_SHL     => { return Op.Shl }
+    OP_SHR     => { return Op.Shr }
+    OP_BIT_OR  => { return Op.BitOr }
+    OP_BIT_AND => { return Op.BitAnd }
+    OP_BIT_XOR => { return Op.BitXor }
+    _          => { return Op.None }
+  }
+}
+
+// Metadata target kinds for meta_int_field & type_arg_alias_has_meta
+pub const META_FN: u32     = 0
+pub const META_PARAM: u32  = 1
+pub const META_RETURN: u32 = 2
+pub const META_LOCAL: u32  = 3
+pub const META_TYPE: u32   = 4
+pub const META_FIELD: u32  = 5
+
+// Function flag bits
+pub const FN_MAIN: u32           = 1 << 0
+pub const FN_FOREIGN: u32        = 1 << 1
+pub const FN_PUBLIC: u32         = 1 << 2
+pub const FN_IN_REGION: u32      = 1 << 3
+pub const FN_GENERIC: u32        = 1 << 4
+pub const FN_INSTANCE: u32       = 1 << 5
+pub const FN_ANON: u32           = 1 << 6
+pub const FN_EXPORTED: u32       = 1 << 7
+pub const FN_INTERFACE_ONLY: u32 = 1 << 8
+pub const FN_ASM_ONLY: u32       = 1 << 9
+pub const FN_HAS_REGION: u32     = 1 << 10
+pub const FN_IN_LIBRARY: u32     = 1 << 11
+
+// Global flag bits
+pub const GLOBAL_CONST: u32        = 1 << 0
+pub const GLOBAL_FOREIGN: u32      = 1 << 1
+pub const GLOBAL_PUBLIC: u32       = 1 << 2
+pub const GLOBAL_THREAD_LOCAL: u32 = 1 << 3
+
+// Type flag bits
+pub const TYPE_FLAG_CONST: u32         = 1 << 0
+pub const TYPE_FLAG_NOCOPY: u32        = 1 << 1
+pub const TYPE_FLAG_UNION: u32         = 1 << 2
+pub const TYPE_FLAG_DYN_ARRAY: u32     = 1 << 3
+pub const TYPE_FLAG_MAP: u32           = 1 << 4
+pub const TYPE_FLAG_FALLIBLE: u32      = 1 << 5
+pub const TYPE_FLAG_TRUSTED_SYNC: u32  = 1 << 6
+pub const TYPE_FLAG_TEMPLATE: u32      = 1 << 7
+pub const TYPE_FLAG_INSTANCE: u32      = 1 << 8
+pub const TYPE_FLAG_OPEN_INSTANCE: u32 = 1 << 9
+pub const TYPE_FLAG_MAP_ENTRY: u32     = 1 << 10
+
+// Expr flag bits
+pub const EXPR_FLAG_IN_REGION_CALL: u32 = 1 << 0
+pub const EXPR_FLAG_BOOLEAN: u32        = 1 << 1
+pub const EXPR_FLAG_HAS_BLOCK: u32      = 1 << 2
+
+pub struct Span {
+  start: u32,
+  end: u32,
+}
+
+pub struct FnInfo {
+  span: Span,
+  name: Span,
+  return_type: u32,
+  param_count: u32,
+  body_count: u32,
+  local_start: u32,
+  local_count: u32,
+  flags: u32,
+  return_alias: u32,
+  region_local_id: u32,
+  module_owner: u64,
+  body_start: u32,
+  _pad: u32,
+}
+
+pub struct ParamInfo {
+  name: Span,
+  type_id: u32,
+  local_id: u32,
+  source_alias: u32,
+  _pad: u32,
+}
+
+pub struct GlobalInfo {
+  name: Span,
+  type_id: u32,
+  flags: u32,
+  init_expr: u32,
+  _pad: u32,
+  span: Span,
+}
+
+pub struct TypeDesc {
+  kind: u32,
+  elem: u32,
+  flags: u32,
+  count: u32,
+  module_owner: u64,
+}
+
+pub struct FieldInfo {
+  name: Span,
+  type_id: u32,
+  source_alias: u32,
+  default_expr: u32,
+  _pad: u32,
+}
+
+pub struct LocalInfo {
+  name: Span,
+  type_id: u32,
+  flags: u32,
+  depth: u32,
+  region_depth: u32,
+  region_owner: u32,
+}
+
+pub struct VariantInfo {
+  name: Span,
+  payload_type: u32,
+  has_payload: u32,
+}
+
+pub struct StmtInfo {
+  kind: u32,
+  op: u32,
+  flags: u32,
+  local_id: u32,
+  expr: u32,
+  target: u32,
+  body_count: u32,
+  else_count: u32,
+  case_arm_count: u32,
+  declared_type: u32,
+  span: Span,
+  name: Span,
+  body_start: u32,
+  else_start: u32,
+}
+
+pub struct ExprInfo {
+  kind: u32,
+  op: u32,
+  type_id: u32,
+  left: u32,
+  right: u32,
+  extra: u32,
+  extra2: u32,
+  flags: u32,
+  int_val: i64,
+  span: Span,
+  item_start: u32,
+  _pad: u32,
+}
+
+pub struct HostVTable {
+  abi_version: u32,
+  _pad: u32,
+
+  resolve_tag: fn(rawptr, *const u8, usize) u32,
+  resolve_tag_in: fn(rawptr, *const u8, usize, *const u8, usize) u32,
+
+  tagged_fn_count: fn(rawptr, u32) u32,
+  tagged_fn: fn(rawptr, u32, u32) u32,
+  tagged_type_count: fn(rawptr, u32) u32,
+  tagged_type: fn(rawptr, u32, u32) u32,
+  tagged_fn_instance_count: fn(rawptr, u32) u32,
+  tagged_fn_instance: fn(rawptr, u32, u32) u32,
+  touching_fn_count: fn(rawptr, u32) u32,
+  touching_fn: fn(rawptr, u32, u32) u32,
+  fn_instance_count: fn(rawptr) u32,
+  fn_instance: fn(rawptr, u32) u32,
+  fn_caller_count: fn(rawptr, u32) u32,
+  fn_caller: fn(rawptr, u32, u32) u32,
+  fn_uses_global: fn(rawptr, u32) u32,
+
+  fn_count: fn(rawptr) u32,
+  fn_info: fn(rawptr, u32, *FnInfo),
+  param_info: fn(rawptr, u32, u32, *ParamInfo),
+  fn_body_stmt: fn(rawptr, u32, u32) u32,
+  fn_variadic_info: fn(rawptr, u32, *u32, *u32) u32,
+  fn_link_name: fn(rawptr, u32, *Span) u32,
+  global_count: fn(rawptr) u32,
+  global_info: fn(rawptr, u32, *GlobalInfo),
+  local_count: fn(rawptr) u32,
+  local_type: fn(rawptr, u32) u32,
+  local_info: fn(rawptr, u32, *LocalInfo),
+  struct_count: fn(rawptr) u32,
+  struct_type: fn(rawptr, u32) u32,
+  stmt_count: fn(rawptr) u32,
+  expr_count: fn(rawptr) u32,
+
+  type_info: fn(rawptr, u32, *TypeDesc),
+  type_size: fn(rawptr, u32) u64,
+  type_map_entry: fn(rawptr, u32) u32,
+  struct_field: fn(rawptr, u32, u32, *FieldInfo),
+  enum_variant: fn(rawptr, u32, u32, *VariantInfo),
+  type_arg_count: fn(rawptr, u32) u32,
+  type_arg: fn(rawptr, u32, u32) u32,
+  type_name: fn(rawptr, u32, *u8, usize) u32,
+  type_span: fn(rawptr, u32, *Span),
+  type_is_no_race_check: fn(rawptr, u32) u32,
+  type_template_uses_param: fn(rawptr, u32) u32,
+
+  struct_instance_count: fn(rawptr) u32,
+  struct_instance_type: fn(rawptr, u32) u32,
+  enum_instance_count: fn(rawptr) u32,
+  enum_instance_type: fn(rawptr, u32) u32,
+  type_param_has_meta: fn(rawptr, u32, u32, u32, *Span) u32,
+  fn_type_arg_count: fn(rawptr, u32) u32,
+  fn_type_arg: fn(rawptr, u32, u32) u32,
+  fn_type_param_has_meta: fn(rawptr, u32, u32, u32, *Span) u32,
+  fn_instance_call_span: fn(rawptr, u32, *Span),
+
+  stmt_info: fn(rawptr, u32, *StmtInfo),
+  stmt_body_child: fn(rawptr, u32, u32) u32,
+  stmt_else_child: fn(rawptr, u32, u32) u32,
+  stmt_case_arm_body_count: fn(rawptr, u32, u32) u32,
+  stmt_case_arm_body_child: fn(rawptr, u32, u32, u32) u32,
+  expr_info: fn(rawptr, u32, *ExprInfo),
+  expr_item: fn(rawptr, u32, u32) u32,
+  expr_item_name: fn(rawptr, u32, u32, *Span),
+  expr_item_field_index: fn(rawptr, u32, u32) u32,
+  expr_catch_body_count: fn(rawptr, u32) u32,
+  expr_catch_body_child: fn(rawptr, u32, u32) u32,
+  expr_string_bytes: fn(rawptr, u32, *u8, usize) u32,
+
+  fn_has_meta: fn(rawptr, u32, u32) u32,
+  fn_return_has_meta: fn(rawptr, u32, u32) u32,
+  param_has_meta: fn(rawptr, u32, u32, u32) u32,
+  local_has_meta: fn(rawptr, u32, u32) u32,
+  type_has_meta: fn(rawptr, u32, u32) u32,
+  field_has_meta: fn(rawptr, u32, u32, u32) u32,
+  meta_int_field: fn(rawptr, u32, u32, u32, u32, u32, *i64) u32,
+  meta_count_of: fn(rawptr, u32, u32, u32, u32) u32,
+  meta_str_field_nth: fn(rawptr, u32, u32, u32, u32, u32, u32, *u8, usize) u32,
+  type_arg_alias_has_meta: fn(rawptr, u32, u32, u32, u32, u32) u32,
+  target_has_nested_meta: fn(rawptr, u32, u32, u32, u32) u32,
+  nested_meta_int_field: fn(rawptr, u32, u32, u32, u32, u32, *i64) u32,
+
+  span_eq: fn(rawptr, Span, *const u8, usize) u32,
+  span_text: fn(rawptr, Span, *u8, usize) u32,
+  span_strip_name: fn(rawptr, Span, *u8, usize) u32,
+  span_flags: fn(rawptr, Span) u32,
+  host_flags: fn(rawptr) u32,
+
+  emit_error: fn(rawptr, Span, *const u8, usize) u32,
+  emit_warn: fn(rawptr, Span, *const u8, usize) u32,
+  emit_note: fn(rawptr, Span, *const u8, usize),
+  emit_diag_note: fn(rawptr, u32, Span, *const u8, usize),
+  emit_diag_fix: fn(rawptr, u32, Span, *const u8, usize, u32),
+
+  fn_module_path: fn(rawptr, u32, *u8, usize) u32,
+  dep_has_allow: fn(rawptr, *const u8, usize, *const u8, usize) u32,
+  module_has_allow: fn(rawptr, *const u8, usize, *const u8, usize) u32,
+
+  fn_view: fn(rawptr, *[]const FnInfo),
+  local_view: fn(rawptr, *[]const LocalInfo),
+  stmt_view: fn(rawptr, *[]const StmtInfo),
+  expr_view: fn(rawptr, *[]const ExprInfo),
+  children_view: fn(rawptr, *[]const u32),
+  item_exprs_view: fn(rawptr, *[]const u32),
+  parallel_for: fn(rawptr, u32, *const any, fn(*const Context, *const any, u32, u32)),
+}
+
+pub struct Context {
+  host: *const HostVTable,
+  raw: rawptr,
+}
+
+pub fn context(host: *const HostVTable, raw: rawptr) Context {
+  return Context{ host: host, raw: raw }
+}
+
+fn str_ptr(s: str) *const u8 {
+  bytes := #cast([]const u8, s)
+  if bytes.len == 0 { return nil }
+  return &bytes[0]
+}
+
+// Tag lookup & tag-indexed fast queries
+pub fn tag(ctx: *const Context, name: str) u32 {
+  return ctx.host.resolve_tag(ctx.raw, str_ptr(name), name.len)
+}
+
+pub fn tag_in(ctx: *const Context, mod_path: str, name: str) u32 {
+  return ctx.host.resolve_tag_in(ctx.raw, str_ptr(mod_path), mod_path.len, str_ptr(name), name.len)
+}
+
+pub fn tagged_fn_count(ctx: *const Context, tag_id: u32) u32 {
+  return ctx.host.tagged_fn_count(ctx.raw, tag_id)
+}
+
+pub fn tagged_fn(ctx: *const Context, tag_id: u32, idx: u32) u32 {
+  return ctx.host.tagged_fn(ctx.raw, tag_id, idx)
+}
+
+pub fn tagged_type_count(ctx: *const Context, tag_id: u32) u32 {
+  return ctx.host.tagged_type_count(ctx.raw, tag_id)
+}
+
+pub fn tagged_type(ctx: *const Context, tag_id: u32, idx: u32) u32 {
+  return ctx.host.tagged_type(ctx.raw, tag_id, idx)
+}
+
+pub fn tagged_fn_instance_count(ctx: *const Context, tag_id: u32) u32 {
+  return ctx.host.tagged_fn_instance_count(ctx.raw, tag_id)
+}
+
+pub fn tagged_fn_instance(ctx: *const Context, tag_id: u32, idx: u32) u32 {
+  return ctx.host.tagged_fn_instance(ctx.raw, tag_id, idx)
+}
+
+pub fn touching_fn_count(ctx: *const Context, tag_id: u32) u32 {
+  return ctx.host.touching_fn_count(ctx.raw, tag_id)
+}
+
+pub fn touching_fn(ctx: *const Context, tag_id: u32, idx: u32) u32 {
+  return ctx.host.touching_fn(ctx.raw, tag_id, idx)
+}
+
+pub fn fn_instance_count(ctx: *const Context) u32 {
+  return ctx.host.fn_instance_count(ctx.raw)
+}
+
+pub fn fn_instance(ctx: *const Context, idx: u32) u32 {
+  return ctx.host.fn_instance(ctx.raw, idx)
+}
+
+pub fn fn_caller_count(ctx: *const Context, callee_fn_id: u32) u32 {
+  return ctx.host.fn_caller_count(ctx.raw, callee_fn_id)
+}
+
+pub fn fn_caller(ctx: *const Context, callee_fn_id: u32, idx: u32) u32 {
+  return ctx.host.fn_caller(ctx.raw, callee_fn_id, idx)
+}
+
+pub fn fn_uses_global(ctx: *const Context, fn_id: u32) bool {
+  return ctx.host.fn_uses_global(ctx.raw, fn_id) != 0
+}
+
+// Program & declaration queries
+pub fn fn_count(ctx: *const Context) u32 {
+  return ctx.host.fn_count(ctx.raw)
+}
+
+pub fn fn_info(ctx: *const Context, fn_id: u32) FnInfo {
+  out: FnInfo
+  ctx.host.fn_info(ctx.raw, fn_id, &out)
+  return out
+}
+
+pub fn param_info(ctx: *const Context, fn_id: u32, idx: u32) ParamInfo {
+  out: ParamInfo
+  ctx.host.param_info(ctx.raw, fn_id, idx, &out)
+  return out
+}
+
+pub fn fn_body_stmt(ctx: *const Context, fn_id: u32, idx: u32) u32 {
+  return ctx.host.fn_body_stmt(ctx.raw, fn_id, idx)
+}
+
+pub fn fn_variadic_info(ctx: *const Context, fn_id: u32, out_type: *u32, out_local: *u32) bool {
+  return ctx.host.fn_variadic_info(ctx.raw, fn_id, out_type, out_local) != 0
+}
+
+pub fn fn_link_name(ctx: *const Context, fn_id: u32, out_span: *Span) bool {
+  return ctx.host.fn_link_name(ctx.raw, fn_id, out_span) != 0
+}
+
+pub fn global_count(ctx: *const Context) u32 {
+  return ctx.host.global_count(ctx.raw)
+}
+
+pub fn global_info(ctx: *const Context, gid: u32) GlobalInfo {
+  out: GlobalInfo
+  ctx.host.global_info(ctx.raw, gid, &out)
+  return out
+}
+
+pub fn local_count(ctx: *const Context) u32 {
+  return ctx.host.local_count(ctx.raw)
+}
+
+pub fn local_type(ctx: *const Context, local_id: u32) u32 {
+  return ctx.host.local_type(ctx.raw, local_id)
+}
+
+pub fn local_info(ctx: *const Context, local_id: u32) LocalInfo {
+  out: LocalInfo
+  ctx.host.local_info(ctx.raw, local_id, &out)
+  return out
+}
+
+pub fn struct_count(ctx: *const Context) u32 {
+  return ctx.host.struct_count(ctx.raw)
+}
+
+pub fn struct_type(ctx: *const Context, idx: u32) u32 {
+  return ctx.host.struct_type(ctx.raw, idx)
+}
+
+pub fn stmt_count(ctx: *const Context) u32 {
+  return ctx.host.stmt_count(ctx.raw)
+}
+
+pub fn expr_count(ctx: *const Context) u32 {
+  return ctx.host.expr_count(ctx.raw)
+}
+
+// Type queries
+pub fn type_info(ctx: *const Context, tid: u32) TypeDesc {
+  out: TypeDesc
+  ctx.host.type_info(ctx.raw, tid, &out)
+  return out
+}
+
+pub fn type_size(ctx: *const Context, tid: u32) u64 {
+  return ctx.host.type_size(ctx.raw, tid)
+}
+
+pub fn type_map_entry(ctx: *const Context, tid: u32) u32 {
+  return ctx.host.type_map_entry(ctx.raw, tid)
+}
+
+pub fn struct_field(ctx: *const Context, tid: u32, idx: u32) FieldInfo {
+  out: FieldInfo
+  ctx.host.struct_field(ctx.raw, tid, idx, &out)
+  return out
+}
+
+pub fn enum_variant(ctx: *const Context, tid: u32, idx: u32) VariantInfo {
+  out: VariantInfo
+  ctx.host.enum_variant(ctx.raw, tid, idx, &out)
+  return out
+}
+
+pub fn type_arg_count(ctx: *const Context, tid: u32) u32 {
+  return ctx.host.type_arg_count(ctx.raw, tid)
+}
+
+pub fn type_arg(ctx: *const Context, tid: u32, idx: u32) u32 {
+  return ctx.host.type_arg(ctx.raw, tid, idx)
+}
+
+pub fn type_name_to(ctx: *const Context, tid: u32, buf: []u8) usize {
+  if buf.len == 0 { return 0 }
+  return ctx.host.type_name(ctx.raw, tid, &buf[0], buf.len)
+}
+
+pub fn type_span(ctx: *const Context, tid: u32) Span {
+  out: Span
+  ctx.host.type_span(ctx.raw, tid, &out)
+  return out
+}
+
+pub fn type_is_no_race_check(ctx: *const Context, tid: u32) bool {
+  return ctx.host.type_is_no_race_check(ctx.raw, tid) != 0
+}
+
+pub fn type_template_uses_param(ctx: *const Context, tid: u32) bool {
+  return ctx.host.type_template_uses_param(ctx.raw, tid) != 0
+}
+
+// Generic instance & constraint queries
+pub fn struct_instance_count(ctx: *const Context) u32 {
+  return ctx.host.struct_instance_count(ctx.raw)
+}
+
+pub fn struct_instance_type(ctx: *const Context, idx: u32) u32 {
+  return ctx.host.struct_instance_type(ctx.raw, idx)
+}
+
+pub fn enum_instance_count(ctx: *const Context) u32 {
+  return ctx.host.enum_instance_count(ctx.raw)
+}
+
+pub fn enum_instance_type(ctx: *const Context, idx: u32) u32 {
+  return ctx.host.enum_instance_type(ctx.raw, idx)
+}
+
+pub fn type_param_has_meta(ctx: *const Context, tid: u32, tp_idx: u32, tag_id: u32, out_span: *Span) bool {
+  return ctx.host.type_param_has_meta(ctx.raw, tid, tp_idx, tag_id, out_span) != 0
+}
+
+pub fn fn_type_arg_count(ctx: *const Context, fn_id: u32) u32 {
+  return ctx.host.fn_type_arg_count(ctx.raw, fn_id)
+}
+
+pub fn fn_type_arg(ctx: *const Context, fn_id: u32, idx: u32) u32 {
+  return ctx.host.fn_type_arg(ctx.raw, fn_id, idx)
+}
+
+pub fn fn_type_param_has_meta(ctx: *const Context, fn_id: u32, tp_idx: u32, tag_id: u32, out_span: *Span) bool {
+  return ctx.host.fn_type_param_has_meta(ctx.raw, fn_id, tp_idx, tag_id, out_span) != 0
+}
+
+pub fn fn_instance_call_span(ctx: *const Context, fn_id: u32) Span {
+  out: Span
+  ctx.host.fn_instance_call_span(ctx.raw, fn_id, &out)
+  return out
+}
+
+// Statement & expression queries
+pub fn stmt_info(ctx: *const Context, sid: u32) StmtInfo {
+  out: StmtInfo
+  ctx.host.stmt_info(ctx.raw, sid, &out)
+  return out
+}
+
+pub fn stmt_body_child(ctx: *const Context, sid: u32, idx: u32) u32 {
+  return ctx.host.stmt_body_child(ctx.raw, sid, idx)
+}
+
+pub fn stmt_else_child(ctx: *const Context, sid: u32, idx: u32) u32 {
+  return ctx.host.stmt_else_child(ctx.raw, sid, idx)
+}
+
+pub fn stmt_case_arm_body_count(ctx: *const Context, sid: u32, arm: u32) u32 {
+  return ctx.host.stmt_case_arm_body_count(ctx.raw, sid, arm)
+}
+
+pub fn stmt_case_arm_body_child(ctx: *const Context, sid: u32, arm: u32, idx: u32) u32 {
+  return ctx.host.stmt_case_arm_body_child(ctx.raw, sid, arm, idx)
+}
+
+pub fn expr_info(ctx: *const Context, eid: u32) ExprInfo {
+  out: ExprInfo
+  ctx.host.expr_info(ctx.raw, eid, &out)
+  return out
+}
+
+pub fn expr_item(ctx: *const Context, eid: u32, idx: u32) u32 {
+  return ctx.host.expr_item(ctx.raw, eid, idx)
+}
+
+pub fn expr_item_name(ctx: *const Context, eid: u32, idx: u32) Span {
+  out: Span
+  ctx.host.expr_item_name(ctx.raw, eid, idx, &out)
+  return out
+}
+
+pub fn expr_item_field_index(ctx: *const Context, eid: u32, idx: u32) u32 {
+  return ctx.host.expr_item_field_index(ctx.raw, eid, idx)
+}
+
+pub fn expr_catch_body_count(ctx: *const Context, eid: u32) u32 {
+  return ctx.host.expr_catch_body_count(ctx.raw, eid)
+}
+
+pub fn expr_catch_body_child(ctx: *const Context, eid: u32, idx: u32) u32 {
+  return ctx.host.expr_catch_body_child(ctx.raw, eid, idx)
+}
+
+pub fn expr_string_bytes_to(ctx: *const Context, eid: u32, buf: []u8) usize {
+  if buf.len == 0 { return 0 }
+  return ctx.host.expr_string_bytes(ctx.raw, eid, &buf[0], buf.len)
+}
+
+// Typed ExprInfo field accessors (avoid reading raw `extra`/`extra2` directly)
+pub fn call_callee(e: *const ExprInfo) u32 {
+  return e.extra
+}
+
+pub fn call_arg_count(e: *const ExprInfo) u32 {
+  return e.extra2
+}
+
+pub fn local_ref_id(e: *const ExprInfo) u32 {
+  return e.extra
+}
+
+pub fn global_ref_id(e: *const ExprInfo) u32 {
+  return e.extra
+}
+
+pub fn field_index(e: *const ExprInfo) u32 {
+  return e.extra
+}
+
+pub fn fn_ref_id(e: *const ExprInfo) u32 {
+  return e.extra
+}
+
+pub fn item_count(e: *const ExprInfo) u32 {
+  return e.extra2
+}
+
+// Metadata (#meta) & container/generic alias queries
+pub fn fn_has_meta(ctx: *const Context, fn_id: u32, tag_id: u32) bool {
+  return ctx.host.fn_has_meta(ctx.raw, fn_id, tag_id) != 0
+}
+
+pub fn fn_return_has_meta(ctx: *const Context, fn_id: u32, tag_id: u32) bool {
+  return ctx.host.fn_return_has_meta(ctx.raw, fn_id, tag_id) != 0
+}
+
+pub fn param_has_meta(ctx: *const Context, fn_id: u32, idx: u32, tag_id: u32) bool {
+  return ctx.host.param_has_meta(ctx.raw, fn_id, idx, tag_id) != 0
+}
+
+pub fn local_has_meta(ctx: *const Context, local_id: u32, tag_id: u32) bool {
+  return ctx.host.local_has_meta(ctx.raw, local_id, tag_id) != 0
+}
+
+pub fn type_has_meta(ctx: *const Context, tid: u32, tag_id: u32) bool {
+  return ctx.host.type_has_meta(ctx.raw, tid, tag_id) != 0
+}
+
+pub fn field_has_meta(ctx: *const Context, tid: u32, idx: u32, tag_id: u32) bool {
+  return ctx.host.field_has_meta(ctx.raw, tid, idx, tag_id) != 0
+}
+
+pub fn meta_int_field(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, field_idx: u32, out_val: *i64) bool {
+  return ctx.host.meta_int_field(ctx.raw, kind, id, sub_idx, tag_id, field_idx, out_val) != 0
+}
+
+pub fn meta_count_of(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32) u32 {
+  return ctx.host.meta_count_of(ctx.raw, kind, id, sub_idx, tag_id)
+}
+
+pub fn meta_str_field_nth_to(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, nth: u32, field_idx: u32, buf: []u8) u32 {
+  if buf.len == 0 { return 0xFFFF_FFFF }
+  return ctx.host.meta_str_field_nth(ctx.raw, kind, id, sub_idx, tag_id, nth, field_idx, &buf[0], buf.len)
+}
+
+pub fn type_arg_alias_has_meta(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, arg_idx: u32, tag_id: u32) bool {
+  return ctx.host.type_arg_alias_has_meta(ctx.raw, kind, id, sub_idx, arg_idx, tag_id) != 0
+}
+
+pub fn has_nested_meta(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32) bool {
+  return ctx.host.target_has_nested_meta(ctx.raw, kind, id, sub_idx, tag_id) != 0
+}
+
+pub fn nested_meta_int_field(ctx: *const Context, kind: u32, id: u32, sub_idx: u32, tag_id: u32, field_idx: u32, out_val: *i64) bool {
+  return ctx.host.nested_meta_int_field(ctx.raw, kind, id, sub_idx, tag_id, field_idx, out_val) != 0
+}
+
+// Source text helpers
+pub fn span_eq(ctx: *const Context, span: Span, text: str) bool {
+  return ctx.host.span_eq(ctx.raw, span, str_ptr(text), text.len) != 0
+}
+
+pub fn span_text_to(ctx: *const Context, span: Span, buf: []u8) usize {
+  if buf.len == 0 { return 0 }
+  return ctx.host.span_text(ctx.raw, span, &buf[0], buf.len)
+}
+
+pub fn span_strip_name_to(ctx: *const Context, span: Span, buf: []u8) usize {
+  if buf.len == 0 { return 0 }
+  return ctx.host.span_strip_name(ctx.raw, span, &buf[0], buf.len)
+}
+
+pub fn span_flags(ctx: *const Context, span: Span) u32 {
+  return ctx.host.span_flags(ctx.raw, span)
+}
+
+pub fn program_flags(ctx: *const Context) u32 {
+  return ctx.host.host_flags(ctx.raw)
+}
+
+pub fn is_vet_mode(ctx: *const Context) bool {
+  return (ctx.host.host_flags(ctx.raw) & HOST_VET_MODE) != 0
+}
+
+pub fn is_vet_raw(ctx: *const Context) bool {
+  return (ctx.host.host_flags(ctx.raw) & HOST_VET_RAW) != 0
+}
+
+pub fn has_user_take(ctx: *const Context) bool {
+  return (ctx.host.host_flags(ctx.raw) & HOST_USER_TAKE) != 0
+}
+
+pub fn has_user_nocopy(ctx: *const Context) bool {
+  return (ctx.host.host_flags(ctx.raw) & HOST_USER_NOCOPY) != 0
+}
+
+pub fn has_os_thread(ctx: *const Context) bool {
+  return (ctx.host.host_flags(ctx.raw) & HOST_OS_THREAD) != 0
+}
+
+pub fn has_regions(ctx: *const Context) bool {
+  return (ctx.host.host_flags(ctx.raw) & HOST_REGIONS) != 0
+}
+
+// Grouped multi-span diagnostics & fix-its
+pub fn error(ctx: *const Context, span: Span, msg: str) {
+  _ = ctx.host.emit_error(ctx.raw, span, str_ptr(msg), msg.len)
+}
+
+pub fn error_at(ctx: *const Context, span: Span, msg: str) u32 {
+  return ctx.host.emit_error(ctx.raw, span, str_ptr(msg), msg.len)
+}
+
+pub fn warn(ctx: *const Context, span: Span, msg: str) {
+  _ = ctx.host.emit_warn(ctx.raw, span, str_ptr(msg), msg.len)
+}
+
+pub fn warn_at(ctx: *const Context, span: Span, msg: str) u32 {
+  return ctx.host.emit_warn(ctx.raw, span, str_ptr(msg), msg.len)
+}
+
+pub fn note(ctx: *const Context, span: Span, msg: str) {
+  ctx.host.emit_note(ctx.raw, span, str_ptr(msg), msg.len)
+}
+
+pub fn diag_note(ctx: *const Context, diag_id: u32, span: Span, msg: str) {
+  ctx.host.emit_diag_note(ctx.raw, diag_id, span, str_ptr(msg), msg.len)
+}
+
+pub fn diag_fix(ctx: *const Context, diag_id: u32, span: Span, replacement: str, certain: bool) {
+  cert: u32 = 0
+  if certain { cert = 1 }
+  ctx.host.emit_diag_fix(ctx.raw, diag_id, span, str_ptr(replacement), replacement.len, cert)
+}
+
+// Module path & dyn.dcf manifest capability queries
+pub fn fn_module_path_to(ctx: *const Context, fn_id: u32, buf: []u8) usize {
+  if buf.len == 0 { return 0 }
+  return ctx.host.fn_module_path(ctx.raw, fn_id, &buf[0], buf.len)
+}
+
+pub fn dep_has_allow(ctx: *const Context, dep_name: str, cap: str) bool {
+  return ctx.host.dep_has_allow(ctx.raw, str_ptr(dep_name), dep_name.len, str_ptr(cap), cap.len) != 0
+}
+
+pub fn module_has_allow(ctx: *const Context, mod_path: str, cap: str) bool {
+  return ctx.host.module_has_allow(ctx.raw, str_ptr(mod_path), mod_path.len, str_ptr(cap), cap.len) != 0
+}
+
+// Flat read-only node views (built lazily once per compilation, shared across checkers/threads)
+pub fn fns(ctx: *const Context) []const FnInfo {
+  out: []const FnInfo
+  ctx.host.fn_view(ctx.raw, &out)
+  return out
+}
+
+pub fn locals(ctx: *const Context) []const LocalInfo {
+  out: []const LocalInfo
+  ctx.host.local_view(ctx.raw, &out)
+  return out
+}
+
+pub fn stmts(ctx: *const Context) []const StmtInfo {
+  out: []const StmtInfo
+  ctx.host.stmt_view(ctx.raw, &out)
+  return out
+}
+
+pub fn exprs(ctx: *const Context) []const ExprInfo {
+  out: []const ExprInfo
+  ctx.host.expr_view(ctx.raw, &out)
+  return out
+}
+
+pub fn children(ctx: *const Context) []const u32 {
+  out: []const u32
+  ctx.host.children_view(ctx.raw, &out)
+  return out
+}
+
+pub fn item_exprs(ctx: *const Context) []const u32 {
+  out: []const u32
+  ctx.host.item_exprs_view(ctx.raw, &out)
+  return out
+}
+
+// Zero-allocation message builder over caller-provided byte buffer (for rich diagnostics)
+pub struct MsgBuf {
+  data: []u8,
+  len: usize,
+}
+
+pub fn msg_buf(storage: []u8) MsgBuf {
+  return MsgBuf{ data: storage, len: 0 }
+}
+
+pub fn msg_push(b: *MsgBuf, s: str) {
+  bytes := #cast([]const u8, s)
+  for i in 0..bytes.len {
+    if b.len >= b.data.len { break }
+    b.data[b.len] = bytes[i]
+    b.len += 1
+  }
+}
+
+pub fn msg_push_type(b: *MsgBuf, ctx: *const Context, tid: u32) {
+  if b.len >= b.data.len { return }
+  n := type_name_to(ctx, tid, b.data[b.len..b.data.len])
+  b.len += n
+}
+
+pub fn msg_push_span(b: *MsgBuf, ctx: *const Context, span: Span) {
+  if b.len >= b.data.len { return }
+  n := span_text_to(ctx, span, b.data[b.len..b.data.len])
+  b.len += n
+}
+
+pub fn msg_push_bytes(b: *MsgBuf, bytes: []const u8) {
+  for i in 0..bytes.len {
+    if b.len >= b.data.len { break }
+    b.data[b.len] = bytes[i]
+    b.len += 1
+  }
+}
+
+pub fn msg_push_byte(b: *MsgBuf, ch: u8) {
+  if b.len < b.data.len {
+    b.data[b.len] = ch
+    b.len += 1
+  }
+}
+
+pub fn msg_push_u32(b: *MsgBuf, val: u32) {
+  if val == 0 {
+    msg_push_byte(b, '0')
+    return
+  }
+  digits: [16]u8
+  n: usize = 0
+  v := val
+  for v > 0 {
+    digits[n] = #cast(u8, '0' + (v % 10))
+    n += 1
+    v /= 10
+  }
+  for i in 0..n {
+    msg_push_byte(b, digits[n - 1 - i])
+  }
+}
+
+pub fn msg_push_u64(b: *MsgBuf, val: u64) {
+  if val == 0 {
+    msg_push_byte(b, '0')
+    return
+  }
+  digits: [24]u8
+  n: usize = 0
+  v := val
+  for v > 0 {
+    digits[n] = #cast(u8, '0' + (v % 10))
+    n += 1
+    v /= 10
+  }
+  for i in 0..n {
+    msg_push_byte(b, digits[n - 1 - i])
+  }
+}
+
+pub fn msg_str(b: *const MsgBuf) str {
+  return #cast(str, b.data[0..b.len])
+}

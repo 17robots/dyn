@@ -1,7 +1,6 @@
-#raw
+#file(raw, target(kernel: windows))
 use native_windows "std/os/windows"
 use io "core/io"
-#target(kernel: windows)
 
 // Shared-library filename suffix on Windows.
 pub const Extension: str = ".dll"

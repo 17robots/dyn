@@ -1,0 +1,383 @@
+use "std/checker"
+
+const DIM_UNINIT: u8   = 0
+const DIM_KNOWN: u8    = 1
+const DIM_CONFLICT: u8 = 2
+
+struct Dim {
+  state: u8,
+  m: i64,
+  s: i64,
+  kg: i64,
+}
+
+struct UnitsDfState {
+  ctx: *const checker.Context,
+  unit_tag: u32,
+  ret_dim: Dim,
+  fn_has_unit: []const u8,
+  n_fns: u32,
+  local_start: u32,
+  local_count: u32,
+}
+
+fn dim_unknown() Dim {
+  return Dim{ state: DIM_UNINIT, m: 0, s: 0, kg: 0 }
+}
+
+fn dim_conflict() Dim {
+  return Dim{ state: DIM_CONFLICT, m: 0, s: 0, kg: 0 }
+}
+
+fn dim_eq(a: Dim, b: Dim) bool {
+  return a.m == b.m && a.s == b.s && a.kg == b.kg
+}
+
+fn dim_slot_eq(df: *UnitsDfState, a: Dim, b: Dim) bool {
+  _ = df
+  if a.state != b.state { return false }
+  if a.state != DIM_KNOWN { return true }
+  return dim_eq(a, b)
+}
+
+fn dim_join(df: *UnitsDfState, slot: usize, a: Dim, b: Dim) Dim {
+  _ = df
+  _ = slot
+  if a.state == DIM_UNINIT { return b }
+  if b.state == DIM_UNINIT { return a }
+  if a.state == DIM_CONFLICT || b.state == DIM_CONFLICT { return dim_conflict() }
+  if dim_eq(a, b) { return a }
+  return dim_conflict()
+}
+
+fn read_dim(ctx: *const checker.Context, kind: u32, id: u32, sub_idx: u32, unit_tag: u32) Dim {
+  m: i64 = 0
+  s: i64 = 0
+  kg: i64 = 0
+  if !checker.meta_int_field(ctx, kind, id, sub_idx, unit_tag, 0, &m) { return dim_unknown() }
+  _ = checker.meta_int_field(ctx, kind, id, sub_idx, unit_tag, 1, &s)
+  _ = checker.meta_int_field(ctx, kind, id, sub_idx, unit_tag, 2, &kg)
+  return Dim{ state: DIM_KNOWN, m: m, s: s, kg: kg }
+}
+
+fn read_nested_dim(ctx: *const checker.Context, kind: u32, id: u32, sub_idx: u32, unit_tag: u32) Dim {
+  m: i64 = 0
+  s: i64 = 0
+  kg: i64 = 0
+  if !checker.nested_meta_int_field(ctx, kind, id, sub_idx, unit_tag, 0, &m) { return dim_unknown() }
+  _ = checker.nested_meta_int_field(ctx, kind, id, sub_idx, unit_tag, 1, &s)
+  _ = checker.nested_meta_int_field(ctx, kind, id, sub_idx, unit_tag, 2, &kg)
+  return Dim{ state: DIM_KNOWN, m: m, s: s, kg: kg }
+}
+
+pub fn check(ctx: *const checker.Context) {
+  unit_tag := checker.tag(ctx, "Unit")
+  if unit_tag == checker.NO_TYPE { return }
+
+  n_fns := checker.fn_count(ctx)
+  if n_fns == 0 { return }
+
+  touch_cnt := checker.touching_fn_count(ctx, unit_tag)
+  if touch_cnt == 0 { return }
+
+  region scratch {
+    fn_has_unit := #alloc_many(u8, #cast(usize, n_fns))
+    tcnt := checker.tagged_fn_count(ctx, unit_tag)
+    for i in 0..tcnt {
+      fid := checker.tagged_fn(ctx, unit_tag, i)
+      if fid < n_fns { fn_has_unit[fid] = 1 }
+    }
+
+    max_lc: u32 = 64
+    for ti in 0..touch_cnt {
+      fid := checker.touching_fn(ctx, unit_tag, ti)
+      if fid < n_fns {
+        lc := checker.fn_info(ctx, fid).local_count
+        if lc > max_lc { max_lc = lc }
+      }
+    }
+    dim_buf := #alloc_many(Dim, #cast(usize, max_lc))
+
+    for ti in 0..touch_cnt {
+      fid := checker.touching_fn(ctx, unit_tag, ti)
+      if fid >= n_fns { continue }
+      finfo := checker.fn_info(ctx, fid)
+      if (finfo.flags & checker.FN_GENERIC) != 0 || (finfo.flags & checker.FN_FOREIGN) != 0 {
+        continue
+      }
+      if finfo.body_count == 0 { continue }
+
+      dmap := checker.local_map(&finfo, dim_buf, dim_unknown())
+      ret_dim := read_dim(ctx, checker.META_RETURN, fid, 0, unit_tag)
+      if ret_dim.state == DIM_UNINIT {
+        ret_dim = read_nested_dim(ctx, checker.META_RETURN, fid, 0, unit_tag)
+      }
+      for p in 0..finfo.param_count {
+        pi := checker.param_info(ctx, fid, p)
+        checker.local_set(&dmap, pi.local_id, read_dim(ctx, checker.META_PARAM, fid, p, unit_tag))
+      }
+
+      if !fn_needs_cfg(ctx, fid, &finfo) {
+        for si in 0..finfo.body_count {
+          apply_stmt(ctx, unit_tag, ret_dim, &dmap, fn_has_unit, n_fns,
+            checker.fn_body_stmt(ctx, fid, si), true)
+        }
+      } else {
+        region fn_cfg {
+          cfg := checker.build_cfg(ctx, fid)
+          df := UnitsDfState{
+            ctx: ctx,
+            unit_tag: unit_tag,
+            ret_dim: ret_dim,
+            fn_has_unit: fn_has_unit,
+            n_fns: n_fns,
+            local_start: finfo.local_start,
+            local_count: finfo.local_count,
+          }
+          checker.cfg_run_forward(
+            &cfg,
+            #cast(usize, finfo.local_count),
+            dmap.items,
+            dim_unknown(),
+            &df,
+            dim_join,
+            dim_slot_eq,
+            units_transfer,
+            units_emit,
+          )
+        }
+      }
+    }
+  }
+}
+
+fn fn_needs_cfg(ctx: *const checker.Context, fid: u32, finfo: *const checker.FnInfo) bool {
+  for si in 0..finfo.body_count {
+    st := checker.stmt_info(ctx, checker.fn_body_stmt(ctx, fid, si))
+    case checker.stmt_kind(st.kind) {
+      checker.StmtKind.If, checker.StmtKind.For, checker.StmtKind.Case,
+      checker.StmtKind.Defer, checker.StmtKind.ErrDefer,
+      checker.StmtKind.Region, checker.StmtKind.In => {
+        return true
+      }
+      _ => {}
+    }
+  }
+  return false
+}
+
+fn units_transfer(df: *UnitsDfState, bid: u32, stmts: []const u32, slots: []Dim) {
+  _ = bid
+  dmap := checker.LocalMap<Dim>{ start: df.local_start, count: df.local_count, items: slots }
+  for i in 0..stmts.len {
+    apply_stmt(df.ctx, df.unit_tag, df.ret_dim, &dmap, df.fn_has_unit, df.n_fns, stmts[i], false)
+  }
+}
+
+fn units_emit(df: *UnitsDfState, bid: u32, stmts: []const u32, slots: []Dim) {
+  _ = bid
+  dmap := checker.LocalMap<Dim>{ start: df.local_start, count: df.local_count, items: slots }
+  for i in 0..stmts.len {
+    apply_stmt(df.ctx, df.unit_tag, df.ret_dim, &dmap, df.fn_has_unit, df.n_fns, stmts[i], true)
+  }
+}
+
+fn apply_stmt(ctx: *const checker.Context, unit_tag: u32, ret_dim: Dim,
+  dmap: *checker.LocalMap<Dim>, fn_has_unit: []const u8, n_fns: u32,
+  sid: u32, emit: bool) {
+  st := checker.stmt_info(ctx, sid)
+  case checker.stmt_kind(st.kind) {
+    checker.StmtKind.Local => {
+      slot := checker.local_slot(dmap, st.local_id)
+      decl_dim := dim_unknown()
+      if slot != checker.NO_EXPR {
+        decl_dim = read_dim(ctx, checker.META_LOCAL, st.local_id, 0, unit_tag)
+      }
+      init_dim := dim_unknown()
+      if st.expr != checker.NO_EXPR {
+        init_dim = eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, st.expr, emit)
+      }
+      if emit && decl_dim.state == DIM_KNOWN && init_dim.state == DIM_KNOWN && !dim_eq(decl_dim, init_dim) {
+        checker.error(ctx, st.span, "units: incompatible physical dimensions in variable initialization")
+      }
+      if slot != checker.NO_EXPR {
+        if decl_dim.state == DIM_KNOWN {
+          dmap.items[slot] = decl_dim
+        } else {
+          dmap.items[slot] = init_dim
+        }
+      }
+    }
+    checker.StmtKind.Assign => {
+      rhs_dim := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, st.expr, emit)
+      if st.target == checker.NO_EXPR {
+        slot := checker.local_slot(dmap, st.local_id)
+        if slot != checker.NO_EXPR {
+          lhs_dim := dmap.items[slot]
+          if emit && lhs_dim.state == DIM_KNOWN && rhs_dim.state == DIM_KNOWN && !dim_eq(lhs_dim, rhs_dim) {
+            checker.error(ctx, st.span, "units: incompatible physical dimensions in assignment")
+          } else if lhs_dim.state == DIM_UNINIT && rhs_dim.state == DIM_KNOWN {
+            dmap.items[slot] = rhs_dim
+          }
+        }
+      } else {
+        tgt := checker.expr_info(ctx, st.target)
+        if checker.expr_kind(tgt.kind) == checker.ExprKind.Local {
+          slot := checker.local_slot(dmap, checker.local_ref_id(&tgt))
+          if slot != checker.NO_EXPR {
+            lhs_dim := dmap.items[slot]
+            if emit && lhs_dim.state == DIM_KNOWN && rhs_dim.state == DIM_KNOWN && !dim_eq(lhs_dim, rhs_dim) {
+              checker.error(ctx, st.span, "units: incompatible physical dimensions in assignment")
+            } else if lhs_dim.state == DIM_UNINIT && rhs_dim.state == DIM_KNOWN {
+              dmap.items[slot] = rhs_dim
+            }
+          }
+        }
+      }
+    }
+    checker.StmtKind.Return => {
+      if st.expr != checker.NO_EXPR {
+        val_dim := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, st.expr, emit)
+        if emit && ret_dim.state == DIM_KNOWN && val_dim.state == DIM_KNOWN && !dim_eq(ret_dim, val_dim) {
+          checker.error(ctx, st.span, "units: return value dimensions do not match function return unit")
+        }
+      }
+    }
+    checker.StmtKind.Expr, checker.StmtKind.If, checker.StmtKind.For,
+    checker.StmtKind.Case, checker.StmtKind.Assert, checker.StmtKind.Fail => {
+      if st.expr != checker.NO_EXPR {
+        _ = eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, st.expr, emit)
+      }
+    }
+    _ => {}
+  }
+}
+
+fn eval_nested_elem_dim(ctx: *const checker.Context, unit_tag: u32, eid: u32) Dim {
+  if eid == checker.NO_EXPR { return dim_unknown() }
+  e := checker.expr_info(ctx, eid)
+  case checker.expr_kind(e.kind) {
+    checker.ExprKind.Local => {
+      return read_nested_dim(ctx, checker.META_LOCAL, checker.local_ref_id(&e), 0, unit_tag)
+    }
+    checker.ExprKind.Field => {
+      if e.left == checker.NO_EXPR { return dim_unknown() }
+      base := checker.expr_info(ctx, e.left)
+      return read_nested_dim(ctx, checker.META_FIELD, base.type_id, checker.field_index(&e), unit_tag)
+    }
+    checker.ExprKind.Call => {
+      return read_nested_dim(ctx, checker.META_RETURN, checker.call_callee(&e), 0, unit_tag)
+    }
+    _ => { return dim_unknown() }
+  }
+}
+
+fn eval_expr(ctx: *const checker.Context, unit_tag: u32, dmap: *const checker.LocalMap<Dim>,
+  fn_has_unit: []const u8, n_fns: u32, eid: u32, emit: bool) Dim {
+  if eid == checker.NO_EXPR { return dim_unknown() }
+  e := checker.expr_info(ctx, eid)
+  case checker.expr_kind(e.kind) {
+    checker.ExprKind.Local => {
+      d := checker.local_get(dmap, checker.local_ref_id(&e), dim_unknown())
+      if d.state == DIM_CONFLICT {
+        if emit {
+          checker.error(ctx, e.span, "units: conflicting physical dimensions merged across control-flow paths")
+        }
+        return dim_unknown()
+      }
+      return d
+    }
+    checker.ExprKind.Unary => {
+      if checker.op_kind(e.op) == checker.Op.Deref {
+        nd := eval_nested_elem_dim(ctx, unit_tag, e.left)
+        _ = eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+        if nd.state == DIM_KNOWN { return nd }
+      }
+      return eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+    }
+    checker.ExprKind.Convert, checker.ExprKind.Cast => {
+      return eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+    }
+    checker.ExprKind.Try => {
+      nd := eval_nested_elem_dim(ctx, unit_tag, e.left)
+      inner := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+      if nd.state == DIM_KNOWN { return nd }
+      return inner
+    }
+    checker.ExprKind.Catch => {
+      nd := eval_nested_elem_dim(ctx, unit_tag, e.left)
+      ld := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+      if nd.state == DIM_KNOWN { ld = nd }
+      rd := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.right, emit)
+      if emit && ld.state == DIM_KNOWN && rd.state == DIM_KNOWN && !dim_eq(ld, rd) {
+        checker.error(ctx, e.span, "units: catch fallback dimensions do not match fallible expression unit")
+      }
+      if ld.state == DIM_KNOWN { return ld }
+      return rd
+    }
+    checker.ExprKind.Index => {
+      nd := eval_nested_elem_dim(ctx, unit_tag, e.left)
+      _ = eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+      _ = eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.right, emit)
+      return nd
+    }
+    checker.ExprKind.Field => {
+      _ = eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+      base_info := checker.expr_info(ctx, e.left)
+      return read_dim(ctx, checker.META_FIELD, base_info.type_id, checker.field_index(&e), unit_tag)
+    }
+    checker.ExprKind.Binary => {
+      ld := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.left, emit)
+      rd := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, e.right, emit)
+      case checker.op_kind(e.op) {
+        checker.Op.Add, checker.Op.Sub, checker.Op.Eq, checker.Op.Ne,
+        checker.Op.Lt, checker.Op.Le, checker.Op.Gt, checker.Op.Ge => {
+          if emit && ld.state == DIM_KNOWN && rd.state == DIM_KNOWN && !dim_eq(ld, rd) {
+            checker.error(ctx, e.span, "units: cannot add, subtract, or compare values with different physical dimensions")
+          }
+          if e.op == checker.OP_ADD || e.op == checker.OP_SUB {
+            if ld.state == DIM_KNOWN { return ld }
+            return rd
+          }
+          return dim_unknown()
+        }
+        checker.Op.Mul => {
+          if ld.state == DIM_KNOWN && rd.state == DIM_KNOWN {
+            return Dim{ state: DIM_KNOWN, m: ld.m + rd.m, s: ld.s + rd.s, kg: ld.kg + rd.kg }
+          }
+          if ld.state == DIM_KNOWN { return ld }
+          return rd
+        }
+        checker.Op.Div => {
+          if ld.state == DIM_KNOWN && rd.state == DIM_KNOWN {
+            return Dim{ state: DIM_KNOWN, m: ld.m - rd.m, s: ld.s - rd.s, kg: ld.kg - rd.kg }
+          }
+          if ld.state == DIM_KNOWN { return ld }
+          if rd.state == DIM_KNOWN { return Dim{ state: DIM_KNOWN, m: -rd.m, s: -rd.s, kg: -rd.kg } }
+          return dim_unknown()
+        }
+        _ => { return dim_unknown() }
+      }
+    }
+    checker.ExprKind.Call => {
+      callee := checker.call_callee(&e)
+      has_u := callee < n_fns && fn_has_unit[callee] != 0
+      for i in 0..checker.call_arg_count(&e) {
+        arg_eid := checker.expr_item(ctx, eid, i)
+        ad := eval_expr(ctx, unit_tag, dmap, fn_has_unit, n_fns, arg_eid, emit)
+        if emit && has_u {
+          pd := read_dim(ctx, checker.META_PARAM, callee, i, unit_tag)
+          if pd.state == DIM_KNOWN && ad.state == DIM_KNOWN && !dim_eq(pd, ad) {
+            arg_info := checker.expr_info(ctx, arg_eid)
+            d := checker.error_at(ctx, arg_info.span, "units: argument dimensions do not match parameter unit")
+            pinfo := checker.param_info(ctx, callee, i)
+            checker.diag_note(ctx, d, pinfo.name, "parameter unit declared here")
+          }
+        }
+      }
+      if has_u { return read_dim(ctx, checker.META_RETURN, callee, 0, unit_tag) }
+      return dim_unknown()
+    }
+    _ => { return dim_unknown() }
+  }
+}

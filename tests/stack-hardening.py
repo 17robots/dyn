@@ -15,7 +15,7 @@ Linux and macOS targets:
      address-taken locals emit [FP - 8] canary setup, epilogue verification,
      and cold __stack_chk_fail stubs across all Unix 64-bit targets (both SSA
      and tree emitter, ELF and Mach-O).
-   - Live runtime tests (x86_64 freestanding static PIE, x86_64 #link("c")
+   - Live runtime tests (x86_64 freestanding static PIE, x86_64 #file(link("c"))
      dynamic PIE, multi-threaded std/thread, plus aarch64-linux and
      riscv64-linux under QEMU): normal execution passes cleanly; deliberate
      stack buffer overwrite up to [FP - 8] aborts via __stack_chk_fail instead
@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
 }
 '''
 
-CANARY_RUNTIME_SRC_TEMPLATE = '''#raw
+CANARY_RUNTIME_SRC_TEMPLATE = '''#file(raw)
 {link_line}
 use "core/panic"
 use "std/console"
@@ -409,7 +409,7 @@ def run_canary_case(work, name, target, link_c, release, runner=None):
     for smash in (False, True):
         case_dir = work / f'{name}_{"smash" if smash else "ok"}'
         case_dir.mkdir()
-        link_line = '#link("c")' if link_c else ''
+        link_line = '#file(link("c"))' if link_c else ''
         smash_block = (
             '_ = smash_stack_corrupt()\n    console.println("ESCAPED")'
             if smash else
@@ -441,7 +441,7 @@ def check_live_canaries(work):
         # Freestanding static PIE (debug, release)
         run_canary_case(work, 'x64_static_debug', 'x86_64-linux', link_c=False, release=False)
         run_canary_case(work, 'x64_static_release', 'x86_64-linux', link_c=False, release=True)
-        # Dynamic PIE with glibc (#link("c"))
+        # Dynamic PIE with glibc (#file(link("c")))
         run_canary_case(work, 'x64_libc_debug', 'x86_64-linux', link_c=True, release=False)
         run_canary_case(work, 'x64_libc_release', 'x86_64-linux', link_c=True, release=True)
         print('PASS live x86_64 stack canaries (static PIE, dynamic PIE/glibc, threads)')

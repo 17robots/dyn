@@ -1,4 +1,4 @@
-#target(kernel: windows)
+#file(target(kernel: windows))
 use io "core/io"
 // Tree removal by path: Win32 has no handle-relative open, so the walk keeps
 // the current directory's path in one buffer and each frame records its

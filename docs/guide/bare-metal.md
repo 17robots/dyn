@@ -958,7 +958,7 @@ can only produce a type that some TypeInfo names (a boxed type, a
 struct with an `f64` field brings the float formatting back, and an enum
 does not. Generated code then uses no FP or SIMD
 register on any target: zero fills and copies use integer stores or
-`rep stosb`, nothing is vectorized, and `#target(float: none)` files replace
+`rep stosb`, nothing is vectorized, and `#file(target(float: none))` files replace
 the SSE search and SHA routines on x86_64. On `thumbv7em-none` the integer
 register model keeps its high words in a frame bank instead of VFP
 registers, as `thumbv7em-none-soft` does. The runtime objects the stock

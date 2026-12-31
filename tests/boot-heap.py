@@ -25,7 +25,7 @@ def expect(condition, message):
         print('FAIL', message)
 
 
-APP = '''#raw
+APP = '''#file(raw)
 use "std/console"
 use fdt "core/embedded/fdt"
 
@@ -49,7 +49,7 @@ fn main() {
 }
 '''
 
-REGION = '''#raw
+REGION = '''#file(raw)
 use "std/console"
 
 extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
@@ -66,7 +66,7 @@ fn main() {
 }
 '''
 
-PROVIDER = '''#raw
+PROVIDER = '''#file(raw)
 use "std/console"
 
 extern fn set_page_provider "dyn_region_set_page_provider"(
@@ -201,7 +201,7 @@ with tempfile.TemporaryDirectory() as directory:
     # x86_64-none: heap.boot leaves the region to the program.
     kernel = work / 'kernel'
     kernel.mkdir()
-    (kernel / 'main.dyn').write_text('''#raw
+    (kernel / 'main.dyn').write_text('''#file(raw)
 extern fn set_heap "dyn_region_set_heap"(start: usize, end: usize)
 
 export fn entry "kmain"(start: usize, end: usize) {

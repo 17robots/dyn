@@ -1,5 +1,4 @@
-#target(arch: riscv64)
-
+#file(target(arch: riscv64))
 // No AES instructions are used on riscv64; aesgcm.dyn computes every block.
 fn accelerated() bool {
   return false

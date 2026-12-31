@@ -5,12 +5,12 @@ use json_codec "core/encoding/json"
 // options filled in; pass headers for anything more.
 
 // A plain-text body with status code.
-pub fn text(response: *Response, code: u16, body: str) !io.IoErr {
+pub fn text(response: *Response, code: u16, body: str) !io.IoErr #meta(vet.BlockingIO) {
   try respond_str(response, body, ResponseOptions{ status: code, content_type: "text/plain; charset=utf-8" })
 }
 
 // A JSON body with status code, not cached.
-pub fn json(response: *Response, code: u16, body: str) !io.IoErr {
+pub fn json(response: *Response, code: u16, body: str) !io.IoErr #meta(vet.BlockingIO) {
   cache: [1]Header = [Header{ name: "Cache-Control", value: "no-store" }]
   try respond_str(response, body, ResponseOptions{ status: code, content_type: "application/json", headers: cache[..] })
 }

@@ -1,5 +1,3 @@
-#raw
-#target(kernel: linux)
+#file(raw, target(kernel: linux), link("c"))
 pub type Long = isize
 pub type ULong = usize
-#link("c")

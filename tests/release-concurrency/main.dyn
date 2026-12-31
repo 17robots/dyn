@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use "std/thread"
 use "std/sync"
 use atomic "core/sync/atomic"

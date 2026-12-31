@@ -15,6 +15,7 @@ TOPICS = [
     ('idioms', 'idiomatic-dyn.md', 'how to write clear, correct Dyn'),
     ('language', 'language.md', 'the language reference'),
     ('memory', 'memory.md', 'regions, lifetimes and handles'),
+    ('checkers', 'checkers.md', 'pluggable type checkers: #meta tags, std/checker, dyn.dcf policies'),
     ('collections', 'collections.md', 'built-in [..]T, map[K]V and region containers'),
     ('std', 'std.md', 'the standard library and its conventions'),
     ('style', 'style.md', 'layout and naming'),

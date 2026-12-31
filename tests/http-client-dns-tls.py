@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Tests DNS host lookup, HTTP client DNS/convenience/retry/error preservation, and SSL_CERT_FILE."""
 
-def _with_raw(s): return s if s.lstrip().startswith(("#raw", "#!")) else "#raw\n" + s
+def _with_raw(s): return s if s.lstrip().startswith(("#file(raw)", "#!")) else "#file(raw)\n" + s
 import http.server
 import os
 import pathlib

@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 fn main() {
   unused := 1
   value: i32 = 2

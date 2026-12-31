@@ -13,7 +13,15 @@ dependencies?: map { {
   /// The subdirectory of the repository or archive that is the package.
   /// Default: all of it.
   dir?: string
-  /// Optional capability allowlist: fs, net, process, env, ffi, raw.
+  /// Optional capability allowlist: fs, net, process, env, ffi, raw, check,
+  /// or namespaced custom capabilities ("ns:cap") read by pluggable checkers.
   /// Omit to leave unrestricted; [] enforces pure compute only.
+  allow?: [string]
+} }
+/// Optional project-wide pluggable checkers (module directories or SDK checker paths)
+/// that run automatically even on files without #meta(...) annotations.
+checkers?: [string]
+/// Optional per-module capability allowlists (e.g. "services/billing") read by checkers.
+modules?: map { {
   allow?: [string]
 } }

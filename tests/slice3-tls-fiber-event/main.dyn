@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use "std/testing"
 use atomic "core/sync/atomic"
 use thread "std/thread"

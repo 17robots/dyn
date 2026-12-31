@@ -53,7 +53,7 @@ python3 -m http.server 8000 --directory out   # open http://localhost:8000
   else a page that imports `app.js` and calls `start()`.
 
 `std/browser` and its submodules are the program's side. They exist only
-for `wasm32-browser` (`#target(kernel: browser)`):
+for `wasm32-browser` (`#file(target(kernel: browser))`):
 
 | Module | What |
 | --- | --- |

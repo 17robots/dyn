@@ -1,0 +1,351 @@
+// Lazy per-function Control-Flow Graph (CFG) builder and forward worklist dataflow engine.
+// Only constructed on demand for functions a checker actually inspects (zero cost otherwise).
+
+pub const NO_BLOCK: u32 = 0xFFFF_FFFF
+
+pub nocopy struct CfgBlock {
+  id: u32,
+  stmts: [..]u32,
+  succs: [..]u32,
+  preds: [..]u32,
+  is_loop_header: bool,
+  is_exit: bool,
+}
+
+pub nocopy struct Cfg {
+  entry: u32,
+  exit: u32,
+  blocks: [..]CfgBlock,
+}
+
+struct DeferEntry {
+  sid: u32,
+  is_err: bool,
+}
+
+fn cfg_new_block(cfg: *Cfg, is_loop: bool, is_exit: bool) u32 in region {
+  id := #cast(u32, cfg.blocks.len)
+  stmts: [..]u32
+  succs: [..]u32
+  preds: [..]u32
+  #push(&cfg.blocks, CfgBlock{
+    id: id,
+    stmts: #take(&stmts),
+    succs: #take(&succs),
+    preds: #take(&preds),
+    is_loop_header: is_loop,
+    is_exit: is_exit,
+  })
+  return id
+}
+
+fn cfg_edge(cfg: *Cfg, from: u32, to: u32) in region {
+  if from == NO_BLOCK || to == NO_BLOCK { return }
+  #push(&cfg.blocks[from].succs, to)
+  #push(&cfg.blocks[to].preds, from)
+}
+
+fn cfg_emit_defers(ctx: *const Context, v: *const AstView, cfg: *Cfg, cur: u32, defers: *const [..]DeferEntry,
+  from_mark: usize, include_err: bool, depth: u32) u32 in region {
+  if cur == NO_BLOCK || depth > 8 || defers.len <= from_mark { return cur }
+  c := cur
+  i := defers.len
+  for i > from_mark {
+    i -= 1
+    entry := defers[i]
+    if entry.is_err && !include_err { continue }
+    body := stmt_body(v, entry.sid)
+    nested: [..]DeferEntry
+    for k in 0..body.len {
+      c = cfg_lower_stmt(ctx, v, cfg, c, body[k],
+        NO_BLOCK, NO_BLOCK, &nested, 0, depth + 1)
+    }
+    if c != NO_BLOCK && nested.len > 0 {
+      c = cfg_emit_defers(ctx, v, cfg, c, &nested, 0, false, depth + 1)
+    }
+  }
+  return c
+}
+
+fn cfg_lower_stmt(ctx: *const Context, v: *const AstView, cfg: *Cfg, cur: u32, sid: u32,
+  loop_head: u32, loop_exit: u32, defers: *[..]DeferEntry,
+  loop_defer_mark: usize, depth: u32) u32 in region {
+  if cur == NO_BLOCK || #cast(usize, sid) >= v.stmts.len { return NO_BLOCK }
+  st := v.stmts[sid]
+  case stmt_kind(st.kind) {
+    StmtKind.Defer => {
+      #push(defers, DeferEntry{ sid: sid, is_err: false })
+      return cur
+    }
+    StmtKind.ErrDefer => {
+      #push(defers, DeferEntry{ sid: sid, is_err: true })
+      return cur
+    }
+    StmtKind.Return => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      c := cfg_emit_defers(ctx, v, cfg, cur, defers, 0, false, depth)
+      if c != NO_BLOCK { cfg_edge(cfg, c, cfg.exit) }
+      return NO_BLOCK
+    }
+    StmtKind.Fail => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      c := cfg_emit_defers(ctx, v, cfg, cur, defers, 0, true, depth)
+      if c != NO_BLOCK { cfg_edge(cfg, c, cfg.exit) }
+      return NO_BLOCK
+    }
+    StmtKind.Panic => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      return NO_BLOCK
+    }
+    StmtKind.Break => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      c := cfg_emit_defers(ctx, v, cfg, cur, defers, loop_defer_mark, false, depth)
+      if c != NO_BLOCK && loop_exit != NO_BLOCK { cfg_edge(cfg, c, loop_exit) }
+      return NO_BLOCK
+    }
+    StmtKind.Continue => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      c := cfg_emit_defers(ctx, v, cfg, cur, defers, loop_defer_mark, false, depth)
+      if c != NO_BLOCK && loop_head != NO_BLOCK { cfg_edge(cfg, c, loop_head) }
+      return NO_BLOCK
+    }
+    StmtKind.If => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      then_b := cfg_new_block(cfg, false, false)
+      join_b := cfg_new_block(cfg, false, false)
+      cfg_edge(cfg, cur, then_b)
+      mark := defers.len
+      t_end := then_b
+      tbody := stmt_body(v, sid)
+      for i in 0..tbody.len {
+        t_end = cfg_lower_stmt(ctx, v, cfg, t_end, tbody[i],
+          loop_head, loop_exit, defers, loop_defer_mark, depth)
+      }
+      if t_end != NO_BLOCK {
+        t_end = cfg_emit_defers(ctx, v, cfg, t_end, defers, mark, false, depth)
+        if t_end != NO_BLOCK { cfg_edge(cfg, t_end, join_b) }
+      }
+      for defers.len > mark {
+        _ = #pop(defers) catch { break }
+      }
+      ebody := stmt_else(v, sid)
+      if ebody.len > 0 {
+        else_b := cfg_new_block(cfg, false, false)
+        cfg_edge(cfg, cur, else_b)
+        e_end := else_b
+        for i in 0..ebody.len {
+          e_end = cfg_lower_stmt(ctx, v, cfg, e_end, ebody[i],
+            loop_head, loop_exit, defers, loop_defer_mark, depth)
+        }
+        if e_end != NO_BLOCK {
+          e_end = cfg_emit_defers(ctx, v, cfg, e_end, defers, mark, false, depth)
+          if e_end != NO_BLOCK { cfg_edge(cfg, e_end, join_b) }
+        }
+        for defers.len > mark {
+          _ = #pop(defers) catch { break }
+        }
+      } else {
+        cfg_edge(cfg, cur, join_b)
+      }
+      return join_b
+    }
+    StmtKind.For => {
+      head_b := cfg_new_block(cfg, true, false)
+      body_b := cfg_new_block(cfg, false, false)
+      after_b := cfg_new_block(cfg, false, false)
+      cfg_edge(cfg, cur, head_b)
+      #push(&cfg.blocks[head_b].stmts, sid)
+      cfg_edge(cfg, head_b, body_b)
+      cfg_edge(cfg, head_b, after_b)
+      mark := defers.len
+      b_end := body_b
+      fbody := stmt_body(v, sid)
+      for i in 0..fbody.len {
+        b_end = cfg_lower_stmt(ctx, v, cfg, b_end, fbody[i],
+          head_b, after_b, defers, mark, depth)
+      }
+      if b_end != NO_BLOCK {
+        b_end = cfg_emit_defers(ctx, v, cfg, b_end, defers, mark, false, depth)
+        if b_end != NO_BLOCK { cfg_edge(cfg, b_end, head_b) }
+      }
+      for defers.len > mark {
+        _ = #pop(defers) catch { break }
+      }
+      return after_b
+    }
+    StmtKind.Case => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      join_b := cfg_new_block(cfg, false, false)
+      mark := defers.len
+      for a in 0..st.case_arm_count {
+        arm_b := cfg_new_block(cfg, false, false)
+        cfg_edge(cfg, cur, arm_b)
+        a_end := arm_b
+        bc := stmt_case_arm_body_count(ctx, sid, a)
+        for j in 0..bc {
+          a_end = cfg_lower_stmt(ctx, v, cfg, a_end, stmt_case_arm_body_child(ctx, sid, a, j),
+            loop_head, loop_exit, defers, loop_defer_mark, depth)
+        }
+        if a_end != NO_BLOCK {
+          a_end = cfg_emit_defers(ctx, v, cfg, a_end, defers, mark, false, depth)
+          if a_end != NO_BLOCK { cfg_edge(cfg, a_end, join_b) }
+        }
+        for defers.len > mark {
+          _ = #pop(defers) catch { break }
+        }
+      }
+      if st.case_arm_count == 0 { cfg_edge(cfg, cur, join_b) }
+      return join_b
+    }
+    StmtKind.Region, StmtKind.In => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      mark := defers.len
+      b_cur := cur
+      rbody := stmt_body(v, sid)
+      for i in 0..rbody.len {
+        b_cur = cfg_lower_stmt(ctx, v, cfg, b_cur, rbody[i],
+          loop_head, loop_exit, defers, loop_defer_mark, depth)
+      }
+      if b_cur != NO_BLOCK {
+        b_cur = cfg_emit_defers(ctx, v, cfg, b_cur, defers, mark, false, depth)
+      }
+      for defers.len > mark {
+        _ = #pop(defers) catch { break }
+      }
+      return b_cur
+    }
+    _ => {
+      #push(&cfg.blocks[cur].stmts, sid)
+      return cur
+    }
+  }
+}
+
+pub fn build_cfg_with(ctx: *const Context, v: *const AstView, fn_id: u32) Cfg in region {
+  blocks: [..]CfgBlock
+  cfg := Cfg{ entry: 0, exit: 1, blocks: #take(&blocks) }
+  _ = cfg_new_block(&cfg, false, false) // 0 = entry
+  _ = cfg_new_block(&cfg, false, true)  // 1 = exit
+  body := fn_body(v, fn_id)
+  defers: [..]DeferEntry
+  cur: u32 = cfg.entry
+  for i in 0..body.len {
+    cur = cfg_lower_stmt(ctx, v, &cfg, cur, body[i],
+      NO_BLOCK, NO_BLOCK, &defers, 0, 0)
+  }
+  if cur != NO_BLOCK {
+    cur = cfg_emit_defers(ctx, v, &cfg, cur, &defers, 0, false, 0)
+    if cur != NO_BLOCK { cfg_edge(&cfg, cur, cfg.exit) }
+  }
+  return #take(&cfg)
+}
+
+pub fn build_cfg(ctx: *const Context, fn_id: u32) Cfg in region {
+  v := ast_view(ctx)
+  return build_cfg_with(ctx, &v, fn_id)
+}
+
+// Generic forward worklist dataflow solver over `Cfg`.
+// Computes fixed-point `in`/`out` state per block (skipping unreachable blocks), then calls
+// `on_converged` once per reachable block with its converged incoming state so diagnostics
+// are never duplicated across loop iterations.
+pub fn cfg_run_forward<T, S>(
+  cfg: *const Cfg,
+  stride: usize,
+  init_entry: []const T,
+  bottom: T,
+  state: *S,
+  join_slot: fn(*S, usize, T, T) T,
+  slot_eq: fn(*S, T, T) bool,
+  transfer: fn(*S, u32, []const u32, []T),
+  on_converged: fn(*S, u32, []const u32, []T),
+) in region {
+  nb := cfg.blocks.len
+  if nb == 0 { return }
+
+  alloc_stride := stride
+  if alloc_stride == 0 { alloc_stride = 1 }
+  block_in := #alloc_many(T, nb * alloc_stride)
+  block_out := #alloc_many(T, nb * alloc_stride)
+  work := #alloc_many(T, alloc_stride)
+  for i in 0..(nb * alloc_stride) {
+    block_in[i] = bottom
+    block_out[i] = bottom
+  }
+
+  visited := #alloc_many(u8, nb)
+  in_q := #alloc_many(u8, nb)
+  q_cap := nb + 1
+  queue := #alloc_many(u32, q_cap)
+  q_head: usize = 0
+  q_tail: usize = 0
+
+  queue[q_tail] = cfg.entry
+  q_tail = (q_tail + 1) % q_cap
+  in_q[cfg.entry] = 1
+
+  max_steps := nb * 16 + 64
+  steps: usize = 0
+
+  for q_head != q_tail && steps < max_steps {
+    steps += 1
+    b := queue[q_head]
+    q_head = (q_head + 1) % q_cap
+    in_q[b] = 0
+
+    // Compute incoming state by joining visited predecessors (or entry state for entry block).
+    has_in := false
+    if b == cfg.entry {
+      for i in 0..stride { work[i] = init_entry[i] }
+      has_in = true
+    }
+    blk := &cfg.blocks[b]
+    for pi in 0..blk.preds.len {
+      p := blk.preds[pi]
+      if visited[p] == 0 { continue }
+      p_off := #cast(usize, p) * alloc_stride
+      if !has_in {
+        for i in 0..stride { work[i] = block_out[p_off + i] }
+        has_in = true
+      } else {
+        for i in 0..stride { work[i] = join_slot(state, i, work[i], block_out[p_off + i]) }
+      }
+    }
+    if !has_in { continue }
+
+    b_off := #cast(usize, b) * alloc_stride
+    for i in 0..stride { block_in[b_off + i] = work[i] }
+
+    transfer(state, b, blk.stmts[0..blk.stmts.len], work[0..stride])
+
+    changed := visited[b] == 0
+    if !changed {
+      for i in 0..stride {
+        if !slot_eq(state, work[i], block_out[b_off + i]) {
+          changed = true
+          break
+        }
+      }
+    }
+    if changed {
+      visited[b] = 1
+      for i in 0..stride { block_out[b_off + i] = work[i] }
+      for si in 0..blk.succs.len {
+        s := blk.succs[si]
+        if in_q[s] == 0 {
+          queue[q_tail] = s
+          q_tail = (q_tail + 1) % q_cap
+          in_q[s] = 1
+        }
+      }
+    }
+  }
+
+  for b in 0..nb {
+    if visited[b] == 0 { continue }
+    b_off := b * alloc_stride
+    for i in 0..stride { work[i] = block_in[b_off + i] }
+    blk := &cfg.blocks[b]
+    on_converged(state, #cast(u32, b), blk.stmts[0..blk.stmts.len], work[0..stride])
+  }
+}
