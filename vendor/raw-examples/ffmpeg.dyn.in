@@ -1,4 +1,4 @@
-#raw
+#file(raw)
 use av "vendor/ffmpeg/raw"
 use "std/console"
 
