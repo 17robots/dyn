@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.102",
+  "release": "0.1.0-preview.103",
   "keywords": [
     "align",
     "break",
@@ -138,9 +138,11 @@
     "help",
     "init",
     "lsp",
+    "merge-driver",
     "new",
     "query",
     "remove",
+    "rename",
     "run",
     "sandbox",
     "test",
@@ -183,6 +185,8 @@
     "--opt-level",
     "--opt-remarks",
     "--output",
+    "--overlay",
+    "--overlay-dir",
     "--pie",
     "--profile-generate",
     "--profile-use",

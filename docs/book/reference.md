@@ -4,11 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.102
+## Release 0.1.0-preview.103
 
-- **Pluggable Type System & 7 pre-linked SDK checkers (`src/checker_host.c`, `std/checker/`, `std/sync_check/`, `core/fmt/fmt_checker.dyn`, `std/vet/vet_checker.dyn`, `std/region_check/`, `std/taint/`, `std/effects/`, `std/units/`, `docs/guide/checkers.md`):** - Move ~6,150+ lines of specialized type/lint/escape/race passes out of C into sandboxed, read-only, pure-safe Dyn checkers pre-linked into the compiler (0% runtime overhead, erased before codegen; `DYN_NO_PRELINKED_CHECKERS=1` falls back to `.so`).
-- **Unified directives, metadata & expressions (`src/parser_source.c`, `src/parser.c`, `src/sema.c`, `docs/guide/idiomatic-dyn.md`):** - Consolidate file directives into `#file(raw, no_race_check, link("..."), target(...))` and allow file-level `#meta(...)`.
-- **Runtime, LSP, compiler & stdlib performance (`runtime/`, `src/`, `std/`, `core/`):** - Inline bounded/lexical region allocations, avoid 128 KiB mmap cliffs, pool fiber stacks, optimize LSP `didOpen`/`didChange` latency with dep caching and gap-buffer edits, and accelerate `http`, `tls`, `postgres`, `redis`, `sync`, `json`, `csv`, `xml`, `protobuf`, `toml`, `deflate`, `image`, `font`, `ui`, `regex`, and `unicode`.
+- **AST-aware 3-way merge driver (`src/merge_driver.c`, `src/cli.c`, `src/main.c`, `tests/merge-driver.py`):** - Add `dyn merge-driver <base> <ours> <theirs> [-o <path>]` for Git (`.gitattributes`) and `jj`, performing CST-based 3-way merges that deduplicate/sort `use` imports and file directives, merge disjoint top-level declarations (`fn`, `struct`, `enum`, `alias`, `const`, `var`) with their attached doc comments, emit localized conflict markers only on declarations modified differently by both sides, and canonically format clean merges via `dyn fmt`.
+- **Semantic query bodies, canonical hashes & safe renaming (`src/decl_hash.h`, `src/query.c`, `src/rename.c`, `tests/query-and-rename.py`):** - Add comment- and whitespace-invariant `sig_hash` and `body_hash` fields to `dyn query`, add `--body` to emit exact declaration source slices (with doc comments and end locations), and persist query index responses under `$DYN_CACHE_DIR/index/` (bypassable with `--no-cache`).
+- **Portable cross-workspace cache & incremental test caching (`src/backend/ssa_cache.c`, `src/test_cache.c`, `src/main.c`, `tests/incremental-test-cache.py`):** - Normalize `FnCache` keys across workspace root paths so parallel Git worktrees and `jj` workspaces share compiled function artifacts automatically.
+- **Zero-checkout overlays (`src/main.c`, `src/cli.c`, `tests/overlay-check.py`):** - Add `--overlay <dst>=<src>` (repeatable) and `--overlay-dir <dir>` to `dyn check`, `dyn test`, `dyn build`, and `dyn query` to validate and test candidate `.dyn` edits in memory without mutating the working tree or creating a separate checkout.
 
 ## Language lexicon
 
@@ -37,7 +38,8 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn fmt` | canonicalize source layout (--check, --diff, -r, --stdin / -) |
 | `dyn docs` | print public declarations (Markdown or --json), or list/search SDK modules (alias: doc) |
 | `dyn guide` | print the built-in guide (--brief for one page, or a topic) |
-| `dyn query` | export semantic program index as JSON (--symbol, --callers, --file) |
+| `dyn query` | export semantic program index as JSON (--symbol, --callers, --file, --body) |
+| `dyn rename` | semantically rename a top-level symbol across a project |
 | `dyn lsp` | run the stdio Language Server Protocol (LSP) server |
 | `dyn get` | fetch dyn.dcf dependencies into deps/, pinned in dyn.lock (-u, --offline, --check) |
 | `dyn add` | add a git or archive dependency to dyn.dcf and fetch (--as, --rev, --dir, --no-get) |
@@ -46,11 +48,12 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn completions` | print shell completions for bash, zsh, or fish |
 | `dyn bind` | generate Dyn FFI declarations from a C11 header (-I, -D, --report, --verify-layout) |
 | `dyn sandbox` | compile and run a source file in a Linux Bubblewrap + seccomp sandbox |
+| `dyn merge-driver` | AST-aware 3-way merge driver for Git and jj (<base> <ours> <theirs>) |
 | `dyn cache` | inspect or clean the shared compilation cache |
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show compiler version (-V, --version) |
 
-**Build and global flags (57):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--nocapture`, `--opt-level`, `--opt-remarks`, `--output`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--recursive`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
+**Build and global flags (59):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--nocapture`, `--opt-level`, `--opt-remarks`, `--output`, `--overlay`, `--overlay-dir`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--recursive`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
 
 ## Targets and boards
 

@@ -13,6 +13,21 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.103
+
+Preview 103 adds multi-agent and high-concurrency workflow primitives directly to `dyn` while keeping plain `.dyn` files, `dyn lsp`, and Git/`jj` first-class: an AST-aware 3-way merge driver (`dyn merge-driver`), semantic symbol slicing and cross-file renaming (`dyn query --body`, `dyn rename`), portable cross-workspace compilation caching with transitive `closure_hash` test caching (`dyn test --cached`), and zero-checkout in-memory overlays (`--overlay`, `--overlay-dir`).
+
+- **AST-aware 3-way merge driver (`src/merge_driver.c`, `src/cli.c`, `src/main.c`, `tests/merge-driver.py`):**
+  - Add `dyn merge-driver <base> <ours> <theirs> [-o <path>]` for Git (`.gitattributes`) and `jj`, performing CST-based 3-way merges that deduplicate/sort `use` imports and file directives, merge disjoint top-level declarations (`fn`, `struct`, `enum`, `alias`, `const`, `var`) with their attached doc comments, emit localized conflict markers only on declarations modified differently by both sides, and canonically format clean merges via `dyn fmt`.
+- **Semantic query bodies, canonical hashes & safe renaming (`src/decl_hash.h`, `src/query.c`, `src/rename.c`, `tests/query-and-rename.py`):**
+  - Add comment- and whitespace-invariant `sig_hash` and `body_hash` fields to `dyn query`, add `--body` to emit exact declaration source slices (with doc comments and end locations), and persist query index responses under `$DYN_CACHE_DIR/index/` (bypassable with `--no-cache`).
+  - Add `dyn rename <old-name> <new-name> [directory|file.dyn] [--file <substr>] [--dry-run] [--quiet]` to rename top-level symbols across project files (including `*_test.dyn`) while skipping comments, strings, and SDK files, validating collisions, and formatting touched files.
+- **Portable cross-workspace cache & incremental test caching (`src/backend/ssa_cache.c`, `src/test_cache.c`, `src/main.c`, `tests/incremental-test-cache.py`):**
+  - Normalize `FnCache` keys across workspace root paths so parallel Git worktrees and `jj` workspaces share compiled function artifacts automatically.
+  - Add transitive `closure_hash` per-test caching via `dyn test --cached` (or `DYN_TEST_CACHE=1`), skipping unchanged `test_*` functions whose call-graph closure already passed.
+- **Zero-checkout overlays (`src/main.c`, `src/cli.c`, `tests/overlay-check.py`):**
+  - Add `--overlay <dst>=<src>` (repeatable) and `--overlay-dir <dir>` to `dyn check`, `dyn test`, `dyn build`, and `dyn query` to validate and test candidate `.dyn` edits in memory without mutating the working tree or creating a separate checkout.
+
 ## 0.1.0-preview.102
 
 Preview 102 introduces Dyn's **Pluggable Type System (ABI v12)** with 7 pre-linked SDK checkers, unifies file directives under `#file(...)` and metadata queries under `#has_meta(...)` / `#metaof(...)`, adds expression `if`/`case` and `yield`, and ships broad runtime, compiler, LSP, and stdlib performance optimizations.

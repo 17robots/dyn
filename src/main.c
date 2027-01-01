@@ -1388,6 +1388,235 @@ static bool harness_discover_and_append(const DynContext *context, DynSources *s
    runs, kept until exit. */
 static HarnessTarget *harness_targets;
 static size_t harness_count;
+static uint64_t *harness_closure_hashes;
+static bool *harness_cache_hits;
+
+static void clear_harness_test_cache(void) {
+  free(harness_closure_hashes);
+  free(harness_cache_hits);
+  harness_closure_hashes = NULL;
+  harness_cache_hits = NULL;
+}
+
+static bool test_cache_active(const DynOptions *options, bool user_no_cache) {
+  if (!options || user_no_cache || options->update_snapshots ||
+      options->nocapture || options->verbose)
+    return false;
+  if (options->test_cached) return true;
+  const char *env = getenv("DYN_TEST_CACHE");
+  return env && *env && strcmp(env, "0") != 0;
+}
+
+static char *overlay_read_source(const char *path, size_t *out_len) {
+  *out_len = 0;
+  FILE *f = !strcmp(path, "-") ? stdin : fopen(path, "rb");
+  if (!f) {
+    fprintf(stderr, "error: cannot open overlay source '%s': %s\n", path, strerror(errno));
+    return NULL;
+  }
+  size_t cap = 4096, len = 0;
+  char *buf = malloc(cap);
+  if (!buf) {
+    if (f != stdin) fclose(f);
+    return NULL;
+  }
+  for (;;) {
+    if (len + 4096 + 1 > cap) {
+      cap *= 2;
+      char *g = realloc(buf, cap);
+      if (!g) { free(buf); if (f != stdin) fclose(f); return NULL; }
+      buf = g;
+    }
+    size_t n = fread(buf + len, 1, 4096, f);
+    len += n;
+    if (n < 4096) {
+      if (ferror(f)) { free(buf); if (f != stdin) fclose(f); return NULL; }
+      break;
+    }
+  }
+  if (f != stdin) fclose(f);
+  buf[len] = '\0';
+  *out_len = len;
+  return buf;
+}
+
+/* Resolve `<abs_root>/<rel>` (or absolute `<target>`) so its parent directory is canonicalized
+   via realpath(), matching `module.c`'s `apply_overrides` directory comparison. */
+static char *overlay_resolve_target(const char *abs_root, const char *target) {
+  char joined[4096];
+  if (target[0] == '/') {
+    if (snprintf(joined, sizeof(joined), "%s", target) >= (int)sizeof(joined)) return NULL;
+  } else {
+    while (target[0] == '.' && target[1] == '/') target += 2;
+    if (snprintf(joined, sizeof(joined), "%s/%s", abs_root, target) >= (int)sizeof(joined)) return NULL;
+  }
+  char *rp = realpath(joined, NULL);
+  if (rp) return rp;
+  const char *slash = strrchr(joined, '/');
+  if (!slash) return strdup(joined);
+  char parent[4096];
+  size_t plen = (size_t)(slash - joined);
+  if (plen == 0) { parent[0] = '/'; parent[1] = '\0'; }
+  else if (plen < sizeof(parent)) { memcpy(parent, joined, plen); parent[plen] = '\0'; }
+  else return NULL;
+  char *rp_parent = realpath(parent, NULL);
+  if (!rp_parent) return strdup(joined);
+  char full[4096];
+  int n = snprintf(full, sizeof(full), "%s/%s", rp_parent, slash + 1);
+  free(rp_parent);
+  return (n > 0 && (size_t)n < sizeof(full)) ? strdup(full) : NULL;
+}
+
+static bool overlay_append(DynSources *out, const DynContext *context,
+                           const char *virtual_path, const char *src_path) {
+  size_t len = 0;
+  char *text = overlay_read_source(src_path, &len);
+  if (!text) return false;
+  char *vpath = strdup(virtual_path);
+  if (!vpath) { free(text); return false; }
+  DynSource *grown = realloc(out->items, (out->count + 1) * sizeof(*grown));
+  if (!grown) { free(vpath); free(text); return false; }
+  out->items = grown;
+  DynSource s = {0};
+  s.path = vpath;
+  s.text = text;
+  s.length = len;
+  s.context = *context;
+  out->items[out->count++] = s;
+  return true;
+}
+
+static bool overlay_walk_dir(DynSources *out, const DynContext *context,
+                             const char *abs_root, const char *ov_root,
+                             const char *rel_prefix, unsigned depth) {
+  if (depth > 32) return true;
+  char cur_dir[4096];
+  if (rel_prefix && *rel_prefix) {
+    if (snprintf(cur_dir, sizeof(cur_dir), "%s/%s", ov_root, rel_prefix) >= (int)sizeof(cur_dir)) return false;
+  } else {
+    if (snprintf(cur_dir, sizeof(cur_dir), "%s", ov_root) >= (int)sizeof(cur_dir)) return false;
+  }
+  DIR *d = opendir(cur_dir);
+  if (!d) {
+    fprintf(stderr, "error: cannot open --overlay-dir '%s': %s\n", cur_dir, strerror(errno));
+    return false;
+  }
+  struct dirent *e;
+  bool ok = true;
+  while (ok && (e = readdir(d))) {
+    if (e->d_name[0] == '.') continue;
+    char child_rel[4096], child_src[4096];
+    if (rel_prefix && *rel_prefix) {
+      if (snprintf(child_rel, sizeof(child_rel), "%s/%s", rel_prefix, e->d_name) >= (int)sizeof(child_rel)) continue;
+    } else {
+      if (snprintf(child_rel, sizeof(child_rel), "%s", e->d_name) >= (int)sizeof(child_rel)) continue;
+    }
+    if (snprintf(child_src, sizeof(child_src), "%s/%s", ov_root, child_rel) >= (int)sizeof(child_src)) continue;
+    struct stat st;
+    if (stat(child_src, &st) != 0) continue;
+    if (S_ISDIR(st.st_mode)) {
+      ok = overlay_walk_dir(out, context, abs_root, ov_root, child_rel, depth + 1);
+    } else {
+      size_t nlen = strlen(e->d_name);
+      if (nlen > 4 && !strcmp(e->d_name + nlen - 4, ".dyn")) {
+        char *target = overlay_resolve_target(abs_root, child_rel);
+        if (!target || !overlay_append(out, context, target, child_src)) ok = false;
+        free(target);
+      }
+    }
+  }
+  closedir(d);
+  return ok;
+}
+
+static bool load_cli_overlays(const DynContext *context, const DynOptions *options,
+                              const char *project_root, DynSources *out) {
+  memset(out, 0, sizeof(*out));
+  if (!options->overlay_count && !options->overlay_dir) return true;
+  char *abs_root = realpath(project_root, NULL);
+  if (!abs_root) {
+    fprintf(stderr, "error: cannot resolve project root '%s': %s\n", project_root, strerror(errno));
+    return false;
+  }
+  bool ok = true;
+  if (options->overlay_dir) {
+    ok = overlay_walk_dir(out, context, abs_root, options->overlay_dir, "", 0);
+  }
+  for (size_t i = 0; ok && i < options->overlay_count; ++i) {
+    const char *spec = options->overlays[i];
+    const char *eq = strchr(spec, '=');
+    if (!eq || eq == spec || !eq[1]) {
+      fprintf(stderr, "error: --overlay expects '<target.dyn>=<replacement.dyn>' (got '%s')\n", spec);
+      ok = false;
+      break;
+    }
+    char target_rel[4096];
+    size_t tlen = (size_t)(eq - spec);
+    if (tlen >= sizeof(target_rel)) { ok = false; break; }
+    memcpy(target_rel, spec, tlen);
+    target_rel[tlen] = '\0';
+    char *target = overlay_resolve_target(abs_root, target_rel);
+    if (!target || !overlay_append(out, context, target, eq + 1)) ok = false;
+    free(target);
+  }
+  free(abs_root);
+  if (!ok) dyn_sources_free(out);
+  return ok;
+}
+
+/* Apply root-directory overrides into `root_sources` before harness discovery so overlaid
+   or newly added root `*_test.dyn` files are discovered by `dyn test --overlay`. */
+static bool apply_root_overlays(const DynContext *context, const char *project_root,
+                                DynSources *root_sources, const DynSources *overrides) {
+  if (!overrides || !overrides->count) return true;
+  char *abs_root = realpath(project_root, NULL);
+  if (!abs_root) return true;
+  size_t rlen = strlen(abs_root);
+  bool ok = true;
+  for (size_t j = 0; ok && j < overrides->count; ++j) {
+    const DynSource *ov = &overrides->items[j];
+    const char *slash = strrchr(ov->path, '/');
+    if (!slash || (size_t)(slash - ov->path) != rlen || memcmp(ov->path, abs_root, rlen) != 0)
+      continue;
+    /* Match against existing root_sources entry by canonical path. */
+    size_t match = root_sources->count;
+    for (size_t i = 0; i < root_sources->count; ++i) {
+      char *rp = realpath(root_sources->items[i].path, NULL);
+      bool same = rp ? (strcmp(rp, ov->path) == 0) : (strcmp(root_sources->items[i].path, ov->path) == 0);
+      free(rp);
+      if (same) { match = i; break; }
+    }
+    if (match < root_sources->count) {
+      char *copy = malloc(ov->length + 1);
+      if (!copy) { ok = false; break; }
+      memcpy(copy, ov->text, ov->length + 1);
+      dyn_source_discard_syntax(&root_sources->items[match]);
+      free(root_sources->items[match].text);
+      root_sources->items[match].text = copy;
+      root_sources->items[match].length = ov->length;
+      ExpSnapshotError serr = {0};
+      root_sources->items[match].compact = exp_snapshot_create(copy, ov->length, NULL, &serr);
+    } else {
+      DynSource *grown = realloc(root_sources->items, (root_sources->count + 1) * sizeof(*grown));
+      if (!grown) { ok = false; break; }
+      root_sources->items = grown;
+      char *p = strdup(ov->path);
+      char *t = malloc(ov->length + 1);
+      if (!p || !t) { free(p); free(t); ok = false; break; }
+      memcpy(t, ov->text, ov->length + 1);
+      DynSource added = {0};
+      added.path = p;
+      added.text = t;
+      added.length = ov->length;
+      added.context = *context;
+      ExpSnapshotError serr = {0};
+      added.compact = exp_snapshot_create(t, ov->length, NULL, &serr);
+      root_sources->items[root_sources->count++] = added;
+    }
+  }
+  free(abs_root);
+  return ok;
+}
 /* Runs program once per target with DYN_HARNESS_INDEX set to its index, so
    a panic ends only its own target, and reports each. command is "test",
    "bench" or "fuzz". A test prints PASS or FAIL after the program's own
@@ -1539,13 +1768,20 @@ typedef struct {
   struct timespec started;
   unsigned long long ms;
   int status;
-  bool done;
+  bool done, cached;
   char *out_buf, *err_buf;
   size_t out_len, err_len;
 } ParallelTestRun;
 #endif
 
-static void print_one_test_line(const char *name, int status, unsigned long long ms, bool color) {
+static void print_one_test_line_ex(const char *name, int status, unsigned long long ms, bool color, bool cached) {
+  if (cached && status == 0) {
+    if (color)
+      printf("\x1b[1;32mPASS\x1b[0m %s \x1b[2m(cached)\x1b[0m\n", name);
+    else
+      printf("PASS %s (cached)\n", name);
+    return;
+  }
   char detail[64] = "";
   if (status != 0 && status != 1 && status != 101)
     snprintf(detail, sizeof(detail), " (exit status %d)", status);
@@ -1601,6 +1837,13 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
   fflush(stderr);
   while (next_to_print < count) {
     while (!launch_fatal && launched < count && active < max_jobs) {
+      if (harness_cache_hits && harness_cache_hits[launched]) {
+        runs[launched].done = true;
+        runs[launched].cached = true;
+        runs[launched].status = 0;
+        ++launched;
+        continue;
+      }
       int out_fd = test_make_anon_temp_fd();
       int err_fd = test_make_anon_temp_fd();
       if (out_fd < 0 || err_fd < 0) {
@@ -1722,8 +1965,10 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
         ++failed;
       } else {
         ++passed;
+        if (!r->cached && harness_closure_hashes && harness_closure_hashes[next_to_print])
+          dyn_test_cache_record_pass(harness_closure_hashes[next_to_print]);
       }
-      print_one_test_line(targets[next_to_print].name, r->status, r->ms, color);
+      print_one_test_line_ex(targets[next_to_print].name, r->status, r->ms, color, r->cached);
       fflush(stdout);
       fflush(stderr);
       free(r->out_buf);
@@ -1757,6 +2002,12 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
 #else
   (void)show_all_output;
   for (size_t i = 0; i < count; ++i) {
+    if (harness_cache_hits && harness_cache_hits[i]) {
+      ++passed;
+      print_one_test_line_ex(targets[i].name, 0, 0, color, true);
+      fflush(stdout);
+      continue;
+    }
     char index[32];
     snprintf(index, sizeof(index), "%zu", i);
     char *arguments[] = {(char *)program, NULL};
@@ -1779,8 +2030,10 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
       ++failed;
     } else {
       ++passed;
+      if (harness_closure_hashes && harness_closure_hashes[i])
+        dyn_test_cache_record_pass(harness_closure_hashes[i]);
     }
-    print_one_test_line(targets[i].name, status, ms, color);
+    print_one_test_line_ex(targets[i].name, status, ms, color, false);
     fflush(stdout);
   }
 #endif
@@ -1805,6 +2058,7 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
     recursive_test_totals->failed += failed;
   }
   free(failures);
+  clear_harness_test_cache();
   return failed ? 1 : 0;
 }
 
@@ -1938,6 +2192,7 @@ static int run_harness(const char *program, const HarnessTarget *targets, size_t
   fflush(stdout);
   free(budget);
   free(failures);
+  clear_harness_test_cache();
   return failed ? 1 : 0;
 }
 
@@ -2329,6 +2584,7 @@ static int run_test_recursive(const DynOptions *options, const char *base_dir, c
     size_t prev_p = totals.passed, prev_f = totals.failed;
     if (!options->filter) print_test_module_header(dirs.items[i]);
     int rc = execute_command(&one, compiler);
+    clear_harness_test_cache();
     free(harness_targets);
     harness_targets = NULL;
     harness_count = 0;
@@ -2487,6 +2743,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
       return run_test_recursive(options, pattern_rec ? test_base : (options->input ? options->input : "."), compiler);
     }
   }
+  bool user_no_cache = options->no_cache;
   if (harness_cmd) {
     if (!options->input) options->input = ".";
     if (bench_cmd && !options->release) {
@@ -2504,7 +2761,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
     /* A misspelled command names the closest one. */
     static const char *const commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
                                            "docs", "doc", "guide", "query", "lsp", "cache", "init", "new", "get",
-                                           "add", "remove", "rm", "doctor", "completions", "bind", "sandbox", "help",
+                                           "add", "remove", "rm", "doctor", "completions", "bind", "sandbox", "merge-driver", "rename", "help",
                                            "version"};
     const char *closest = NULL;
     unsigned best = 3;
@@ -2646,7 +2903,8 @@ static int execute_command(DynOptions *options, const char *compiler) {
   char run_directory[4096] = {0};
   char run_program[4200] = {0};
   bool run_cached = false;
-  if (run && !harness_cmd && !options->no_cache && strcmp(context.target->arch, "wasm32") && !options->shared) {
+  bool has_overlays = options->overlay_count > 0 || options->overlay_dir != NULL;
+  if (run && !harness_cmd && !options->no_cache && !has_overlays && strcmp(context.target->arch, "wasm32") && !options->shared) {
     char run_input[4096];
     int n = single_file_name ? snprintf(run_input, sizeof(run_input), "%s/%s", options->input, single_file_name)
                              : snprintf(run_input, sizeof(run_input), "%s", options->input);
@@ -2667,8 +2925,18 @@ static int execute_command(DynOptions *options, const char *compiler) {
   DynSources sources;
   int result = dyn_sources_load(&context, options->input, &sources);
   if (result) return result;
+  DynSources cli_overlays = {0};
+  if (has_overlays) {
+    if (!load_cli_overlays(&context, options, options->input, &cli_overlays) ||
+        !apply_root_overlays(&context, options->input, &sources, &cli_overlays)) {
+      dyn_sources_free(&cli_overlays);
+      dyn_sources_free(&sources);
+      return 2;
+    }
+  }
   if (harness_cmd) {
     if (sources.count == 0) {
+      dyn_sources_free(&cli_overlays);
       dyn_sources_free(&sources);
       if (test_cmd && dir_has_subdir_tests(options->input)) {
         fprintf(stderr, "error: no .dyn files in '%s' (subdirectories contain tests; run 'dyn test ./...' or 'dyn test -r %s')\n",
@@ -2681,10 +2949,12 @@ static int execute_command(DynOptions *options, const char *compiler) {
     if (!harness_discover_and_append(&context, &sources, options, options->input,
                                      test_cmd, bench_cmd, fuzz_cmd, &harness_targets, &harness_count)) {
       fprintf(stderr, "error: failed to construct %s harness\n", options->command);
+      dyn_sources_free(&cli_overlays);
       dyn_sources_free(&sources);
       return 2;
     }
     if (!harness_count) {
+      dyn_sources_free(&cli_overlays);
       dyn_sources_free(&sources);
       if (options->filter) {
         if (recursive_test_totals && recursive_test_totals->active) return 0;
@@ -2702,7 +2972,10 @@ static int execute_command(DynOptions *options, const char *compiler) {
       print_test_module_header(options->input);
   }
   DynSources project_sources = {0};
-  result = dyn_module_load_project(options->input, &sources, &project_sources);
+  result = has_overlays
+               ? dyn_module_load_project_overlay(options->input, &sources, &cli_overlays, &project_sources)
+               : dyn_module_load_project(options->input, &sources, &project_sources);
+  dyn_sources_free(&cli_overlays);
   if (result) {
     dyn_sources_free(&sources);
     return result;
@@ -2747,6 +3020,46 @@ static int execute_command(DynOptions *options, const char *compiler) {
   if (is_command(options, "query")) {
     result = dyn_query_sources(&sources, main_path, options);
     dyn_sources_free(&sources); free(main_path); return result;
+  }
+  clear_harness_test_cache();
+  if (test_cmd && harness_count && test_cache_active(options, user_no_cache)) {
+    const char **tnames = malloc(harness_count * sizeof(*tnames));
+    harness_closure_hashes = calloc(harness_count, sizeof(uint64_t));
+    harness_cache_hits = calloc(harness_count, sizeof(bool));
+    if (tnames && harness_closure_hashes && harness_cache_hits) {
+      for (size_t i = 0; i < harness_count; ++i) tnames[i] = harness_targets[i].name;
+      if (dyn_test_cache_prepare(&sources, main_path, options, compiler, tnames, harness_count,
+                                 harness_closure_hashes, harness_cache_hits)) {
+        size_t cached_count = 0;
+        for (size_t i = 0; i < harness_count; ++i)
+          if (harness_cache_hits[i]) ++cached_count;
+        if (cached_count == harness_count) {
+          bool color = dyn_use_color(stdout);
+          for (size_t i = 0; i < harness_count; ++i)
+            print_one_test_line_ex(harness_targets[i].name, 0, 0, color, true);
+          if (color) {
+            printf("test result: \x1b[1;32mok\x1b[0m. %zu passed; 0 failed \x1b[2m(0ms, %zu cached)\x1b[0m\n",
+                   harness_count, cached_count);
+          } else {
+            printf("test result: ok. %zu passed; 0 failed (0ms, %zu cached)\n",
+                   harness_count, cached_count);
+          }
+          fflush(stdout);
+          if (recursive_test_totals && recursive_test_totals->active)
+            recursive_test_totals->passed += harness_count;
+          free(tnames);
+          clear_harness_test_cache();
+          dyn_sources_free(&sources);
+          free(main_path);
+          return 0;
+        }
+      } else {
+        clear_harness_test_cache();
+      }
+    } else {
+      clear_harness_test_cache();
+    }
+    free(tnames);
   }
   DynCheckResult checked = {0};
   if (vet) checked = dyn_vet_sources(&sources, main_path, options->input);
@@ -3248,6 +3561,10 @@ int main(int argc, char **argv) {
   if (argc >= 2 && !strcmp(argv[1], "bind")) return dyn_bind_command(argc, argv);
   /* dyn sandbox [options] <file.dyn>: sandbox.c. */
   if (argc >= 2 && !strcmp(argv[1], "sandbox")) return dyn_sandbox_command(argc, argv);
+  /* dyn merge-driver <base> <ours> <theirs> [-o <out>]: merge_driver.c. */
+  if (argc >= 2 && !strcmp(argv[1], "merge-driver")) return dyn_merge_driver_command(argc, argv);
+  /* dyn rename <old> <new> [dir|file]: rename.c. */
+  if (argc >= 2 && !strcmp(argv[1], "rename")) return dyn_rename_command(argc, argv);
   DynOptions o;
   int cli = dyn_cli_parse(argc, argv, &o);
   if (cli) {
@@ -3276,6 +3593,7 @@ int main(int argc, char **argv) {
     if (o.optimization.profile_generate != borrowed_profile_generate)
       free((void *)o.optimization.profile_generate);
     dyn_link_elf_names_free(o.optimization.linked_symbols, o.optimization.linked_symbol_count);
+    clear_harness_test_cache();
     free(harness_targets);
     harness_targets = NULL;
     harness_count = 0;

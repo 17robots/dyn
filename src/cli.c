@@ -47,7 +47,8 @@ void dyn_cli_help(const char *command) {
     if (!strcmp(command, "check")) {
       puts("Usage: dyn check [options] [directory|file.dyn]\n\n"
            "Parse and type-check a module (default '.'), including its *_test.dyn files, without building.\n"
-           "Options: --strict  --watch  --target <t>  --targets <a,b>  --all-targets  --diagnostics json  --quiet  --timings\n\n"
+           "Options: --strict  --watch  --overlay <target>=<file>  --overlay-dir <dir>\n"
+           "         --target <t>  --targets <a,b>  --all-targets  --diagnostics json  --quiet  --timings\n\n"
            "--strict also runs dyn vet --raw: every finding fails.");
       return;
     }
@@ -82,8 +83,14 @@ void dyn_cli_help(const char *command) {
     }
     if (!strcmp(command, "query")) {
       puts("Usage: dyn query [options] [directory|file.dyn]\n\n"
-           "Export semantic program index (including type references) as JSON (default '.').\n"
-           "Options: --symbol <name>  --callers <fn>  --file <path-or-substring>");
+           "Export semantic program index (including type references and sig/body hashes) as JSON (default '.').\n"
+           "Options: --symbol <name>  --callers <fn>  --file <path-or-substring>  --body  --no-cache");
+      return;
+    }
+    if (!strcmp(command, "rename")) {
+      puts("Usage: dyn rename <old-name> <new-name> [directory|file.dyn] [options]\n\n"
+           "Semantically rename a top-level symbol across all files in a Dyn project and format touched files.\n"
+           "Options: --file <substr>  --dry-run  --quiet");
       return;
     }
     if (!strcmp(command, "build")) {
@@ -103,6 +110,7 @@ void dyn_cli_help(const char *command) {
            "Discover and run test_* functions (including *_test.dyn; default '.').\n"
            "Use './...' or '-r'/'--recursive' to discover and run all test modules under a directory.\n"
            "Options: -r, --recursive  --filter <substring>  --jobs <1..256>  --nocapture  --verbose\n"
+           "         --cached (or DYN_TEST_CACHE=1)  --no-cache  --overlay <target>=<file>  --overlay-dir <dir>\n"
            "         --seed <n>  --watch  --update  --release  --check-memory  --race  --strict");
       return;
     }
@@ -186,6 +194,13 @@ void dyn_cli_help(const char *command) {
            "         --max-mem <MB>  --max-time <sec>  --dyn <path>  --sdk <dir>  --runtimes <dir>");
       return;
     }
+    if (!strcmp(command, "merge-driver")) {
+      puts("Usage: dyn merge-driver <base> <ours> <theirs> [-o <path>]\n\n"
+           "AST-aware 3-way merge driver for Dyn source files (for Git and jj).\n"
+           "Merges disjoint `use` imports, directives, and top-level declarations cleanly.\n"
+           "Options: -o, --output <path>  --label-ours <L>  --label-theirs <L>");
+      return;
+    }
   }
   fputs(
       "Dyn compiler\n\n"
@@ -207,7 +222,8 @@ void dyn_cli_help(const char *command) {
       "Docs & Tooling:\n"
       "  docs         print public declarations (Markdown or --json), or list/search SDK modules (alias: doc)\n"
       "  guide        print the built-in guide (--brief for one page, or a topic)\n"
-      "  query        export semantic program index as JSON (--symbol, --callers, --file)\n"
+      "  query        export semantic program index as JSON (--symbol, --callers, --file, --body)\n"
+      "  rename       semantically rename a top-level symbol across a project\n"
       "  lsp          run the stdio Language Server Protocol (LSP) server\n"
       "  get          fetch dyn.dcf dependencies into deps/, pinned in dyn.lock (-u, --offline, --check)\n"
       "  add          add a git or archive dependency to dyn.dcf and fetch (--as, --rev, --dir, --no-get)\n"
@@ -216,6 +232,7 @@ void dyn_cli_help(const char *command) {
       "  completions  print shell completions for bash, zsh, or fish\n"
       "  bind         generate Dyn FFI declarations from a C11 header (-I, -D, --report, --verify-layout)\n"
       "  sandbox      compile and run a source file in a Linux Bubblewrap + seccomp sandbox\n"
+      "  merge-driver AST-aware 3-way merge driver for Git and jj (<base> <ours> <theirs>)\n"
       "  cache        inspect or clean the shared compilation cache\n"
       "  help         show help (dyn help <command>)\n"
       "  version      show compiler version (-V, --version)\n\n",
@@ -228,6 +245,8 @@ void dyn_cli_help(const char *command) {
       "  --watch               re-run check/build/run/test when source files change\n"
       "  --strict              build/run/test: overflow + --check-memory + --race; check/vet: vet --raw\n"
       "  --no-cache            bypass the shared compilation cache\n"
+      "  --overlay <dst>=<src> overlay an in-memory .dyn file without mutating the tree (repeatable)\n"
+      "  --overlay-dir <dir>   overlay all .dyn files from <dir> onto matching relative paths\n"
       "  --diagnostics json    emit machine-readable JSON diagnostics\n"
       "  --quiet | --verbose   control diagnostic verbosity (--timings prints pass timings)\n\n"
       "Testing & Command Flags:\n"
@@ -265,7 +284,8 @@ static const char *const all_known_options[] = {
   "--sample-profile", "--profile-generate", "--profile-use",
   "--filter", "--iterations", "--seed", "--budget", "-r", "--recursive", "--nocapture",
   "--board", "--runtime", "--linker-script",
-  "--search", "--symbol", "--callers", "--file",
+  "--search", "--symbol", "--callers", "--file", "--body", "--cached",
+  "--overlay", "--overlay-dir",
   "--no-check-overflow", "--no-float", "--check-memory",
   "--race", "--region-stats", "--debug", "--release", "--debug-info",
   "--raw", "--caps", "--strict", "--quiet", "--verbose", "--timings",
@@ -318,7 +338,7 @@ void dyn_cli_unknown_option(const char *command, const char *option, const char 
 static bool dyn_cli_script(const char *word) {
   static const char *commands[] = {"check", "fix", "vet", "build", "run", "test", "bench", "fuzz", "fmt",
                                    "docs", "doc", "guide", "query", "lsp", "cache", "help", "version", "get", "add",
-                                   "remove", "rm", "init", "new", "bind", "sandbox", "doctor", "completions"};
+                                   "remove", "rm", "init", "new", "bind", "sandbox", "merge-driver", "rename", "doctor", "completions"};
   for (size_t i = 0; i < sizeof(commands) / sizeof(*commands); ++i)
     if (!strcmp(word, commands[i])) return false;
   if (word[0] == '-') return false;
@@ -333,7 +353,7 @@ static bool dyn_cli_script(const char *word) {
 
 static bool is_run_compiler_option(const char *a) {
   static const char *const opts[] = {
-    "--target", "--link", "--diagnostics", "--jobs", "--max-work",
+    "--target", "--link", "--overlay", "--overlay-dir", "--diagnostics", "--jobs", "--max-work",
     "--cpu", "--opt-level", "--fp-contract", "--fp-contract=fast", "--fp-contract=off",
     "--sample-profile", "--profile-generate", "--profile-use",
     "--board", "--runtime", "--linker-script", "--opt-remarks",
@@ -404,7 +424,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->command = "help";
       return 0;
     }
-    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--seed") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
+    if (strcmp(a, "-o") == 0 || strcmp(a, "--output") == 0 || strcmp(a, "--target") == 0 || strcmp(a, "--targets") == 0 || strcmp(a, "--link") == 0 || strcmp(a, "--overlay") == 0 || strcmp(a, "--overlay-dir") == 0 || strcmp(a, "--diagnostics") == 0 || strcmp(a, "--jobs") == 0 || strcmp(a, "--max-work") == 0 || strcmp(a, "--cpu") == 0 || strcmp(a, "--opt-level") == 0 || strcmp(a, "--sample-profile") == 0 || strcmp(a, "--profile-generate") == 0 || strcmp(a, "--profile-use") == 0 || strcmp(a, "--filter") == 0 || strcmp(a, "--iterations") == 0 || strcmp(a, "--seed") == 0 || strcmp(a, "--budget") == 0 || strcmp(a, "--board") == 0 || strcmp(a, "--runtime") == 0 || strcmp(a, "--linker-script") == 0 || strcmp(a, "--search") == 0 || strcmp(a, "--symbol") == 0 || strcmp(a, "--callers") == 0 || strcmp(a, "--file") == 0) {
       if (++i >= argc) {
         fprintf(stderr, "error: %s requires a value\n", a);
         return 2;
@@ -413,6 +433,13 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       else if (strcmp(a, "--symbol") == 0) o->query_symbol = argv[i];
       else if (strcmp(a, "--callers") == 0) o->query_callers = argv[i];
       else if (strcmp(a, "--file") == 0) o->query_file = argv[i];
+      else if (strcmp(a, "--overlay") == 0) {
+        if (o->overlay_count >= sizeof(o->overlays) / sizeof(*o->overlays)) {
+          fprintf(stderr, "error: too many --overlay entries (limit %zu)\n", sizeof(o->overlays) / sizeof(*o->overlays));
+          return 2;
+        }
+        o->overlays[o->overlay_count++] = argv[i];
+      } else if (strcmp(a, "--overlay-dir") == 0) o->overlay_dir = argv[i];
       else if (strcmp(a, "--target") == 0) {
         o->target = argv[i];
         o->target_set = true;
@@ -554,6 +581,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->recursive = true;
     else if (strcmp(a, "--nocapture") == 0)
       o->nocapture = true;
+    else if (strcmp(a, "--cached") == 0)
+      o->test_cached = true;
     else if (strcmp(a, "--json") == 0)
       o->docs_json = true;
     else if (strcmp(a, "--check") == 0)
@@ -570,6 +599,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->fix_vet = true;
     else if (strcmp(a, "--brief") == 0 && !strcmp(o->command, "guide"))
       o->guide_brief = true;
+    else if (strcmp(a, "--body") == 0)
+      o->query_body = true;
     else if (strcmp(a, "--runtime-support") == 0)
       o->runtime_support = true;
     else if (strcmp(a, "--emit-ir") == 0) {
@@ -656,8 +687,19 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     fprintf(stderr, "error: --json is only supported by docs\n");
     return 2;
   }
-  if ((o->query_symbol || o->query_callers || o->query_file) && strcmp(o->command, "query")) {
-    fprintf(stderr, "error: --symbol, --callers and --file are only supported by query\n");
+  if ((o->query_symbol || o->query_callers || o->query_file || o->query_body) && strcmp(o->command, "query")) {
+    fprintf(stderr, "error: --symbol, --callers, --file and --body are only supported by query\n");
+    return 2;
+  }
+  if ((o->overlay_count || o->overlay_dir) &&
+      strcmp(o->command, "check") && strcmp(o->command, "vet") &&
+      strcmp(o->command, "build") && strcmp(o->command, "run") &&
+      strcmp(o->command, "test") && strcmp(o->command, "query")) {
+    fprintf(stderr, "error: --overlay and --overlay-dir are for check, vet, build, run, test and query\n");
+    return 2;
+  }
+  if (o->test_cached && strcmp(o->command, "test")) {
+    fprintf(stderr, "error: --cached is only supported by test\n");
     return 2;
   }
   if (o->budget_path && strcmp(o->command, "bench")) {
@@ -712,7 +754,7 @@ static void emit_bash_completions(void) {
         "  cur=\"${COMP_WORDS[COMP_CWORD]}\"\n"
         "  prev=\"${COMP_WORDS[COMP_CWORD-1]}\"\n"
         "  cmd=\"${COMP_WORDS[1]}\"\n"
-        "  local commands=\"new init run build check fix vet test bench fuzz fmt docs doc guide query lsp get add remove rm doctor completions bind sandbox cache help version\"\n"
+        "  local commands=\"new init run build check fix vet test bench fuzz fmt docs doc guide query rename lsp get add remove rm doctor completions bind sandbox merge-driver cache help version\"\n"
         "  if [[ ${COMP_CWORD} -eq 1 ]]; then\n"
         "    COMPREPLY=( $(compgen -W \"${commands} -h --help -V --version\" -- \"${cur}\") )\n"
         "    return 0\n"

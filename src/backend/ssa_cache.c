@@ -990,20 +990,68 @@ bool fn_cache_record_emitted(FnCache *fc, size_t place, const SsaEmitted *m) {
 
 void fn_cache_flush(FnCache *fc) {
   if (!fc || !fc->active || fc->failed || !fc->misses) return;
-  uint32_t count = 0;
+  enum { FN_CACHE_MAX_MERGED = 32768 };
+  uint32_t fresh_count = 0;
   for (size_t i = 0; i < fc->record_count; ++i)
-    if (fc->records[i].payload_size) ++count;
-  if (!count) return;
+    if (fc->records[i].payload_size) ++fresh_count;
+  if (!fresh_count) return;
 
+  /* Build a tiny hash set of fresh (h1, h2) keys so we can merge non-overlapping
+     entries from the previous shared cache file without O(N^2) scans. */
+  size_t seen_cap = 64;
+  while (seen_cap < (size_t)fresh_count * 2) seen_cap *= 2;
+  uint64_t *seen_h1 = calloc(seen_cap, sizeof(uint64_t));
+  uint64_t *seen_h2 = calloc(seen_cap, sizeof(uint64_t));
+  uint8_t *seen_used = calloc(seen_cap, 1);
+  if (!seen_h1 || !seen_h2 || !seen_used) {
+    free(seen_h1); free(seen_h2); free(seen_used);
+    return;
+  }
+  size_t mask = seen_cap - 1;
+  for (size_t i = 0; i < fc->record_count; ++i) {
+    if (!fc->records[i].payload_size) continue;
+    uint64_t h1 = fc->records[i].h1, h2 = fc->records[i].h2;
+    size_t slot = (size_t)(h1 ^ h2) & mask;
+    while (seen_used[slot] && (seen_h1[slot] != h1 || seen_h2[slot] != h2))
+      slot = (slot + 1) & mask;
+    seen_used[slot] = 1;
+    seen_h1[slot] = h1;
+    seen_h2[slot] = h2;
+  }
+
+  /* Select up to (FN_CACHE_MAX_MERGED - fresh_count) valid prior entries not in fresh. */
+  uint32_t keep_cap = (fc->mapped && fc->disk_index && fresh_count < FN_CACHE_MAX_MERGED)
+                          ? (FN_CACHE_MAX_MERGED - fresh_count)
+                          : 0;
+  uint32_t *keep_idx = (keep_cap && fc->disk_count) ? malloc((size_t)(fc->disk_count < keep_cap ? fc->disk_count : keep_cap) * sizeof(uint32_t)) : NULL;
+  uint32_t keep_count = 0;
+  if (keep_idx) {
+    for (uint32_t i = 0; i < fc->disk_count && keep_count < keep_cap; ++i) {
+      const FnCacheDiskIndex *d = &fc->disk_index[i];
+      if (!d->payload_size || d->payload_offset > fc->mapped_size ||
+          d->payload_size > fc->mapped_size - d->payload_offset)
+        continue;
+      size_t slot = (size_t)(d->h1 ^ d->h2) & mask;
+      bool dup = false;
+      while (seen_used[slot]) {
+        if (seen_h1[slot] == d->h1 && seen_h2[slot] == d->h2) { dup = true; break; }
+        slot = (slot + 1) & mask;
+      }
+      if (!dup) keep_idx[keep_count++] = i;
+    }
+  }
+  free(seen_h1); free(seen_h2); free(seen_used);
+
+  uint32_t count = fresh_count + keep_count;
   char tmp[4200];
   int n = snprintf(tmp, sizeof(tmp), "%s.%ld.tmp", fc->path, (long)getpid());
-  if (n <= 0 || (size_t)n >= sizeof(tmp)) return;
+  if (n <= 0 || (size_t)n >= sizeof(tmp)) { free(keep_idx); return; }
   FILE *f = fopen(tmp, "wb");
-  if (!f) return;
+  if (!f) { free(keep_idx); return; }
 
   FnCacheDiskHeader hdr = {.magic = FN_CACHE_MAGIC, .config_key = fc->config_key, .entry_count = count};
   FnCacheDiskIndex *idx = malloc((size_t)count * sizeof(*idx));
-  if (!idx) { fclose(f); remove(tmp); return; }
+  if (!idx) { free(keep_idx); fclose(f); remove(tmp); return; }
 
   uint64_t payload_off = sizeof(hdr) + (uint64_t)count * sizeof(*idx);
   uint32_t at = 0;
@@ -1016,6 +1064,15 @@ void fn_cache_flush(FnCache *fc) {
         .payload_size = fc->records[i].payload_size};
     payload_off += fc->records[i].payload_size;
   }
+  for (uint32_t k = 0; k < keep_count; ++k) {
+    const FnCacheDiskIndex *d = &fc->disk_index[keep_idx[k]];
+    idx[at++] = (FnCacheDiskIndex){
+        .h1 = d->h1,
+        .h2 = d->h2,
+        .payload_offset = payload_off,
+        .payload_size = d->payload_size};
+    payload_off += d->payload_size;
+  }
 
   bool ok = fwrite(&hdr, sizeof(hdr), 1, f) == 1 &&
             fwrite(idx, sizeof(*idx), count, f) == count;
@@ -1025,6 +1082,11 @@ void fn_cache_flush(FnCache *fc) {
     const unsigned char *src = r->from_mmap ? (fc->mapped + r->mmap_offset) : r->owned_payload;
     if (!src || fwrite(src, 1, r->payload_size, f) != r->payload_size) ok = false;
   }
+  for (uint32_t k = 0; ok && k < keep_count; ++k) {
+    const FnCacheDiskIndex *d = &fc->disk_index[keep_idx[k]];
+    if (fwrite(fc->mapped + d->payload_offset, 1, d->payload_size, f) != d->payload_size) ok = false;
+  }
+  free(keep_idx);
   free(idx);
   if (fclose(f) != 0) ok = false;
   if (!ok || rename(tmp, fc->path) != 0) remove(tmp);
@@ -1143,7 +1205,9 @@ FnCache *fn_cache_open(BackendContext *ctx, const DynSource *source, const DynIr
 
   uint64_t config_key = fn_cache_config_key(ctx, source, ir);
   FnHash bh = fn_hash_init(config_key);
-  fn_hash_str(&bh, source->path ? source->path : "");
+  /* Share machine-code buckets across workspaces when DWARF source paths are not embedded. */
+  if (ctx->dwarf != NULL)
+    fn_hash_str(&bh, source->path ? source->path : "");
   uint64_t bucket = bh.h1 ^ bh.h2;
 
   FnCache *fc = calloc(1, sizeof(*fc));

@@ -173,8 +173,9 @@ typedef struct {
   bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, fix_vet, docs_json, json_diagnostics;
-  bool watch, update_snapshots, recursive, nocapture;
+  bool watch, update_snapshots, recursive, nocapture, test_cached;
   const char *docs_search, *query_symbol, *query_callers, *query_file;
+  bool query_body;
   /* `dyn fix`: a pass that reports nothing and hands fixes to the sink. */
   bool fix_pass;
   bool guide_brief;
@@ -187,6 +188,10 @@ typedef struct {
   size_t run_argument_count;
   const char *link_inputs[64];
   size_t link_input_count;
+  /* --overlay <target>=<file> (repeatable) and --overlay-dir <dir>: zero-checkout overlays. */
+  const char *overlays[64];
+  size_t overlay_count;
+  const char *overlay_dir;
   bool target_set; /* --target was given. */
   /* check and fix: --targets a,b,... runs once per named target, and
      --all-targets once per supported target. */
@@ -538,6 +543,10 @@ int dyn_init_command(int argc, char **argv);
 int dyn_bind_command(int argc, char **argv);
 /* dyn sandbox: isolated Linux Bubblewrap + libseccomp preview runner (sandbox.c). */
 int dyn_sandbox_command(int argc, char **argv);
+/* dyn merge-driver: AST-aware 3-way merge driver for Git/jj (merge_driver.c). */
+int dyn_merge_driver_command(int argc, char **argv);
+/* dyn rename: semantic cross-file symbol rename (rename.c). */
+int dyn_rename_command(int argc, char **argv);
 bool dyn_module_cache_restore(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 void dyn_module_cache_store(const DynSources *, size_t first, size_t count, unsigned chunk, unsigned chunks, uint64_t interface_hash, const DynOptions *, const char *compiler_path, const char *cache_root, const char *object);
 bool dyn_use_color(FILE *stream);
@@ -661,6 +670,12 @@ int dyn_docs_list(const char *search);
 /* `dyn guide [--brief | TOPIC]`. */
 int dyn_guide(const char *topic, bool brief);
 int dyn_query_sources(const DynSources *, const char *, const DynOptions *);
+/* Per-test closure-hash pass cache (test_cache.c). */
+bool dyn_test_cache_prepare(const DynSources *sources, const char *main_path,
+                            const DynOptions *options, const char *compiler_path,
+                            const char *const *test_names, size_t test_count,
+                            uint64_t *out_hashes, bool *out_hits);
+void dyn_test_cache_record_pass(uint64_t closure_hash);
 int dyn_lsp(const DynTarget *target);
 
 #endif
