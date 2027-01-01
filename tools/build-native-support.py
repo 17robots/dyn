@@ -28,8 +28,13 @@ with tempfile.TemporaryDirectory(prefix='dyn-support-', dir=args.output.parent) 
     output = Path(directory)/'support'
     # Runtime support is checked like any program: its intentional wrapping is
     # marked #wrapping, so a failed check here is a real bug, reported once.
+    # Skip pluggable checkers during bootstrap so building dynrt_support_pic.o
+    # with dyn-stage0 cannot circularly require dynrt_support_pic.o itself.
+    env = dict(os.environ)
+    env['DYN_SKIP_CHECKERS'] = '1'
+    env['DYN_SDK'] = str(ROOT)
     subprocess.run([str(args.compiler.resolve()), 'build', str(source),
                     '--release', '--shared', '--emit-object',
                     '--no-link', '--runtime-support', '--target', args.target,
-                    '--output', str(output), '--quiet'], check=True)
+                    '--output', str(output), '--quiet'], env=env, check=True)
     os.replace(output.with_suffix('.o'), args.output)

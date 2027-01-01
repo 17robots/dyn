@@ -32,12 +32,14 @@ static void tie_record_edge(TieEdgeBuf *eb, uint32_t caller_fn, uint32_t callee_
   ++eb->count;
 }
 
+#ifndef _WIN32
 static void tie_ignore_diag(const char *severity, const char *path, unsigned line,
                             unsigned column, unsigned end_line, unsigned end_column,
                             const char *message, void *data) {
   (void)severity; (void)path; (void)line; (void)column;
   (void)end_line; (void)end_column; (void)message; (void)data;
 }
+#endif
 
 /* ---- Call-site exclusivity check for safe (non-#raw) code ----
    Prevents aliasing a mutable container ([..]T, map[K]V), region, region-owning

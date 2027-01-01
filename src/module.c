@@ -1586,12 +1586,7 @@ static bool dep_stat_path(const char *path, DepStat *out) {
   out->dev = (uint64_t)st.st_dev;
   out->ino = (uint64_t)st.st_ino;
   out->size = (uint64_t)st.st_size;
-#ifdef _WIN32
-  out->mtime_sec = (int64_t)st.st_mtime;
-  out->mtime_nsec = 0;
-  out->ctime_sec = (int64_t)st.st_ctime;
-  out->ctime_nsec = 0;
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
   out->mtime_sec = (int64_t)st.st_mtimespec.tv_sec;
   out->mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
   out->ctime_sec = (int64_t)st.st_ctimespec.tv_sec;

@@ -16,6 +16,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
 #endif
 
 typedef uint32_t (*DynCheckerTriggersFn)(void);
@@ -2753,8 +2755,6 @@ static const DynCheckerHost DYN_CHECKER_VTABLE = {
  * Checker discovery, trust gating, auto-compilation & in-process handle cache
  * ========================================================================== */
 
-#if !defined(_WIN32)
-
 static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
   const unsigned char *p = (const unsigned char *)data;
   for (size_t i = 0; i < len; ++i) {
@@ -2846,12 +2846,29 @@ static size_t g_loaded_count = 0;
 static size_t g_loaded_cap = 0;
 
 static bool get_self_exe(char *buf, size_t cap) {
+#if defined(__APPLE__)
+  char raw[4096];
+  uint32_t rsz = (uint32_t)sizeof(raw);
+  if (_NSGetExecutablePath(raw, &rsz) == 0) {
+    char resolved[4096];
+    if (realpath(raw, resolved) && strlen(resolved) < cap) {
+      snprintf(buf, cap, "%s", resolved);
+      return true;
+    }
+    if (strlen(raw) < cap) {
+      snprintf(buf, cap, "%s", raw);
+      return true;
+    }
+  }
+  return false;
+#else
   ssize_t n = readlink("/proc/self/exe", buf, cap - 1);
   if (n > 0 && (size_t)n < cap) {
     buf[n] = '\0';
     return true;
   }
   return false;
+#endif
 }
 
 static void find_sdk_root(const char *self_exe, char *out, size_t cap) {
@@ -3376,7 +3393,7 @@ static bool checker_root_has_manifest(const DynSource *source) {
 
 static void run_checkers_buffered(const DynAstProgram *ast, const DynSource *source,
                                   BufferedDiagList *diags) {
-  if (!ast || !source || source->context.skip_checkers) return;
+  if (!ast || !source || source->context.skip_checkers || source->context.runtime_support) return;
   const char *compiling_chk = getenv("DYN_CHECKER_SYMBOL");
   if (compiling_chk && compiling_chk[0]) return; /* Never recurse while compiling a checker itself */
   uint32_t prog_trigs = compute_prog_triggers(ast, source);
@@ -3663,7 +3680,7 @@ static void run_checkers_buffered(const DynAstProgram *ast, const DynSource *sou
 }
 
 bool dyn_run_checkers(const DynAstProgram *ast, const DynSource *source, unsigned *errors) {
-  if (!ast || !source || source->context.skip_checkers ||
+  if (!ast || !source || source->context.skip_checkers || source->context.runtime_support ||
       (ast->meta_count == 0 && compute_prog_triggers(ast, source) == 0 && !checker_root_has_manifest(source)))
     return true;
   BufferedDiagList diags = {0};
@@ -3692,7 +3709,7 @@ static void *async_checker_thread(void *raw) {
 }
 
 DynCheckerAsync *dyn_checkers_start_async(const DynAstProgram *ast, const DynSource *source) {
-  if (!ast || !source || source->context.skip_checkers)
+  if (!ast || !source || source->context.skip_checkers || source->context.runtime_support)
     return NULL;
   const char *compiling_chk = getenv("DYN_CHECKER_SYMBOL");
   if (compiling_chk && compiling_chk[0])
