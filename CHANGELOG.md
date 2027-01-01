@@ -13,6 +13,22 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.102
+
+Preview 102 introduces Dyn's **Pluggable Type System (ABI v12)** with 7 pre-linked SDK checkers, unifies file directives under `#file(...)` and metadata queries under `#has_meta(...)` / `#metaof(...)`, adds expression `if`/`case` and `yield`, and ships broad runtime, compiler, LSP, and stdlib performance optimizations.
+
+- **Pluggable Type System & 7 pre-linked SDK checkers (`src/checker_host.c`, `std/checker/`, `std/sync_check/`, `core/fmt/fmt_checker.dyn`, `std/vet/vet_checker.dyn`, `std/region_check/`, `std/taint/`, `std/effects/`, `std/units/`, `docs/guide/checkers.md`):**
+  - Move ~6,150+ lines of specialized type/lint/escape/race passes out of C into sandboxed, read-only, pure-safe Dyn checkers pre-linked into the compiler (0% runtime overhead, erased before codegen; `DYN_NO_PRELINKED_CHECKERS=1` falls back to `.so`).
+  - Auto-discover repo-local `*_checker.dyn` modules and validate checker purity and entrypoints (`check`, `vet`, `triggers`) at compile time; gate third-party `deps/` checkers behind `allow = ["check"]` and block local checkers in `dyn lsp` unless `DYN_LSP_ALLOW_LOCAL_CHECKERS=1`.
+  - Add O(1) `seen_in_meta` fast-path gating and multi-core `checker.parallel_for` execution (0.0 ms overhead when unused; `region_check` and `fmt` parallelized across cores).
+  - Tag `std/db/postgres` and `vendor/sqlite` SQL parameters with `#meta(taint.SqlSink)` for out-of-the-box compile-time SQLi checking, and add transitive `#meta(effects.NoIO)` / `MayIO` checking.
+- **Unified directives, metadata & expressions (`src/parser_source.c`, `src/parser.c`, `src/sema.c`, `docs/guide/idiomatic-dyn.md`):**
+  - Consolidate file directives into `#file(raw, no_race_check, link("..."), target(...))` and allow file-level `#meta(...)`.
+  - Standardize `#meta(...)` for attaching metadata (including trailing `<T: struct #meta(Tag)>`), `#has_meta(...)` for queries and single-tag `&`-combined generic constraints, and `#metaof(...)` for compile-time metadata reads (removing runtime `TypeInfo.meta`).
+  - Replace `#tie`/`#race_sync` builtins with `core/mem` metadata tags and `core/sync/atomic.race_sync()`, unify `#simd(.op, ...)` builtins, and add expression `if`/`case`, `yield`, and `catch` control-flow.
+- **Runtime, LSP, compiler & stdlib performance (`runtime/`, `src/`, `std/`, `core/`):**
+  - Inline bounded/lexical region allocations, avoid 128 KiB mmap cliffs, pool fiber stacks, optimize LSP `didOpen`/`didChange` latency with dep caching and gap-buffer edits, and accelerate `http`, `tls`, `postgres`, `redis`, `sync`, `json`, `csv`, `xml`, `protobuf`, `toml`, `deflate`, `image`, `font`, `ui`, `regex`, and `unicode`.
+
 ## 0.1.0-preview.101
 
 Preview 101 delivers a language orthogonality overhaul (trimming redundant `#` builtins to 56), restores compile-time struct field defaults without `#init`, closes local `sema` safety holes (container iteration-mutation locking, enum `*p` borrow tracking across `if` matches and `#take`, and `any` stack-box escape checks), hardens untrusted-input decoders for bounded `region(limit: N)` exhaustion, and modularizes `sema.c`. This release breaks code using removed builtins; see [docs/migrations/0.1.0-preview.101.md](docs/migrations/0.1.0-preview.101.md) for the complete before/after table.
