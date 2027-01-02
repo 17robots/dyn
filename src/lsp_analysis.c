@@ -150,8 +150,11 @@ static int lsp_identifier_compare(const void *left, const void *right) {
 static bool lsp_usage_collect(LspUsage *usage, const ExpSnapshotTree *tree, const char *text) {
   for (uint32_t id = 0; tree && id < tree->count; ++id) {
     DynNode node = dyn_node(tree, id), parent = dyn_node_parent(node);
+    bool qualified_struct = dyn_node_is(parent, EXP_STRUCT) &&
+                            dyn_node_is(dyn_node_next(node), EXP_NAME);
     if (!dyn_node_is(node, EXP_NAME) || dyn_node_null(parent) ||
-        (!dyn_node_is(parent, EXP_FIELD) && !dyn_node_is(parent, EXP_FIELD_TYPE)) ||
+        (!dyn_node_is(parent, EXP_FIELD) && !dyn_node_is(parent, EXP_FIELD_TYPE) &&
+         !qualified_struct) ||
         dyn_node_first(parent).id != id || dyn_node_child_count(parent) < 2)
       continue;
     bool imported = false;
@@ -434,9 +437,12 @@ static void lsp_unused_nodes(const ExpSnapshotTree *tree, LspDocument *document,
       if (dyn_node_is(ancestor, SRC_EXTERN_FN))
         foreign = true;
       if (dyn_node_is(ancestor, SRC_DECLARATION)) {
-        uint32_t start = dyn_node_start(ancestor);
-        exported = start + 4 <= text_len &&
-                   !memcmp(document->text + start, "pub ", 4);
+        exported = (dyn_node_flags(ancestor) & EXP_PUBLIC) != 0;
+        if (!exported) {
+          uint32_t start = dyn_node_start(ancestor);
+          exported = start + 4 <= text_len &&
+                     !memcmp(document->text + start, "pub ", 4);
+        }
       }
       ancestor = dyn_node_parent(ancestor);
     }
@@ -518,11 +524,41 @@ static bool lsp_init_open_source(DynSource *dst, const char *path,
   return true;
 }
 
+static bool lsp_is_test_path(const char *path) {
+  if (!path)
+    return false;
+  size_t n = strlen(path);
+  return n >= 9 && !strcmp(path + n - 9, "_test.dyn");
+}
+
+static bool lsp_any_open_test(LspDocument *documents, size_t count,
+                              const LspDocument *requested) {
+  if (requested && lsp_is_test_path(lsp_file_path(requested->uri)))
+    return true;
+  for (size_t i = 0; i < count; ++i)
+    if (lsp_is_test_path(lsp_file_path(documents[i].uri)))
+      return true;
+  return false;
+}
+
+static bool lsp_same_canonical_path(const char *a, const char *b) {
+  if (!a || !b)
+    return false;
+  if (!strcmp(a, b))
+    return true;
+  char *ra = realpath(a, NULL);
+  char *rb = realpath(b, NULL);
+  bool same = ra && rb && !strcmp(ra, rb);
+  free(ra);
+  free(rb);
+  return same;
+}
+
 static const LspDocument *lsp_find_open_by_path(LspDocument *documents,
                                                 size_t count,
                                                 const char *path) {
   for (size_t i = 0; i < count; ++i)
-    if (!strcmp(lsp_file_path(documents[i].uri), path))
+    if (lsp_same_canonical_path(lsp_file_path(documents[i].uri), path))
       return &documents[i];
   return NULL;
 }
@@ -536,7 +572,7 @@ static int lsp_load_root_sources(LspDocument *documents, size_t count,
   if (root_len > 4 && !strcmp(root + root_len - 4, ".dyn") &&
       !dyn_path_is_directory(root)) {
     const LspDocument *open_doc = lsp_find_open_by_path(documents, count, root);
-    if (open_doc && access(root, F_OK) == 0) {
+    if (open_doc) {
       roots->items = calloc(1, sizeof(*roots->items));
       if (!roots->items) return 2;
       if (!lsp_init_open_source(&roots->items[0], root, open_doc,
@@ -592,6 +628,37 @@ static int lsp_load_root_sources(LspDocument *documents, size_t count,
     free(joined);
   }
   closedir(d);
+  /* Include unsaved open buffers in this root directory even before they exist on disk. */
+  for (size_t i = 0; !rc && i < count; ++i) {
+    const char *p = lsp_file_path(documents[i].uri);
+    size_t n = strlen(p);
+    if (n < 5 || strcmp(p + n - 4, ".dyn") != 0) continue;
+    if (!context.include_tests && lsp_is_test_path(p)) continue;
+    if (n >= 12 && !strcmp(p + n - 12, "_checker.dyn")) continue;
+    char *dir = lsp_directory(p);
+    bool in_root = dir && lsp_same_canonical_path(dir, root);
+    free(dir);
+    if (!in_root) continue;
+    bool seen = false;
+    for (size_t j = 0; j < roots->count; ++j)
+      if (lsp_same_canonical_path(roots->items[j].path, p)) {
+        seen = true;
+        break;
+      }
+    if (seen) continue;
+    if (roots->count == cap) {
+      size_t ncap = cap ? cap * 2 : 16;
+      DynSource *grown = realloc(roots->items, ncap * sizeof(*grown));
+      if (!grown) { rc = 2; break; }
+      roots->items = grown;
+      cap = ncap;
+    }
+    if (!lsp_init_open_source(&roots->items[roots->count], p, &documents[i],
+                              &documents[i] == requested, replacement, context))
+      rc = 2;
+    else
+      ++roots->count;
+  }
   if (rc) {
     dyn_sources_free(roots);
     return rc;
@@ -734,6 +801,8 @@ static bool lsp_module_analyses(LspModuleAnalyses *all, LspDocument *documents,
                              .diagnostic = lsp_collect_diagnostic,
                              .diagnostic_data = &all->diagnostics,
                              .vet = true,
+                             .include_tests =
+                                 lsp_any_open_test(documents, count, requested),
                              .is_lsp = true,
                              .vet_casts = &no_casts,
                              .syntax_cache = &cache->syntax};
@@ -1468,6 +1537,8 @@ LspSemantic lsp_semantic_module(LspDocument *documents, size_t count,
                         .work = lsp_work_current(),
                         .diagnostic = lsp_ignore_diagnostic,
                         .vet = true,
+                        .include_tests =
+                            lsp_any_open_test(documents, count, requested),
                         .vet_casts = &no_casts,
                         .is_lsp = true,
                         .syntax_cache = &cache->syntax};
@@ -1652,6 +1723,8 @@ static LspSemantic lsp_semantic_project_with_loaded(
                         .diagnostic = cacheable ? lsp_collect_diagnostic : lsp_ignore_diagnostic,
                         .diagnostic_data = cacheable ? &diagnostics : NULL,
                         .vet = cacheable, .vet_casts = &no_casts,
+                        .include_tests =
+                            lsp_any_open_test(documents, count, requested),
                         .is_lsp = true,
                         .syntax_cache = requested->analysis_cache
                             ? &requested->analysis_cache->syntax : NULL,

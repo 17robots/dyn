@@ -8,7 +8,7 @@ typedef struct {
   char *body;
   size_t capacity, *at;
   bool *comma;
-  size_t emitted, max_results;
+  size_t emitted, max_results, insert_line;
 } LspAutoImport;
 static void lsp_completion_packages(const char *directory, char *body,
                                     size_t capacity, size_t *at, bool *comma);
@@ -345,10 +345,11 @@ static bool lsp_auto_import_declaration(const char *name, size_t length,
       out->body + *out->at, out->capacity - *out->at,
       "%s{\"label\":\"%.*s\",\"kind\":%u,\"detail\":\"auto import "
       "%s\",\"insertText\":\"%s.%.*s\",\"additionalTextEdits\":[{\"range\":{"
-      "\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,"
+      "\"start\":{\"line\":%zu,\"character\":0},\"end\":{\"line\":%zu,"
       "\"character\":0}},\"newText\":\"use \\\"%s\\\"\\n\"}]}",
       *out->comma ? "," : "", (int)length, name, lsp_completion_kinds[kind],
-      out->import_path, alias, (int)length, name, out->import_path);
+      out->import_path, alias, (int)length, name, out->insert_line,
+      out->insert_line, out->import_path);
   *out->comma = true;
   ++out->emitted;
   return out->emitted >= out->max_results || *out->at + 4096 >= out->capacity;
@@ -480,6 +481,8 @@ static bool lsp_auto_import_tree_scan(LspAutoImportTree *tree,
     }
     size_t path_length = strlen(path);
     if (path_length < 4 || strcmp(path + path_length - 4, ".dyn") ||
+        (path_length >= 9 && !strcmp(path + path_length - 9, "_test.dyn")) ||
+        (path_length >= 12 && !strcmp(path + path_length - 12, "_checker.dyn")) ||
         !*import_path) {
       free(path);
       continue;
@@ -556,9 +559,34 @@ static bool lsp_imports_contain(const LspImport *imports, size_t import_count,
   return false;
 }
 
+static size_t lsp_completion_use_insert_line(const LspDocument *document) {
+  if (!document || !document->text)
+    return 0;
+  const char *p = document->text;
+  size_t line = 0;
+  while (*p) {
+    const char *row = p;
+    while (*row == ' ' || *row == '\t')
+      ++row;
+    if ((line == 0 && row[0] == '#' && row[1] == '!') ||
+        !strncmp(row, "#file(", 6)) {
+      const char *nl = strchr(p, '\n');
+      if (!nl)
+        return line + 1;
+      p = nl + 1;
+      ++line;
+      continue;
+    }
+    break;
+  }
+  return line;
+}
+
 static void lsp_completion_auto_import_tree(const LspAutoImportTree *tree,
                                             const LspImport *imports,
                                             size_t import_count,
+                                            const char *self_dir,
+                                            size_t insert_line,
                                             const char *prefix, char *body,
                                             size_t capacity, size_t *at,
                                             bool *comma, size_t *emitted,
@@ -571,8 +599,15 @@ static void lsp_completion_auto_import_tree(const LspAutoImportTree *tree,
     const char *import_path = tree->files[i].import_path;
     if (lsp_imports_contain(imports, import_count, import_path))
       continue;
+    if (self_dir) {
+      char *fdir = lsp_directory(tree->files[i].path);
+      bool same = fdir && !strcmp(fdir, self_dir);
+      free(fdir);
+      if (same)
+        continue;
+    }
     LspAutoImport out = {import_path, prefix, body, capacity, at, comma,
-                         *emitted, max_results};
+                         *emitted, max_results, insert_line};
     lsp_public_declarations(tree->files[i].path, lsp_auto_import_declaration,
                             &out);
     *emitted = out.emitted;
@@ -587,13 +622,16 @@ static void lsp_completion_auto_imports(const LspDocument *document,
     return;
   LspImport imports[LSP_MAX_IMPORTS];
   size_t import_count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
+  size_t insert_line = lsp_completion_use_insert_line(document);
+  char *self_dir = lsp_directory(lsp_file_path(document->uri));
   char *project = lsp_project_root(document->uri);
   if (project) {
     size_t project_emitted = 0;
     const LspAutoImportTree *tree =
         lsp_auto_import_tree_get(project, "", true);
-    lsp_completion_auto_import_tree(tree, imports, import_count, prefix, body,
-                                    capacity, at, comma, &project_emitted,
+    lsp_completion_auto_import_tree(tree, imports, import_count, self_dir,
+                                    insert_line, prefix, body, capacity, at,
+                                    comma, &project_emitted,
                                     LSP_AUTO_IMPORT_MAX_RESULTS);
   }
   free(project);
@@ -606,12 +644,14 @@ static void lsp_completion_auto_imports(const LspDocument *document,
     if (root) {
       const LspAutoImportTree *tree =
           lsp_auto_import_tree_get(root, lsp_library_names[i], false);
-      lsp_completion_auto_import_tree(tree, imports, import_count, prefix, body,
-                                      capacity, at, comma, &sdk_emitted,
+      lsp_completion_auto_import_tree(tree, imports, import_count, self_dir,
+                                      insert_line, prefix, body, capacity, at,
+                                      comma, &sdk_emitted,
                                       LSP_AUTO_IMPORT_MAX_RESULTS);
     }
     free(root);
   }
+  free(self_dir);
 }
 
 void lsp_completion_signature(const char *start, char *out, size_t capacity) {
@@ -887,25 +927,34 @@ static bool lsp_completion_import_prefix(const char *row, const char *cursor,
   p += 3;
   if (p < cursor && (isalnum((unsigned char)*p) || *p == '_'))
     return false;
-  p = lsp_skip_ws_comments(p, cursor);
-  if (!p || p == cursor)
-    return false;
-  /* Optional import alias: use alias "path" */
-  if (isalpha((unsigned char)*p) || *p == '_') {
-    while (p < cursor && (isalnum((unsigned char)*p) || *p == '_'))
-      ++p;
+  for (;;) {
     p = lsp_skip_ws_comments(p, cursor);
     if (!p || p == cursor)
       return false;
+    /* Optional import alias: use alias "path" */
+    if (isalpha((unsigned char)*p) || *p == '_') {
+      while (p < cursor && (isalnum((unsigned char)*p) || *p == '_'))
+        ++p;
+      p = lsp_skip_ws_comments(p, cursor);
+      if (!p || p == cursor)
+        return false;
+    }
+    if (*p++ != '"')
+      return false;
+    const char *close = memchr(p, '"', (size_t)(cursor - p));
+    if (!close) {
+      size_t length = (size_t)(cursor - p);
+      if (length >= capacity)
+        return false;
+      memcpy(out, p, length);
+      out[length] = 0;
+      return true;
+    }
+    p = lsp_skip_ws_comments(close + 1, cursor);
+    if (!p || p == cursor || *p != ',')
+      return false;
+    ++p;
   }
-  if (*p++ != '"')
-    return false;
-  size_t length = (size_t)(cursor - p);
-  if (length >= capacity || memchr(p, '"', length))
-    return false;
-  memcpy(out, p, length);
-  out[length] = 0;
-  return true;
 }
 
 void lsp_completion(long id, LspDocument *documents, size_t count,
@@ -926,20 +975,25 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
   char qualifier[128] = {0}, word_prefix[128] = {0};
-  bool qualified = false;
+  bool qualified = false, hash_trigger = false;
   bool import_path = false;
   LspStringState string_state = LSP_STR_NONE;
   char import_typed[1024] = {0};
   const char *end = NULL;
   const char *p = lsp_document_row(requested, line, &end);
   const char *dot = NULL;
+  size_t hash_col = 0, cur_col = 0;
   if (p) {
     const char *cursor =
         p + ((size_t)(end - p) < character ? (size_t)(end - p) : character);
+    cur_col = (size_t)(cursor - p);
     dot = cursor;
     while (dot > p && (isalnum((unsigned char)dot[-1]) || dot[-1] == '_'))
       --dot;
-    if (dot > p && dot[-1] == '.') {
+    if (dot > p && dot[-1] == '#') {
+      hash_trigger = true;
+      hash_col = (size_t)(dot - 1 - p);
+    } else if (dot > p && dot[-1] == '.') {
       qualified = true;
       const char *q = dot - 1, *start = q;
       while (start > p &&
@@ -1075,20 +1129,32 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
             {"#has_meta", "metadata constraint: requires #meta(M)", "#has_meta(${1:Tag})", 3, 2},
           };
           for (size_t i = 0; i < sizeof(catoms) / sizeof(catoms[0]); ++i) {
+            if (hash_trigger && catoms[i].label[0] != '#')
+              continue;
             if (!lsp_completion_has_label(body, at, catoms[i].label, strlen(catoms[i].label))) {
               lsp_label_set_insert(lsp_active_labels, catoms[i].label, strlen(catoms[i].label));
-              at += (size_t)lsp_bounded_printf(
-                  body + at, capacity - at,
-                  "%s{\"label\":\"%s\",\"kind\":%d,\"detail\":\"%s\","
-                  "\"insertText\":\"%s\",\"insertTextFormat\":%d,\"sortText\":\"0_%s\"}",
-                  comma ? "," : "", catoms[i].label, catoms[i].kind, catoms[i].detail,
-                  catoms[i].ins, catoms[i].fmt, catoms[i].label);
+              if (hash_trigger)
+                at += (size_t)lsp_bounded_printf(
+                    body + at, capacity - at,
+                    "%s{\"label\":\"%s\",\"kind\":%d,\"detail\":\"%s\","
+                    "\"textEdit\":{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
+                    "\"end\":{\"line\":%zu,\"character\":%zu}},\"newText\":\"%s\"},"
+                    "\"insertTextFormat\":%d,\"sortText\":\"0_%s\"}",
+                    comma ? "," : "", catoms[i].label, catoms[i].kind, catoms[i].detail,
+                    line, hash_col, line, cur_col, catoms[i].ins, catoms[i].fmt, catoms[i].label);
+              else
+                at += (size_t)lsp_bounded_printf(
+                    body + at, capacity - at,
+                    "%s{\"label\":\"%s\",\"kind\":%d,\"detail\":\"%s\","
+                    "\"insertText\":\"%s\",\"insertTextFormat\":%d,\"sortText\":\"0_%s\"}",
+                    comma ? "," : "", catoms[i].label, catoms[i].kind, catoms[i].detail,
+                    catoms[i].ins, catoms[i].fmt, catoms[i].label);
               comma = true;
             }
           }
         }
       }
-      if (!in_constraint) {
+      if (!in_constraint && !hash_trigger) {
         lsp_completion_expression_fields(documents, count, requested, line,
                                          character, NULL, NULL, body, capacity,
                                          &at, &comma);
@@ -1100,105 +1166,128 @@ void lsp_completion(long id, LspDocument *documents, size_t count,
                               capacity, &at, &comma);
       }
     }
-    char *directory =
-        requested ? lsp_directory(lsp_file_path(requested->uri)) : NULL;
-    lsp_completion_module(documents, count, requested, directory, false, body,
-                          capacity, &at, &comma);
-    free(directory);
-    if (requested) {
-      LspImport imports[LSP_MAX_IMPORTS];
-      size_t n = lsp_imports(requested, imports, LSP_MAX_IMPORTS);
-      for (size_t i = 0; i < n; ++i) {
-        size_t length = strlen(imports[i].alias);
-        if (!lsp_completion_has_label(body, at, imports[i].alias, length)) {
-          lsp_label_set_insert(lsp_active_labels, imports[i].alias, length);
-          char *label = json_escape(imports[i].alias, length);
-          if (label) {
-            at += (size_t)lsp_bounded_printf(
-                body + at, capacity - at,
-                "%s{\"label\":\"%s\",\"kind\":9,\"detail\":\"import\"}",
-                comma ? "," : "", label);
-            comma = true;
-            free(label);
+    if (!hash_trigger) {
+      char *directory =
+          requested ? lsp_directory(lsp_file_path(requested->uri)) : NULL;
+      lsp_completion_module(documents, count, requested, directory, false, body,
+                            capacity, &at, &comma);
+      free(directory);
+      if (requested) {
+        LspImport imports[LSP_MAX_IMPORTS];
+        size_t n = lsp_imports(requested, imports, LSP_MAX_IMPORTS);
+        for (size_t i = 0; i < n; ++i) {
+          size_t length = strlen(imports[i].alias);
+          if (!lsp_completion_has_label(body, at, imports[i].alias, length)) {
+            lsp_label_set_insert(lsp_active_labels, imports[i].alias, length);
+            char *label = json_escape(imports[i].alias, length);
+            if (label) {
+              at += (size_t)lsp_bounded_printf(
+                  body + at, capacity - at,
+                  "%s{\"label\":\"%s\",\"kind\":9,\"detail\":\"import\"}",
+                  comma ? "," : "", label);
+              comma = true;
+              free(label);
+            }
           }
         }
       }
+      if (requested)
+        lsp_completion_auto_imports(requested, word_prefix, body, capacity, &at,
+                                    &comma);
+      const char *words[] = {"pub",          "type",         "const",
+                             "else",         "return",       "true",
+                             "false",        "nil",          "try",
+                             "fail",         "nocopy",       "packed",
+                             "align",        "thread_local", "break",
+                             "continue",     "yield",        "region",
+                             "in",           "extern",       "export",
+                             "map",          "void"};
+      if (!in_constraint) {
+        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
+          lsp_label_set_insert(lsp_active_labels, words[i], strlen(words[i]));
+          at += (size_t)lsp_bounded_printf(
+              body + at, capacity - at,
+              "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
+              comma ? "," : "", words[i]);
+          comma = true;
+        }
+      }
+      const char *primitives[] = {
+          "i8",    "i16",   "i32",   "i64",   "i128",  "u8",    "u16",
+          "u32",   "u64",   "u128",  "f32",   "f64",   "isize",
+          "usize", "bool",  "str",   "cstr",  "rawptr","any",   "u8x16", "i8x16",
+          "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2", "f32x4",
+          "f64x2"};
+      for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i)
+        if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i]))) {
+          lsp_label_set_insert(lsp_active_labels, primitives[i], strlen(primitives[i]));
+          at += (size_t)lsp_bounded_printf(
+              body + at, capacity - at,
+              "%s{\"label\":\"%s\",\"kind\":25,\"detail\":\"type\"}",
+              comma ? "," : "", primitives[i]);
+          comma = true;
+        }
     }
-    if (requested)
-      lsp_completion_auto_imports(requested, word_prefix, body, capacity, &at,
-                                  &comma);
-    const char *words[] = {"pub",          "type",     "const",  "else",
-                           "return",       "true",     "false",  "nil",
-                           "try",          "catch",    "fail",   "errdefer",
-                           "nocopy",       "packed",   "align",
-                           "thread_local", "break",    "continue", "yield"};
     if (!in_constraint) {
-      for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i) {
-        lsp_label_set_insert(lsp_active_labels, words[i], strlen(words[i]));
-        at += (size_t)lsp_bounded_printf(
-            body + at, capacity - at,
-            "%s{\"label\":\"%s\",\"kind\":14,\"detail\":\"keyword\"}",
-            comma ? "," : "", words[i]);
-        comma = true;
+      for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i) {
+        const DynBuiltin *builtin = &dyn_builtins[i];
+        char *signature = json_escape(builtin->signature, strlen(builtin->signature));
+        char *doc = json_escape(builtin->doc, strlen(builtin->doc));
+        char *snippet = json_escape(builtin->snippet, strlen(builtin->snippet));
+        if (signature && doc && snippet) {
+          lsp_label_set_insert(lsp_active_labels, builtin->name, strlen(builtin->name));
+          if (hash_trigger)
+            at += (size_t)lsp_bounded_printf(
+                body + at, capacity - at,
+                "%s{\"label\":\"%s\",\"kind\":3,\"detail\":\"%s\",\"documentation\":{"
+                "\"kind\":\"plaintext\",\"value\":\"%s\"},\"textEdit\":{\"range\":{"
+                "\"start\":{\"line\":%zu,\"character\":%zu},\"end\":{\"line\":%zu,"
+                "\"character\":%zu}},\"newText\":\"%s\"},\"insertTextFormat\":2}",
+                comma ? "," : "", builtin->name, signature, doc, line, hash_col,
+                line, cur_col, snippet);
+          else
+            at += (size_t)lsp_bounded_printf(
+                body + at, capacity - at,
+                "%s{\"label\":\"%s\",\"kind\":3,\"detail\":\"%s\",\"documentation\":{"
+                "\"kind\":\"plaintext\",\"value\":\"%s\"},\"insertText\":\"%s\","
+                "\"insertTextFormat\":2}",
+                comma ? "," : "", builtin->name, signature, doc, snippet);
+          comma = true;
+        }
+        free(signature);
+        free(doc);
+        free(snippet);
       }
     }
-    const char *primitives[] = {
-        "i8",    "i16",   "i32",   "i64",   "i128",  "u8",    "u16",
-        "u32",   "u64",   "u128",  "f32",   "f64",   "isize",
-        "usize", "bool",  "str",   "cstr",  "rawptr","any",   "u8x16", "i8x16",
-        "u16x8", "i16x8", "u32x4", "i32x4", "u64x2", "i64x2", "f32x4",
-        "f64x2"};
-    for (size_t i = 0; i < sizeof(primitives) / sizeof(primitives[0]); ++i)
-      if (!lsp_completion_has_label(body, at, primitives[i], strlen(primitives[i]))) {
-        lsp_label_set_insert(lsp_active_labels, primitives[i], strlen(primitives[i]));
-        at += (size_t)lsp_bounded_printf(
-            body + at, capacity - at,
-            "%s{\"label\":\"%s\",\"kind\":25,\"detail\":\"type\"}",
-            comma ? "," : "", primitives[i]);
-        comma = true;
-      }
-    for (size_t i = 0; i < sizeof(dyn_builtins) / sizeof(dyn_builtins[0]); ++i) {
-      const DynBuiltin *builtin = &dyn_builtins[i];
-      char *signature = json_escape(builtin->signature, strlen(builtin->signature));
-      char *doc = json_escape(builtin->doc, strlen(builtin->doc));
-      char *snippet = json_escape(builtin->snippet, strlen(builtin->snippet));
-      if (signature && doc && snippet)
-        at += (size_t)lsp_bounded_printf(
-            body + at, capacity - at,
-            "%s{\"label\":\"%s\",\"kind\":3,\"detail\":\"%s\",\"documentation\":{"
-            "\"kind\":\"plaintext\",\"value\":\"%s\"},\"insertText\":\"%s\","
-            "\"insertTextFormat\":2}",
-            comma ? "," : "", builtin->name, signature, doc, snippet),
-            comma = true;
-      free(signature);
-      free(doc);
-      free(snippet);
+    if (!hash_trigger && !in_constraint) {
+      const char *labels[] = {"fn",     "main", "if",       "for",   "case",
+                              "struct", "union", "enum",    "use",   "defer",
+                              "errdefer", "catch"};
+      const char *snippets[] = {
+          "fn ${1:name}(${2}) {\\n  $0\\n}",
+          "fn main() {\\n  $0\\n}",
+          "if ${1:condition} {\\n  $0\\n}",
+          "for ${1:item} in ${2:items} {\\n  $0\\n}",
+          "case ${1:value} {\\n  ${2:_ => { $0 }}\\n}",
+          "struct ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
+          "union ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
+          "enum ${1:Name} {\\n  ${2:Value},\\n}",
+          "use \\\"${1:std/package}\\\"$0",
+          "defer {\\n  $0\\n}",
+          "errdefer {\\n  $0\\n}",
+          "catch ${1:err} {\\n  $0\\n}"};
+      for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
+        if (!lsp_completion_has_label(body, at, labels[i], strlen(labels[i]))) {
+          lsp_label_set_insert(lsp_active_labels, labels[i], strlen(labels[i]));
+          at += (size_t)lsp_bounded_printf(
+              body + at, capacity - at,
+              "%s{\"label\":\"%s\",\"kind\":15,\"detail\":\"Dyn "
+              "snippet\",\"insertText\":\"%s\",\"insertTextFormat\":2,"
+              "\"filterText\":\"%s\",\"sortText\":\"5_%s\"}",
+              comma ? "," : "", labels[i], snippets[i], labels[i], labels[i]);
+          comma = true;
+        }
     }
-    const char *labels[] = {"fn",     "main", "if",       "for",   "case",
-                            "struct", "union", "enum",    "use",   "defer",
-                            "errdefer", "catch"};
-    const char *snippets[] = {
-        "fn ${1:name}(${2}) {\\n  $0\\n}",
-        "fn main() {\\n  $0\\n}",
-        "if ${1:condition} {\\n  $0\\n}",
-        "for ${1:item} in ${2:items} {\\n  $0\\n}",
-        "case ${1:value} {\\n  ${2:_ => { $0 }}\\n}",
-        "struct ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
-        "union ${1:Name} {\\n  ${2:field}: ${3:type},\\n}",
-        "enum ${1:Name} {\\n  ${2:Value},\\n}",
-        "use \\\"${1:std/package}\\\"$0",
-        "defer {\\n  $0\\n}",
-        "errdefer {\\n  $0\\n}",
-        "catch ${1:err} {\\n  $0\\n}"};
-    for (size_t i = 0; i < sizeof(labels) / sizeof(labels[0]); ++i)
-      if (!lsp_completion_has_label(body, at, labels[i], strlen(labels[i])))
-        at += (size_t)lsp_bounded_printf(
-            body + at, capacity - at,
-            "%s{\"label\":\"%s\",\"kind\":15,\"detail\":\"Dyn "
-            "snippet\",\"insertText\":\"%s\",\"insertTextFormat\":2,"
-            "\"filterText\":\"%s\",\"sortText\":\"5_%s\"}",
-            comma ? "," : "", labels[i], snippets[i], labels[i], labels[i]),
-            comma = true;
   }
   lsp_bounded_printf(body + at, capacity - at, "]}");
   lsp_send(body);
@@ -1365,10 +1454,11 @@ static bool lsp_completion_probe_fields(
       if (e->kind == DYN_EXPR_FIELD && n == marker_len &&
           !memcmp(semantic.source.text + e->span.start_byte, marker, n) &&
           e->left < semantic.ast.expression_count) {
-        lsp_completion_type_fields(&semantic,
-                                   semantic.ast.expressions[e->left].type, body,
-                                   capacity, at, comma);
-        found = true;
+        DynType lhs = semantic.ast.expressions[e->left].type;
+        if (lhs != DYN_TYPE_ERROR && lhs != DYN_TYPE_INFER) {
+          lsp_completion_type_fields(&semantic, lhs, body, capacity, at, comma);
+          found = true;
+        }
         break;
       }
     }
@@ -1741,15 +1831,21 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
     uint32_t cached_offset = 0;
     if (cached.ok &&
         lsp_semantic_offset(&cached, requested, line, character, &cached_offset)) {
+      uint32_t best_span = UINT32_MAX;
       for (uint32_t i = 0; i < cached.ast.function_count; ++i) {
         DynAstFn *fn = &cached.ast.functions[i];
         if (cached_offset >= fn->span.start_byte &&
             cached_offset <= fn->span.end_byte) {
-          semantic = cached;
-          offset = cached_offset;
-          owner = i;
-          break;
+          uint32_t slen = fn->span.end_byte - fn->span.start_byte;
+          if (owner == UINT32_MAX || slen < best_span) {
+            best_span = slen;
+            owner = i;
+          }
         }
+      }
+      if (owner != UINT32_MAX) {
+        semantic = cached;
+        offset = cached_offset;
       }
     }
     if (owner == UINT32_MAX)
@@ -1771,11 +1867,15 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
       return;
     }
     offset = (uint32_t)(position - semantic.source.text);
+    uint32_t best_span = UINT32_MAX;
     for (uint32_t i = 0; i < semantic.ast.function_count; ++i) {
       DynAstFn *fn = &semantic.ast.functions[i];
       if (offset >= fn->span.start_byte && offset <= fn->span.end_byte) {
-        owner = i;
-        break;
+        uint32_t slen = fn->span.end_byte - fn->span.start_byte;
+        if (owner == UINT32_MAX || slen < best_span) {
+          best_span = slen;
+          owner = i;
+        }
       }
     }
   }
@@ -1821,13 +1921,15 @@ static void lsp_completion_locals(LspDocument *documents, size_t count,
             (parent_kind == SRC_VARIABLE && first_child) ||
             parent_kind == SRC_FN_PARAM || parent_kind == SRC_VARIADIC_PARAM ||
             is_for_binding ||
+            (parent_kind == EXP_CATCH && second_child) ||
             parent_kind == SRC_CASE_ARM || parent_kind == SRC_TYPE_PATTERN;
         if (!declaration)
           continue;
         DynNode scope = parent;
         while (!dyn_node_null(scope) && !dyn_node_is(scope, SRC_BLOCK) &&
                !dyn_node_is(scope, SRC_FN) && !dyn_node_is(scope, EXP_FN_LITERAL) &&
-               !dyn_node_is(scope, SRC_FOR) && !dyn_node_is(scope, SRC_CASE_ARM))
+               !dyn_node_is(scope, SRC_FOR) && !dyn_node_is(scope, SRC_CASE_ARM) &&
+               !dyn_node_is(scope, EXP_CATCH))
           scope = dyn_node_parent(scope);
         if (dyn_node_null(scope) || document_offset < dyn_node_start(scope) ||
             document_offset > dyn_node_end(scope))
@@ -1932,17 +2034,46 @@ static void lsp_completion_struct_fields(LspDocument *documents, size_t count,
                                   ? (size_t)(row_end - row)
                                   : character),
              *brace = cursor;
-  while (brace > requested->text && brace[-1] != '{' && brace[-1] != '}' &&
-         brace[-1] != '\n')
-    --brace;
+  int brace_depth = 0;
+  size_t scan_limit = 4096;
+  while (brace > requested->text && scan_limit-- > 0) {
+    char prev = brace[-1];
+    if (prev == '}') {
+      ++brace_depth;
+      --brace;
+    } else if (prev == '{') {
+      if (brace_depth == 0)
+        break;
+      --brace_depth;
+      --brace;
+    } else if (prev == ';' && brace_depth == 0) {
+      return;
+    } else {
+      --brace;
+    }
+  }
   if (brace <= requested->text + 1 || brace[-1] != '{')
     return;
   const char *type_end = brace - 2;
   while (type_end > requested->text && isspace((unsigned char)*type_end))
     --type_end;
   if (!(isalnum((unsigned char)*type_end) || *type_end == '.' ||
-        *type_end == '_'))
+        *type_end == '_' || *type_end == '>'))
     return;
+  if (isalpha((unsigned char)*type_end) || *type_end == '_') {
+    const char *wstart = type_end;
+    while (wstart > requested->text &&
+           (isalnum((unsigned char)wstart[-1]) || wstart[-1] == '_'))
+      --wstart;
+    size_t wlen = (size_t)(type_end - wstart + 1);
+    static const char *const non_struct_kw[] = {
+        "if", "else", "for", "case", "defer", "errdefer",
+        "region", "in", "catch", "fn", "struct", "enum", "union", NULL};
+    for (size_t k = 0; non_struct_kw[k]; ++k)
+      if (strlen(non_struct_kw[k]) == wlen &&
+          !memcmp(non_struct_kw[k], wstart, wlen))
+        return;
+  }
   const char *start = cursor, *end = cursor;
   while (start > brace &&
          (isalnum((unsigned char)start[-1]) || start[-1] == '_'))
@@ -2090,7 +2221,7 @@ static bool lsp_completion_shorthand_enum(LspDocument *documents, size_t count,
   const char *dot = start - 1;
   if (dot > row && (isalnum((unsigned char)dot[-1]) || dot[-1] == '_' ||
                     dot[-1] == ')' || dot[-1] == ']' || dot[-1] == '.' ||
-                    dot[-1] == '"' || dot[-1] == '\''))
+                    dot[-1] == '"' || dot[-1] == '\'' || dot[-1] == '>'))
     return false;
   const char marker[] = "__dyn_completion_variant";
   const size_t marker_len = sizeof(marker) - 1;

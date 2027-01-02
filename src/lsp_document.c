@@ -28,7 +28,7 @@ uint32_t lsp_offset(const LspDocument *document, size_t row, size_t column) {
       start = (size_t)(newline - document->text) + 1;
     }
   size_t at = start;
-  while (at < start + column && document->text[at] && document->text[at] != '\n') ++at;
+  while (at - start < column && document->text[at] && document->text[at] != '\n') ++at;
   return (uint32_t)at;
 }
 DynPoint lsp_point(const LspDocument *document, uint32_t offset) {
@@ -972,7 +972,8 @@ char *lsp_apply_changes(LspDocument *document, char *body,
     if (depth || quoted) { valid_list = false; break; }
     char saved = *end;
     *end = 0;
-    bool has_range = lsp_json_member(changes, "\"range\"") != NULL;
+    const char *range_val = lsp_json_member(changes, "\"range\"");
+    bool has_range = range_val != NULL && strncmp(range_val, "null", 4) != 0;
     *end = saved;
     if (span_count == span_cap) {
       size_t ncap = span_cap * 2;
@@ -1160,8 +1161,18 @@ static bool find_declaration_in_tree(const ExpSnapshotTree *tree,
     *line = point.row;
     *column = point.column;
     *display = text + dyn_node_start(decl.node);
-    const char *end = strchr(*display, '\n');
-    *display_length = end ? (size_t)(end - *display) : strlen(*display);
+    const char *p = *display;
+    const char *limit = text + dyn_node_end(decl.node);
+    int paren = 0;
+    while (p < limit && *p) {
+      if (*p == '(') ++paren;
+      else if (*p == ')' && paren > 0) --paren;
+      else if (*p == '\n' && paren == 0) break;
+      else if (*p == '{' && paren == 0) break;
+      ++p;
+    }
+    while (p > *display && (p[-1] == ' ' || p[-1] == '\t' || p[-1] == '\r')) --p;
+    *display_length = (size_t)(p - *display);
     return true;
   }
   return false;

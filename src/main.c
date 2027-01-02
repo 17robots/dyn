@@ -1774,6 +1774,21 @@ typedef struct {
 } ParallelTestRun;
 #endif
 
+static void test_print_json_str(FILE *out, const char *s, size_t n) {
+  fputc('"', out);
+  for (size_t i = 0; s && i < n; ++i) {
+    unsigned char c = (unsigned char)s[i];
+    if (c == '"') fputs("\\\"", out);
+    else if (c == '\\') fputs("\\\\", out);
+    else if (c == '\n') fputs("\\n", out);
+    else if (c == '\r') fputs("\\r", out);
+    else if (c == '\t') fputs("\\t", out);
+    else if (c < 0x20) fprintf(out, "\\u%04x", c);
+    else fputc(c, out);
+  }
+  fputc('"', out);
+}
+
 static void print_one_test_line_ex(const char *name, int status, unsigned long long ms, bool color, bool cached) {
   if (cached && status == 0) {
     if (color)
@@ -1801,12 +1816,14 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
     snprintf(sbuf, sizeof(sbuf), "%llu", (unsigned long long)options->seed);
     setenv("DYN_SEED", sbuf, 1);
   }
-  bool color = dyn_use_color(stdout);
+  bool json_out = options->docs_json;
+  bool color = !json_out && dyn_use_color(stdout);
   bool show_all_output = options->verbose || options->nocapture;
-  size_t passed = 0, failed = 0;
+  size_t passed = 0, failed = 0, cached_count = 0;
   bool *failures = calloc(count ? count : 1, sizeof(bool));
   if (!failures) return 2;
   struct timespec suite_start = timer_start();
+  if (json_out) fputs("{\"tests\":[", stdout);
 
 #ifndef _WIN32
   unsigned max_jobs = options->jobs;
@@ -1921,7 +1938,7 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
         runs[idx].status = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128 + WTERMSIG(wstatus);
         runs[idx].pid = -1;
         runs[idx].done = true;
-        if (runs[idx].status != 0 || show_all_output) {
+        if (runs[idx].status != 0 || show_all_output || json_out) {
           runs[idx].out_buf = test_slurp_and_close(runs[idx].out_fd, &runs[idx].out_len);
           runs[idx].err_buf = test_slurp_and_close(runs[idx].err_fd, &runs[idx].err_len);
         } else {
@@ -1956,7 +1973,7 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
         fprintf(stderr, "error: cannot run the test program %s\n", program);
         return 2;
       }
-      if (r->status != 0 || show_all_output) {
+      if (!json_out && (r->status != 0 || show_all_output)) {
         if (r->out_buf && r->out_len) fwrite(r->out_buf, 1, r->out_len, stdout);
         if (r->err_buf && r->err_len) fwrite(r->err_buf, 1, r->err_len, stderr);
       }
@@ -1965,12 +1982,26 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
         ++failed;
       } else {
         ++passed;
+        if (r->cached) ++cached_count;
         if (!r->cached && harness_closure_hashes && harness_closure_hashes[next_to_print])
           dyn_test_cache_record_pass(harness_closure_hashes[next_to_print]);
       }
-      print_one_test_line_ex(targets[next_to_print].name, r->status, r->ms, color, r->cached);
-      fflush(stdout);
-      fflush(stderr);
+      if (json_out) {
+        if (next_to_print > 0) fputc(',', stdout);
+        fputs("{\"name\":", stdout);
+        test_print_json_str(stdout, targets[next_to_print].name, strlen(targets[next_to_print].name));
+        fprintf(stdout, ",\"status\":\"%s\",\"cached\":%s,\"ms\":%llu,\"exit_code\":%d,\"stdout\":",
+                r->status ? "fail" : (r->cached ? "cached" : "pass"),
+                r->cached ? "true" : "false", r->ms, r->status);
+        test_print_json_str(stdout, r->out_buf, r->out_len);
+        fputs(",\"stderr\":", stdout);
+        test_print_json_str(stdout, r->err_buf, r->err_len);
+        fputc('}', stdout);
+      } else {
+        print_one_test_line_ex(targets[next_to_print].name, r->status, r->ms, color, r->cached);
+        fflush(stdout);
+        fflush(stderr);
+      }
       free(r->out_buf);
       free(r->err_buf);
       r->out_buf = NULL;
@@ -2004,8 +2035,16 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
   for (size_t i = 0; i < count; ++i) {
     if (harness_cache_hits && harness_cache_hits[i]) {
       ++passed;
-      print_one_test_line_ex(targets[i].name, 0, 0, color, true);
-      fflush(stdout);
+      ++cached_count;
+      if (json_out) {
+        if (i > 0) fputc(',', stdout);
+        fputs("{\"name\":", stdout);
+        test_print_json_str(stdout, targets[i].name, strlen(targets[i].name));
+        fputs(",\"status\":\"cached\",\"cached\":true,\"ms\":0,\"exit_code\":0,\"stdout\":\"\",\"stderr\":\"\"}", stdout);
+      } else {
+        print_one_test_line_ex(targets[i].name, 0, 0, color, true);
+        fflush(stdout);
+      }
       continue;
     }
     char index[32];
@@ -2033,26 +2072,40 @@ static int run_test_harness(const char *program, const HarnessTarget *targets, s
       if (harness_closure_hashes && harness_closure_hashes[i])
         dyn_test_cache_record_pass(harness_closure_hashes[i]);
     }
-    print_one_test_line_ex(targets[i].name, status, ms, color, false);
-    fflush(stdout);
+    if (json_out) {
+      if (i > 0) fputc(',', stdout);
+      fputs("{\"name\":", stdout);
+      test_print_json_str(stdout, targets[i].name, strlen(targets[i].name));
+      fprintf(stdout, ",\"status\":\"%s\",\"cached\":false,\"ms\":%llu,\"exit_code\":%d,\"stdout\":\"\",\"stderr\":\"\"}",
+              status ? "fail" : "pass", ms, status);
+    } else {
+      print_one_test_line_ex(targets[i].name, status, ms, color, false);
+      fflush(stdout);
+    }
   }
 #endif
 
   unsigned long long suite_ms = (unsigned long long)(elapsed_ms(suite_start) + 0.5);
-  if (failed) {
-    printf("\nfailures:\n");
-    for (size_t i = 0; i < count; ++i)
-      if (failures[i]) printf("  %s\n", targets[i].name);
-  }
-  if (color) {
-    printf("test result: %s%s\x1b[0m. %zu passed; %zu failed \x1b[2m(%llums)\x1b[0m\n",
-           failed ? "\x1b[1;31m" : "\x1b[1;32m",
-           failed ? "FAILED" : "ok", passed, failed, suite_ms);
+  if (json_out) {
+    fprintf(stdout, "],\"passed\":%zu,\"failed\":%zu,\"cached\":%zu,\"ms\":%llu,\"ok\":%s}\n",
+            passed, failed, cached_count, suite_ms, failed ? "false" : "true");
+    fflush(stdout);
   } else {
-    printf("test result: %s. %zu passed; %zu failed (%llums)\n",
-           failed ? "FAILED" : "ok", passed, failed, suite_ms);
+    if (failed) {
+      printf("\nfailures:\n");
+      for (size_t i = 0; i < count; ++i)
+        if (failures[i]) printf("  %s\n", targets[i].name);
+    }
+    if (color) {
+      printf("test result: %s%s\x1b[0m. %zu passed; %zu failed \x1b[2m(%llums)\x1b[0m\n",
+             failed ? "\x1b[1;31m" : "\x1b[1;32m",
+             failed ? "FAILED" : "ok", passed, failed, suite_ms);
+    } else {
+      printf("test result: %s. %zu passed; %zu failed (%llums)\n",
+             failed ? "FAILED" : "ok", passed, failed, suite_ms);
+    }
+    fflush(stdout);
   }
-  fflush(stdout);
   if (recursive_test_totals && recursive_test_totals->active) {
     recursive_test_totals->passed += passed;
     recursive_test_totals->failed += failed;
@@ -2965,10 +3018,14 @@ static int execute_command(DynOptions *options, const char *compiler) {
           dir_has_subdir_tests(options->input)) {
         fprintf(stderr, "hint: subdirectories contain tests; run 'dyn test ./...' to run them\n");
       }
+      if (options->docs_json) {
+        puts("{\"tests\":[],\"passed\":0,\"failed\":0,\"cached\":0,\"ms\":0,\"ok\":true}");
+        return 0;
+      }
       printf("no matching %s functions found\n", options->command);
       return 0;
     }
-    if (test_cmd && recursive_test_totals && recursive_test_totals->active)
+    if (test_cmd && !options->docs_json && recursive_test_totals && recursive_test_totals->active)
       print_test_module_header(options->input);
   }
   DynSources project_sources = {0};
@@ -3034,15 +3091,27 @@ static int execute_command(DynOptions *options, const char *compiler) {
         for (size_t i = 0; i < harness_count; ++i)
           if (harness_cache_hits[i]) ++cached_count;
         if (cached_count == harness_count) {
-          bool color = dyn_use_color(stdout);
-          for (size_t i = 0; i < harness_count; ++i)
-            print_one_test_line_ex(harness_targets[i].name, 0, 0, color, true);
-          if (color) {
-            printf("test result: \x1b[1;32mok\x1b[0m. %zu passed; 0 failed \x1b[2m(0ms, %zu cached)\x1b[0m\n",
-                   harness_count, cached_count);
+          if (options->docs_json) {
+            fputs("{\"tests\":[", stdout);
+            for (size_t i = 0; i < harness_count; ++i) {
+              if (i > 0) fputc(',', stdout);
+              fputs("{\"name\":", stdout);
+              test_print_json_str(stdout, harness_targets[i].name, strlen(harness_targets[i].name));
+              fputs(",\"status\":\"cached\",\"cached\":true,\"ms\":0,\"exit_code\":0,\"stdout\":\"\",\"stderr\":\"\"}", stdout);
+            }
+            fprintf(stdout, "],\"passed\":%zu,\"failed\":0,\"cached\":%zu,\"ms\":0,\"ok\":true}\n",
+                    harness_count, cached_count);
           } else {
-            printf("test result: ok. %zu passed; 0 failed (0ms, %zu cached)\n",
-                   harness_count, cached_count);
+            bool color = dyn_use_color(stdout);
+            for (size_t i = 0; i < harness_count; ++i)
+              print_one_test_line_ex(harness_targets[i].name, 0, 0, color, true);
+            if (color) {
+              printf("test result: \x1b[1;32mok\x1b[0m. %zu passed; 0 failed \x1b[2m(0ms, %zu cached)\x1b[0m\n",
+                     harness_count, cached_count);
+            } else {
+              printf("test result: ok. %zu passed; 0 failed (0ms, %zu cached)\n",
+                     harness_count, cached_count);
+            }
           }
           fflush(stdout);
           if (recursive_test_totals && recursive_test_totals->active)

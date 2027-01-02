@@ -263,11 +263,9 @@ static const char *lsp_wire_transform(LspWireBuffer *out, const char *input,
       lsp_wire_append(out, p, (size_t)(val_end - p));
       const char *uri_text =
           lsp_wire_source_from_json(cache, p, (size_t)(val_end - p));
-      if (uri_text) {
-        text = uri_text;
-        owned_cursor = (LspWireCursor){0};
-        cursor = &owned_cursor;
-      }
+      text = uri_text;
+      owned_cursor = (LspWireCursor){0};
+      cursor = &owned_cursor;
       p = val_end;
     } else if (key && key_end - key == 6 && !memcmp(key, "\"from\"", 6) &&
                *p == '{') {
@@ -414,6 +412,7 @@ void lsp_send(const char *body) {
           work->status == DYN_WORK_CANCELLED ? -32800 : -32803,
           work->status == DYN_WORK_CANCELLED ? "Request cancelled" : "Analysis budget exceeded");
       body = stopped;
+      lsp_response_overflow = false;
     }
   }
   LspWireBuffer out = {0};

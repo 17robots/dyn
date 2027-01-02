@@ -75,13 +75,64 @@ static void lsp_find_public_import(const char *directory, const char *import_pat
   }
   closedir(dir);
 }
+static size_t lsp_utf8_clip(const char *s, size_t len, size_t max_bytes) {
+  if (len <= max_bytes) return len;
+  size_t n = max_bytes;
+  while (n > 0 && (((unsigned char)s[n] & 0xc0u) == 0x80u)) --n;
+  return n;
+}
+static size_t lsp_use_insert_line(const char *text) {
+  if (!text) return 0;
+  size_t line = 0;
+  const char *p = text;
+  if (p[0] == '#' && p[1] == '!') {
+    const char *nl = strchr(p, '\n');
+    if (!nl) return 1;
+    p = nl + 1;
+    ++line;
+  }
+  while (*p) {
+    const char *q = p;
+    while (*q == ' ' || *q == '\t') ++q;
+    if (!strncmp(q, "#file", 5) && (q[5] == '(' || q[5] == ' ' || q[5] == '\t')) {
+      int depth = 0;
+      bool in_str = false;
+      for (; *p; ++p) {
+        if (in_str) {
+          if (*p == '\\' && p[1]) { ++p; continue; }
+          if (*p == '"') in_str = false;
+          continue;
+        }
+        if (*p == '"') in_str = true;
+        else if (*p == '(') ++depth;
+        else if (*p == ')' && depth > 0) --depth;
+        else if (*p == '\n') {
+          ++line;
+          ++p;
+          if (depth == 0) break;
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  return line;
+}
 static void lsp_missing_import(const LspDocument *document, const char *symbol,
                                size_t length, LspImportChoices *choices) {
-  (void)document;
+  LspImportChoices raw = {0};
   for (size_t i = 0; i < LSP_LIBRARY_COUNT; ++i) {
     char *root = lsp_library_root(i);
-    if (root) lsp_find_public_import(root, lsp_library_names[i], symbol, length, choices, 0);
+    if (root) lsp_find_public_import(root, lsp_library_names[i], symbol, length, &raw, 0);
     free(root);
+  }
+  LspImport existing[LSP_MAX_IMPORTS];
+  size_t existing_count = document ? lsp_imports(document, existing, LSP_MAX_IMPORTS) : 0;
+  for (size_t i = 0; i < raw.count; ++i) {
+    bool already = false;
+    for (size_t j = 0; j < existing_count; ++j)
+      if (!strcmp(existing[j].path, raw.paths[i])) { already = true; break; }
+    if (!already) lsp_add_import_choice(choices, raw.paths[i]);
   }
 }
 static bool lsp_send_import_choices(long id, const LspImportChoices *choices,
@@ -97,7 +148,7 @@ static bool lsp_send_import_choices(long id, const LspImportChoices *choices,
   if (!response) return false;
   size_t at = (size_t)snprintf(response, capacity,
       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
-  size_t insert_line = (text && text[0] == '#' && text[1] == '!') ? 1 : 0;
+  size_t insert_line = lsp_use_insert_line(text);
   for (size_t i = 0; i < choices->count; ++i) {
     const char *path = choices->paths[i], *slash = strrchr(path, '/');
     const char *alias = slash ? slash + 1 : path;
@@ -186,9 +237,12 @@ static bool lsp_default_value(LspSemantic *semantic,
   } while (0)
   if (type == DYN_TYPE_BOOL) {
     DEFAULT_APPEND("false");
+  } else if (type == DYN_TYPE_STRING) {
+    DEFAULT_APPEND("\"\"");
   } else if (dyn_type_is_pointer(type) || type == DYN_TYPE_RAWPTR || type == DYN_TYPE_CSTR || type == DYN_TYPE_REGION) {
     DEFAULT_APPEND("nil");
-  } else if (type >= DYN_TYPE_I8 && type <= DYN_TYPE_F64) {
+  } else if ((type >= DYN_TYPE_I8 && type <= DYN_TYPE_F64) ||
+             type == DYN_TYPE_I128 || type == DYN_TYPE_U128) {
     DEFAULT_APPEND("0");
   } else if (dyn_type_is_slice(type)) {
     uint32_t index = type - DYN_TYPE_SLICE_BASE;
@@ -303,6 +357,10 @@ static bool lsp_fill_struct_fields(LspDocument *documents, size_t count,
       type - DYN_TYPE_STRUCT_BASE < semantic.ast.struct_count) {
     DynAstStruct *structure =
         &semantic.ast.structs[type - DYN_TYPE_STRUCT_BASE];
+    if (structure->is_union || structure->is_dyn_array || structure->is_map) {
+      lsp_semantic_free(&semantic);
+      return false;
+    }
     for (uint32_t i = 0; i < structure->field_count; ++i) {
       DynAstField *field = &semantic.ast.fields[structure->field_start + i];
       size_t length = field->name.end_byte - field->name.start_byte;
@@ -396,9 +454,10 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
       char title[160];
       size_t shown = strlen(text);
       while (shown > 0 && (text[shown - 1] == '\n' || text[shown - 1] == '\r')) --shown;
+      shown = lsp_utf8_clip(text, shown, 100);
       if (!shown) snprintf(title, sizeof(title), "%s: delete", certain ? "Fix" : "Suggestion");
       else snprintf(title, sizeof(title), "%s: write '%.*s'", certain ? "Fix" : "Suggestion",
-                    shown > 100 ? 100 : (int)shown, text);
+                    (int)shown, text);
       char *escaped_title = json_escape(title, strlen(title));
       /* A second edit, such as the `use` line a moved member needs, goes in
          the same workspace edit. */
@@ -408,20 +467,24 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
       char *also_text =
           also ? json_member_string(also, "\"newText\"", 4096) : NULL;
       char *escaped_also = NULL;
-      char second[1024] = "";
+      char second[2048] = "";
+      bool second_ok = false;
       if (also_text && json_member_range(also, &also_line, &also_character,
                                          &also_end_line, &also_end_character)) {
         also_character = lsp_wire_column(document->text, also_line, also_character, true);
         also_end_character = lsp_wire_column(document->text, also_end_line, also_end_character, true);
         escaped_also = json_escape(also_text, strlen(also_text));
-        if (escaped_also)
-          lsp_bounded_printf(second, sizeof(second),
+        if (escaped_also) {
+          int sn = snprintf(second, sizeof(second),
               ",{\"range\":{\"start\":{\"line\":%zu,\"character\":%zu},"
               "\"end\":{\"line\":%zu,\"character\":%zu}},\"newText\":\"%s\"}",
               also_line, also_character, also_end_line, also_end_character, escaped_also);
+          second_ok = sn > 0 && (size_t)sn < sizeof(second);
+          if (!second_ok) second[0] = 0;
+        }
       }
       /* Without its second edit the fix is not the fix. */
-      bool whole = !also || second[0];
+      bool whole = !also || second_ok;
       if (escaped && escaped_title && whole)
         at += (size_t)lsp_bounded_printf(response + at, capacity - at,
             "%s{\"title\":\"%s\",\"kind\":\"quickfix\",\"isPreferred\":%s,"
@@ -450,8 +513,9 @@ static bool lsp_fix_actions(long id, const LspDocument *document, const char *ur
 void lsp_code_actions(long id, LspDocument *documents, size_t count,
                       LspDocument *document, const char *body_text) {
   size_t line = 0, character = 0, end_line = 0, end_character = 0;
-  (void)json_range_positions(body_text, &line, &character, &end_line,
-                             &end_character);
+  const char *params = lsp_json_member(body_text, "\"params\"");
+  if (!params || !json_member_range(params, &line, &character, &end_line, &end_character))
+    (void)json_range_positions(body_text, &line, &character, &end_line, &end_character);
   character = lsp_wire_column(document->text, line, character, true);
   bool unused = lsp_action_diagnostic(body_text, "\"code\"", "unused-use");
   bool unknown =
@@ -480,7 +544,7 @@ void lsp_code_actions(long id, LspDocument *documents, size_t count,
   if (unknown && identifier_at(document->text, line, character, &word, &word_length))
     lsp_missing_import(document, word, word_length, &choices);
   bool can_import = choices.count != 0;
-  bool can_fill =
+  bool can_fill = !(unused && use) && !can_import &&
       lsp_fill_struct_fields(documents, count, document, line, character,
                              fields, sizeof(fields), &insert);
   if (unused && use && uri) {
@@ -572,7 +636,8 @@ void lsp_format(long id, const LspDocument *document) {
   while (suffix < source.length - prefix && suffix < length - prefix &&
          text[source.length - suffix - 1] == formatted[length - suffix - 1])
     ++suffix;
-  while (suffix && !(text[source.length - suffix - 1] == '\n' &&
+  while (suffix && !(suffix < source.length && suffix < length &&
+                     text[source.length - suffix - 1] == '\n' &&
                      formatted[length - suffix - 1] == '\n'))
     --suffix;
   DynPoint start = dyn_text_advance((DynPoint){0, 0}, text, prefix);

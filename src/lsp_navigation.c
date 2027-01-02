@@ -161,6 +161,24 @@ bool lsp_call_identifier(const char *text, size_t line, size_t character,
   const char *end = open;
   while (end > text && isspace((unsigned char)end[-1]))
     --end;
+  if (end > text && end[-1] == '>') {
+    const char *gt = end - 1;
+    int adepth = 1;
+    while (gt > text && adepth > 0) {
+      --gt;
+      if (*gt == '>')
+        ++adepth;
+      else if (*gt == '<')
+        --adepth;
+      else if (*gt == ';' || *gt == '{' || *gt == '}')
+        break;
+    }
+    if (adepth == 0) {
+      end = gt;
+      while (end > text && isspace((unsigned char)end[-1]))
+        --end;
+    }
+  }
   const char *begin = end;
   while (begin > text &&
          (isalnum((unsigned char)begin[-1]) || begin[-1] == '_'))
@@ -209,6 +227,13 @@ void lsp_references(long id, LspDocument *documents, size_t count,
       body, capacity, "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":[", id);
   bool comma = false;
   for (size_t i = 0; i < count; ++i) {
+    if (project_root) {
+      char *doc_root = lsp_project_root(documents[i].uri);
+      bool same = doc_root && !strcmp(doc_root, project_root);
+      free(doc_root);
+      if (!same)
+        continue;
+    }
     if (documents[i].parsed_revision != documents[i].revision)
       (void)lsp_document_parse(&documents[i]);
     if (lsp_tree(&documents[i])) {
@@ -302,6 +327,13 @@ void lsp_rename(long id, LspDocument *documents, size_t count, const char *word,
       "{\"jsonrpc\":\"2.0\",\"id\":%ld,\"result\":{\"changes\":{", id);
   bool document_comma = false;
   for (size_t i = 0; i < count; ++i) {
+    if (project_root) {
+      char *doc_root = lsp_project_root(documents[i].uri);
+      bool same = doc_root && !strcmp(doc_root, project_root);
+      free(doc_root);
+      if (!same)
+        continue;
+    }
     if (documents[i].parsed_revision != documents[i].revision)
       (void)lsp_document_parse(&documents[i]);
     if (lsp_tree(&documents[i])) {
@@ -444,7 +476,8 @@ void lsp_document_symbols(long id, const LspDocument *document) {
 static bool lsp_foldable(unsigned kind) {
   return kind == SRC_FN || kind == SRC_EXTERN_FN || kind == SRC_STRUCT ||
          kind == SRC_ENUM || kind == SRC_BLOCK || kind == SRC_CASE ||
-         kind == SRC_DEFER || kind == SRC_ERRDEFER || kind == SRC_REGION || kind == SRC_IN;
+         kind == EXP_CASE || kind == SRC_DEFER || kind == SRC_ERRDEFER ||
+         kind == SRC_REGION || kind == SRC_IN;
 }
 
 static void lsp_folding_nodes(const LspDocument *document, char *body, size_t capacity,
@@ -1059,17 +1092,20 @@ void lsp_inlay_hints(long id, LspDocument *documents, size_t count,
   bool comma = false;
   for (size_t i = 0; semantic.ok && i < semantic.ast.local_count; ++i) {
     DynAstLocal *local = &semantic.ast.locals[i];
+    if (local->type == DYN_TYPE_ERROR || local->type == DYN_TYPE_INFER)
+      continue;
     if (filter_spans &&
         !lsp_in_byte_spans(doc_spans, doc_span_count, local->name.start_byte))
       continue;
     size_t line = 0, column = 0;
-    if (from_project) {
+    if (from_project || semantic.source.map_count > 0) {
       const char *path = NULL;
       unsigned mapped_line = 0, mapped_column = 0;
       dyn_location_get(&locations, &semantic.source, local->name.start_byte,
                        &path, &mapped_line, &mapped_column);
-      if (!path || !req_path || strcmp(path, req_path) || !mapped_line ||
-          !mapped_column)
+      if (!path || !req_path ||
+          (strcmp(path, req_path) && strcmp(path, requested->uri)) ||
+          !mapped_line || !mapped_column)
         continue;
       line = mapped_line - 1;
       column = mapped_column - 1;
@@ -1223,6 +1259,8 @@ static DynSpan lsp_expr_definition(DynAstProgram *a, DynAstExpr *e) {
     return a->functions[e->integer].is_anon ? (DynSpan){0} : a->functions[e->integer].name;
   if (e->kind == DYN_EXPR_CALL && e->integer < a->function_count)
     return a->functions[e->integer].name;
+  if (e->kind == DYN_EXPR_ENUM && e->integer < a->variant_count)
+    return a->variants[e->integer].name;
   if (e->kind == DYN_EXPR_FIELD && e->left < a->expression_count) {
     DynType base = a->expressions[e->left].type;
     if (dyn_type_is_pointer(base)) {
@@ -1230,7 +1268,8 @@ static DynSpan lsp_expr_definition(DynAstProgram *a, DynAstExpr *e) {
       if (p < a->pointer_count)
         base = a->pointers[p].pointee;
     }
-    if (dyn_type_is_struct(base)) {
+    if (dyn_type_is_struct(base) &&
+        base - DYN_TYPE_STRUCT_BASE < a->struct_count) {
       DynAstStruct *s = &a->structs[base - DYN_TYPE_STRUCT_BASE];
       if (e->integer < s->field_count)
         return a->fields[s->field_start + (uint32_t)e->integer].name;
@@ -1317,6 +1356,19 @@ bool lsp_origin_identifier(const DynSource *source, DynSpan span,
   return lsp_origin_identifier_indexed(NULL, source, span, origin);
 }
 
+static bool lsp_target_is_type_decl(const DynAstProgram *a, DynSpan target) {
+  for (size_t i = 0; i < a->struct_count; ++i)
+    if (lsp_same_span(a->structs[i].name, target))
+      return true;
+  for (size_t i = 0; i < a->enum_count; ++i)
+    if (lsp_same_span(a->enums[i].name, target))
+      return true;
+  for (size_t i = 0; i < a->alias_count; ++i)
+    if (lsp_same_span(a->aliases[i].name, target))
+      return true;
+  return false;
+}
+
 static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
                                    LspOrigin **origins_out, size_t max_count,
                                    bool *oom) {
@@ -1332,6 +1384,87 @@ static size_t lsp_semantic_origins(LspSemantic *semantic, DynSpan target,
     if (lsp_same_span(lsp_expr_definition(&semantic->ast, e), target) &&
         !lsp_same_span(e->span, target))
       spans[span_count++] = e->span;
+    if (e->kind == DYN_EXPR_STRUCT && dyn_type_is_struct(e->type) &&
+        e->type - DYN_TYPE_STRUCT_BASE < semantic->ast.struct_count) {
+      DynAstStruct *s = &semantic->ast.structs[e->type - DYN_TYPE_STRUCT_BASE];
+      if (s->template_of && s->template_of - 1 < semantic->ast.struct_count)
+        s = &semantic->ast.structs[s->template_of - 1];
+      for (uint32_t k = 0; k < e->item_count && span_count < 4096; ++k) {
+        DynAstItem *it = &semantic->ast.items[e->item_start + k];
+        if (it->name.end_byte <= it->name.start_byte)
+          continue;
+        size_t flen = it->name.end_byte - it->name.start_byte;
+        for (uint32_t f = 0; f < s->field_count; ++f) {
+          DynSpan fn = semantic->ast.fields[s->field_start + f].name;
+          if (lsp_same_span(fn, target) &&
+              fn.end_byte - fn.start_byte == flen &&
+              !memcmp(semantic->source.text + fn.start_byte,
+                      semantic->source.text + it->name.start_byte, flen) &&
+              !lsp_same_span(it->name, target)) {
+            spans[span_count++] = it->name;
+            break;
+          }
+        }
+      }
+    }
+  }
+  /* Struct/enum/type-alias names appear in type annotations, struct literals,
+     and enum paths, which aren't lowered into separate name expressions. */
+  if (lsp_target_is_type_decl(&semantic->ast, target) &&
+      target.end_byte > target.start_byte &&
+      target.end_byte <= semantic->source.length) {
+    const char *tname = semantic->source.text + target.start_byte;
+    size_t tlen = target.end_byte - target.start_byte;
+    size_t prefix = dyn_module_prefix_length(tname, tlen);
+    tname += prefix;
+    tlen -= prefix;
+    for (size_t m = 0; m < semantic->source.map_count && span_count < 4096; ++m) {
+      const char *mpath = semantic->source.maps[m].path;
+      if (!mpath || mpath[0] == '<')
+        continue;
+      size_t mplen = strlen(mpath);
+      if (mplen >= 5 && !strcmp(mpath + mplen - 5, ".dyni"))
+        continue;
+      size_t mstart = semantic->source.maps[m].start;
+      size_t mend = semantic->source.maps[m].end;
+      if (mend <= mstart || mend > semantic->source.length)
+        continue;
+      ExpSnapshot *snap = lsp_parse(semantic->source.text + mstart, mend - mstart);
+      if (!snap)
+        continue;
+      const ExpSnapshotTree *tree = exp_snapshot_tree(snap);
+      DynNode root = dyn_node_root(tree);
+      for (DynNode n = root; !dyn_node_null(n) && span_count < 4096;
+           n = dyn_node_preorder(n, root)) {
+        if (!dyn_node_is(n, EXP_NAME))
+          continue;
+        uint32_t ns = dyn_node_start(n), ne = dyn_node_end(n);
+        if (ne - ns != tlen ||
+            memcmp(semantic->source.text + mstart + ns, tname, tlen))
+          continue;
+        DynNode parent = dyn_node_parent(n);
+        if (!dyn_node_null(parent)) {
+          unsigned pk = dyn_node_kind(parent);
+          if ((pk == SRC_VARIABLE || pk == SRC_STRUCT_MEMBER ||
+               pk == EXP_MEMBER || pk == SRC_FN_PARAM || pk == SRC_FN) &&
+              dyn_node_first(parent).id == n.id)
+            continue;
+          if (pk == EXP_FIELD && dyn_node_first(parent).id != n.id) {
+            /* `mod.MyType` is valid, but `val.MyType` on an expression isn't a type
+               unless it's a qualified struct/enum/type; allow only if parent is
+               inside a type or struct or enum-style capitalized qualifier. */
+            DynNode gp = dyn_node_parent(parent);
+            if (!dyn_node_null(gp) && !dyn_node_is(gp, EXP_FIELD_TYPE) &&
+                !dyn_node_is(gp, EXP_STRUCT) && !dyn_node_is(gp, EXP_FIELD))
+              continue;
+          }
+        }
+        DynSpan found = {(uint32_t)(mstart + ns), (uint32_t)(mstart + ne)};
+        if (!lsp_same_span(found, target))
+          spans[span_count++] = found;
+      }
+      exp_snapshot_release(snap);
+    }
   }
   DynLocationIndex locations = {0};
   if (span_count > 1)
@@ -1679,10 +1812,13 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
         continue;
       uint32_t item_function = incoming ? UINT32_MAX : (uint32_t)call->integer;
       if (incoming) {
-        if (call->integer != target)
+        if (call->integer != target &&
+            !lsp_same_span(semantic.ast.functions[call->integer].name,
+                           semantic.ast.functions[target].name))
           continue;
         for (uint32_t f = 0; f < semantic.ast.function_count; ++f)
-          if (call->span.start_byte >=
+          if (!semantic.ast.functions[f].is_anon &&
+              call->span.start_byte >=
                   semantic.ast.functions[f].span.start_byte &&
               call->span.end_byte <= semantic.ast.functions[f].span.end_byte) {
             item_function = f;
@@ -1719,16 +1855,17 @@ void lsp_call_hierarchy(long id, LspDocument *documents, size_t count,
         end_c = start_c + (call->span.end_byte - call->span.start_byte);
       }
       snprintf(data, data_cap, "%u|%s", item_function, source_uri);
-      at += (size_t)lsp_bounded_printf(body + at, capacity - at,
-                                       "%s{\"%s\":", comma ? "," : "",
-                                       incoming ? "from" : "to");
-      at = lsp_call_item(&semantic, loc_ptr, item_function, data, body,
-                         capacity, at);
+      char item_buf[2048];
+      size_t item_len = lsp_call_item(&semantic, loc_ptr, item_function, data,
+                                      item_buf, sizeof(item_buf), 0);
+      if (!item_len)
+        continue;
       at += (size_t)lsp_bounded_printf(
           body + at, capacity - at,
-          ",\"fromRanges\":[{\"start\":{\"line\":%u,\"character\":%u},\"end\":{"
-          "\"line\":%u,\"character\":%u}}]}",
-          start_l, start_c, end_l, end_c);
+          "%s{\"%s\":%s,\"fromRanges\":[{\"start\":{\"line\":%u,\"character\":"
+          "%u},\"end\":{\"line\":%u,\"character\":%u}}]}",
+          comma ? "," : "", incoming ? "from" : "to", item_buf, start_l,
+          start_c, end_l, end_c);
       comma = true;
     }
     dyn_location_free(&locations);
@@ -2088,8 +2225,21 @@ static void lsp_alias_hover(LspSemantic *semantic, uint32_t index, char *out,
                             size_t capacity) {
   DynAstAlias *alias = &semantic->ast.aliases[index];
   char target[256];
-  lsp_type_format(semantic, alias->target, target,
-                  sizeof(target));
+  if (alias->is_type_set) {
+    size_t tat = 0;
+    target[0] = 0;
+    for (uint32_t k = 0; k < alias->set_count && tat + 4 < sizeof(target); ++k) {
+      char member[128];
+      lsp_type_format(semantic, semantic->ast.type_set_members[alias->set_start + k],
+                      member, sizeof(member));
+      int n = snprintf(target + tat, sizeof(target) - tat, "%s%s",
+                       k ? " | " : "", member);
+      if (n > 0)
+        tat += (size_t)n < sizeof(target) - tat ? (size_t)n : sizeof(target) - tat - 1;
+    }
+  } else {
+    lsp_type_format(semantic, alias->target, target, sizeof(target));
+  }
   const char *aname = semantic->source.text + alias->name.start_byte;
   size_t aname_len = alias->name.end_byte - alias->name.start_byte;
   lsp_unmangle_name(aname, aname_len, &aname, &aname_len);
@@ -2170,7 +2320,7 @@ bool lsp_typed_symbol(LspSemantic *semantic, uint32_t offset, char *hover,
       global = (uint32_t)best->integer;
       declared = a->globals[global].name;
       kind = a->globals[global].is_const ? "const" : "global";
-    } else if (best->kind == DYN_EXPR_FUNCTION &&
+    } else if ((best->kind == DYN_EXPR_FUNCTION || best->kind == DYN_EXPR_CALL) &&
                best->integer < a->function_count) {
       function = (uint32_t)best->integer;
       declared = a->functions[function].is_anon ? (DynSpan){0} : a->functions[function].name;
@@ -2183,92 +2333,109 @@ bool lsp_typed_symbol(LspSemantic *semantic, uint32_t offset, char *hover,
         if (pointer < a->pointer_count)
           base = a->pointers[pointer].pointee;
       }
-      if (dyn_type_is_struct(base)) {
-        DynAstStruct *structure = &a->structs[base - DYN_TYPE_STRUCT_BASE];
-        if (best->integer < structure->field_count)
-          declared =
-              a->fields[structure->field_start + (uint32_t)best->integer].name;
+      if (dyn_type_is_struct(base) &&
+          base - DYN_TYPE_STRUCT_BASE < a->struct_count) {
+        DynAstStruct *s = &a->structs[base - DYN_TYPE_STRUCT_BASE];
+        if (best->integer < s->field_count)
+          declared = a->fields[s->field_start + (uint32_t)best->integer].name;
         kind = "field";
       }
     } else if (best->kind == DYN_EXPR_ENUM && best->integer < a->variant_count) {
       declared = a->variants[best->integer].name;
       kind = "variant";
-    }
-  }
-  if (function == UINT32_MAX && offset < semantic->source.length) {
-    uint32_t start = offset, end = offset;
-    while (start && ((unsigned char)semantic->source.text[start - 1] == '_' ||
-                     isalnum((unsigned char)semantic->source.text[start - 1])))
-      --start;
-    while (end < semantic->source.length &&
-           ((unsigned char)semantic->source.text[end] == '_' ||
-            isalnum((unsigned char)semantic->source.text[end])))
-      ++end;
-    for (size_t i = 0; i < a->function_count; ++i) {
-      DynSpan name = a->functions[i].name;
-      if (name.end_byte - name.start_byte == end - start &&
-          !memcmp(semantic->source.text + name.start_byte,
-                  semantic->source.text + start, end - start)) {
-        function = (uint32_t)i;
-        type = DYN_TYPE_VOID;
-        declared = name;
-        kind = "function";
-        break;
+    } else if (best->kind == DYN_EXPR_STRUCT &&
+               dyn_type_is_struct(best->type) &&
+               best->type - DYN_TYPE_STRUCT_BASE < a->struct_count) {
+      uint32_t sid = best->type - DYN_TYPE_STRUCT_BASE;
+      DynAstStruct *s = &a->structs[sid];
+      if (s->template_of && s->template_of - 1 < a->struct_count) {
+        sid = s->template_of - 1;
+        s = &a->structs[sid];
       }
-    }
-    for (size_t i = 0; i < a->struct_count && structure == UINT32_MAX; ++i) {
-      DynSpan name = a->structs[i].name;
-      if (name.end_byte - name.start_byte == end - start &&
-          !memcmp(semantic->source.text + name.start_byte,
-                  semantic->source.text + start, end - start)) {
-        structure = (uint32_t)i;
-        type = DYN_TYPE_STRUCT_BASE + (DynType)i;
-        declared = name;
+      bool matched_field = false;
+      for (uint32_t k = 0; k < best->item_count; ++k) {
+        DynAstItem *it = &a->items[best->item_start + k];
+        if (offset >= it->name.start_byte && offset < it->name.end_byte) {
+          size_t flen = it->name.end_byte - it->name.start_byte;
+          for (uint32_t f = 0; f < s->field_count; ++f) {
+            DynAstField *fld = &a->fields[s->field_start + f];
+            if (fld->name.end_byte - fld->name.start_byte == flen &&
+                !memcmp(semantic->source.text + fld->name.start_byte,
+                        semantic->source.text + it->name.start_byte, flen)) {
+              type = fld->type;
+              declared = fld->name;
+              kind = "field";
+              matched_field = true;
+              break;
+            }
+          }
+          break;
+        }
+      }
+      if (!matched_field) {
+        structure = sid;
+        declared = s->name;
         kind = "struct";
       }
     }
-    for (size_t i = 0; i < a->enum_count && enumeration == UINT32_MAX; ++i) {
-      DynSpan name = a->enums[i].name;
-      if (name.end_byte - name.start_byte == end - start &&
-          !memcmp(semantic->source.text + name.start_byte,
-                  semantic->source.text + start, end - start)) {
+  }
+  /* Direct declaration-site hits take precedence over raw-spelling fallback. */
+  if (declared.end_byte == 0) {
+    for (size_t i = 0; i < a->function_count && function == UINT32_MAX; ++i)
+      if (offset >= a->functions[i].name.start_byte &&
+          offset < a->functions[i].name.end_byte) {
+        function = (uint32_t)i;
+        type = DYN_TYPE_VOID;
+        declared = a->functions[i].name;
+        kind = "function";
+      }
+    for (size_t i = 0; i < a->struct_count && declared.end_byte == 0; ++i)
+      if (offset >= a->structs[i].name.start_byte &&
+          offset < a->structs[i].name.end_byte) {
+        structure = (uint32_t)i;
+        type = DYN_TYPE_STRUCT_BASE + (DynType)i;
+        declared = a->structs[i].name;
+        kind = "struct";
+      }
+    for (size_t i = 0; i < a->enum_count && declared.end_byte == 0; ++i)
+      if (offset >= a->enums[i].name.start_byte &&
+          offset < a->enums[i].name.end_byte) {
         enumeration = (uint32_t)i;
         type = DYN_TYPE_ENUM_BASE + (DynType)i;
-        declared = name;
+        declared = a->enums[i].name;
         kind = "enum";
       }
-    }
-    for (size_t i = 0; i < a->alias_count && alias == UINT32_MAX; ++i) {
-      DynSpan name = a->aliases[i].name;
-      if (name.end_byte - name.start_byte == end - start &&
-          !memcmp(semantic->source.text + name.start_byte,
-                  semantic->source.text + start, end - start)) {
+    for (size_t i = 0; i < a->alias_count && declared.end_byte == 0; ++i)
+      if (offset >= a->aliases[i].name.start_byte &&
+          offset < a->aliases[i].name.end_byte) {
         alias = (uint32_t)i;
-        type = a->aliases[i].target;
-        declared = name;
+        type = a->aliases[i].is_type_set ? DYN_TYPE_VOID : a->aliases[i].target;
+        declared = a->aliases[i].name;
         kind = "type";
       }
-    }
-    for (size_t i = 0; i < a->global_count && global == UINT32_MAX; ++i) {
-      DynSpan name = a->globals[i].name;
-      if (name.end_byte - name.start_byte == end - start &&
-          !memcmp(semantic->source.text + name.start_byte,
-                  semantic->source.text + start, end - start)) {
+    for (size_t i = 0; i < a->global_count && declared.end_byte == 0; ++i)
+      if (offset >= a->globals[i].name.start_byte &&
+          offset < a->globals[i].name.end_byte) {
         global = (uint32_t)i;
         type = a->globals[i].type;
-        declared = name;
+        declared = a->globals[i].name;
         kind = a->globals[i].is_const ? "const" : "global";
       }
-    }
+    for (size_t i = 0; i < a->field_count && declared.end_byte == 0; ++i)
+      if (offset >= a->fields[i].name.start_byte &&
+          offset < a->fields[i].name.end_byte) {
+        type = a->fields[i].type;
+        declared = a->fields[i].name;
+        kind = "field";
+      }
+    for (size_t i = 0; i < a->variant_count && declared.end_byte == 0; ++i)
+      if (offset >= a->variants[i].name.start_byte &&
+          offset < a->variants[i].name.end_byte) {
+        type = DYN_TYPE_VOID;
+        declared = a->variants[i].name;
+        kind = "variant";
+      }
   }
-  for (size_t i = 0; i < a->function_count && function == UINT32_MAX; ++i)
-    if (offset >= a->functions[i].name.start_byte &&
-        offset < a->functions[i].name.end_byte) {
-      function = (uint32_t)i;
-      type = DYN_TYPE_VOID;
-      declared = a->functions[i].name;
-      kind = "function";
-    }
   for (size_t i = 0; i < a->local_count; ++i)
     if (a->locals[i].name.end_byte > a->locals[i].name.start_byte &&
         offset >= a->locals[i].name.start_byte &&
@@ -2283,6 +2450,88 @@ bool lsp_typed_symbol(LspSemantic *semantic, uint32_t offset, char *hover,
         break;
       }
     }
+  /* Raw-spelling fallback only when neither expression nor declaration resolved
+     (e.g. a type annotation `x: Point`). */
+  if (declared.end_byte == 0 && function == UINT32_MAX &&
+      structure == UINT32_MAX && enumeration == UINT32_MAX &&
+      alias == UINT32_MAX && global == UINT32_MAX &&
+      offset < semantic->source.length) {
+    uint32_t start = offset, end = offset;
+    while (start && ((unsigned char)semantic->source.text[start - 1] == '_' ||
+                     isalnum((unsigned char)semantic->source.text[start - 1])))
+      --start;
+    while (end < semantic->source.length &&
+           ((unsigned char)semantic->source.text[end] == '_' ||
+            isalnum((unsigned char)semantic->source.text[end])))
+      ++end;
+    if (end > start) {
+      for (size_t i = 0; i < a->struct_count && declared.end_byte == 0; ++i) {
+        DynSpan name = a->structs[i].name;
+        const char *sname = semantic->source.text + name.start_byte;
+        size_t slen = name.end_byte - name.start_byte;
+        lsp_unmangle_name(sname, slen, &sname, &slen);
+        if (slen == end - start &&
+            !memcmp(sname, semantic->source.text + start, end - start)) {
+          structure = (uint32_t)i;
+          type = DYN_TYPE_STRUCT_BASE + (DynType)i;
+          declared = name;
+          kind = "struct";
+        }
+      }
+      for (size_t i = 0; i < a->enum_count && declared.end_byte == 0; ++i) {
+        DynSpan name = a->enums[i].name;
+        const char *ename = semantic->source.text + name.start_byte;
+        size_t elen = name.end_byte - name.start_byte;
+        lsp_unmangle_name(ename, elen, &ename, &elen);
+        if (elen == end - start &&
+            !memcmp(ename, semantic->source.text + start, end - start)) {
+          enumeration = (uint32_t)i;
+          type = DYN_TYPE_ENUM_BASE + (DynType)i;
+          declared = name;
+          kind = "enum";
+        }
+      }
+      for (size_t i = 0; i < a->alias_count && declared.end_byte == 0; ++i) {
+        DynSpan name = a->aliases[i].name;
+        const char *aname = semantic->source.text + name.start_byte;
+        size_t alen = name.end_byte - name.start_byte;
+        lsp_unmangle_name(aname, alen, &aname, &alen);
+        if (alen == end - start &&
+            !memcmp(aname, semantic->source.text + start, end - start)) {
+          alias = (uint32_t)i;
+          type = a->aliases[i].is_type_set ? DYN_TYPE_VOID : a->aliases[i].target;
+          declared = name;
+          kind = "type";
+        }
+      }
+      for (size_t i = 0; i < a->function_count && declared.end_byte == 0; ++i) {
+        DynSpan name = a->functions[i].name;
+        const char *fname = semantic->source.text + name.start_byte;
+        size_t flen = name.end_byte - name.start_byte;
+        lsp_unmangle_name(fname, flen, &fname, &flen);
+        if (flen == end - start &&
+            !memcmp(fname, semantic->source.text + start, end - start)) {
+          function = (uint32_t)i;
+          type = DYN_TYPE_VOID;
+          declared = name;
+          kind = "function";
+        }
+      }
+      for (size_t i = 0; i < a->global_count && declared.end_byte == 0; ++i) {
+        DynSpan name = a->globals[i].name;
+        const char *gname = semantic->source.text + name.start_byte;
+        size_t glen = name.end_byte - name.start_byte;
+        lsp_unmangle_name(gname, glen, &gname, &glen);
+        if (glen == end - start &&
+            !memcmp(gname, semantic->source.text + start, end - start)) {
+          global = (uint32_t)i;
+          type = a->globals[i].type;
+          declared = name;
+          kind = a->globals[i].is_const ? "const" : "global";
+        }
+      }
+    }
+  }
   if (type == DYN_TYPE_ERROR)
     return false;
   if (function != UINT32_MAX) {
@@ -2350,6 +2599,13 @@ bool lsp_type_definition_span(LspSemantic *semantic, uint32_t offset,
         break;
       }
     }
+  for (size_t i = 0; i < a->global_count && type == DYN_TYPE_ERROR; ++i)
+    if (a->globals[i].name.end_byte > a->globals[i].name.start_byte &&
+        offset >= a->globals[i].name.start_byte &&
+        offset < a->globals[i].name.end_byte) {
+      type = a->globals[i].type;
+      break;
+    }
   for (int step = 0; step < 8; ++step) {
     if (dyn_type_is_pointer(type) &&
         type - DYN_TYPE_POINTER_BASE < a->pointer_count) {
@@ -2360,6 +2616,10 @@ bool lsp_type_definition_span(LspSemantic *semantic, uint32_t offset,
     } else if (dyn_type_is_array(type) &&
                type - DYN_TYPE_ARRAY_BASE < a->array_count) {
       type = a->arrays[type - DYN_TYPE_ARRAY_BASE].element;
+    } else if (dyn_type_is_enum(type) &&
+               type - DYN_TYPE_ENUM_BASE < a->enum_count &&
+               a->enums[type - DYN_TYPE_ENUM_BASE].is_fallible) {
+      type = a->enums[type - DYN_TYPE_ENUM_BASE].ok_type;
     } else if (dyn_type_is_struct(type) &&
                type - DYN_TYPE_STRUCT_BASE < a->struct_count) {
       DynAstStruct *s = &a->structs[type - DYN_TYPE_STRUCT_BASE];
@@ -2384,14 +2644,16 @@ bool lsp_type_definition_span(LspSemantic *semantic, uint32_t offset,
     uint32_t i = type - DYN_TYPE_ENUM_BASE;
     if (i < a->enum_count) {
       *definition = a->enums[a->enums[i].template_of ? a->enums[i].template_of - 1 : i].name;
-      return true;
+      return definition->end_byte > definition->start_byte;
     }
   }
   return false;
 }
 
-bool lsp_import_definition(LspDocument *document, size_t line, size_t character,
-                           char **uri, size_t *out_line, size_t *out_column,
+bool lsp_import_definition(LspDocument *documents, size_t document_count,
+                           LspDocument *document, size_t line, size_t character,
+                           bool for_signature_help, char **uri,
+                           size_t *out_line, size_t *out_column,
                            size_t *out_length) {
   if (!document || !document->text)
     return false;
@@ -2413,27 +2675,40 @@ bool lsp_import_definition(LspDocument *document, size_t line, size_t character,
   size_t count = lsp_imports(document, imports, LSP_MAX_IMPORTS);
   LspImport *import = NULL;
   char member[128] = {0};
-  for (size_t i = 0; i < count; ++i)
-    if (offset >= imports[i].start && offset <= imports[i].end) {
-      import = &imports[i];
-      break;
-    }
+  if (!for_signature_help) {
+    for (size_t i = 0; i < count; ++i)
+      if (offset >= imports[i].start && offset <= imports[i].end) {
+        import = &imports[i];
+        break;
+      }
+  }
   if (!import) {
     const char *word = NULL;
     size_t length = 0;
-    if (!identifier_at(document->text, line, character, &word, &length) &&
-        !lsp_call_identifier(document->text, line, character, &word, &length))
+    if (for_signature_help) {
+      if (!lsp_call_identifier(document->text, line, character, &word, &length))
+        return false;
+    } else if (!identifier_at(document->text, line, character, &word, &length) &&
+               !lsp_call_identifier(document->text, line, character, &word, &length)) {
       return false;
+    }
+    const char *word_row = word;
+    while (word_row > document->text && word_row[-1] != '\n')
+      --word_row;
+    const char *word_row_end = strchr(word, '\n');
+    if (!word_row_end)
+      word_row_end = word + strlen(word);
     const char *dot = NULL, *member_start = NULL;
     size_t member_length = 0;
-    if (word > row && word[-1] == '.') {
+    if (word > word_row && word[-1] == '.') {
       dot = word - 1;
       member_start = word;
       member_length = length;
-    } else if (word + length < row_end && word[length] == '.') {
+    } else if (!for_signature_help && word + length < word_row_end &&
+               word[length] == '.') {
       dot = word + length;
       member_start = dot + 1;
-      while (member_start + member_length < row_end &&
+      while (member_start + member_length < word_row_end &&
              (isalnum((unsigned char)member_start[member_length]) ||
               member_start[member_length] == '_'))
         ++member_length;
@@ -2441,7 +2716,7 @@ bool lsp_import_definition(LspDocument *document, size_t line, size_t character,
     if (!dot || !member_length || member_length >= sizeof(member))
       return false;
     const char *alias_end = dot, *alias_start = alias_end;
-    while (alias_start > row &&
+    while (alias_start > word_row &&
            (isalnum((unsigned char)alias_start[-1]) || alias_start[-1] == '_'))
       --alias_start;
     for (size_t i = 0; i < count; ++i)
@@ -2470,34 +2745,70 @@ bool lsp_import_definition(LspDocument *document, size_t line, size_t character,
     *out_length = 1;
     return *uri != NULL;
   }
-  DynSources sources = {0};
   bool found = false;
-  if (!dyn_sources_load(NULL, target, &sources))
-    for (size_t i = 0; i < sources.count && !found; ++i) {
-      const char *display = NULL;
-      size_t display_length = 0;
-      if (find_declaration(sources.items[i].text, member, strlen(member),
-                           out_line, out_column, &display, &display_length)) {
-        *uri = lsp_path_uri(sources.items[i].path);
-        *out_length = strlen(member);
-        found = *uri != NULL;
-      }
+  size_t mlen = strlen(member);
+  for (size_t i = 0; i < document_count && !found; ++i) {
+    const char *dpath = lsp_file_path(documents[i].uri);
+    char *ddir = lsp_directory(dpath);
+    bool match = (!strcmp(dpath, target)) || (ddir && !strcmp(ddir, target));
+    free(ddir);
+    if (!match || !documents[i].text)
+      continue;
+    const char *display = NULL;
+    size_t display_length = 0;
+    if (lsp_document_find_declaration(&documents[i], member, mlen, out_line,
+                                      out_column, &display, &display_length)) {
+      *uri = strdup(documents[i].uri);
+      *out_length = mlen;
+      found = *uri != NULL;
     }
-  dyn_sources_free(&sources);
+  }
+  if (!found) {
+    DynSources sources = {0};
+    if (!dyn_sources_load(NULL, target, &sources))
+      for (size_t i = 0; i < sources.count && !found; ++i) {
+        bool is_open = false;
+        for (size_t j = 0; j < document_count; ++j)
+          if (!strcmp(lsp_file_path(documents[j].uri), sources.items[i].path)) {
+            is_open = true;
+            break;
+          }
+        if (is_open)
+          continue;
+        const char *display = NULL;
+        size_t display_length = 0;
+        if (find_declaration(sources.items[i].text, member, mlen,
+                             out_line, out_column, &display, &display_length)) {
+          *uri = lsp_path_uri(sources.items[i].path);
+          *out_length = mlen;
+          found = *uri != NULL;
+        }
+      }
+    dyn_sources_free(&sources);
+  }
   free(target);
   return found;
 }
 
-void lsp_import_hover_text(const char *path, size_t line, char *out,
+void lsp_import_hover_text(LspDocument *documents, size_t document_count,
+                           const char *path, size_t line, char *out,
                            size_t capacity) {
   if (!capacity)
     return;
   out[0] = 0;
-  char *text = lsp_read_source(path);
+  char *owned = NULL;
+  const char *text = NULL;
+  for (size_t i = 0; i < document_count; ++i)
+    if (!strcmp(lsp_file_path(documents[i].uri), path) && documents[i].text) {
+      text = documents[i].text;
+      break;
+    }
+  if (!text)
+    text = owned = lsp_read_source(path);
   if (!text)
     return;
   ExpSnapshot *tree = lsp_parse(text, strlen(text));
-  LspDocument disk = {.text = text};
+  LspDocument disk = {.text = (char *)text};
   lsp_document_lines(&disk);
   for (DynNode wrapper = dyn_node_first(dyn_node_root(exp_snapshot_tree(tree)));
        !dyn_node_null(wrapper); wrapper = dyn_node_next(wrapper)) {
@@ -2577,8 +2888,11 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
           if (j < doc_count && used_doc + 1 < capacity)
             out[used_doc++] = '\n';
           size_t n = (size_t)(row_end - row);
-          if (used_doc + n >= capacity)
+          if (used_doc + n >= capacity) {
             n = capacity - used_doc - 1;
+            while (n > 0 && ((unsigned char)row[n] & 0xC0u) == 0x80u)
+              --n;
+          }
           memcpy(out + used_doc, row, n);
           used_doc += n;
         }
@@ -2589,7 +2903,7 @@ void lsp_import_hover_text(const char *path, size_t line, char *out,
   }
   free(disk.line_starts);
   exp_snapshot_release(tree);
-  free(text);
+  free(owned);
   /* A module with platform files names the targets it serves. */
   const char *slash = strrchr(path, '/');
   if (!slash || (size_t)(slash - path) >= 4096)

@@ -787,8 +787,10 @@ DynAnalysisSnapshot *dyn_analysis_cache_put(
   entry->snapshot = calloc(1, sizeof(*entry->snapshot));
   if (entry->snapshot)
     entry->snapshot->references = 1;
+  struct stat root_stat;
+  bool root_is_file = stat(root, &root_stat) == 0 && !S_ISDIR(root_stat.st_mode);
   if (!entry->root || !entry->snapshot ||
-      !analysis_directory_add(&entry->inv, root, false))
+      !analysis_directory_add(&entry->inv, root, root_is_file))
     goto fail;
   for (size_t i = 0; i < dependencies->count; ++i)
     if (!analysis_directory_add(&entry->inv, dependencies->items[i].path, true))

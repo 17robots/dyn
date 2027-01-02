@@ -233,10 +233,13 @@ bool lsp_typed_symbol(LspSemantic *semantic, uint32_t offset, char *hover,
                       size_t capacity, DynSpan *definition);
 bool lsp_type_definition_span(LspSemantic *semantic, uint32_t offset,
                               DynSpan *definition);
-bool lsp_import_definition(LspDocument *document, size_t line, size_t character,
-                           char **uri, size_t *out_line, size_t *out_column,
+bool lsp_import_definition(LspDocument *documents, size_t document_count,
+                           LspDocument *document, size_t line, size_t character,
+                           bool for_signature_help, char **uri,
+                           size_t *out_line, size_t *out_column,
                            size_t *out_length);
-void lsp_import_hover_text(const char *path, size_t line, char *out,
+void lsp_import_hover_text(LspDocument *documents, size_t document_count,
+                           const char *path, size_t line, char *out,
                            size_t capacity);
 
 /* server */

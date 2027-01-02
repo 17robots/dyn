@@ -13,6 +13,26 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.105
+
+Preview 105 fixes a broad set of `dyn lsp` bugs across navigation, semantic rename, completion, code actions, test files, and protocol compliance; adds narrow-width (`u8`/`i8`/`u16`/`i16`) SIMD, checked 32-bit multiply (`VP_MULO`), and full AArch64 NEON checked-vectorization parity; decouples `region_stats` in the runtime to shrink region-using binaries by another ~4–8 KiB; and adds `dyn test --json` plus `.gitattributes` scaffolding in `dyn init`/`dyn new`.
+
+- **Language Server (`dyn lsp`) audit & fixes (`src/lsp_server.c`, `src/lsp_navigation.c`, `src/lsp_analysis.c`, `src/lsp_completion.c`, `src/lsp_actions.c`, `src/lsp_document.c`, `src/lsp_wire.h`, `src/analysis_cache.c`, `tests/lsp-regressions.py`):**
+  - Fix `lsp_typed_symbol` raw-spelling fallback hijacking local variables, fields, enum variants, and calls (`DYN_EXPR_CALL`, `DYN_EXPR_STRUCT` field names, and declaration-site hits now resolve before any fallback).
+  - Fix `textDocument/rename` & `references` for `struct`, `enum`, `type` aliases, enum variants (`DYN_EXPR_ENUM`), and struct literal fields (`Point{ x: 1 }`), reject keywords and missing `newName` with `-32602` instead of falling through to `references`, and reject numbers and `dyn.dcf` in `prepareRename`.
+  - Include open `*_test.dyn` files and unsaved open buffers in LSP semantic analysis (`context.include_tests`), fix standalone `.dyn` cache hits in `dyn_analysis_cache_put`, eliminate false `unused-use` warnings on qualified struct literals (`mod.Point{...}`), and fix `EXP_PUBLIC` detection for unused diagnostics.
+  - Fix `#` builtin completion to emit `textEdit` replacing `#` (eliminating `##` double-hash insertion), support multi-import lines, multiline/generic struct literals, innermost closure scopes, `catch` bindings, and reachable `errdefer`/`catch` snippets.
+  - Fix `callHierarchy` malformed JSON on anonymous/prelude callees, `textDocument/formatting` negative-index underflow, `codeAction` URI/range extraction under alphabetically ordered JSON keys, `didChange` `"range": null`, `signatureHelp` on imported/generic calls and nested `fn` parameter types, multi-line hover fences, UTF-8-safe doc comment truncation, dirty-diagnostics recovery after `DYN_WORK_LIMIT`, and LSP `workspaceFolders`/`didSave`/`shutdown`/`exit` protocol handling.
+- **Narrow-width SIMD, checked 32-bit multiply & AArch64 NEON parity (`src/backend/ssa_internal.h`, `src/backend/ssa_loop.c`, `src/backend/ssa_emit_x86.c`, `src/backend/ssa_a64.c`, `tests/checked-vec-and-strip.py`):**
+  - Auto-vectorize widening `u8`/`i8`/`u16`/`i16` → `i64`/`u64` checked reductions (`VP_LOAD_S8`/`U8`/`S16`/`U16`) and native 8-bit/16-bit element-wise loops (wrapping + checked `+`/`-` with SIMD overflow bail-out) on x86-64 (SSE2/SSE4.1/AVX2) and AArch64 NEON.
+  - Add checked 32-bit multiply auto-vectorization (`VP_MULO`) on x86-64 SSE4.1/AVX2 and AArch64 NEON with exact high-half overflow detection and scalar bail-out before stores.
+  - Port widening checked reductions (`w32_sum_guard`) and element-wise checked `VP_ADDO`/`VP_SUBO`/`VP_MULO` (`ovf_bail`) to AArch64 NEON, verified under `qemu-aarch64`.
+- **Leaner region-using binaries (`runtime/support/region.dyn`):**
+  - Decouple `region_stats` behind a nil-by-default function-pointer hook installed only by `dyn_region_set_stats`, allowing `link_elf.c` to GC `region_stats` (4 KiB `.bss`), `region_stat_*`, and `dyn_region_bytes_eq` when `--region-stats` is unused (`sieve`/`sort`/`hashmap` 69.7 KiB → 39.7 KiB unstripped, 32.9 KiB with `--strip`).
+- **Multi-agent & CLI ergonomics (`src/main.c`, `src/cli.c`, `src/package.c`, `tests/init-command.py`):**
+  - Add `--json` to `dyn test` (including `--cached` and all-cached fast path) for structured machine-readable test reports.
+  - Scaffold `.gitattributes` (`*.dyn merge=dyn`) in `dyn init` / `dyn new` alongside `.gitignore` (preserving existing files).
+
 ## 0.1.0-preview.104
 
 Preview 104 brings major release binary-size reductions (up to 63% smaller with `--strip`, bringing small CLIs to 16.9 KiB alongside C), closes the remaining scalar loop gap on `sieve` (1.01× Clang `-O3`, 0.97× GCC `-O3`), unlocks auto-vectorization for idiomatic checked integer loops, extends scalar unrolling, and updates benchmark/merge-driver tooling.

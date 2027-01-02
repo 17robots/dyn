@@ -4,11 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.104
+## Release 0.1.0-preview.105
 
-- **Binary size reductions & `--strip` (`src/backend/driver.c`, `src/link_elf.c`, `src/link_macho.c`, `src/cli.c`, `src/ir.c`, `std/console/streams.dyn`, `core/io/io.dyn`, `core/fmt/fmt.dyn`):** - Add `--strip` to `dyn build` across ELF (omitting `.symtab`, `.strtab`, and non-`SHF_ALLOC` debug sections), Mach-O (omitting local symbols and STABS), and external linkers, hashed cleanly into build cache keys.
-- **Backend loop alignment, bool load-test fusion, checked integer auto-vectorization & scalar unrolling (`src/backend/ssa_driver.c`, `src/backend/ssa_late_opt.c`, `src/backend/ssa_emit_x86.c`, `src/backend/ssa_loop.c`, `tests/checked-vec-and-strip.py`):** - Fix `ssa_loop_alignment` for rotated latch-top loops so NOP padding lands before backward jump targets (never inside the loop), cutting `sieve` runtime by ~10% to 109.2 ms (1.01× Clang `-O3`, 0.97× GCC `-O3`).
-- **Benchmark & multi-agent repo hygiene (`tools/bench/o3-baseline.py`, `.gitattributes`):** - Update `tools/bench/o3-baseline.py` from pre-101 `#alloc([]T, n)` to `#alloc_many(T, n)`.
+- **Language Server (`dyn lsp`) audit & fixes (`src/lsp_server.c`, `src/lsp_navigation.c`, `src/lsp_analysis.c`, `src/lsp_completion.c`, `src/lsp_actions.c`, `src/lsp_document.c`, `src/lsp_wire.h`, `src/analysis_cache.c`, `tests/lsp-regressions.py`):** - Fix `lsp_typed_symbol` raw-spelling fallback hijacking local variables, fields, enum variants, and calls (`DYN_EXPR_CALL`, `DYN_EXPR_STRUCT` field names, and declaration-site hits now resolve before any fallback).
+- **Narrow-width SIMD, checked 32-bit multiply & AArch64 NEON parity (`src/backend/ssa_internal.h`, `src/backend/ssa_loop.c`, `src/backend/ssa_emit_x86.c`, `src/backend/ssa_a64.c`, `tests/checked-vec-and-strip.py`):** - Auto-vectorize widening `u8`/`i8`/`u16`/`i16` → `i64`/`u64` checked reductions (`VP_LOAD_S8`/`U8`/`S16`/`U16`) and native 8-bit/16-bit element-wise loops (wrapping + checked `+`/`-` with SIMD overflow bail-out) on x86-64 (SSE2/SSE4.1/AVX2) and AArch64 NEON.
+- **Leaner region-using binaries (`runtime/support/region.dyn`):** - Decouple `region_stats` behind a nil-by-default function-pointer hook installed only by `dyn_region_set_stats`, allowing `link_elf.c` to GC `region_stats` (4 KiB `.bss`), `region_stat_*`, and `dyn_region_bytes_eq` when `--region-stats` is unused (`sieve`/`sort`/`hashmap` 69.7 KiB → 39.7 KiB unstripped, 32.9 KiB with `--strip`).
+- **Multi-agent & CLI ergonomics (`src/main.c`, `src/cli.c`, `src/package.c`, `tests/init-command.py`):** - Add `--json` to `dyn test` (including `--cached` and all-cached fast path) for structured machine-readable test reports.
 
 ## Language lexicon
 

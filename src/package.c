@@ -2196,8 +2196,9 @@ int dyn_init_command(int argc, char **argv) {
   char *src_path = joined(dir, src_name);
   char *test_path = joined(dir, test_name);
   char *ignore_path = joined(dir, ".gitignore");
-  if (!manifest_path || !src_path || !test_path || !ignore_path) {
-    free(manifest_path); free(src_path); free(test_path); free(ignore_path);
+  char *attrs_path = joined(dir, ".gitattributes");
+  if (!manifest_path || !src_path || !test_path || !ignore_path || !attrs_path) {
+    free(manifest_path); free(src_path); free(test_path); free(ignore_path); free(attrs_path);
     fprintf(stderr, "error: out of memory\n");
     return 2;
   }
@@ -2297,6 +2298,8 @@ int dyn_init_command(int argc, char **argv) {
   static const char gitignore_content[] =
       "/deps/\n"
       "/build/\n";
+  static const char gitattributes_content[] =
+      "*.dyn merge=dyn\n";
   const char *selected_src = lib ? lib_content : (web ? web_main_content : main_content);
   const char *selected_test = lib ? lib_test_content : (web ? web_test_content : main_test_content);
   if (!write_text_file(manifest_path, dcf_content) ||
@@ -2308,9 +2311,15 @@ int dyn_init_command(int argc, char **argv) {
     if (!write_text_file(ignore_path, gitignore_content)) goto done;
     wrote_ignore = true;
   }
+  bool wrote_attrs = false;
+  if (!path_exists(attrs_path)) {
+    if (!write_text_file(attrs_path, gitattributes_content)) goto done;
+    wrote_attrs = true;
+  }
   printf("initialized %s module in %s:\n", lib ? "library" : "executable", dir);
   printf("  %s\n  %s\n  %s\n", manifest_path, src_path, test_path);
   if (wrote_ignore) printf("  %s\n", ignore_path);
+  if (wrote_attrs) printf("  %s\n", attrs_path);
   puts("\nNext steps:");
   if (strcmp(dir, ".") != 0) printf("  cd %s\n", dir);
   if (!lib) puts("  dyn run");
@@ -2318,6 +2327,7 @@ int dyn_init_command(int argc, char **argv) {
   status = 0;
 done:
   free(manifest_path);
+  free(attrs_path);
   free(src_path);
   free(test_path);
   free(ignore_path);

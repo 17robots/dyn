@@ -172,6 +172,7 @@ region_large_cached_bytes: u64
 region_va_cached_count: u64
 region_stats_lock: u64
 region_stats_enabled: u64
+region_stats_hook: fn(u64, *RegionHeader, usize)
 region_total_allocs: u64
 region_total_bytes: u64
 region_stats: [region_stat_slots]RegionStat
@@ -580,70 +581,74 @@ fn region_stat_find_locked(label_ptr: *const u8, label_len: usize) usize {
   return region_stat_slots
 }
 
-fn region_stat_enter(h: *RegionHeader) {
-  if region_stats_enabled == 0 { return }
+fn region_stats_dispatch(kind: u64, h: *RegionHeader, arg: usize) {
   region_stats_acquire()
-  idx := region_stat_find_locked(h.label_ptr, h.label_len)
-  if idx < region_stat_slots {
-    region_stats[idx].entries += 1
+  if kind == 1 {
+    idx := region_stat_find_locked(h.label_ptr, h.label_len)
+    if idx < region_stat_slots {
+      region_stats[idx].entries += 1
+    }
+  } else if kind == 2 {
+    used := #cast(u64, h.used)
+    allocs := h.allocs
+    idx := region_stat_find_locked(h.label_ptr, h.label_len)
+    if idx < region_stat_slots {
+      region_stats[idx].total_bytes += used
+      region_stats[idx].allocs += allocs
+      if used > region_stats[idx].peak_bytes {
+        region_stats[idx].peak_bytes = used
+      }
+    }
+  } else if kind == 3 {
+    idx := region_stat_find_locked(h.label_ptr, h.label_len)
+    if idx < region_stat_slots {
+      region_stats[idx].os_maps += 1
+    }
+  } else if kind == 4 {
+    idx := region_stat_find_locked(h.label_ptr, h.label_len)
+    if idx < region_stat_slots {
+      region_stats[idx].resizes += 1
+    }
+  } else if kind == 5 {
+    region_total_allocs += 1
+    region_total_bytes += #cast(u64, arg)
+  } else if kind == 6 {
+    region_total_bytes += #cast(u64, arg)
   }
   region_stats_release()
 }
 
+fn region_stat_enter(h: *RegionHeader) {
+  hook := region_stats_hook
+  if hook != nil { hook(1, h, 0) }
+}
+
 fn region_stat_leave(h: *RegionHeader) {
-  if region_stats_enabled == 0 { return }
-  used := #cast(u64, h.used)
-  allocs := h.allocs
-  region_stats_acquire()
-  idx := region_stat_find_locked(h.label_ptr, h.label_len)
-  if idx < region_stat_slots {
-    region_stats[idx].total_bytes += used
-    region_stats[idx].allocs += allocs
-    if used > region_stats[idx].peak_bytes {
-      region_stats[idx].peak_bytes = used
-    }
-  }
-  region_stats_release()
+  hook := region_stats_hook
+  if hook != nil { hook(2, h, 0) }
 }
 
 fn region_record_alloc(h: *RegionHeader, size: usize) {
   h.used += size
   h.allocs += 1
-  if region_stats_enabled != 0 {
-    region_stats_acquire()
-    region_total_allocs += 1
-    region_total_bytes += #cast(u64, size)
-    region_stats_release()
-  }
+  hook := region_stats_hook
+  if hook != nil { hook(5, h, size) }
 }
 
 fn region_record_growth(h: *RegionHeader, delta: usize) {
   h.used += delta
-  if region_stats_enabled != 0 {
-    region_stats_acquire()
-    region_total_bytes += #cast(u64, delta)
-    region_stats_release()
-  }
+  hook := region_stats_hook
+  if hook != nil { hook(6, h, delta) }
 }
 
 fn region_stat_os_map(h: *RegionHeader) {
-  if region_stats_enabled == 0 { return }
-  region_stats_acquire()
-  idx := region_stat_find_locked(h.label_ptr, h.label_len)
-  if idx < region_stat_slots {
-    region_stats[idx].os_maps += 1
-  }
-  region_stats_release()
+  hook := region_stats_hook
+  if hook != nil { hook(3, h, 0) }
 }
 
 fn region_stat_resize(h: *RegionHeader) {
-  if region_stats_enabled == 0 { return }
-  region_stats_acquire()
-  idx := region_stat_find_locked(h.label_ptr, h.label_len)
-  if idx < region_stat_slots {
-    region_stats[idx].resizes += 1
-  }
-  region_stats_release()
+  hook := region_stats_hook
+  if hook != nil { hook(4, h, 0) }
 }
 
 fn region_alloc_small_chunk() *RegionBlock {
@@ -2063,6 +2068,11 @@ pub fn dyn_region_total_bytes() u64 {
 
 pub fn dyn_region_set_stats(enabled: u64) {
   region_stats_enabled = enabled
+  if enabled != 0 {
+    region_stats_hook = region_stats_dispatch
+  } else {
+    region_stats_hook = nil
+  }
 }
 
 fn region_write_str(s: str) {

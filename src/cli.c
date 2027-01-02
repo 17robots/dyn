@@ -32,7 +32,7 @@ void dyn_cli_help(const char *command) {
   if (command && *command) {
     if (!strcmp(command, "init")) {
       puts("Usage: dyn init [--lib | --web] [directory]\n\n"
-           "Create a starter Dyn project (dyn.dcf, main.dyn, main_test.dyn, .gitignore).\n"
+           "Create a starter Dyn project (dyn.dcf, main.dyn, main_test.dyn, .gitignore, .gitattributes).\n"
            "Options: --lib (library module with lib.dyn and lib_test.dyn)\n"
            "         --web (starter HTTP server using std/net/http and evented.listen_router)");
       return;
@@ -110,7 +110,7 @@ void dyn_cli_help(const char *command) {
            "Discover and run test_* functions (including *_test.dyn; default '.').\n"
            "Use './...' or '-r'/'--recursive' to discover and run all test modules under a directory.\n"
            "Options: -r, --recursive  --filter <substring>  --jobs <1..256>  --nocapture  --verbose\n"
-           "         --cached (or DYN_TEST_CACHE=1)  --no-cache  --overlay <target>=<file>  --overlay-dir <dir>\n"
+           "         --json  --cached (or DYN_TEST_CACHE=1)  --no-cache  --overlay <target>=<file>  --overlay-dir <dir>\n"
            "         --seed <n>  --watch  --update  --release  --check-memory  --race  --strict");
       return;
     }
@@ -685,8 +685,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     fprintf(stderr, "error: --vet is only supported by fix\n");
     return 2;
   }
-  if (o->docs_json && strcmp(o->command, "docs")) {
-    fprintf(stderr, "error: --json is only supported by docs\n");
+  if (o->docs_json && strcmp(o->command, "docs") && strcmp(o->command, "test")) {
+    fprintf(stderr, "error: --json is only supported by docs and test\n");
     return 2;
   }
   if ((o->query_symbol || o->query_callers || o->query_file || o->query_body) && strcmp(o->command, "query")) {
@@ -769,7 +769,7 @@ static void emit_bash_completions(void) {
   fputs("    check) COMPREPLY=( $(compgen -W \"--strict --watch --target --targets --all-targets --diagnostics --quiet --verbose --timings --no-cache -h --help\" -- \"${cur}\") ) ;;\n"
         "    fix) COMPREPLY=( $(compgen -W \"--vet --dry-run --target --targets --all-targets --quiet -h --help\" -- \"${cur}\") ) ;;\n"
         "    vet) COMPREPLY=( $(compgen -W \"--raw --caps --strict --watch --target --diagnostics --quiet -h --help\" -- \"${cur}\") ) ;;\n"
-        "    test) COMPREPLY=( $(compgen -W \"-r --recursive --filter --jobs --nocapture --seed --watch --update --release --check-memory --race --strict --quiet --verbose -h --help\" -- \"${cur}\") ) ;;\n"
+        "    test) COMPREPLY=( $(compgen -W \"-r --recursive --filter --jobs --nocapture --json --cached --seed --watch --update --release --check-memory --race --strict --quiet --verbose -h --help\" -- \"${cur}\") ) ;;\n"
         "    bench) COMPREPLY=( $(compgen -W \"--filter --iterations --budget --update --quiet --verbose -h --help\" -- \"${cur}\") ) ;;\n"
         "    fuzz) COMPREPLY=( $(compgen -W \"--filter --iterations --seed --release --check-memory --race --quiet --verbose -h --help\" -- \"${cur}\") ) ;;\n"
         "    fmt) COMPREPLY=( $(compgen -W \"-r --recursive --check --diff --stdin -h --help\" -- \"${cur}\") ) ;;\n"

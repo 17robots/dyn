@@ -642,10 +642,12 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
   uint32_t bases = w[0], sums_at = w[8], inputs_at = w[9], ops = w[3], step = w[16], counter_step = w[17];
   uint32_t bytes = w[18] & 0xff, lanes = 16 / bytes;
   bool wide = bytes == 8, integer = w[18] >> 8 & 1;
-  uint32_t size = wide ? 3u << 10 : 2u << 10; /* .2d or .4s in ld/st */
+  bool w32_sum_guard = (w[18] >> 12) & 1, ovf_bail = (w[18] >> 13) & 1;
+  uint32_t esz = bytes == 8 ? 3u : bytes == 4 ? 2u : bytes == 2 ? 1u : 0u;
+  uint32_t size = esz << 10; /* .16b/.8h/.4s/.2d in ld/st */
   const uint32_t *stride = w + 4, *scale = w + 12, *program = w + VP_HEADER;
-  size_t skips[2 + VP_MAX_BASES + VP_MAX_BASES * VP_MAX_BASES]; unsigned skip_count = 0;
-  unsigned skip_kinds[2 + VP_MAX_BASES + VP_MAX_BASES * VP_MAX_BASES];
+  size_t skips[4 + VP_MAX_SUMS + VP_MAX_BASES + VP_MAX_BASES * VP_MAX_BASES]; unsigned skip_count = 0;
+  unsigned skip_kinds[4 + VP_MAX_SUMS + VP_MAX_BASES + VP_MAX_BASES * VP_MAX_BASES];
   a64s_add_immediate(ctx, 8, A64_FP, (int32_t)ssa_aux(e->s, &e->s->values[v->a]));
   a64_word(ctx, 0xf9400000u | 0u << 10 | 8u << 5 | 16u);                  /* ldr x16, [x8] */
   a64_word(ctx, 0xf9400000u | 1u << 10 | 8u << 5 | 10u);                  /* ldr x10, [x8, 8] */
@@ -657,9 +659,31 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
     a64s_immediate(ctx, 17, counter_step);
     a64_word(ctx, 0x9ac00800u | 17u << 16 | 10u << 5 | 10u);             /* udiv */
   }
-  if (wide) a64_word(ctx, 0x92400000u | 63u << 16 | 62u << 10 | 10u << 5 | 11u); /* and x11, x10, ~1 */
-  else a64_word(ctx, 0x92400000u | 62u << 16 | 61u << 10 | 10u << 5 | 11u);      /* and x11, x10, ~3 */
+  uint32_t log2_lanes = 4u - esz;
+  a64_word(ctx, 0x92400000u | (64u - log2_lanes) << 16 | (63u - log2_lanes) << 10 | 10u << 5 | 11u); /* and x11, x10, -lanes */
   skip_kinds[skip_count] = 0xff; skips[skip_count++] = a64s_later(ctx);   /* cbz x11 */
+  if (w32_sum_guard) {
+    /* Widening <=32->64 checked sum guard: N_vec < 2^30 and init_sum in safe range. */
+    a64s_immediate(ctx, 16, UINT64_C(0x40000000));
+    a64_word(ctx, 0xeb00001fu | 16u << 16 | 11u << 5);                    /* cmp x11, 2^30 */
+    skip_kinds[skip_count] = 2; skips[skip_count++] = a64s_later(ctx);    /* b.hs */
+    for (uint32_t j = 0; j < ops; ++j) {
+      const uint32_t *o = program + VP_WORDS * j;
+      if (o[0] != VP_SUM || !(o[5] & 48u)) continue;
+      a64_word(ctx, 0xf9400000u | (sums_at + 8 * o[4]) / 8 << 10 | 8u << 5 | 16u);
+      if (o[5] & 16u) {
+        a64s_immediate(ctx, 17, UINT64_C(0x4000000000000000));
+        a64_word(ctx, 0x8b000000u | 17u << 16 | 16u << 5 | 16u);          /* add x16, x16, 2^62 */
+        a64s_immediate(ctx, 17, UINT64_C(0x8000000000000000));
+        a64_word(ctx, 0xeb00001fu | 17u << 16 | 16u << 5);                /* cmp x16, 2^63 */
+        skip_kinds[skip_count] = 8; skips[skip_count++] = a64s_later(ctx); /* b.hi */
+      } else {
+        a64s_immediate(ctx, 17, UINT64_C(0x8000000000000000));
+        a64_word(ctx, 0xeb00001fu | 17u << 16 | 16u << 5);                /* cmp x16, 2^63 */
+        skip_kinds[skip_count] = 2; skips[skip_count++] = a64s_later(ctx); /* b.hs */
+      }
+    }
+  }
   for (uint32_t k = 0; k < w[10]; ++k) {
     a64_word(ctx, 0xf9400000u | 0u << 10 | 8u << 5 | 16u);
     a64_word(ctx, 0x8b000000u | 11u << 16 | 16u << 5 | 16u);             /* add x16, x16, x11 */
@@ -707,11 +731,19 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
     unsigned d = a64vp_reg(o[1]);
     if (o[0] == VP_CONST) {
       a64s_immediate(ctx, 16, wide ? (uint64_t)o[3] << 32 | o[5] : o[5]);
-      a64_word(ctx, (wide ? 0x4e080c00u : 0x4e040c00u) | 16u << 5 | d);  /* dup d, x16/w16 */
+      a64_word(ctx, 0x4e000c00u | (bytes << 16) | 16u << 5 | d);          /* dup d, x16/w16 */
     } else if (o[0] == VP_BCAST) {
-      if (wide) a64_word(ctx, 0xfd400000u | (inputs_at + 8 * o[4]) / 8 << 10 | 8u << 5 | d);
-      else a64_word(ctx, 0xbd400000u | (inputs_at + 4 * o[4]) / 4 << 10 | 8u << 5 | d);
-      a64_word(ctx, (wide ? 0x4e080400u : 0x4e040400u) | d << 5 | d);    /* dup d, d[0] */
+      if (bytes == 1) {
+        a64_word(ctx, 0x39400000u | (inputs_at + o[4]) << 10 | 8u << 5 | 16u); /* ldrb w16 */
+        a64_word(ctx, 0x4e010c00u | 16u << 5 | d);                        /* dup d.16b, w16 */
+      } else if (bytes == 2) {
+        a64_word(ctx, 0x79400000u | (inputs_at + 2 * o[4]) / 2 << 10 | 8u << 5 | 16u); /* ldrh w16 */
+        a64_word(ctx, 0x4e020c00u | 16u << 5 | d);                        /* dup d.8h, w16 */
+      } else {
+        if (wide) a64_word(ctx, 0xfd400000u | (inputs_at + 8 * o[4]) / 8 << 10 | 8u << 5 | d);
+        else a64_word(ctx, 0xbd400000u | (inputs_at + 4 * o[4]) / 4 << 10 | 8u << 5 | d);
+        a64_word(ctx, (wide ? 0x4e080400u : 0x4e040400u) | d << 5 | d);   /* dup d, d[0] */
+      }
     } else if (o[0] == VP_SUM && integer) {
       unsigned rkind = (o[5] >> 2) & 3u;
       if (wide) a64_word(ctx, 0xfd400000u | (sums_at + 8 * o[4]) / 8 << 10 | 8u << 5 | d); /* ldr d: low 64 bits, rest zero */
@@ -727,11 +759,98 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
       a64_word(ctx, 0x4e181c00u | 17u << 5 | d);                         /* ins d.d[1], x17 */
     }
   }
+  size_t bails[2 * VP_MAX_OPS]; unsigned bail_count = 0;
+  unsigned bail_conds[2 * VP_MAX_OPS];
   size_t loop = ctx->text.n;
   for (uint32_t j = 0; j < ops; ++j) {
     const uint32_t *o = program + VP_WORDS * j;
     unsigned d = a64vp_reg(o[1]), x = a64vp_reg(o[2]), y = a64vp_reg(o[3]), base = o[4];
     switch (o[0]) {
+    case VP_LOAD_S8: case VP_LOAD_U8: case VP_LOAD_S16: case VP_LOAD_U16: case VP_LOAD_S32: case VP_LOAD_U32: {
+      bool is_s = o[0] == VP_LOAD_S8 || o[0] == VP_LOAD_S16 || o[0] == VP_LOAD_S32;
+      uint32_t xtl = is_s ? 0x0f00a400u : 0x2f00a400u;
+      a64vp_address(ctx, base, scale[base]);
+      if (o[0] == VP_LOAD_S32 || o[0] == VP_LOAD_U32) {
+        a64_word(ctx, 0xfd400000u | 16u << 5 | d);                        /* ldr d, [x16] */
+        a64_word(ctx, xtl | 0x20u << 16 | d << 5 | d);                    /* sxtl/uxtl .2d, .2s */
+      } else if (o[0] == VP_LOAD_S16 || o[0] == VP_LOAD_U16) {
+        a64_word(ctx, 0xbd400000u | 16u << 5 | d);                        /* ldr s, [x16] */
+        a64_word(ctx, xtl | 0x10u << 16 | d << 5 | d);                    /* sxtl/uxtl .4s, .4h */
+        a64_word(ctx, xtl | 0x20u << 16 | d << 5 | d);                    /* sxtl/uxtl .2d, .2s */
+      } else {
+        a64_word(ctx, 0x79400000u | 16u << 5 | 17u);                      /* ldrh w17, [x16] */
+        a64_word(ctx, 0x1e270000u | 17u << 5 | d);                        /* fmov s_d, w17 */
+        a64_word(ctx, xtl | 0x08u << 16 | d << 5 | d);                    /* sxtl/uxtl .8h, .8b */
+        a64_word(ctx, xtl | 0x10u << 16 | d << 5 | d);                    /* sxtl/uxtl .4s, .4h */
+        a64_word(ctx, xtl | 0x20u << 16 | d << 5 | d);                    /* sxtl/uxtl .2d, .2s */
+      }
+      break;
+    }
+    case VP_ADDO: case VP_SUBO: {
+      bool is_add = o[0] == VP_ADDO, is_signed = o[5] != 0;
+      uint32_t aop = (is_add ? 0x4e208400u : 0x6e208400u) | esz << 22;
+      a64_word(ctx, aop | y << 16 | x << 5 | d);                          /* add/sub d, x, y */
+      if (is_signed) {
+        if (is_add) {
+          a64_word(ctx, 0x6e201c00u | d << 16 | x << 5 | 28u);            /* eor v28, x, d */
+          a64_word(ctx, 0x6e201c00u | d << 16 | y << 5 | 29u);            /* eor v29, y, d */
+        } else {
+          a64_word(ctx, 0x6e201c00u | y << 16 | x << 5 | 28u);            /* eor v28, x, y */
+          a64_word(ctx, 0x6e201c00u | d << 16 | x << 5 | 29u);            /* eor v29, x, d */
+        }
+        a64_word(ctx, 0x4e201c00u | 29u << 16 | 28u << 5 | 28u);          /* and v28, v28, v29 */
+      } else if (is_add) {
+        a64_word(ctx, 0x4e201c00u | y << 16 | x << 5 | 28u);              /* and v28, x, y */
+        a64_word(ctx, 0x4ea01c00u | y << 16 | x << 5 | 29u);              /* orr v29, x, y */
+        a64_word(ctx, 0x4e601c00u | d << 16 | 29u << 5 | 29u);            /* bic v29, v29, d */
+        a64_word(ctx, 0x4ea01c00u | 29u << 16 | 28u << 5 | 28u);          /* orr v28, v28, v29 */
+      } else {
+        a64_word(ctx, 0x4e601c00u | x << 16 | y << 5 | 28u);              /* bic v28, y, x (~x & y) */
+        a64_word(ctx, 0x6e201c00u | y << 16 | x << 5 | 29u);              /* eor v29, x, y */
+        a64_word(ctx, 0x4e601c00u | 29u << 16 | d << 5 | 29u);            /* bic v29, d, (x ^ y) */
+        a64_word(ctx, 0x4ea01c00u | 29u << 16 | 28u << 5 | 28u);          /* orr v28, v28, v29 */
+      }
+      if (bytes == 8) {
+        a64_word(ctx, 0x6e004000u | 28u << 16 | 28u << 5 | 29u);          /* ext v29, v28, v28, #8 */
+        a64_word(ctx, 0x4ea01c00u | 29u << 16 | 28u << 5 | 28u);          /* orr v28, v28, v29 */
+        a64_word(ctx, 0x9e660000u | 28u << 5 | 16u);                      /* fmov x16, d28 */
+        a64_word(ctx, 0xf100001fu | 16u << 5);                            /* cmp x16, #0 */
+      } else if (bytes == 4) {
+        a64_word(ctx, 0x4eb1a800u | 28u << 5 | 28u);                      /* sminv s28, v28.4s */
+        a64_word(ctx, 0x1e260000u | 28u << 5 | 16u);                      /* fmov w16, s28 */
+        a64_word(ctx, 0x7100001fu | 16u << 5);                            /* cmp w16, #0 */
+      } else if (bytes == 2) {
+        a64_word(ctx, 0x4e71a800u | 28u << 5 | 28u);                      /* sminv h28, v28.8h */
+        a64_word(ctx, 0x0e022c00u | 28u << 5 | 16u);                      /* smov w16, v28.h[0] */
+        a64_word(ctx, 0x7100001fu | 16u << 5);                            /* cmp w16, #0 */
+      } else {
+        a64_word(ctx, 0x4e31a800u | 28u << 5 | 28u);                      /* sminv b28, v28.16b */
+        a64_word(ctx, 0x0e012c00u | 28u << 5 | 16u);                      /* smov w16, v28.b[0] */
+        a64_word(ctx, 0x7100001fu | 16u << 5);                            /* cmp w16, #0 */
+      }
+      if (bail_count < 2 * VP_MAX_OPS) { bail_conds[bail_count] = 11; bails[bail_count++] = a64s_later(ctx); } /* b.lt */
+      break;
+    }
+    case VP_MULO: {
+      bool is_signed = o[5] != 0;
+      a64_word(ctx, 0x4ea09c00u | y << 16 | x << 5 | d);                  /* mul d.4s, x.4s, y.4s */
+      if (is_signed) {
+        a64_word(ctx, 0x0ea0c000u | y << 16 | x << 5 | 29u);              /* smull v29.2d, x.2s, y.2s */
+        a64_word(ctx, 0x4ea0c000u | y << 16 | x << 5 | 30u);              /* smull2 v30.2d, x.4s, y.4s */
+        a64_word(ctx, 0x4e805800u | 30u << 16 | 29u << 5 | 28u);          /* uzp2 v28.4s, v29.4s, v30.4s */
+        a64_word(ctx, 0x4f210400u | d << 5 | 31u);                        /* sshr v31.4s, d.4s, #31 */
+        a64_word(ctx, 0x6e201c00u | 31u << 16 | 28u << 5 | 28u);          /* eor v28.16b, v28, v31 */
+      } else {
+        a64_word(ctx, 0x2ea0c000u | y << 16 | x << 5 | 29u);              /* umull v29.2d, x.2s, y.2s */
+        a64_word(ctx, 0x6ea0c000u | y << 16 | x << 5 | 30u);              /* umull2 v30.2d, x.4s, y.4s */
+        a64_word(ctx, 0x4e805800u | 30u << 16 | 29u << 5 | 28u);          /* uzp2 v28.4s, v29.4s, v30.4s */
+      }
+      a64_word(ctx, 0x6eb0a800u | 28u << 5 | 28u);                        /* umaxv s28, v28.4s */
+      a64_word(ctx, 0x1e260000u | 28u << 5 | 16u);                        /* fmov w16, s28 */
+      a64_word(ctx, 0x7100001fu | 16u << 5);                              /* cmp w16, #0 */
+      if (bail_count < 2 * VP_MAX_OPS) { bail_conds[bail_count] = 1; bails[bail_count++] = a64s_later(ctx); } /* b.ne */
+      break;
+    }
     case VP_LOAD:
       a64vp_address(ctx, base, scale[base]);
       if (stride[base] == bytes) a64_word(ctx, 0x4c407000u | size | 16u << 5 | d); /* ld1 */
@@ -772,9 +891,8 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
     case VP_ADD: case VP_SUB: case VP_MUL: case VP_DIV: {
       static const uint32_t codes[] = {0x4e20d400u, 0x4ea0d400u, 0x6e20dc00u, 0x6e20fc00u};
       if (integer) {
-        /* .4s, or .2d for 64-bit lanes (which never multiply). */
-        uint32_t code = o[0] == VP_ADD ? (wide ? 0x4ee08400u : 0x4ea08400u) : o[0] == VP_SUB ? (wide ? 0x6ee08400u : 0x6ea08400u) :
-                        o[0] == VP_MUL ? 0x4ea09c00u : 0;
+        uint32_t code = o[0] == VP_ADD ? (0x4e208400u | esz << 22) : o[0] == VP_SUB ? (0x6e208400u | esz << 22) :
+                        o[0] == VP_MUL ? (0x4e209c00u | esz << 22) : 0;
         a64_word(ctx, code | y << 16 | x << 5 | d);
         break;
       }
@@ -789,7 +907,8 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
     case VP_SHL: case VP_SHR: case VP_SAR: {
       unsigned sh = o[5];
       if (sh == 0) { a64vp_copy(ctx, d, x); break; }
-      uint32_t imm = o[0] == VP_SHL ? ((wide ? 64u : 32u) + sh) : ((wide ? 128u : 64u) - sh);
+      uint32_t bits = 8u * bytes;
+      uint32_t imm = o[0] == VP_SHL ? (bits + sh) : (2u * bits - sh);
       uint32_t base_op = o[0] == VP_SHL ? 0x4f005400u : o[0] == VP_SHR ? 0x6f000400u : 0x4f000400u;
       a64_word(ctx, base_op | (imm & 0x7fu) << 16 | x << 5 | d);
       break;
@@ -849,6 +968,18 @@ static void a64s_vloop(SsaEmit *e, SsaValue *v) {
   a64_word(ctx, 0x91000000u | (lanes * step) << 10 | 9u << 5 | 9u);      /* add x9, x9, lanes * step */
   a64_word(ctx, 0xeb00001fu | 10u << 16 | 9u << 5);                      /* cmp x9, x10 */
   a64s_back(ctx, loop, 3);                                                /* b.lo */
+  if (ovf_bail && bail_count) {
+    size_t done_ok = a64s_later(ctx);
+    for (unsigned b = 0; b < bail_count; ++b)
+      a64s_conditional(ctx, bails[b], ctx->text.n, bail_conds[b]);
+    a64_word(ctx, 0xf9400000u | 2u << 10 | 8u << 5 | 16u);                /* ldr x16, [x8, 16] */
+    a64_word(ctx, 0xcb000000u | 16u << 16 | 9u << 5 | 11u);               /* sub x11, x9, x16 */
+    if (step > 1) {
+      a64s_immediate(ctx, 17, step);
+      a64_word(ctx, 0x9ac00800u | 17u << 16 | 11u << 5 | 11u);            /* udiv x11, x11, step */
+    }
+    a64_patch(ctx, done_ok, ctx->text.n);
+  }
   a64_word(ctx, 0xf9000000u | 2u << 10 | 8u << 5 | 9u);                  /* str x9, [x8, 16] */
   if (counter_step > 1) {
     a64s_immediate(ctx, 17, counter_step);
