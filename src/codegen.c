@@ -253,7 +253,7 @@ static int link_coff(const char *runtime, const char *support, const char *const
    stub, then moves it into place. */
 static int link_macho(const char *runtime, const char *support, const char *const *objects, size_t object_count,
                       const char *const *link_inputs, size_t link_input_count, const char *temporary,
-                      const char *output_path, bool shared, bool verbose, const DynTarget *target) {
+                      const char *output_path, bool shared, bool strip, bool verbose, const DynTarget *target) {
   char system_stub[4096];
   bool stub = dyn_host_runtime_file("libSystem.tbd", system_stub, sizeof(system_stub));
   const char **inputs = calloc(object_count + link_input_count + 3, sizeof(*inputs));
@@ -282,7 +282,7 @@ static int link_macho(const char *runtime, const char *support, const char *cons
   char runpath_name[4096];
   const char *base = strrchr(output_path, '/');
   snprintf(runpath_name, sizeof(runpath_name), "@rpath/%s", base ? base + 1 : output_path);
-  DynMachOOptions options = {.shared = shared, .entry = "_dyn_start", .install_name = ios ? runpath_name : output_path,
+  DynMachOOptions options = {.shared = shared, .strip = strip, .entry = "_dyn_start", .install_name = ios ? runpath_name : output_path,
                              .platform = simulator ? 7u : ios ? 2u : 1u, .minimum = ios ? 0x000d0000u : 0};
   int status = dyn_link_macho(inputs, count, temporary, &options);
   free(inputs);
@@ -450,7 +450,7 @@ int dyn_link_executable_objects(const DynContext *context,
       supported = dyn_link_macho_supported(link_inputs[i]);
     if (supported)
       return link_macho(runtime, support, object_paths, object_count, link_inputs, link_input_count,
-                        temporary, output_path, false, verbose, dyn_context_target(context));
+                        temporary, output_path, false, context->strip, verbose, dyn_context_target(context));
   }
   /* Linux executables link in-process. */
   bool bare = !strcmp(dyn_context_target(context)->kernel, "none");
@@ -487,6 +487,7 @@ int dyn_link_executable_objects(const DynContext *context,
        vector table from address zero. */
     bool cortex_m = !strcmp(dyn_context_target(context)->arch, "thumbv7em");
     DynLinkOptions options = {.pie = pie,
+                              .strip = context->strip,
                               .entry = "_start",
                               .interpreter = dyn_context_target(context)->dynamic_linker,
                               .base = nucleo ? 0x08000000u : bare && !cortex_m ? 0x80000000u : 0, .bare = bare,
@@ -579,11 +580,13 @@ int dyn_link_executable_objects(const DynContext *context,
   } else if (windows) {
     arguments[argument_count++] = "-mi386pep";
     arguments[argument_count++] = "--gc-sections";
+    if (context->strip) arguments[argument_count++] = "-s";
     arguments[argument_count++] = "--entry=dyn_start";
     arguments[argument_count++] = "--subsystem";
     arguments[argument_count++] = "console";
   } else {
     arguments[argument_count++] = "--gc-sections";
+    if (context->strip) arguments[argument_count++] = "-s";
     if (pie) {
       arguments[argument_count++] = "-pie";
       if (!dynamic) arguments[argument_count++] = "--no-dynamic-linker";
@@ -837,7 +840,7 @@ int dyn_link_shared(const DynContext *context, const char *object_path,
     const char *object = object_path;
     if (supported)
       return link_macho(assembly, support, &object, 1, link_inputs, link_input_count, temporary, output_path,
-                        true, verbose, dyn_context_target(context));
+                        true, context->strip, verbose, dyn_context_target(context));
   }
   if (!strcmp(dyn_context_target(context)->kernel, "linux") &&
       !(external && !strcmp(external, "external"))) {
@@ -862,7 +865,7 @@ int dyn_link_shared(const DynContext *context, const char *object_path,
       }
       /* Android's loader wants a DT_SONAME: the library's file name. */
       const char *file = strrchr(output_path, '/');
-      DynLinkOptions options = {.shared = true};
+      DynLinkOptions options = {.shared = true, .strip = context->strip};
       if (!strcmp(dyn_context_target(context)->libc, "bionic")) {
         options.soname = file ? file + 1 : output_path;
         options.android_api = DYN_ANDROID_API;

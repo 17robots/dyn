@@ -2655,7 +2655,7 @@ static int execute_command(DynOptions *options, const char *compiler) {
   }
   if (is_command(options, "fuzz"))
     options->optimization.fuzz_cov = true;
-  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_raw = options->vet_raw, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strict_syntax = true, .fix_pass = options->fix_pass};
+  DynContext context = {.diagnostic = options->fix_pass ? silent_diagnostic : NULL, .work = options->max_work ? &work : NULL, .target = selected_target, .optimization = &options->optimization, .runtime_support = options->runtime_support, .json_diagnostics = options->json_diagnostics, .vet = vet, .vet_raw = options->vet_raw, .vet_findings = &vet_findings, .vet_casts = vet ? &vet_casts : NULL, .timings = options->timings, .strip = options->strip, .strict_syntax = true, .fix_pass = options->fix_pass};
   if (is_command(options, "help")) {
     dyn_cli_help(options->input);
     return 0;

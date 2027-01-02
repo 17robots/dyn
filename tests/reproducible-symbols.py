@@ -127,7 +127,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-repro-a-') as first, tempfile.Tempo
         assert obj_a == obj_b, (tag, set(obj_a) ^ set(obj_b))
         assert {'parts.greet.hello', 'other.greet.hello', 'main'} <= set(obj_a), (tag, obj_a)
         assert not any(s.startswith('dyn_m') for s in exe_a), (tag, [s for s in exe_a if s.startswith('dyn_m')])
-        assert 'std.console.println' in exe_a, tag
+        assert ('std.console.println' in exe_a if tag == 'debug' else 'std.console.println_plain' in exe_a or 'std.console.println' in exe_a), tag
         if tag == 'debug':
             assert 'core.math.min.u32' in exe_a and 'parts.greet.pick.([]const u8)' in exe_a, [s for s in exe_a if 'pick' in s]
     assert outputs[(a, 'release')][2].read_bytes() == outputs[(b, 'release')][2].read_bytes()

@@ -69,12 +69,32 @@ static bool literal_rehash(BackendContext *ctx, size_t capacity) {
   free(ctx->strings); ctx->strings = grown; ctx->string_capacity = capacity;
   return true;
 }
+void rodata_record_chunk(BackendContext *ctx, size_t offset, size_t size, uint32_t align) {
+  if (!ctx->runtime_support || ctx->rodata.failed) return;
+  while (ctx->rodata_chunk_count && ctx->rodata_chunks[ctx->rodata_chunk_count - 1].offset >= offset)
+    --ctx->rodata_chunk_count;
+  if (ctx->rodata_chunk_count == ctx->rodata_chunk_capacity) {
+    size_t next = ctx->rodata_chunk_capacity ? ctx->rodata_chunk_capacity * 2 : 256;
+    void *grown = realloc(ctx->rodata_chunks, next * sizeof(*ctx->rodata_chunks));
+    if (!grown) return;
+    ctx->rodata_chunks = grown;
+    ctx->rodata_chunk_capacity = next;
+  }
+  size_t idx = ctx->rodata_chunk_count++;
+  ctx->rodata_chunks[idx].offset = (uint32_t)offset;
+  ctx->rodata_chunks[idx].size = (uint32_t)size;
+  ctx->rodata_chunks[idx].align = align ? align : 1u;
+}
 size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_t hash) {
   if (!length) return 0;
   if (ctx->shard) return shard_piece(ctx, s, length, 1, false);
   if (2 * (ctx->string_count + 1) > ctx->string_capacity) {
     size_t capacity = ctx->string_capacity ? 2 * ctx->string_capacity : 1024;
-    if (!literal_rehash(ctx, capacity)) return literal_store(ctx, s, length);
+    if (!literal_rehash(ctx, capacity)) {
+      size_t at = literal_store(ctx, s, length);
+      rodata_record_chunk(ctx, at, length, 1);
+      return at;
+    }
   }
   size_t mask = ctx->string_capacity - 1, j = (size_t)hash & mask;
   for (; ctx->strings[j].length; j = (j + 1) & mask) {
@@ -87,6 +107,7 @@ size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_
   if (!ctx->rodata.failed) {
     static const char nul = 0;
     literal_store(ctx, &nul, 1);
+    rodata_record_chunk(ctx, at, length + 1, 1);
   }
   if (!ctx->rodata.failed) {
     ctx->strings[j].offset = at;
@@ -113,7 +134,9 @@ size_t rodata_words(BackendContext *ctx, const char *bytes, size_t length) {
   if (ctx->shard) return shard_piece(ctx, bytes, length, 4, true);
   static const char zeros[4] = {0};
   if (ctx->rodata.n & 3) literal_store(ctx, zeros, 4 - (ctx->rodata.n & 3));
-  return literal_store(ctx, bytes, length);
+  size_t at = literal_store(ctx, bytes, length);
+  rodata_record_chunk(ctx, at, length, 4);
+  return at;
 }
 bool grow_relocations(Elf64_Rela **items, size_t *capacity) {
   size_t next = *capacity ? *capacity * 2 : 4096;
@@ -2301,7 +2324,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
 
   for (size_t i=0;i<ir->global_count;++i) ctx->global_symbols[i]=ctx->global_live[i]?(unsigned)ctx->runtime_base++:0;
   /* Reserve byte 0 of .rodata as NUL so empty cstr "" at offset 0 is terminated. */
-  { static const char nul = 0; literal_store(ctx, &nul, 1); }
+  { static const char nul = 0; literal_store(ctx, &nul, 1); rodata_record_chunk(ctx, 0, 1, 1); }
   bool literals = constant_literals(ctx, ir);
   free(ctx->expression_live); ctx->expression_live = NULL;
   if (!literals) { dyn_location_free(&locations); return false; }
@@ -2731,12 +2754,18 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     if (!ok) backend_report(ctx, "native backend: failed to write object\n");
     goto done;
   }
-  /* Split runtime_support ELF objects into per-function .text sections so
-     linkers can garbage-collect unused helpers (race_access, fmod, trace_*). */
+  /* Split runtime_support ELF objects into per-function .text, per-global .bss,
+     and per-literal .rodata sections so linkers can garbage-collect unused
+     helpers, globals (region_shards, memory_text), and error strings. */
   struct { size_t begin, size; unsigned sym; } split_funcs[1024];
   size_t split_count = 0;
+  struct { uint32_t size, align; unsigned sym; } split_bss[512];
+  size_t split_bss_count = 0;
+  bool split_bss_ok = false;
+  bool split_rodata = false;
+  size_t split_ro_count = 0;
   bool split_text = source->context.runtime_support && !ctx->dwarf && !ctx->t32 && !ctx->rv32 && !ctx->rv64 &&
-                    !ctx->initializer_symbol && !ctx->dll_entry_symbol;
+                    !ctx->initializer_symbol && !ctx->dll_entry_symbol && !ctx->profile_generate && !ctx->placed_count;
   if (split_text) {
     for (size_t i = 0; i < ir->function_count; ++i) {
       if (!ctx->function_live[i] || ir->functions[i].foreign) continue;
@@ -2757,11 +2786,118 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       if (!found) split_text = false;
     }
   }
+  if (split_text && ctx->globals_data.n) {
+    split_bss_ok = true;
+    for (size_t i = 0; i < ir->global_count; ++i) {
+      if (!ctx->global_live[i] || ir->globals[i].foreign) continue;
+      unsigned sym = ctx->global_symbols[i];
+      if (!sym || symbols[sym].st_shndx != 8) continue;
+      if (!symbols[sym].st_size || split_bss_count >= 512) { split_bss_ok = false; break; }
+      uint32_t gsz = 0, ga = 0;
+      if (!layout(ir, ir->globals[i].type, &gsz, &ga, 0)) { split_bss_ok = false; break; }
+      uint32_t g_align = global_storage_alignment(ir->globals[i].type, gsz, ga, ir->globals[i].alignment);
+      split_bss[split_bss_count].size = (uint32_t)symbols[sym].st_size;
+      split_bss[split_bss_count].align = g_align ? g_align : 1u;
+      split_bss[split_bss_count].sym = sym;
+      ++split_bss_count;
+    }
+    if (split_bss_ok) {
+      size_t total_bss_syms = 0;
+      for (size_t s_i = 0; s_i < ctx->runtime_base + ctx->runtime_count; ++s_i)
+        if (symbols[s_i].st_shndx == 8) ++total_bss_syms;
+      if (!split_bss_count || total_bss_syms != split_bss_count) split_bss_ok = false;
+    }
+    if (!split_bss_ok) split_bss_count = 0;
+  }
+  if (split_text && ctx->rodata.n && ctx->rodata_chunk_count > 1) {
+    while (ctx->rodata_chunk_count && ctx->rodata_chunks[ctx->rodata_chunk_count - 1].offset >= ctx->rodata.n)
+      --ctx->rodata_chunk_count;
+    split_ro_count = ctx->rodata_chunk_count;
+    size_t max_secs = 15 + 2 * split_count + split_bss_count + split_ro_count + 3;
+    if (split_ro_count > 1 && max_secs < 0xff00u) {
+      split_rodata = true;
+      for (size_t s_i = 2; split_rodata && s_i < ctx->runtime_base + ctx->runtime_count; ++s_i)
+        if (symbols[s_i].st_shndx == 2) split_rodata = false;
+      Elf64_Rela *groups[4] = {ctx->relocations, ctx->constant_relocations, ctx->data_relocations, ctx->tdata_relocations};
+      size_t gcounts[4] = {ctx->relocation_count, ctx->constant_relocation_count, ctx->data_relocation_count, ctx->tdata_relocation_count};
+      for (unsigned g = 0; split_rodata && g < 4; ++g) {
+        for (size_t r = 0; r < gcounts[g]; ++r) {
+          if (ELF64_R_SYM(groups[g][r].r_info) != 1) continue;
+          unsigned rtype = (unsigned)ELF64_R_TYPE(groups[g][r].r_info);
+          int64_t target = -1;
+          if (!ctx->a64) {
+            if (rtype == R_X86_64_PC32) target = groups[g][r].r_addend + 4;
+            else if (rtype == R_X86_64_64) target = groups[g][r].r_addend;
+          } else {
+            if (rtype == R_AARCH64_ABS64 || rtype == R_AARCH64_ADR_PREL_PG_HI21 ||
+                rtype == R_AARCH64_ADD_ABS_LO12_NC || rtype == 278 || rtype == 284 ||
+                rtype == 285 || rtype == 286 || rtype == 299)
+              target = groups[g][r].r_addend;
+          }
+          if (target < 0 || (uint64_t)target >= ctx->rodata.n) { split_rodata = false; break; }
+          size_t lo = 0, hi = split_ro_count;
+          while (lo + 1 < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (ctx->rodata_chunks[mid].offset <= (uint64_t)target) lo = mid;
+            else hi = mid;
+          }
+          if ((uint64_t)target < ctx->rodata_chunks[lo].offset ||
+              (uint64_t)target >= (uint64_t)ctx->rodata_chunks[lo].offset + ctx->rodata_chunks[lo].size) {
+            split_rodata = false; break;
+          }
+        }
+      }
+    }
+    if (!split_rodata) split_ro_count = 0;
+  }
+  uint16_t bss_sec_base = (uint16_t)(15 + 2 * split_count);
+  uint16_t ro_sec_base = (uint16_t)(bss_sec_base + split_bss_count);
+  if (split_rodata) {
+    unsigned sym_total = (unsigned)(ctx->runtime_base + ctx->runtime_count);
+    unsigned first = ctx->first_global;
+    Elf64_Sym *grown = calloc(sym_total + split_ro_count, sizeof(*grown));
+    if (!grown) { split_rodata = false; split_ro_count = 0; }
+    else {
+      memcpy(grown, symbols, first * sizeof(*symbols));
+      for (size_t c = 0; c < split_ro_count; ++c)
+        grown[first + c] = (Elf64_Sym){.st_info = ELF64_ST_INFO(STB_LOCAL, STT_SECTION),
+                                       .st_shndx = (Elf64_Half)(ro_sec_base + c)};
+      memcpy(grown + first + split_ro_count, symbols + first, (sym_total - first) * sizeof(*symbols));
+      free(symbols); symbols = grown;
+      Elf64_Rela *groups[4] = {ctx->relocations, ctx->constant_relocations, ctx->data_relocations, ctx->tdata_relocations};
+      size_t gcounts[4] = {ctx->relocation_count, ctx->constant_relocation_count, ctx->data_relocation_count, ctx->tdata_relocation_count};
+      for (unsigned g = 0; g < 4; ++g) {
+        for (size_t r = 0; r < gcounts[g]; ++r) {
+          unsigned sym = (unsigned)ELF64_R_SYM(groups[g][r].r_info);
+          unsigned rtype = (unsigned)ELF64_R_TYPE(groups[g][r].r_info);
+          if (sym == 1) {
+            int64_t target = (!ctx->a64 && rtype == R_X86_64_PC32) ? groups[g][r].r_addend + 4 : groups[g][r].r_addend;
+            size_t lo = 0, hi = split_ro_count;
+            while (lo + 1 < hi) {
+              size_t mid = lo + (hi - lo) / 2;
+              if (ctx->rodata_chunks[mid].offset <= (uint64_t)target) lo = mid;
+              else hi = mid;
+            }
+            groups[g][r].r_info = ELF64_R_INFO(first + (unsigned)lo, rtype);
+            groups[g][r].r_addend -= (int64_t)ctx->rodata_chunks[lo].offset;
+          } else if (sym >= first) {
+            groups[g][r].r_info = ELF64_R_INFO(sym + (unsigned)split_ro_count, rtype);
+          }
+        }
+      }
+      for (size_t f = 0; f < split_count; ++f)
+        if (split_funcs[f].sym >= first) split_funcs[f].sym += (unsigned)split_ro_count;
+      for (size_t b = 0; b < split_bss_count; ++b)
+        if (split_bss[b].sym >= first) split_bss[b].sym += (unsigned)split_ro_count;
+      ctx->runtime_base += split_ro_count;
+      ctx->first_global += (unsigned)split_ro_count;
+    }
+  }
   /* Keep the extra terminator after .bss so later section-name offsets stay fixed. */
   size_t debug_name=sizeof("\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0.data\0.rela.data\0")-1;
   const char section_names[] = "\0.text\0.rodata\0.rela.text\0.symtab\0.strtab\0.shstrtab\0.note.GNU-stack\0.bss\0\0.init_array\0.rela.init_array\0.data.rel.ro\0.rela.data.rel.ro\0.data\0.rela.data\0" ".debug_info\0.rela.debug_info\0.debug_abbrev\0.rela.debug_abbrev\0.debug_line\0.rela.debug_line\0.debug_frame\0.rela.debug_frame\0.debug_loc\0.rela.debug_loc\0";
   bool has_tls = ctx->tdata_image.n > 0 || ctx->tbss_size > 0;
-  uint16_t tls_sec_base = split_text ? (uint16_t)(15 + 2 * split_count) : (uint16_t)((ctx->dwarf ? 15 + 2 * BACKEND_DWARF_SECTION_COUNT : 15) + 2 * ctx->placed_count);
+  uint16_t tls_sec_base = split_text ? (uint16_t)(ro_sec_base + split_ro_count) : (uint16_t)((ctx->dwarf ? 15 + 2 * BACKEND_DWARF_SECTION_COUNT : 15) + 2 * ctx->placed_count);
   uint16_t shnum = (uint16_t)(tls_sec_base + (has_tls ? 3 : 0));
   /* Section names: the fixed ones, then each placed section and its .rela, then TLS sections. */
   size_t names_size = sizeof(section_names) + (has_tls ? sizeof(".tdata\0.rela.tdata\0.tbss") : 0);
@@ -2800,6 +2936,8 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   size_t symbytes = (ctx->runtime_base + ctx->runtime_count) * sizeof(*symbols);
   size_t relbytes = split_text ? 0 : ctx->relocation_count * sizeof(*ctx->relocations);
   size_t main_text_size = split_text ? 0 : ctx->text.n;
+  size_t main_rodata_size = split_rodata ? 0 : ctx->rodata.n;
+  size_t main_bss_size = split_bss_ok ? 0 : ctx->globals_data.n;
   size_t text_section_align = (ctx->rv32||ctx->t32)?4:ctx->text_aligned_64?64:(ctx->a64||ctx->rv64)?4:16;
   if (ctx->text_align > text_section_align) text_section_align = ctx->text_align;
   size_t rodata_section_align = ctx->rodata_align > 16 ? ctx->rodata_align : 16;
@@ -2814,9 +2952,9 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
     .sh_flags=SHF_ALLOC|SHF_EXECINSTR, .sh_offset=sizeof(h), .sh_size=main_text_size,
     .sh_addralign=text_section_align};
   sh[2] = (Elf64_Shdr){.sh_name=7, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC,
-    .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=ctx->rodata.n, .sh_addralign=rodata_section_align};
+    .sh_offset=(sizeof(h)+main_text_size+15)&~(size_t)15, .sh_size=main_rodata_size, .sh_addralign=rodata_section_align};
   sh[3] = (Elf64_Shdr){.sh_name=15, .sh_type=SHT_RELA,
-    .sh_offset=align8(sh[2].sh_offset+ctx->rodata.n), .sh_size=relbytes,
+    .sh_offset=align8(sh[2].sh_offset+main_rodata_size), .sh_size=relbytes,
     .sh_link=4, .sh_info=1, .sh_addralign=8, .sh_entsize=sizeof(*ctx->relocations)};
   sh[4] = (Elf64_Shdr){.sh_name=26, .sh_type=SHT_SYMTAB,
     .sh_offset=sh[3].sh_offset+relbytes, .sh_size=symbytes,
@@ -2829,7 +2967,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   /* The linker must preserve preferred global storage alignment, including
      after ELF32 conversion. Object offsets alone do not align section bases. */
   sh[8]=(Elf64_Shdr){.sh_name=68,.sh_type=SHT_NOBITS,.sh_flags=SHF_ALLOC|SHF_WRITE,
-    .sh_offset=(sh[6].sh_offset+names_size+15)&~(size_t)15,.sh_size=ctx->globals_data.n,.sh_addralign=bss_section_align};
+    .sh_offset=(sh[6].sh_offset+names_size+15)&~(size_t)15,.sh_size=main_bss_size,.sh_addralign=bss_section_align};
   unsigned init_word=backend_pointer_bits/8;
   sh[9]=(Elf64_Shdr){.sh_name=74,.sh_type=SHT_INIT_ARRAY,.sh_flags=SHF_ALLOC|SHF_WRITE,
     .sh_offset=sh[8].sh_offset,.sh_size=ctx->initializer_symbol?init_word:0,.sh_addralign=init_word,.sh_entsize=init_word};
@@ -2863,6 +3001,21 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
       sh[sec + 1] = (Elf64_Shdr){.sh_name=15, .sh_type=SHT_RELA, .sh_offset=cursor,
         .sh_size=rc * sizeof(Elf64_Rela), .sh_link=4, .sh_info=sec, .sh_addralign=8, .sh_entsize=sizeof(Elf64_Rela)};
       cursor += sh[sec + 1].sh_size;
+    }
+    for (size_t b = 0; b < split_bss_count; ++b) {
+      unsigned sec = (unsigned)(bss_sec_base + b);
+      sh[sec] = (Elf64_Shdr){.sh_name=68, .sh_type=SHT_NOBITS, .sh_flags=SHF_ALLOC|SHF_WRITE,
+        .sh_offset=cursor, .sh_size=split_bss[b].size, .sh_addralign=split_bss[b].align};
+      symbols[split_bss[b].sym].st_shndx = (Elf64_Half)sec;
+      symbols[split_bss[b].sym].st_value = 0;
+    }
+    for (size_t c = 0; c < split_ro_count; ++c) {
+      unsigned sec = (unsigned)(ro_sec_base + c);
+      size_t align = ctx->rodata_chunks[c].align ? ctx->rodata_chunks[c].align : 1u;
+      cursor = (cursor + align - 1) & ~(align - 1);
+      sh[sec] = (Elf64_Shdr){.sh_name=7, .sh_type=SHT_PROGBITS, .sh_flags=SHF_ALLOC,
+        .sh_offset=cursor, .sh_size=ctx->rodata_chunks[c].size, .sh_addralign=align};
+      cursor += ctx->rodata_chunks[c].size;
     }
   }
   for (unsigned i=0;ctx->dwarf && i<BACKEND_DWARF_SECTION_COUNT;++i) {
@@ -2968,7 +3121,7 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
   if (!data) { free(sh); free(shstr); goto done; }
   memcpy(data, &h, sizeof(h));
   if (main_text_size) memcpy(data+sh[1].sh_offset, ctx->text.data, main_text_size);
-  if (ctx->rodata.n) memcpy(data+sh[2].sh_offset, ctx->rodata.data, ctx->rodata.n);
+  if (main_rodata_size) memcpy(data+sh[2].sh_offset, ctx->rodata.data, main_rodata_size);
   if (relbytes) memcpy(data+sh[3].sh_offset, ctx->relocations, relbytes);
   memcpy(data+sh[4].sh_offset, symbols, symbytes); memcpy(data+sh[5].sh_offset, strings, names);
   memcpy(data+sh[6].sh_offset, shstr, names_size);
@@ -3003,6 +3156,11 @@ static bool emit_object(BackendContext *ctx, const DynSource *source, const DynI
           memcpy(data + sh[sec + 1].sh_offset + out++ * sizeof(rel), &rel, sizeof(rel));
         }
       }
+    }
+    for (size_t c = 0; c < split_ro_count; ++c) {
+      unsigned sec = (unsigned)(ro_sec_base + c);
+      if (ctx->rodata_chunks[c].size)
+        memcpy(data + sh[sec].sh_offset, ctx->rodata.data + ctx->rodata_chunks[c].offset, ctx->rodata_chunks[c].size);
     }
   }
   for (unsigned i=0;ctx->dwarf && i<BACKEND_DWARF_SECTION_COUNT;++i) {
@@ -3184,7 +3342,7 @@ bool backend_object_target_mode(const DynSource *source, const DynIrProgram *ir,
   }
   backend_dwarf_free(ctx->dwarf);
   free(ctx->dwarf_types);
-  free(ctx->text.data); free(ctx->rodata.data); free(ctx->globals_data.data); free(ctx->constants_data.data);
+  free(ctx->text.data); free(ctx->rodata.data); free(ctx->rodata_chunks); free(ctx->globals_data.data); free(ctx->constants_data.data);
   free(ctx->cold_text.data); free(ctx->cold_relocations); free(ctx->cold_patches); free(ctx->function_order);
   free(ctx->data_image.data); free(ctx->data_relocations);
   free(ctx->tdata_image.data); free(ctx->tdata_relocations);

@@ -119,7 +119,7 @@ typedef struct {
 typedef struct {
   const char *output_path;
   unsigned platform, minimum; /* DynMachOOptions: LC_BUILD_VERSION's platform and minos. */
-  bool shared;
+  bool shared, strip;
   uint32_t cpu;
   char error[512];
   MObject **objects;
@@ -1807,7 +1807,7 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
   MSymbol **locals = NULL, **exports = NULL, **imports = NULL;
   size_t local_count = 0, export_count = 0, import_count = 0, local_capacity = 0, export_capacity = 0, import_capacity = 0;
   bool ok = true;
-  for (size_t o = 0; ok && o < linker->object_count; ++o) {
+  for (size_t o = 0; ok && !linker->strip && o < linker->object_count; ++o) {
     MObject *object = linker->objects[o];
     for (size_t i = 0; ok && i < object->symbol_count; ++i) {
       MSymbol *symbol = object->symbols[i];
@@ -1823,8 +1823,10 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
     if (!symbol) continue;
     if (symbol->defined && (!symbol->section || symbol->section->output >= 0)) {
       if (symbol->private_extern) {
-        ok = grow((void **)&locals, &local_capacity, local_count, sizeof(*locals));
-        if (ok) locals[local_count++] = symbol;
+        if (!linker->strip) {
+          ok = grow((void **)&locals, &local_capacity, local_count, sizeof(*locals));
+          if (ok) locals[local_count++] = symbol;
+        }
       } else {
         ok = grow((void **)&exports, &export_capacity, export_count, sizeof(*exports));
         if (ok) exports[export_count++] = symbol;
@@ -1861,7 +1863,7 @@ static bool write_output(MLinker *linker, const char *entry_name, const char *in
       symbol->symtab = (uint32_t)(symtab.size / 16) + 1;
       ok = bytes_append(&symtab, entry, 16) && bytes_append(&strtab, symbol->name, strlen(symbol->name) + 1);
     }
-    if (g == 0) {
+    if (g == 0 && !linker->strip) {
       for (size_t o = 0; ok && o < linker->object_count; ++o)
         ok = emit_object_stabs(linker, linker->objects[o], &symtab, &strtab, &stab_count);
     }
@@ -2169,8 +2171,8 @@ bool dyn_link_macho_supported(const char *path) {
 }
 
 int dyn_link_macho(const char *const *inputs, size_t input_count, const char *output, const DynMachOOptions *options) {
-  MLinker linker = {.output_path = output, .shared = options->shared, .platform = options->platform,
-                    .minimum = options->minimum};
+  MLinker linker = {.output_path = output, .shared = options->shared, .strip = options->strip,
+                    .platform = options->platform, .minimum = options->minimum};
   bool ok = true;
   for (size_t i = 0; ok && i < input_count; ++i) ok = load_input(&linker, inputs[i]);
   ok = ok && resolve_archives(&linker) && assign_outputs(&linker) && plan(&linker) &&

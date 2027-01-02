@@ -59,7 +59,7 @@ fn next(x: *u32) u32 {
 fn sort_mode(n: usize, rounds: usize, seed: u32) u64 {
   sum: u64 = 0
   region {
-    v := #alloc([]u32, n)
+    v := #alloc_many(u32, n)
     for r in 0..rounds {
       x := #wrapping(seed + #cast(u32, r))
       for i in 0..n {
@@ -81,9 +81,9 @@ fn map_mode(n: usize, rounds: usize, seed: u32) u64 {
     capacity *= 2
   }
   region {
-    k := #alloc([]u32, capacity)
-    v := #alloc([]u32, capacity)
-    input := #alloc([]u32, n)
+    k := #alloc_many(u32, capacity)
+    v := #alloc_many(u32, capacity)
+    input := #alloc_many(u32, n)
     for r in 0..rounds {
       for i in 0..capacity {
         k[i] = 0
@@ -118,7 +118,7 @@ fn map_mode(n: usize, rounds: usize, seed: u32) u64 {
 fn utf8_mode(n: usize, rounds: usize, seed: u32) u64 {
   sum: u64 = 0
   region {
-    v := #alloc([]u8, n * 4)
+    v := #alloc_many(u8, n * 4)
     used: usize = 0
     x := seed
     for j in 0..n {
@@ -177,10 +177,10 @@ fn allocate_mode(n: usize, rounds: usize, seed: u32) u64 {
   sum: u64 = 0
   for r in 0..rounds {
     region {
-      blocks := #alloc([][]u64, n)
+      blocks := #alloc_many([]u64, n)
       x := #wrapping(seed + #cast(u32, r))
       for i in 0..n {
-        blocks[i] = #alloc([]u64, 8)
+        blocks[i] = #alloc_many(u64, 8)
         blocks[i][0] = #cast(u64, next(&x))
         blocks[i][7] = #cast(u64, next(&x))
       }

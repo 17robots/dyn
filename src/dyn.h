@@ -144,6 +144,7 @@ typedef struct {
   bool fix_pass;
   /* Disk cache controls (propagated from DynOptions for per-module / per-fn caches). */
   bool no_cache;
+  bool strip; /* Strip symbol tables and debug info from linked output. */
   bool lazy_library; /* True only for full executable builds that prune unreachable library fns. */
   bool skip_checkers; /* True when compiling a *_checker.dyn itself to avoid recursion. */
   bool include_checkers; /* True for `dyn fmt` directory formatting. */
@@ -170,7 +171,7 @@ typedef struct {
   uint64_t iterations, seed;
   bool has_seed;
   DynOptimization optimization;
-  bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, timings, no_cache;
+  bool vet_raw, vet_caps, strict, release, debug_info, debug_info_set, no_check_overflow, quiet, verbose, runtime_support, emit_object, emit_asm, emit_ir, emit_c, emit_header, no_link, shared, no_pie, strip, timings, no_cache;
   bool native_backend; /* Resolved for this command; part of the build cache key. */
   bool format_check, format_diff, fix_dry_run, fix_vet, docs_json, json_diagnostics;
   bool watch, update_snapshots, recursive, nocapture, test_cached;

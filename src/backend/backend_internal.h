@@ -55,6 +55,8 @@ typedef struct { DynType type; uint32_t offset; } ArrayPart;
 typedef struct { uint32_t offset, size; int cls; DynType leaf; uint32_t stack; } AbiPart;
 typedef struct BackendContext_t {
   Bytes text, rodata, globals_data, constants_data; /* globals_data tracks zero-fill size only. */
+  struct { uint32_t offset, size, align; } *rodata_chunks;
+  size_t rodata_chunk_count, rodata_chunk_capacity;
   BackendDwarf *dwarf;
   const DynSource *debug_source;
   const DynLocationIndex *debug_locations;
@@ -640,6 +642,7 @@ void layout_cache_end(void);
 size_t literal(BackendContext *ctx, const char *s, size_t length);
 size_t literal_hashed(BackendContext *ctx, const char *s, size_t length, uint32_t hash);
 size_t literal_store(BackendContext *ctx, const char *s, size_t length);
+void rodata_record_chunk(BackendContext *ctx, size_t offset, size_t size, uint32_t align);
 unsigned memory_bits(DynType type);
 bool pair_value(DynType t);
 bool payload_enum(const DynIrProgram *ir,DynType t);

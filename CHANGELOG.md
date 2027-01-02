@@ -13,6 +13,23 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.104
+
+Preview 104 brings major release binary-size reductions (up to 63% smaller with `--strip`, bringing small CLIs to 16.9 KiB alongside C), closes the remaining scalar loop gap on `sieve` (1.01× Clang `-O3`, 0.97× GCC `-O3`), unlocks auto-vectorization for idiomatic checked integer loops, extends scalar unrolling, and updates benchmark/merge-driver tooling.
+
+- **Binary size reductions & `--strip` (`src/backend/driver.c`, `src/link_elf.c`, `src/link_macho.c`, `src/cli.c`, `src/ir.c`, `std/console/streams.dyn`, `core/io/io.dyn`, `core/fmt/fmt.dyn`):**
+  - Add `--strip` to `dyn build` across ELF (omitting `.symtab`, `.strtab`, and non-`SHF_ALLOC` debug sections), Mach-O (omitting local symbols and STABS), and external linkers, hashed cleanly into build cache keys.
+  - Split `runtime_support` ELF objects (`dynrt_support.o`) into per-global `.bss` and per-literal `.rodata` sections alongside per-function `.text` so unused runtime buffers (`region_shards`, `memory_text`) and diagnostic strings are garbage-collected (`.bss` on `fib` 25.4 KiB → 584 B).
+  - Prune `any`-reflection reachability in `core.io.own_text` and `core.fmt.put_type_name` by moving reflection calls inside `_ =>`, and specialize release `console.{print,println,eprint,eprintln}` calls with plain literal `{}` templates and primitive arguments to a lean buffered fast path (`fib` 45.4 KiB → 18.8 KiB unstripped, 16.9 KiB with `--strip`).
+- **Backend loop alignment, bool load-test fusion, checked integer auto-vectorization & scalar unrolling (`src/backend/ssa_driver.c`, `src/backend/ssa_late_opt.c`, `src/backend/ssa_emit_x86.c`, `src/backend/ssa_loop.c`, `tests/checked-vec-and-strip.py`):**
+  - Fix `ssa_loop_alignment` for rotated latch-top loops so NOP padding lands before backward jump targets (never inside the loop), cutting `sieve` runtime by ~10% to 109.2 ms (1.01× Clang `-O3`, 0.97× GCC `-O3`).
+  - Fuse single-use 8-bit `SO_LOAD` into branch-fused `SO_EXT(..., 1)` on x86-64 (`movzbl; test $1; jne` → `testb $1, mem; jne`).
+  - Auto-vectorize widening `i32`/`u32` → `i64`/`u64` checked reductions (`VP_LOAD_S32`/`VP_LOAD_U32` with an O(1) pre-loop no-overflow guard across SSE2/SSE4.1/AVX2/AVX-512) and element-wise checked `i32`/`u32`/`i64`/`u64` `+`/`-` loops (`VP_ADDO`/`VP_SUBO` with SIMD overflow bail-out before stores so overflowing inputs panic at the exact index).
+  - Extend `ssa_unroll_scalar` to inclusive `<=` bounds and top-level loop-invariant steps with loop-carried accumulators.
+- **Benchmark & multi-agent repo hygiene (`tools/bench/o3-baseline.py`, `.gitattributes`):**
+  - Update `tools/bench/o3-baseline.py` from pre-101 `#alloc([]T, n)` to `#alloc_many(T, n)`.
+  - Add `.gitattributes` (`*.dyn merge=dyn`) and repository `jj` `merge-tools.dyn` configuration.
+
 ## 0.1.0-preview.103
 
 Preview 103 adds multi-agent and high-concurrency workflow primitives directly to `dyn` while keeping plain `.dyn` files, `dyn lsp`, and Git/`jj` first-class: an AST-aware 3-way merge driver (`dyn merge-driver`), semantic symbol slicing and cross-file renaming (`dyn query --body`, `dyn rename`), portable cross-workspace compilation caching with transitive `closure_hash` test caching (`dyn test --cached`), and zero-checkout in-memory overlays (`--overlay`, `--overlay-dir`).

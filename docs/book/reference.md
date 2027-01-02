@@ -4,12 +4,11 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.103
+## Release 0.1.0-preview.104
 
-- **AST-aware 3-way merge driver (`src/merge_driver.c`, `src/cli.c`, `src/main.c`, `tests/merge-driver.py`):** - Add `dyn merge-driver <base> <ours> <theirs> [-o <path>]` for Git (`.gitattributes`) and `jj`, performing CST-based 3-way merges that deduplicate/sort `use` imports and file directives, merge disjoint top-level declarations (`fn`, `struct`, `enum`, `alias`, `const`, `var`) with their attached doc comments, emit localized conflict markers only on declarations modified differently by both sides, and canonically format clean merges via `dyn fmt`.
-- **Semantic query bodies, canonical hashes & safe renaming (`src/decl_hash.h`, `src/query.c`, `src/rename.c`, `tests/query-and-rename.py`):** - Add comment- and whitespace-invariant `sig_hash` and `body_hash` fields to `dyn query`, add `--body` to emit exact declaration source slices (with doc comments and end locations), and persist query index responses under `$DYN_CACHE_DIR/index/` (bypassable with `--no-cache`).
-- **Portable cross-workspace cache & incremental test caching (`src/backend/ssa_cache.c`, `src/test_cache.c`, `src/main.c`, `tests/incremental-test-cache.py`):** - Normalize `FnCache` keys across workspace root paths so parallel Git worktrees and `jj` workspaces share compiled function artifacts automatically.
-- **Zero-checkout overlays (`src/main.c`, `src/cli.c`, `tests/overlay-check.py`):** - Add `--overlay <dst>=<src>` (repeatable) and `--overlay-dir <dir>` to `dyn check`, `dyn test`, `dyn build`, and `dyn query` to validate and test candidate `.dyn` edits in memory without mutating the working tree or creating a separate checkout.
+- **Binary size reductions & `--strip` (`src/backend/driver.c`, `src/link_elf.c`, `src/link_macho.c`, `src/cli.c`, `src/ir.c`, `std/console/streams.dyn`, `core/io/io.dyn`, `core/fmt/fmt.dyn`):** - Add `--strip` to `dyn build` across ELF (omitting `.symtab`, `.strtab`, and non-`SHF_ALLOC` debug sections), Mach-O (omitting local symbols and STABS), and external linkers, hashed cleanly into build cache keys.
+- **Backend loop alignment, bool load-test fusion, checked integer auto-vectorization & scalar unrolling (`src/backend/ssa_driver.c`, `src/backend/ssa_late_opt.c`, `src/backend/ssa_emit_x86.c`, `src/backend/ssa_loop.c`, `tests/checked-vec-and-strip.py`):** - Fix `ssa_loop_alignment` for rotated latch-top loops so NOP padding lands before backward jump targets (never inside the loop), cutting `sieve` runtime by ~10% to 109.2 ms (1.01× Clang `-O3`, 0.97× GCC `-O3`).
+- **Benchmark & multi-agent repo hygiene (`tools/bench/o3-baseline.py`, `.gitattributes`):** - Update `tools/bench/o3-baseline.py` from pre-101 `#alloc([]T, n)` to `#alloc_many(T, n)`.
 
 ## Language lexicon
 
@@ -53,7 +52,7 @@ See the [language reference](../guide/language.md) for exact rules.
 | `dyn help` | show help (dyn help <command>) |
 | `dyn version` | show compiler version (-V, --version) |
 
-**Build and global flags (59):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--nocapture`, `--opt-level`, `--opt-remarks`, `--output`, `--overlay`, `--overlay-dir`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--recursive`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
+**Build and global flags (60):** `--all-targets`, `--board`, `--budget`, `--callers`, `--check`, `--check-memory`, `--cpu`, `--debug`, `--debug-info`, `--diagnostics`, `--diff`, `--dry-run`, `--emit-asm`, `--emit-c`, `--emit-header`, `--emit-ir`, `--emit-object`, `--file`, `--filter`, `--fp-contract`, `--iterations`, `--jobs`, `--json`, `--link`, `--linker-script`, `--max-work`, `--no-cache`, `--no-check-overflow`, `--no-float`, `--no-link`, `--no-pie`, `--nocapture`, `--opt-level`, `--opt-remarks`, `--output`, `--overlay`, `--overlay-dir`, `--pie`, `--profile-generate`, `--profile-use`, `--quiet`, `--race`, `--raw`, `--recursive`, `--release`, `--runtime`, `--sample-profile`, `--search`, `--seed`, `--shared`, `--strict`, `--strip`, `--symbol`, `--target`, `--targets`, `--timings`, `--update`, `--verbose`, `--vet`, `--watch`
 
 ## Targets and boards
 

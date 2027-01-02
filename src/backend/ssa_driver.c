@@ -1314,10 +1314,31 @@ static uint8_t *ssa_loop_alignment(const BackendContext *ctx, Ssa *s, const uint
       }
       if (body != UINT32_MAX) {
         bool falls_through = back_count == 1 && position[single_back] + 1 == position[body];
-        if (!falls_through) {
-          align[body] = SSA_LOOP_HEADER_ALIGN;
-          any = true;
+        uint32_t target = falls_through ? single_back : body;
+        if (falls_through) {
+          /* If an in-loop fallthrough merge block sits right before single_back
+             and receives backward jumps from the loop body, align that block so
+             padding lands before the jump target rather than inside the loop. */
+          while (position[target] > 0) {
+            uint32_t prev = order[position[target] - 1];
+            const SsaBlock *pb = &s->blocks[prev];
+            if (prev == b || pb->kind != SB_PLAIN || pb->succ[0] != target ||
+                pb->loop_depth < block->loop_depth)
+              break;
+            bool has_back_jump = false;
+            for (uint32_t p = 0; p < pb->preds.count; ++p) {
+              uint32_t pp = pb->preds.items[p];
+              if (pp < s->block_count && position[pp] != UINT32_MAX && position[pp] > position[prev]) {
+                has_back_jump = true;
+                break;
+              }
+            }
+            if (!has_back_jump) break;
+            target = prev;
+          }
         }
+        align[target] = SSA_LOOP_HEADER_ALIGN;
+        any = true;
         continue;
       }
     }
@@ -1840,6 +1861,7 @@ static int ssa_shard_merge(BackendContext *ctx, const SsaEmitted *m) {
     static const char zeros[16] = {0};
     if (ctx->rodata.n % piece->align) literal_store(ctx, zeros, piece->align - ctx->rodata.n % piece->align);
     offsets[i] = literal_store(ctx, bytes, piece->length);
+    rodata_record_chunk(ctx, offsets[i], piece->length, piece->align);
   }
   if (split) {
     for (uint32_t i = 0; i < m->cold_patch_count; ++i) {

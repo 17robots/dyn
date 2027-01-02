@@ -1196,7 +1196,9 @@ static bool collect_garbage(Linker *linker, const char *entry) {
     for (size_t i = 1; ok && i < object->section_count; ++i) {
       LinkSection *section = &object->sections[i];
       if (section->eh_frame && !section->discarded && section->flags & SHF_ALLOC) ok = rewrite_frames(linker, section);
-      else if (!(section->flags & SHF_ALLOC) && kept_section(section)) section->live = true;
+      else if (!(section->flags & SHF_ALLOC) && kept_section(section) &&
+               !(linker->options && linker->options->strip))
+        section->live = true;
     }
   }
   return ok;
@@ -3028,14 +3030,18 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
     extra_names[e] = (uint32_t)shstrtab.size;
     ok = bytes_append(&shstrtab, linker->extra[e].name, strlen(linker->extra[e].name) + 1);
   }
-  uint32_t symtab_name = (uint32_t)shstrtab.size;
-  ok = ok && bytes_append(&shstrtab, ".symtab", 8);
-  uint32_t strtab_name = (uint32_t)shstrtab.size;
-  ok = ok && bytes_append(&shstrtab, ".strtab", 8);
+  bool strip = linker->options && linker->options->strip;
+  uint32_t symtab_name = 0, strtab_name = 0;
+  if (!strip) {
+    symtab_name = (uint32_t)shstrtab.size;
+    ok = ok && bytes_append(&shstrtab, ".symtab", 8);
+    strtab_name = (uint32_t)shstrtab.size;
+    ok = ok && bytes_append(&shstrtab, ".strtab", 8);
+  }
   uint32_t shstrtab_name = (uint32_t)shstrtab.size;
   ok = ok && bytes_append(&shstrtab, ".shstrtab", 10);
   uint32_t first_global = 0;
-  ok = ok && build_symtab(linker, &symtab, &strtab, &first_global);
+  if (!strip) ok = ok && build_symtab(linker, &symtab, &strtab, &first_global);
   if (ok && linker->dynamic) fill_dynamic(linker);
   if (!ok) {
     free(extra_names); free(shstrtab.data); free(symtab.data); free(strtab.data);
@@ -3052,11 +3058,11 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
   for (size_t s = 0; s < segment_count; ++s)
     if (segments[s].offset + segments[s].file_size > end)
       end = segments[s].offset + segments[s].file_size;
-  uint64_t symtab_offset = link_elf_align_up(end, 8);
+  uint64_t symtab_offset = strip ? end : link_elf_align_up(end, 8);
   uint64_t strtab_offset = symtab_offset + symtab.size;
   uint64_t shstrtab_offset = strtab_offset + strtab.size;
   uint64_t section_headers = link_elf_align_up(shstrtab_offset + shstrtab.size, 8);
-  header_count += 3;
+  header_count += strip ? 1u : 3u;
   uint64_t file_size = section_headers + (uint64_t)header_count * 64;
   uint8_t *image = calloc(1, file_size);
   if (!image) {
@@ -3137,8 +3143,10 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
                      linker->relro_size, 1);
     PROGRAM_HEADER(PT_GNU_STACK, 6, 0, 0, 0, 0, 16);
 #undef PROGRAM_HEADER
-    memcpy(image + symtab_offset, symtab.data, symtab.size);
-    memcpy(image + strtab_offset, strtab.data, strtab.size);
+    if (!strip) {
+      memcpy(image + symtab_offset, symtab.data, symtab.size);
+      memcpy(image + strtab_offset, strtab.data, strtab.size);
+    }
     memcpy(image + shstrtab_offset, shstrtab.data, shstrtab.size);
     uint8_t *h = image + section_headers + 64;
     for (int k = 0; k < OUT_ALLOC_COUNT; ++k) {
@@ -3169,15 +3177,17 @@ static bool write_image(Linker *linker, const char *entry_name, const Segment *s
       write64(h + 48, output->align);
       h += 64;
     }
-    uint32_t base = header_count - 3;
-    write32(h, symtab_name); write32(h + 4, SHT_SYMTAB);
-    write64(h + 24, symtab_offset); write64(h + 32, symtab.size);
-    write32(h + 40, base + 1); write32(h + 44, first_global);
-    write64(h + 48, 8); write64(h + 56, 24);
-    h += 64;
-    write32(h, strtab_name); write32(h + 4, SHT_STRTAB);
-    write64(h + 24, strtab_offset); write64(h + 32, strtab.size); write64(h + 48, 1);
-    h += 64;
+    if (!strip) {
+      uint32_t base = header_count - 3;
+      write32(h, symtab_name); write32(h + 4, SHT_SYMTAB);
+      write64(h + 24, symtab_offset); write64(h + 32, symtab.size);
+      write32(h + 40, base + 1); write32(h + 44, first_global);
+      write64(h + 48, 8); write64(h + 56, 24);
+      h += 64;
+      write32(h, strtab_name); write32(h + 4, SHT_STRTAB);
+      write64(h + 24, strtab_offset); write64(h + 32, strtab.size); write64(h + 48, 1);
+      h += 64;
+    }
     write32(h, shstrtab_name); write32(h + 4, SHT_STRTAB);
     write64(h + 24, shstrtab_offset); write64(h + 32, shstrtab.size); write64(h + 48, 1);
   }

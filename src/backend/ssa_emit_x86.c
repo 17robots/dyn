@@ -1362,12 +1362,14 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
   bool wide = bytes == 8, integer = (w[18] >> 8) & 1;
   bool avx2 = (w[18] >> 9) & 1, u27_guard = (w[18] >> 10) & 1;
   bool avx512 = (w[18] >> 11) & 1;
+  bool w32_sum_guard = (w[18] >> 12) & 1, ovf_bail = (w[18] >> 13) & 1;
+  bool has_bail = u27_guard || ovf_bail;
   uint32_t lanes = (avx512 ? 64u : avx2 ? 32u : 16u) / bytes;
   int packed = wide ? 0x66 : -1, single = wide ? 0xf2 : 0xf3;
   x86_mem_op(ctx, -1, true, OP1(0x8b), X_RAX, (SsaMemory){X_RBP, -1, 1, frame}, false);
   x86_mem_op(ctx, -1, true, OP1(0x8b), X_RDX, (SsaMemory){X_RBP, -1, 1, frame + 8}, false);
   x86_reg_op(ctx, -1, true, OP1(0x39), X_RDX, X_RAX, false);              /* cmp rax, rdx */
-  size_t skips[2 + VP_MAX_BASES + VP_MAX_BASES * VP_MAX_BASES]; unsigned skip_count = 0;
+  size_t skips[4 + VP_MAX_SUMS + VP_MAX_BASES + VP_MAX_BASES * VP_MAX_BASES]; unsigned skip_count = 0;
   skips[skip_count++] = isa_branch(ctx, CC_AE);
   /* The scalar loop runs ceil((end - i) / step) times; the vector part runs
      rdi of them, whole groups of four. */
@@ -1382,6 +1384,29 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
   CODE(0x48, 0x83, 0xe0); byte(ctx, 256 - lanes);                        /* and rax, -lanes */
   skips[skip_count++] = isa_branch(ctx, CC_E);
   x86_reg_op(ctx, -1, true, OP1(0x89), X_RAX, X_RDI, false);              /* mov rdi, rax */
+  if (w32_sum_guard) {
+    /* Widening 32->64 checked sum guard: N_vec < 2^30 and init_sum in safe range
+       guarantees no intermediate or final sum can overflow 64 bits. */
+    x86_move_immediate(ctx, X_RAX, UINT64_C(0x40000000));
+    x86_reg_op(ctx, -1, true, OP1(0x39), X_RAX, X_RDI, false);            /* cmp rdi, 2^30 */
+    skips[skip_count++] = isa_branch(ctx, CC_AE);
+    for (uint32_t j = 0; j < ops; ++j) {
+      const uint32_t *o = program + VP_WORDS * j;
+      if (o[0] != VP_SUM || !(o[5] & 48u)) continue;
+      x86_mem_op(ctx, -1, true, OP1(0x8b), X_RAX, (SsaMemory){X_RBP, -1, 1, frame + (int32_t)(sums_at + 8 * o[4])}, false);
+      if (o[5] & 16u) {
+        x86_move_immediate(ctx, X_RSI, UINT64_C(0x4000000000000000));
+        x86_reg_op(ctx, -1, true, OP1(0x01), X_RSI, X_RAX, false);        /* add rax, 2^62 */
+        x86_move_immediate(ctx, X_RSI, UINT64_C(0x8000000000000000));
+        x86_reg_op(ctx, -1, true, OP1(0x39), X_RSI, X_RAX, false);        /* cmp rax, 2^63 */
+        skips[skip_count++] = isa_branch(ctx, CC_A);
+      } else {
+        x86_move_immediate(ctx, X_RSI, UINT64_C(0x8000000000000000));
+        x86_reg_op(ctx, -1, true, OP1(0x39), X_RSI, X_RAX, false);        /* cmp rax, 2^63 */
+        skips[skip_count++] = isa_branch(ctx, CC_AE);
+      }
+    }
+  }
   /* Every checked index of the vector part is below i + rdi <= length. */
   for (uint32_t k = 0; k < w[10]; ++k) {
     x86_mem_op(ctx, -1, true, OP1(0x8b), X_RSI, (SsaMemory){X_RBP, -1, 1, frame}, false);
@@ -1498,7 +1523,7 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
     }
   }
   size_t bails[VP_MAX_OPS]; unsigned bail_count = 0;
-  if (u27_guard) CODE(0x31, 0xf6);                                          /* xor esi, esi */
+  if (has_bail) CODE(0x31, 0xf6);                                          /* xor esi, esi */
   size_t loop = ctx->text.n;
   for (uint32_t j = 0; j < ops; ++j) {
     const uint32_t *o = program + VP_WORDS * j;
@@ -1507,6 +1532,10 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       switch (o[0]) {
       case VP_LOAD:
         x86_evex_mem(ctx, 1, false, 0, 2, d, 0, 0x10, (SsaMemory){(int)(X_R8 + base), X_RCX, sc, 0}, 64);
+        break;
+      case VP_LOAD_S32: case VP_LOAD_U32:
+        x86_evex_mem(ctx, 2, false, 1, 2, d, 0, o[0] == VP_LOAD_S32 ? 0x25 : 0x35,
+                     (SsaMemory){(int)(X_R8 + base), X_RCX, sc, 0}, 32);
         break;
       case VP_STORE:
         x86_evex_mem(ctx, 1, false, 0, 2, x, 0, 0x11, (SsaMemory){(int)(X_R8 + base), X_RCX, sc, 0}, 64);
@@ -1601,6 +1630,39 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
         }
         break;
       }
+      case VP_LOAD_S32: case VP_LOAD_U32:
+        x86_vex_mem(ctx, 2, false, 1, true, d, 0, o[0] == VP_LOAD_S32 ? 0x25 : 0x35,
+                    (SsaMemory){(int)(X_R8 + base), X_RCX, sc, 0});
+        break;
+      case VP_ADDO: case VP_SUBO: {
+        bool is_add = o[0] == VP_ADDO, is_signed = o[5] != 0;
+        uint8_t aop = is_add ? (wide ? 0xd4 : 0xfe) : (wide ? 0xfb : 0xfa);
+        x86_vex_reg(ctx, 1, false, 1, true, d, x, aop, y);
+        if (is_signed) {
+          if (is_add) {
+            x86_vex_reg(ctx, 1, false, 1, true, t1, x, 0xef, d);
+            x86_vex_reg(ctx, 1, false, 1, true, t2, y, 0xef, d);
+          } else {
+            x86_vex_reg(ctx, 1, false, 1, true, t1, x, 0xef, y);
+            x86_vex_reg(ctx, 1, false, 1, true, t2, x, 0xef, d);
+          }
+          x86_vex_reg(ctx, 1, false, 1, true, t1, t1, 0xdb, t2);
+        } else if (is_add) {
+          x86_vex_reg(ctx, 1, false, 1, true, t1, x, 0xdb, y);
+          x86_vex_reg(ctx, 1, false, 1, true, t2, x, 0xeb, y);
+          x86_vex_reg(ctx, 1, false, 1, true, t2, d, 0xdf, t2);
+          x86_vex_reg(ctx, 1, false, 1, true, t1, t1, 0xeb, t2);
+        } else {
+          x86_vex_reg(ctx, 1, false, 1, true, t1, x, 0xdf, y);
+          x86_vex_reg(ctx, 1, false, 1, true, t2, y, 0xdf, x);
+          x86_vex_reg(ctx, 1, false, 1, true, t2, t2, 0xdf, d);
+          x86_vex_reg(ctx, 1, false, 1, true, t1, t1, 0xeb, t2);
+        }
+        x86_vex_reg(ctx, 1, false, wide ? 1u : 0u, true, X_RAX, 0, 0x50, t1); /* vmovmskpd/ps */
+        CODE(0x85, 0xc0); /* test eax, eax */
+        if (bail_count < VP_MAX_OPS) bails[bail_count++] = isa_branch(ctx, CC_NE);
+        break;
+      }
       case VP_STORE:
         x86_vex_mem(ctx, 1, false, 0, true, x, 0, 0x11, (SsaMemory){(int)(X_R8 + base), X_RCX, sc, 0});
         break;
@@ -1687,6 +1749,52 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
       continue;
     }
     switch (o[0]) {
+    case VP_LOAD_S32: case VP_LOAD_U32: {
+      SsaMemory mem = {(int)(X_R8 + base), X_RCX, sc, 0};
+      if (ctx->sse41) {
+        x86_mem_op(ctx, 0x66, false, OP3(0x0f, 0x38, o[0] == VP_LOAD_S32 ? 0x25 : 0x35), d, mem, false);
+      } else {
+        x86_mem_op(ctx, 0xf3, false, OP2(0x0f, 0x7e), d, mem, false); /* movq d, [mem] */
+        if (o[0] == VP_LOAD_S32) {
+          vp_copy(ctx, t1, d);
+          vp_sse(ctx, 0x66, 0x72, 4, t1); byte(ctx, 31); /* psrad t1, 31 */
+        } else {
+          vp_sse(ctx, 0x66, 0xef, t1, t1); /* pxor t1, t1 */
+        }
+        vp_sse(ctx, 0x66, 0x62, d, t1); /* punpckldq d, t1 */
+      }
+      break;
+    }
+    case VP_ADDO: case VP_SUBO: {
+      bool is_add = o[0] == VP_ADDO, is_signed = o[5] != 0;
+      uint8_t aop = is_add ? (wide ? 0xd4 : 0xfe) : (wide ? 0xfb : 0xfa);
+      vp_copy(ctx, d, x);
+      vp_sse(ctx, 0x66, aop, d, y);
+      if (is_signed) {
+        if (is_add) {
+          vp_copy(ctx, t1, x); vp_sse(ctx, 0x66, 0xef, t1, d);
+          vp_copy(ctx, t2, y); vp_sse(ctx, 0x66, 0xef, t2, d);
+        } else {
+          vp_copy(ctx, t1, x); vp_sse(ctx, 0x66, 0xef, t1, y);
+          vp_copy(ctx, t2, x); vp_sse(ctx, 0x66, 0xef, t2, d);
+        }
+        vp_sse(ctx, 0x66, 0xdb, t1, t2);
+      } else if (is_add) {
+        vp_copy(ctx, t2, x); vp_sse(ctx, 0x66, 0xeb, t2, y);
+        vp_copy(ctx, t1, d); vp_sse(ctx, 0x66, 0xdf, t1, t2);
+        vp_copy(ctx, t2, x); vp_sse(ctx, 0x66, 0xdb, t2, y);
+        vp_sse(ctx, 0x66, 0xeb, t1, t2);
+      } else {
+        vp_copy(ctx, t2, y); vp_sse(ctx, 0x66, 0xdf, t2, x);
+        vp_sse(ctx, 0x66, 0xdf, t2, d);
+        vp_copy(ctx, t1, x); vp_sse(ctx, 0x66, 0xdf, t1, y);
+        vp_sse(ctx, 0x66, 0xeb, t1, t2);
+      }
+      x86_reg_op(ctx, wide ? 0x66 : -1, false, OP2(0x0f, 0x50), X_RAX, t1, false); /* movmskpd/ps */
+      CODE(0x85, 0xc0); /* test eax, eax */
+      if (bail_count < VP_MAX_OPS) bails[bail_count++] = isa_branch(ctx, CC_NE);
+      break;
+    }
     case VP_LOAD:
       if (stride[base] == bytes) vp_element(ctx, 0x10, d, base, sc, 0);
       else if (wide && stride[base] == 16) {
@@ -1863,14 +1971,14 @@ static void ssa_vloop_emit(SsaEmit *e, SsaValue *v) {
   uint32_t advance = lanes * step;
   if (advance <= 127) { CODE(0x48, 0x83, 0xc1); byte(ctx, (uint8_t)advance); } /* add rcx, lanes * step */
   else { CODE(0x48, 0x81, 0xc1); word(ctx, advance); }
-  if (u27_guard) { CODE(0x48, 0x83, 0xc6); byte(ctx, (uint8_t)lanes); }     /* add rsi, lanes */
+  if (has_bail) { CODE(0x48, 0x83, 0xc6); byte(ctx, (uint8_t)lanes); }     /* add rsi, lanes */
   x86_reg_op(ctx, -1, true, OP1(0x39), X_RDX, X_RCX, false);                /* cmp rcx, rdx */
   isa_patch(ctx, isa_branch(ctx, CC_B), loop);
   for (unsigned b = 0; b < bail_count; ++b) isa_patch(ctx, bails[b], ctx->text.n);
   /* Where the scalar loop resumes: the address index, and the counter
      advanced by completed iterations (rsi under guard, else rdi). */
   x86_mem_op(ctx, -1, true, OP1(0x89), X_RCX, (SsaMemory){X_RBP, -1, 1, frame + 16}, false);
-  unsigned done_reg = u27_guard ? X_RSI : X_RDI;
+  unsigned done_reg = has_bail ? X_RSI : X_RDI;
   if (counter_step > 1) {
     x86_reg_op(ctx, -1, true, OP1(0x6b), done_reg, done_reg, false);
     byte(ctx, (uint8_t)counter_step);
@@ -5234,8 +5342,15 @@ bool ssa_emit_function(SsaEmit *e, const uint32_t *order, uint32_t n) {
         if (ssa_cmp_imm(s, c->a, prior_w32, &imm) && !ssa_cmp_imm(s, c->b, prior_w32, &imm)) cond = ssa_swap((Cond)cond);
       } else if (c->fused && c->op == SO_FCMP) cond = ssa_float_branch(e, c);
       else if (c->fused && c->op == SO_EXT && ssa_aux(s, c) == 1) {
-        x86_reg_op(ctx, -1, false, OP1(0xf6), 0, ssa_get(e, c->a, X_R11), true);
-        byte(ctx, 1);
+        if (s->values[c->a].op == SO_LOAD && s->values[c->a].fused) {
+          SsaValue *la = &s->values[c->a];
+          SsaMemory m = ssa_address_of(e, la->a, la->b, la->scale, ssa_aux(s, la), X_R10, X_R11);
+          x86_mem_op(ctx, -1, false, OP1(0xf6), 0, m, false);
+          byte(ctx, 1);
+        } else {
+          x86_reg_op(ctx, -1, false, OP1(0xf6), 0, ssa_get(e, c->a, X_R11), true);
+          byte(ctx, 1);
+        }
         cond = CC_NE;
       } else if (c->fused && c->op == SO_AND && ctx->a64) {
         uint64_t mask = 0;

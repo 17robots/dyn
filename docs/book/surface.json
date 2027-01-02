@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.103",
+  "release": "0.1.0-preview.104",
   "keywords": [
     "align",
     "break",
@@ -201,6 +201,7 @@
     "--seed",
     "--shared",
     "--strict",
+    "--strip",
     "--symbol",
     "--target",
     "--targets",

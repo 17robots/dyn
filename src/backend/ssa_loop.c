@@ -867,6 +867,9 @@ typedef struct {
   bool avx2;    /* x86-64 AVX2: 256-bit YMM lanes (32 / bytes) */
   bool avx512;  /* x86-64 AVX-512: 512-bit ZMM lanes (64 / bytes) */
   bool u27_guard; /* 64-bit int: guard all loads in [0, 2^27) for exact 32-bit mul/rem & no overflow */
+  bool w32_sum_guard; /* 64-bit int reduction of 32-bit loads: O(1) pre-loop no-overflow guard */
+  bool ovf_bail;  /* element-wise checked add/sub: SIMD overflow check bails to scalar before stores */
+  bool base_w32[VP_MAX_BASES]; /* true when base holds 32-bit elements widened to 64-bit lanes */
   uint64_t max_val[VP_MAX_OPS]; /* upper bound under u27_guard */
   /* The loop counter the test reads, and an address index stepping with it
      when strength reduction made one. */
@@ -935,14 +938,21 @@ static int32_t vp_operand(Vp *p, int32_t id) {
 }
 static int32_t vp_base(Vp *p, const SsaValue *v) {
   uint64_t stride = p->step * v->scale;
-  if (!vp_invariant(p, v->a) || v->b != p->index ||
-      (stride != p->bytes && stride != 2 * p->bytes && stride != 3 * p->bytes) ||
-      ssa_aux(p->s, v) < 0 || (uint64_t)ssa_aux(p->s, v) >= stride || ssa_aux(p->s, v) % p->bytes ||
-      (p->integer ? (ssa_aux2(p->s, v) & ~(int64_t)0x100) != SSA_MEM(8 * p->bytes, 0, 0) : ssa_aux2(p->s, v) != SSA_MEM(8 * p->bytes, 0, 1))) return -1;
+  int64_t mem = ssa_aux2(p->s, v);
+  bool w32_load = p->integer && p->bytes == 8 && v->op == SO_LOAD &&
+                  (mem & ~(int64_t)0x100) == SSA_MEM(32, 0, 0) && stride == 4 && ssa_aux(p->s, v) == 0;
+  if (!vp_invariant(p, v->a) || v->b != p->index) return -1;
+  if (!w32_load &&
+      ((stride != p->bytes && stride != 2 * p->bytes && stride != 3 * p->bytes) ||
+       ssa_aux(p->s, v) < 0 || (uint64_t)ssa_aux(p->s, v) >= stride || ssa_aux(p->s, v) % p->bytes ||
+       (p->integer ? (mem & ~(int64_t)0x100) != SSA_MEM(8 * p->bytes, 0, 0) : mem != SSA_MEM(8 * p->bytes, 0, 1))))
+    return -1;
   for (uint32_t k = 0; k < p->base_count; ++k)
-    if (p->bases[k] == v->a) return p->strides[k] == stride && p->scales[k] == v->scale ? (int32_t)k : -1;
+    if (p->bases[k] == v->a)
+      return p->strides[k] == stride && p->scales[k] == v->scale && p->base_w32[k] == w32_load ? (int32_t)k : -1;
   if (p->base_count == VP_MAX_BASES) return -1;
-  p->bases[p->base_count] = v->a; p->strides[p->base_count] = (uint32_t)stride; p->scales[p->base_count] = v->scale;
+  p->bases[p->base_count] = v->a; p->strides[p->base_count] = (uint32_t)stride;
+  p->scales[p->base_count] = v->scale; p->base_w32[p->base_count] = w32_load;
   return (int32_t)p->base_count++;
 }
 static int32_t vp_known(Vp *p, uint32_t base, uint32_t off) {
@@ -1040,14 +1050,18 @@ static bool vp_match_srem_const(Ssa *s, const bool *in_loop, int32_t sub_id,
 static inline bool vp_is_int_red_op(uint8_t op) {
   return op == SO_ADD || op == SO_SUB || op == SO_XOR || op == SO_OR || op == SO_AND;
 }
+static inline bool vp_is_int_red_or_checked_op(uint8_t op) {
+  return vp_is_int_red_op(op) || op == SO_ADDO || op == SO_SUBO;
+}
 static inline uint32_t vp_int_red_flags(uint8_t op, bool zero_extend) {
   uint32_t rkind = op == SO_XOR ? 1u : op == SO_OR ? 2u : op == SO_AND ? 3u : 0u;
-  return (op == SO_SUB ? 1u : 0u) | ((uint32_t)zero_extend << 1) | (rkind << 2);
+  bool is_sub = op == SO_SUB || op == SO_SUBO;
+  return (is_sub ? 1u : 0u) | ((uint32_t)zero_extend << 1) | (rkind << 2);
 }
 static inline bool vp_int_red_uses_phi(const SsaValue *v, int32_t phi_id) {
-  if (!vp_is_int_red_op(v->op)) return false;
+  if (!vp_is_int_red_or_checked_op(v->op)) return false;
   if (v->a == phi_id) return true;
-  return v->op != SO_SUB && v->b == phi_id;
+  return v->op != SO_SUB && v->op != SO_SUBO && v->b == phi_id;
 }
 static bool vp_int32_bits_clean(const Ssa *s, int32_t id, bool signed_bits) {
   if (id < 0) return false;
@@ -1106,6 +1120,38 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
       }
     }
   }
+  /* Pre-detect 32-bit checked add/sub: full = ADD/SUB(x, y); ext = EXT(full, 32, sign);
+     CHECK(ext, full, CC_E, GUARD_OVERFLOW) for SIMD overflow-bail vectorization on x86-64. */
+  uint8_t *ovf32_op = NULL;   /* 1 = unsigned checked, 2 = signed checked (on full ADD/SUB id) */
+  uint8_t *ovf32_skip = NULL; /* 1 = skip SO_CHECK id (handled by VP_ADDO/VP_SUBO) */
+  if (p->integer && p->bytes == 4 && !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->wasm && p->sum_count == 0) {
+    for (uint32_t b = 0; b < body_count; ++b) {
+      SsaBlock *block = &s->blocks[body[b]];
+      SSA_FOR_VAL(s, block, id) {
+        SsaValue *v = &s->values[id];
+        if (v->dead || v->op != SO_CHECK || v->cond != CC_E || ssa_aux(s, v) != GUARD_OVERFLOW ||
+            v->a < 0 || v->b < 0)
+          continue;
+        int32_t ext_id = -1, full_id = -1;
+        SsaValue *va = &s->values[v->a], *vb = &s->values[v->b];
+        if (va->op == SO_EXT && ssa_aux(s, va) == 32 && va->a == v->b) { ext_id = v->a; full_id = v->b; }
+        else if (vb->op == SO_EXT && ssa_aux(s, vb) == 32 && vb->a == v->a) { ext_id = v->b; full_id = v->a; }
+        else continue;
+        SsaValue *fv = &s->values[full_id];
+        if (!p->in_loop[fv->block] || fv->cls != SC_INT || (fv->op != SO_ADD && fv->op != SO_SUB)) continue;
+        bool signed_ovf = ssa_aux2(s, &s->values[ext_id]) != 0;
+        if (!vp_int32_bits_clean(s, fv->a, signed_ovf) || !vp_int32_bits_clean(s, fv->b, signed_ovf)) continue;
+        if (!ovf32_op) {
+          size_t vc = s->value_count ? s->value_count : 1;
+          ovf32_op = ssa_temp_zero(s, vc);
+          ovf32_skip = ssa_temp_zero(s, vc);
+          if (!ovf32_op || !ovf32_skip) return false;
+        }
+        ovf32_op[full_id] = signed_ovf ? 2u : 1u;
+        ovf32_skip[id] = 1u;
+      }
+    }
+  }
   bool seen_store = false;
   for (uint32_t b = 0; b < body_count; ++b) {
     SsaBlock *block = &s->blocks[body[b]];
@@ -1114,6 +1160,7 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
       if (v->dead || id == step || id == p->derived || (p->second >= 0 && s->values[id].op == SO_ADD &&
                                      (s->values[id].a == p->primary || s->values[id].a == p->second))) continue;
       if (rem_skip && rem_skip[id]) continue;
+      if (ovf32_skip && ovf32_skip[id]) continue;
       if (v->op == SO_CONST) {
         if (v->cls == p->cls && !p->integer) { int32_t op = vp_operand(p, id); if (op < 0) return false; }
         continue; /* integer constants serve the step */
@@ -1128,9 +1175,22 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         continue;
       }
       if (v->op == SO_LOAD) {
-        if (seen_store && p->u27_guard) return false;
+        if (seen_store && (p->u27_guard || p->ovf_bail)) return false;
         int32_t base = vp_base(p, v);
         if (base < 0) return false;
+        if (p->base_w32[base]) {
+          uint32_t off = (uint32_t)ssa_aux(s, v);
+          int32_t op = vp_known(p, (uint32_t)base, off);
+          if (op < 0) {
+            uint32_t lop = (ssa_aux2(s, v) == SSA_MEM(32, 1, 0)) ? VP_LOAD_S32 : VP_LOAD_U32;
+            op = vp_push(p, (VpOp){lop, 0, 0, 0, (uint32_t)base, off});
+            if (op < 0) return false;
+            p->max_val[op] = UINT64_MAX;
+            vp_learn(p, (uint32_t)base, off, op);
+          }
+          p->map[id] = op + 1;
+          continue;
+        }
         uint32_t stride = p->strides[base], off = (uint32_t)ssa_aux(s, v);
         int32_t op = vp_known(p, (uint32_t)base, off);
         if (op < 0) {
@@ -1297,7 +1357,18 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         p->map[id] = op + 1;
         continue;
       }
-      if (p->integer && p->bytes == 8 && v->op == SO_EXT) return false;
+      if (p->integer && p->bytes == 8 && v->op == SO_EXT) {
+        /* Redundant 32->64 extension of an already widened 32-bit load. */
+        if (ssa_aux(s, v) == 32 && v->a >= 0 && p->map[v->a] > 0) {
+          uint32_t src_op = p->ops[p->map[v->a] - 1].op;
+          bool ext_signed = ssa_aux2(s, v) != 0;
+          if ((src_op == VP_LOAD_S32 && ext_signed) || (src_op == VP_LOAD_U32 && !ext_signed)) {
+            p->map[id] = p->map[v->a];
+            continue;
+          }
+        }
+        return false;
+      }
       if (p->integer && v->op == SO_EXT && ssa_aux(s, v) == 32 && v->cls == SC_INT) {
         /* Lanes hold the low 32 bits: extension changes nothing in them. */
         int32_t x = -1;
@@ -1311,7 +1382,7 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
         p->map[id] = x + 1;
         continue;
       }
-      if (p->integer && vp_is_int_red_op(v->op) && v->cls == SC_INT) {
+      if (p->integer && vp_is_int_red_or_checked_op(v->op) && v->cls == SC_INT) {
         bool cond_sum = false;
         for (uint32_t r = 0; r < p->sum_count; ++r) {
           SsaValue *sn = &s->values[p->sum_next[r]];
@@ -1330,12 +1401,27 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
           if (p->sum_next[r] == id || (next->op == SO_EXT && next->a == id)) sum = (int32_t)r;
         }
         if (sum >= 0) {
-          int32_t term = v->a == p->sums[sum] ? v->b : v->op != SO_SUB && v->b == p->sums[sum] ? v->a : -1;
+          bool checked_red = (v->op == SO_ADDO || v->op == SO_SUBO);
+          int32_t term = v->a == p->sums[sum] ? v->b : (v->op != SO_SUB && v->op != SO_SUBO) && v->b == p->sums[sum] ? v->a : -1;
           int32_t x = vp_operand(p, term);
-          SsaValue *sn = &s->values[p->sum_next[sum]];
-          bool zero_extend = (p->bytes == 4 && sn->op == SO_EXT && !ssa_aux2(s, sn));
-          uint32_t flags = vp_int_red_flags(v->op, zero_extend);
-          if (x < 0 || vp_push(p, (VpOp){VP_SUM, 0, (uint32_t)x, 0, (uint32_t)sum, flags}) < 0) return false;
+          if (x < 0) return false;
+          uint32_t flags = vp_int_red_flags(v->op, p->bytes == 4 && s->values[p->sum_next[sum]].op == SO_EXT && !ssa_aux2(s, &s->values[p->sum_next[sum]]));
+          if (checked_red) {
+            /* Checked 64-bit reduction of widened 32-bit loads: O(1) pre-loop guard
+               (N_vec < 2^30 and init_sum in safe range) proves zero overflow possible. */
+            bool is_signed = ssa_aux2(s, v) != 0;
+            uint32_t xop = p->ops[x].op;
+            if (p->bytes != 8 || s->ctx->a64 || s->ctx->rv64 || s->ctx->wasm) return false;
+            if (is_signed) {
+              if (xop != VP_LOAD_S32 && xop != VP_LOAD_U32) return false;
+              flags |= 16u;
+            } else {
+              if (v->op != SO_ADDO || xop != VP_LOAD_U32) return false;
+              flags |= 32u;
+            }
+            p->w32_sum_guard = true;
+          }
+          if (vp_push(p, (VpOp){VP_SUM, 0, (uint32_t)x, 0, (uint32_t)sum, flags}) < 0) return false;
           continue;
         }
       }
@@ -1356,6 +1442,35 @@ static bool vp_body(Vp *p, const uint32_t *body, uint32_t body_count, int32_t st
             p->map[id] = op + 1;
             continue;
           }
+        }
+        /* Element-wise checked 64-bit add/sub (VP_ADDO/VP_SUBO) with SIMD overflow bail before stores. */
+        if (p->bytes == 8 && v->cls == SC_INT && (v->op == SO_ADDO || v->op == SO_SUBO) &&
+            !seen_store && p->sum_count == 0 && !s->ctx->a64 && !s->ctx->rv64 && !s->ctx->wasm && !rem_count) {
+          bool signed_ovf = ssa_aux2(s, v) != 0;
+          int32_t x = vp_operand(p, v->a), y = vp_operand(p, v->b);
+          if (x < 0 || y < 0) return false;
+          /* Prefer u27_guard path only if AVX2 signed addo with u27 operands is already needed by mul/rem. */
+          uint32_t okind = v->op == SO_ADDO ? VP_ADDO : VP_SUBO;
+          int32_t op = vp_push(p, (VpOp){okind, 0, (uint32_t)x, (uint32_t)y, 0, (uint32_t)signed_ovf});
+          if (op < 0) return false;
+          p->max_val[op] = UINT64_MAX;
+          p->ovf_bail = true;
+          p->map[id] = op + 1;
+          continue;
+        }
+        /* Element-wise checked 32-bit add/sub matched by ovf32_op pre-scan. */
+        if (ovf32_op && ovf32_op[id]) {
+          if (seen_store || p->sum_count != 0) return false;
+          int32_t x = vp_operand(p, v->a), y = vp_operand(p, v->b);
+          if (x < 0 || y < 0) return false;
+          uint32_t okind = v->op == SO_ADD ? VP_ADDO : VP_SUBO;
+          uint32_t signed_ovf = ovf32_op[id] == 2u ? 1u : 0u;
+          int32_t op = vp_push(p, (VpOp){okind, 0, (uint32_t)x, (uint32_t)y, 0, signed_ovf});
+          if (op < 0) return false;
+          p->max_val[op] = UINT64_MAX;
+          p->ovf_bail = true;
+          p->map[id] = op + 1;
+          continue;
         }
         if (allow_avx2_i64 && v->cls == SC_INT && (v->op == SO_ADDO || v->op == SO_MULO || v->op == SO_MUL)) {
           if ((v->op == SO_ADDO || v->op == SO_MULO) && !ssa_aux2(s, v)) return false; /* signed checked only */
@@ -1479,7 +1594,8 @@ static bool vp_registers(Vp *p) {
   for (uint32_t i = 0; i < p->op_count; ++i) {
     VpOp *o = &p->ops[i];
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
-               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
+               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT ||
+               o->op == VP_ADDO || o->op == VP_SUBO;
     bool one = (o->op >= VP_SHL && o->op <= VP_SQRT);
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) needed[o->x] = true;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) needed[o->y] = true;
@@ -1488,12 +1604,15 @@ static bool vp_registers(Vp *p) {
   }
   /* A three-field group loads together, so its unused fields stay. */
   for (uint32_t i = 0; i < p->op_count; ++i)
-    if (p->ops[i].op == VP_LOAD && !needed[i] && p->strides[p->ops[i].base] != 3 * p->bytes) p->ops[i].op = 0;
+    if ((p->ops[i].op == VP_LOAD || p->ops[i].op == VP_LOAD_S32 || p->ops[i].op == VP_LOAD_U32) &&
+        !needed[i] && p->strides[p->ops[i].base] != 3 * p->bytes)
+      p->ops[i].op = 0;
   for (uint32_t i = 0; i < p->op_count; ++i) {
     VpOp *o = &p->ops[i];
     if (!o->op) continue;
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
-               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
+               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT ||
+               o->op == VP_ADDO || o->op == VP_SUBO;
     bool one = (o->op >= VP_SHL && o->op <= VP_SQRT);
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) last[o->x] = i;
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SREM_C || two) last[o->y] = i;
@@ -1521,12 +1640,18 @@ static bool vp_registers(Vp *p) {
     if (!o->op || o->op == VP_CONST || o->op == VP_BCAST || o->op == VP_LANES) continue;
     if (o->op == VP_SUM) { o->dst = sum_regs[o->base]; }
     bool two = (o->op >= VP_ADD && o->op <= VP_DIV) || (o->op >= VP_AND && o->op <= VP_XOR) ||
-               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT;
+               o->op == VP_MUL32 || o->op == VP_CMP || o->op == VP_SELECT ||
+               o->op == VP_ADDO || o->op == VP_SUBO;
     bool one = (o->op >= VP_SHL && o->op <= VP_SQRT);
-    uint32_t prefer = UINT32_MAX, avoid = UINT32_MAX;
+    bool keep_inputs = (o->op == VP_ADDO || o->op == VP_SUBO);
+    uint32_t prefer = UINT32_MAX, avoid = UINT32_MAX, avoid2 = UINT32_MAX;
     if (o->op == VP_STORE || o->op == VP_STORE2 || o->op == VP_STORE3 || o->op == VP_SUM || o->op == VP_SREM_C || two || one) {
       VpOp *x = &p->ops[o->x];
-      if (last[o->x] == i && x->op != VP_CONST && x->op != VP_BCAST) { used[x->dst] = false; prefer = x->dst; }
+      if (keep_inputs) avoid2 = x->dst;
+      if (last[o->x] == i && x->op != VP_CONST && x->op != VP_BCAST) {
+        used[x->dst] = false;
+        if (!keep_inputs) prefer = x->dst;
+      }
     }
     if (o->op == VP_STORE2 || o->op == VP_STORE3 || two) {
       VpOp *y = &p->ops[o->y];
@@ -1537,9 +1662,9 @@ static bool vp_registers(Vp *p) {
       VpOp *z = &p->ops[o->off];
       if (last[o->off] == i && o->off != o->x && o->off != o->y && z->op != VP_CONST && z->op != VP_BCAST) used[z->dst] = false;
     }
-    if (o->op == VP_LOAD || o->op == VP_INDEX || o->op == VP_SREM_C || two || one) {
+    if (o->op == VP_LOAD || o->op == VP_LOAD_S32 || o->op == VP_LOAD_U32 || o->op == VP_INDEX || o->op == VP_SREM_C || two || one) {
       uint32_t reg = prefer != UINT32_MAX && !used[prefer] ? prefer : 0;
-      if (reg != prefer) while (reg < VP_TEMP && (used[reg] || reg == avoid)) ++reg;
+      if (reg != prefer) while (reg < VP_TEMP && (used[reg] || reg == avoid || reg == avoid2)) ++reg;
       if (reg == VP_TEMP) return false;
       used[reg] = true; o->dst = reg;
     }
@@ -1659,6 +1784,29 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
     if (p.cls == SC_NONE) continue;
+    /* Widening 32-bit loads into 64-bit integer reductions (e.g. sum_i64 += a_i32[i]):
+       promote lane width to 64-bit when every integer reduction is 64-bit (no SO_EXT 32)
+       and no 32-bit store is present in the loop. */
+    if (p.cls == SC_INT && !wide_int && p.sum_count > 0 && !ctx->a64 && !ctx->rv64 && !ctx->wasm) {
+      bool all_wide_sums = true, has_narrow_store = false;
+      for (uint32_t r = 0; r < p.sum_count; ++r) {
+        SsaValue *sn = &s->values[p.sum_next[r]];
+        bool has_ext32 = (sn->op == SO_EXT && ssa_aux(s, sn) == 32);
+        if (!has_ext32 && sn->op == SO_SELECT) {
+          int32_t arm = sn->b == p.sums[r] ? sn->c : sn->b;
+          has_ext32 = (arm >= 0 && s->values[arm].op == SO_EXT && ssa_aux(s, &s->values[arm]) == 32);
+        }
+        if (has_ext32) all_wide_sums = false;
+      }
+      for (uint32_t b = 0; b < body_count && !has_narrow_store; ++b) {
+        SSA_FOR_VAL(s, &s->blocks[body[b]], vid) {
+          SsaValue *v = &s->values[vid];
+          if (!v->dead && v->op == SO_STORE && (ssa_aux2(s, v) & ~(int64_t)0x100) == SSA_MEM(32, 0, 0))
+            has_narrow_store = true;
+        }
+      }
+      if (all_wide_sums && !has_narrow_store) wide_int = true;
+    }
     p.bytes = p.cls == SC_F64 || wide_int ? 8 : 4;
     p.integer = p.cls == SC_INT;
     for (uint32_t r = 0; r < p.sum_count; ++r) {
@@ -1723,22 +1871,25 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       j += 2;
     }
     if (!ok || !any_work || !vp_registers(&p)) continue;
-    /* On Wasm32, skip stride-3 and VP_MUL32/VP_SREM_C; everything else lowers natively to v128. */
+    /* On Wasm32, skip stride-3 and x86-only ops; everything else lowers natively to v128. */
     if (ctx->wasm) {
       bool wasm_ok = true;
       for (uint32_t k = 0; k < p.base_count && wasm_ok; ++k)
         if (p.strides[k] != p.bytes && p.strides[k] != 2 * p.bytes) wasm_ok = false;
       for (uint32_t j = 0; j < p.op_count && wasm_ok; ++j)
-        if (p.ops[j].op == VP_STORE3 || p.ops[j].op == VP_MUL32 || p.ops[j].op == VP_SREM_C)
+        if (p.ops[j].op == VP_STORE3 || p.ops[j].op == VP_MUL32 || p.ops[j].op == VP_SREM_C ||
+            p.ops[j].op == VP_LOAD_S32 || p.ops[j].op == VP_LOAD_U32 ||
+            p.ops[j].op == VP_ADDO || p.ops[j].op == VP_SUBO)
           wasm_ok = false;
-      if (!wasm_ok || p.u27_guard) continue;
+      if (!wasm_ok || p.u27_guard || p.w32_sum_guard || p.ovf_bail) continue;
     }
-    /* Upgrade to 512-bit AVX-512 (contiguous 1x strides, no u27_guard) or
+    if (ctx->a64 && (p.w32_sum_guard || p.ovf_bail)) continue;
+    /* Upgrade to 512-bit AVX-512 (contiguous 1x strides, no u27_guard/ovf_bail) or
        256-bit AVX2 (1x or 2x strides) on x86-64. */
-    if (ctx->avx512 && !ctx->a64 && !ctx->rv64 && !ctx->wasm && !p.u27_guard) {
+    if (ctx->avx512 && !ctx->a64 && !ctx->rv64 && !ctx->wasm && !p.u27_guard && !p.ovf_bail) {
       bool can_avx512 = true;
       for (uint32_t k = 0; k < p.base_count && can_avx512; ++k)
-        if (p.strides[k] != p.bytes) can_avx512 = false;
+        if (p.strides[k] != p.bytes && !(p.base_w32[k] && p.strides[k] == 4)) can_avx512 = false;
       for (uint32_t j = 0; j < p.op_count && can_avx512; ++j)
         if (p.ops[j].op == VP_INDEX || p.ops[j].op == VP_LANES || p.ops[j].op == VP_STORE2 ||
             p.ops[j].op == VP_STORE3)
@@ -1749,6 +1900,7 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
       bool float_sum = p.sum_count > 0 && !p.integer;
       bool can_avx2 = true;
       for (uint32_t k = 0; k < p.base_count && can_avx2; ++k) {
+        if (p.base_w32[k] && p.strides[k] == 4) continue;
         if (float_sum) {
           if (p.strides[k] != p.bytes) can_avx2 = false;
         } else if (p.strides[k] != p.bytes && p.strides[k] != 2 * p.bytes) {
@@ -1809,7 +1961,8 @@ bool ssa_vloops(Ssa *s, const uint32_t *order, uint32_t n) {
     for (uint32_t k = 0; k < p.base_count; ++k) { words[4 + k] = p.strides[k]; words[12 + k] = p.scales[k]; }
     words[16] = (uint32_t)p.step; words[17] = (uint32_t)p.primary_step;
     words[18] = p.bytes | ((uint32_t)p.integer << 8) | ((uint32_t)p.avx2 << 9) |
-                ((uint32_t)p.u27_guard << 10) | ((uint32_t)p.avx512 << 11);
+                ((uint32_t)p.u27_guard << 10) | ((uint32_t)p.avx512 << 11) |
+                ((uint32_t)p.w32_sum_guard << 12) | ((uint32_t)p.ovf_bail << 13);
     for (uint32_t j = 0; j < p.op_count; ++j) {
       VpOp *o = &p.ops[j];
       if (!o->op) continue;
@@ -4479,17 +4632,21 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
       }
     }
     if (!hdr_ok || phi_count == 0) continue;
-    /* Normalize loop-continue condition to `tested < bound` (unsigned CC_B or signed CC_L). */
+    /* Normalize loop-continue condition to `tested < bound` or `tested <= bound`. */
     SsaValue *cmpv = &s->values[cmp_id];
     uint8_t cond = inverted ? (uint8_t)(cmpv->cond ^ 1u) : cmpv->cond;
     int32_t lhs = ssa_resolve(s, cmpv->a), rhs = ssa_resolve(s, cmpv->b);
     if (lhs < 0 || rhs < 0) continue;
     int32_t tested = -1, bound = -1;
-    bool is_signed = false;
+    bool is_signed = false, is_inclusive = false;
     if (cond == CC_B || cond == CC_L) {
       tested = lhs; bound = rhs; is_signed = (cond == CC_L);
     } else if (cond == CC_A || cond == CC_G) {
       tested = rhs; bound = lhs; is_signed = (cond == CC_G);
+    } else if (cond == CC_BE || cond == CC_LE) {
+      tested = lhs; bound = rhs; is_signed = (cond == CC_LE); is_inclusive = true;
+    } else if (cond == CC_AE || cond == CC_GE) {
+      tested = rhs; bound = lhs; is_signed = (cond == CC_GE); is_inclusive = true;
     } else {
       continue;
     }
@@ -4523,9 +4680,20 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     if (step_id < 0) continue;
     uint64_t const_step = 0;
     bool has_const_step = ssa_is_const(s, step_id, &const_step);
-    if (!has_const_step || const_step < 1 || const_step > 4) continue;
-    /* Don't unroll small-constant-bound loops (<= 64 trips). */
-    if (has_const_bound && const_bound <= 64u * const_step) continue;
+    if (has_const_step) {
+      if (const_step < 1 || const_step > 4) continue;
+      /* Don't unroll small-constant-bound loops (<= 64 trips). */
+      if (has_const_bound && const_bound <= 64u * const_step) continue;
+    } else {
+      /* Invariant-step unrolling adds a 2-guard runtime prologue on every loop
+         entry; skip nested inner loops (often short-trip, e.g. sieve) and
+         store-only loops with no loop-carried accumulator. */
+      if (hb->loop_depth > 1 || phi_count < 2 || s->values[step_id].cls != SC_INT) continue;
+      bool step_in_loop = s->values[step_id].block == h;
+      for (uint32_t ci = 0; ci < nb; ++ci)
+        if (s->values[step_id].block == body_blocks[ci]) step_in_loop = true;
+      if (step_in_loop) continue;
+    }
     /* Inspect body: compact, check-free, no calls/nested control. */
     int32_t body_vals[24];
     uint32_t body_count = 0;
@@ -4572,8 +4740,9 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     }
     if (!body_ok) continue;
 
-    /* Create CFG: pre -> guard1 -> u_pre -> u_hdr -> (u_body -> u_hdr | merge) -> h. */
+    /* Create CFG: pre -> guard1 [-> guard2] -> u_pre -> u_hdr -> (u_body -> u_hdr | merge) -> h. */
     uint32_t guard1 = ssa_block(s);
+    uint32_t guard2 = has_const_step ? UINT32_MAX : ssa_block(s);
     uint32_t u_pre = ssa_block(s);
     uint32_t u_hdr = ssa_block(s);
     uint32_t u_body = ssa_block(s);
@@ -4589,23 +4758,61 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     ssa_push(s, &s->blocks[guard1].preds, pre);
     s->blocks[guard1].sealed = true;
 
-    int32_t bound_id = has_const_bound
-        ? ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)const_bound, 0)
-        : bound;
-    uint64_t c4 = 4u * const_step;
-    int32_t step4_id = ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)c4, 0);
-    int32_t min_bound = is_signed
-        ? ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)(INT64_MIN + (int64_t)c4), 0)
-        : step4_id;
-    int32_t gcmp = ssa_unroll_emit(s, guard1, SO_CMP, SC_INT, bound_id, min_bound, -1, 0, 0);
-    if (s->failed) break;
-    s->values[gcmp].cond = is_signed ? CC_GE : CC_AE;
-    s->blocks[guard1].kind = SB_IF;
-    s->blocks[guard1].control = gcmp;
-    s->blocks[guard1].succ[0] = u_pre;
-    s->blocks[guard1].succ[1] = merge;
-    ssa_push(s, &s->blocks[u_pre].preds, guard1);
-    ssa_push(s, &s->blocks[merge].preds, guard1);
+    int32_t bound_id = bound;
+    int32_t step4_id = -1;
+    uint32_t bound_guard = guard1;
+    if (has_const_step) {
+      if (has_const_bound)
+        bound_id = ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)const_bound, 0);
+      uint64_t c4 = 4u * const_step;
+      step4_id = ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)c4, 0);
+      int32_t min_bound = is_signed
+          ? ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)(INT64_MIN + (int64_t)c4), 0)
+          : step4_id;
+      int32_t gcmp = ssa_unroll_emit(s, guard1, SO_CMP, SC_INT, bound_id, min_bound, -1, 0, 0);
+      if (s->failed) break;
+      s->values[gcmp].cond = is_signed ? CC_GE : CC_AE;
+      s->blocks[guard1].kind = SB_IF;
+      s->blocks[guard1].control = gcmp;
+      s->blocks[guard1].succ[0] = u_pre;
+      s->blocks[guard1].succ[1] = merge;
+    } else {
+      /* Guard1: ensure 1 <= step <= 2^58 so 4*step cannot overflow signed or unsigned 64-bit. */
+      int32_t c1 = ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, 1, 0);
+      int32_t step_m1 = ssa_unroll_emit(s, guard1, SO_SUB, SC_INT, step_id, c1, -1, 0, 0);
+      int32_t max_step = ssa_unroll_emit(s, guard1, SO_CONST, SC_INT, -1, -1, -1, (int64_t)(UINT64_C(1) << 58), 0);
+      int32_t scmp = ssa_unroll_emit(s, guard1, SO_CMP, SC_INT, step_m1, max_step, -1, 0, 0);
+      if (s->failed) break;
+      s->values[scmp].cond = CC_B;
+      s->blocks[guard1].kind = SB_IF;
+      s->blocks[guard1].control = scmp;
+      s->blocks[guard1].succ[0] = guard2;
+      s->blocks[guard1].succ[1] = merge;
+      ssa_push(s, &s->blocks[guard2].preds, guard1);
+      ssa_push(s, &s->blocks[merge].preds, guard1);
+      s->blocks[guard2].sealed = true;
+
+      /* Guard2: step4 = step << 2; ensure bound >= min_bound so bound - step4 cannot underflow. */
+      if (has_const_bound)
+        bound_id = ssa_unroll_emit(s, guard2, SO_CONST, SC_INT, -1, -1, -1, (int64_t)const_bound, 0);
+      int32_t sh2 = ssa_unroll_emit(s, guard2, SO_CONST, SC_INT, -1, -1, -1, 2, 0);
+      step4_id = ssa_unroll_emit(s, guard2, SO_SHL, SC_INT, step_id, sh2, -1, 0, 0);
+      int32_t min_bound = step4_id;
+      if (is_signed) {
+        int32_t i64min = ssa_unroll_emit(s, guard2, SO_CONST, SC_INT, -1, -1, -1, INT64_MIN, 0);
+        min_bound = ssa_unroll_emit(s, guard2, SO_ADD, SC_INT, i64min, step4_id, -1, 0, 0);
+      }
+      int32_t gcmp = ssa_unroll_emit(s, guard2, SO_CMP, SC_INT, bound_id, min_bound, -1, 0, 0);
+      if (s->failed) break;
+      s->values[gcmp].cond = is_signed ? CC_GE : CC_AE;
+      s->blocks[guard2].kind = SB_IF;
+      s->blocks[guard2].control = gcmp;
+      s->blocks[guard2].succ[0] = u_pre;
+      s->blocks[guard2].succ[1] = merge;
+      bound_guard = guard2;
+    }
+    ssa_push(s, &s->blocks[u_pre].preds, bound_guard);
+    ssa_push(s, &s->blocks[merge].preds, bound_guard);
 
     /* u_pre: limit = bound - step4 -> u_hdr. */
     s->blocks[u_pre].sealed = true;
@@ -4631,9 +4838,11 @@ bool ssa_unroll_scalar(Ssa *s, const uint32_t *order, uint32_t n) {
     if (s->failed) break;
     int32_t u_cmp = ssa_unroll_emit(s, u_hdr, SO_CMP, SC_INT, u_phis[iv_idx], limit, -1, 0, 0);
     if (s->failed) break;
-    /* Bottom-tested self-loops always run >= 1 scalar iteration on entry to h,
-       so require strict `<` (u_iv + 4*step < bound) to leave at least 1 iter. */
-    s->values[u_cmp].cond = self_loop ? (is_signed ? CC_L : CC_B) : (is_signed ? CC_LE : CC_BE);
+    /* Bottom-tested strict `<` self-loops always run >= 1 scalar iteration on
+       entry to h, so require strict `<` (u_iv + 4*step < bound); for inclusive
+       `<=` or top-tested loops, `<=` (u_iv + 4*step <= bound) leaves the final
+       iteration (and any boundary overflow check) to the scalar tail. */
+    s->values[u_cmp].cond = (self_loop && !is_inclusive) ? (is_signed ? CC_L : CC_B) : (is_signed ? CC_LE : CC_BE);
     s->blocks[u_hdr].kind = SB_IF;
     s->blocks[u_hdr].control = u_cmp;
     s->blocks[u_hdr].succ[0] = u_body;

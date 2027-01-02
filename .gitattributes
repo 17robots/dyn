@@ -1,0 +1,5 @@
+# Use Dyn's AST-aware 3-way merge driver for .dyn source files.
+# Enable locally with:
+#   git config merge.dyn.name "Dyn AST-aware merge driver"
+#   git config merge.dyn.driver "dyn merge-driver %O %A %B -o %A"
+*.dyn merge=dyn

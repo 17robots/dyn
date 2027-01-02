@@ -1509,6 +1509,82 @@ static int fold_condition(const DynIrProgram *ir, DynExprId id, const signed cha
   }
 }
 
+/* Redirects std.console.{print,println,eprint,eprintln} calls whose template is
+   a plain string literal (only literal text and {} holes matching the argument
+   count) and whose arguments are primitives to their lean *_plain siblings so
+   reachability can drop core/fmt's spec parser and streaming fallbacks. */
+static bool console_plain_arg_type(const DynIrProgram *ir, DynType t) {
+  switch (t) {
+  case DYN_TYPE_STRING:
+  case DYN_TYPE_BOOL:
+  case DYN_TYPE_I8: case DYN_TYPE_I16: case DYN_TYPE_I32: case DYN_TYPE_I64: case DYN_TYPE_ISIZE:
+  case DYN_TYPE_U8: case DYN_TYPE_U16: case DYN_TYPE_U32: case DYN_TYPE_U64: case DYN_TYPE_USIZE:
+    return true;
+  default:
+    return dyn_type_is_slice(t) && t - DYN_TYPE_SLICE_BASE < ir->slice_count &&
+           ir->slices[t - DYN_TYPE_SLICE_BASE].element == DYN_TYPE_U8;
+  }
+}
+static void specialize_console_plain_calls(DynIrProgram *ir) {
+  uint32_t orig_fn[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  uint32_t plain_fn[4] = {UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX};
+  static const char *const orig_syms[4] = {
+    "std.console.print", "std.console.println", "std.console.eprint", "std.console.eprintln"
+  };
+  static const char *const plain_syms[4] = {
+    "std.console.print_plain", "std.console.println_plain", "std.console.eprint_plain", "std.console.eprintln_plain"
+  };
+  bool any_pair = false;
+  for (size_t i = 0; i < ir->function_count; ++i) {
+    const char *sym = ir->functions[i].symbol;
+    if (!sym || strncmp(sym, "std.console.", 12)) continue;
+    for (int k = 0; k < 4; ++k) {
+      if (!strcmp(sym, orig_syms[k])) orig_fn[k] = (uint32_t)i;
+      else if (!strcmp(sym, plain_syms[k])) plain_fn[k] = (uint32_t)i;
+    }
+  }
+  for (int k = 0; k < 4; ++k)
+    if (orig_fn[k] != UINT32_MAX && plain_fn[k] != UINT32_MAX) any_pair = true;
+  if (!any_pair) return;
+  for (size_t i = 0; i < ir->expression_count; ++i) {
+    DynIrExpr *e = &ir->expressions[i];
+    if (e->kind != DYN_EXPR_CALL || e->item_count < 1 ||
+        (size_t)e->item_start + e->item_count > ir->item_count)
+      continue;
+    int match = -1;
+    for (int k = 0; k < 4; ++k)
+      if (e->integer == orig_fn[k] && plain_fn[k] != UINT32_MAX) { match = k; break; }
+    if (match < 0) continue;
+    DynExprId tpl_id = ir->items[e->item_start].expression;
+    while (tpl_id < ir->expression_count && ir->expressions[tpl_id].kind == DYN_EXPR_CONVERT)
+      tpl_id = ir->expressions[tpl_id].left;
+    if (tpl_id >= ir->expression_count || ir->expressions[tpl_id].kind != DYN_EXPR_STRING ||
+        ir->expressions[tpl_id].integer >= ir->string_count)
+      continue;
+    const DynIrString *str = &ir->strings[ir->expressions[tpl_id].integer];
+    size_t holes = 0;
+    bool simple = true;
+    for (size_t j = 0; j < str->length; ) {
+      unsigned char ch = str->data[j];
+      if (ch == '{') {
+        if (j + 1 < str->length && str->data[j + 1] == '}') { ++holes; j += 2; continue; }
+        simple = false; break;
+      }
+      if (ch == '}') { simple = false; break; }
+      ++j;
+    }
+    if (!simple || holes != (size_t)(e->item_count - 1)) continue;
+    bool args_ok = true;
+    for (uint32_t a = 1; a < e->item_count; ++a) {
+      DynExprId arg = ir->items[e->item_start + a].expression;
+      if (arg >= ir->expression_count || !console_plain_arg_type(ir, ir->expressions[arg].type)) {
+        args_ok = false; break;
+      }
+    }
+    if (args_ok) e->integer = plain_fn[match];
+  }
+}
+
 /* Empties the side of each if that the build flags rule out, so the code
    only --check-memory runs is not reachable, and not emitted, without it. */
 bool dyn_ir_fold_build_flags(DynIrProgram *ir, bool memory_checks) {
@@ -1547,6 +1623,7 @@ bool dyn_ir_prune_functions(DynIrProgram *ir) {
 }
 
 bool dyn_ir_prune_functions_imports(DynIrProgram *ir, bool called_foreign) {
+  specialize_console_plain_calls(ir);
   DynIrReachability p = {.ir = ir, .called_foreign = called_foreign};
   p.live = calloc(ir->function_count ? ir->function_count : 1, sizeof(*p.live));
   p.expressions = calloc(ir->expression_count ? ir->expression_count : 1, 1);

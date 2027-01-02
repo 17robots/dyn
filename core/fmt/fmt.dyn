@@ -1120,11 +1120,25 @@ fn put_type_name(state: *Buffer, value: any) bool {
     str => { return put(state, "str") }
     []const u8 => { return put(state, "text") }
     []u8 => { return put(state, "text") }
-    _ => {}
+    bool => { return put(state, "bool") }
+    i8 => { return put(state, "i8") }
+    i16 => { return put(state, "i16") }
+    i32 => { return put(state, "i32") }
+    i64 => { return put(state, "i64") }
+    isize => { return put(state, "isize") }
+    u8 => { return put(state, "u8") }
+    u16 => { return put(state, "u16") }
+    u32 => { return put(state, "u32") }
+    u64 => { return put(state, "u64") }
+    usize => { return put(state, "usize") }
+    f32 => { return put(state, "f32") }
+    f64 => { return put(state, "f64") }
+    _ => {
+      name := #typeof(value).name
+      if name.len == 0 { return put(state, "?") }
+      return put(state, name)
+    }
   }
-  name := #typeof(value).name
-  if name.len == 0 { return put(state, "?") }
-  return put(state, name)
 }
 
 // The marker for a hole with no value left.

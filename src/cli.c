@@ -263,7 +263,7 @@ void dyn_cli_help(const char *command) {
       "  --target <name>       cross-compile (e.g. x86_64-linux, aarch64-macos, x86_64-windows, wasm32-wasi, riscv64-none)\n"
       "  --targets <a,b,...>   check/fix across multiple targets (--all-targets checks every target)\n"
       "  --emit-object | --emit-asm | --emit-ir | --emit-c | --emit-header\n"
-      "  --no-link | --shared | --pie | --no-pie\n"
+      "  --no-link | --shared | --pie | --no-pie | --strip\n"
       "  --jobs <1..256>       parallel compilation workers (--max-work <n> caps frontend work)\n"
       "  --cpu <generic|native>  --opt-level <1|2|3>  --fp-contract=<off|fast>  --opt-remarks\n"
       "  --no-check-overflow   allow wrapping arithmetic (overflow panics by default)\n"
@@ -292,7 +292,7 @@ static const char *const all_known_options[] = {
   "--no-cache", "--watch", "--update", "--json", "--check", "--diff",
   "--stdin", "--dry-run", "--vet", "--brief", "--runtime-support",
   "--emit-ir", "--emit-c", "--emit-header", "--emit-object", "--emit-asm",
-  "--no-link", "--shared", "--pie", "--no-pie"
+  "--no-link", "--shared", "--pie", "--no-pie", "--strip"
 };
 
 static const char *strip_leading_dashes(const char *s) {
@@ -624,6 +624,8 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
       o->no_pie = false;
     else if (strcmp(a, "--no-pie") == 0)
       o->no_pie = true;
+    else if (strcmp(a, "--strip") == 0)
+      o->strip = true;
     else if (strcmp(a, "--") == 0 && !strcmp(o->command, "run")) {
       /* `dyn run --release -- script.dyn ARGS`: treat the word after -- as the
          input only when none came before and it looks like a .dyn file or dir;
@@ -645,7 +647,7 @@ int dyn_cli_parse(int argc, char **argv, DynOptions *o) {
     }
   }
   if (o->emit_ir && (strcmp(o->command, "build") || o->emit_object || o->emit_asm || o->emit_c || o->emit_header ||
-      o->no_link || o->runtime_support || o->link_input_count || o->release ||
+      o->no_link || o->runtime_support || o->link_input_count || o->release || o->strip ||
       o->debug_info_set || o->optimization.level || o->optimization.native_cpu ||
       o->optimization.sample_profile || o->optimization.profile_generate || o->optimization.profile_use ||
       o->optimization.remarks)) {

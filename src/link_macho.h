@@ -4,6 +4,7 @@
 #include <stddef.h>
 typedef struct {
   bool shared; /* A dylib instead of an executable. */
+  bool strip; /* Omit local symbols and STABS debug records. */
   const char *entry; /* Executable entry symbol, such as "_dyn_start". */
   const char *install_name; /* Dylib install name; defaults to the output path. */
   /* LC_BUILD_VERSION: the platform (0 or 1 macOS, 2 iOS, 7 the iOS

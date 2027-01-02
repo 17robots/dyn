@@ -121,16 +121,30 @@ fn own_text(value: any, shown: *[]const u8) bool {
       shown.* = text(item)
       return true
     }
-    _ => {}
-  }
-  member: any
-  if !fmt.union_member(value, &member) { return false }
-  case member {
-    IoErr(item) => {
-      shown.* = text(item)
-      return true
+    bool => { return false }
+    i8 => { return false }
+    i16 => { return false }
+    i32 => { return false }
+    i64 => { return false }
+    isize => { return false }
+    u8 => { return false }
+    u16 => { return false }
+    u32 => { return false }
+    u64 => { return false }
+    usize => { return false }
+    f32 => { return false }
+    f64 => { return false }
+    _ => {
+      member: any
+      if !fmt.union_member(value, &member) { return false }
+      case member {
+        IoErr(item) => {
+          shown.* = text(item)
+          return true
+        }
+        _ => { return false }
+      }
     }
-    _ => { return false }
   }
 }
 

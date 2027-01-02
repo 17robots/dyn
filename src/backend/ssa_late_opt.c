@@ -1326,8 +1326,29 @@ void ssa_fuse(Ssa *s, const uint32_t *order, uint32_t n) {
       SsaBlock *block = &s->blocks[order[i]];
       if (block->kind != SB_IF || block->control < 0 || block->val_count < 2) continue;
       SsaValue *c = &s->values[block->control];
-      if (c->op != SO_CMP || !c->fused || c->dead || c->a < 0 || c->b < 0) continue;
-      if (block->last_val != block->control) continue;
+      if (!c->fused || c->dead || block->last_val != block->control) continue;
+      if (c->op == SO_EXT && ssa_aux(s, c) == 1 && c->a >= 0) {
+        int32_t lid = c->a;
+        SsaValue *ld = &s->values[lid];
+        if (ld->op != SO_LOAD || ld->dead || ld->fused || ld->cls != SC_INT ||
+            ssa_uses(s, (uint32_t)lid) != 1 || ld->block != order[i] ||
+            ssa_aux2(s, ld) != SSA_MEM(8, 0, 0))
+          continue;
+        bool found = false, hazard = false;
+        for (int32_t qid = s->val_links[block->control].prev; qid >= 0; qid = s->val_links[qid].prev) {
+          if (qid == lid) { found = true; break; }
+          SsaValue *u = &s->values[qid];
+          if (!u->dead && u->effect && u->op != SO_LOAD) { hazard = true; break; }
+        }
+        if (!found || hazard) continue;
+        if (s->val_links[block->control].prev != lid) {
+          ssa_block_unlink(s, order[i], (uint32_t)lid);
+          ssa_block_insert_before(s, order[i], block->control, (uint32_t)lid);
+        }
+        ld->fused = true;
+        continue;
+      }
+      if (c->op != SO_CMP || c->a < 0 || c->b < 0) continue;
       for (unsigned side = 0; side < 2; ++side) {
         int32_t lid = side ? c->b : c->a, oid = side ? c->a : c->b;
         SsaValue *ld = &s->values[lid];

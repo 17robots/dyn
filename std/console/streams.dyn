@@ -51,6 +51,149 @@ pub fn eprintln(template: str, arguments: ...any) {
   print_buffered(stderr(), template, arguments, true)
 }
 
+fn write_chunk(writer: io.Writer, storage: []u8, used: *usize, bytes: []const u8) {
+  if bytes.len == 0 { return }
+  if used.* + bytes.len <= storage.len {
+    for i in 0..bytes.len {
+      storage[used.* + i] = bytes[i]
+    }
+    used.* += bytes.len
+    return
+  }
+  if used.* > 0 {
+    io.write(writer, storage[..used.*]) catch {}
+    used.* = 0
+  }
+  if bytes.len < storage.len {
+    for i in 0..bytes.len {
+      storage[i] = bytes[i]
+    }
+    used.* = bytes.len
+  } else {
+    io.write(writer, bytes) catch {}
+  }
+}
+
+// Lean formatting path selected by the compiler for literal templates with
+// plain {} holes and primitive arguments, avoiding the full format-spec parser.
+fn print_simple(writer: io.Writer, template: str, arguments: []const any, newline: bool) {
+  storage: [1024]u8
+  used: usize = 0
+  arg_index: usize = 0
+  start: usize = 0
+  i: usize = 0
+  for i < template.len {
+    if template[i] == '{' && i + 1 < template.len && template[i + 1] == '}' {
+      if i > start {
+        write_chunk(writer, storage[..], &used, template[start..i])
+      }
+      if arg_index < arguments.len {
+        value := arguments[arg_index]
+        arg_index += 1
+        case value {
+          str(item) => { write_chunk(writer, storage[..], &used, item) }
+          []const u8(item) => { write_chunk(writer, storage[..], &used, item) }
+          []u8(item) => { write_chunk(writer, storage[..], &used, item) }
+          bool(item) => {
+            if item { write_chunk(writer, storage[..], &used, "true") } else { write_chunk(writer, storage[..], &used, "false") }
+          }
+          i8(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_i64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          i16(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_i64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          i32(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_i64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          i64(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_i64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          isize(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_i64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          u8(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_u64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          u16(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_u64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          u32(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_u64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          u64(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_u64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          usize(item) => {
+            num: [32]u8
+            nb := fmt.buffer(num[..])
+            fmt.write_u64(&nb, item)
+            write_chunk(writer, storage[..], &used, fmt.bytes(&nb))
+          }
+          _ => {}
+        }
+      }
+      i += 2
+      start = i
+    } else {
+      i += 1
+    }
+  }
+  if start < template.len {
+    write_chunk(writer, storage[..], &used, template[start..])
+  }
+  if newline {
+    nl: [1]u8 = ['\n']
+    write_chunk(writer, storage[..], &used, nl[..])
+  }
+  if used > 0 {
+    io.write(writer, storage[..used]) catch {}
+  }
+}
+
+fn print_plain(template: str, arguments: ...any) {
+  print_simple(stdout(), template, arguments, false)
+}
+
+fn println_plain(template: str, arguments: ...any) {
+  print_simple(stdout(), template, arguments, true)
+}
+
+fn eprint_plain(template: str, arguments: ...any) {
+  print_simple(stderr(), template, arguments, false)
+}
+
+fn eprintln_plain(template: str, arguments: ...any) {
+  print_simple(stderr(), template, arguments, true)
+}
+
 pub fn write_str(text: str) {
   io.write_str(stdout(), text) catch {}
 }

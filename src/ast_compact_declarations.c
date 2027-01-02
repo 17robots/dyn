@@ -2305,6 +2305,34 @@ static bool *lazy_reachable(const DynSource *s, DynAstProgram *a, DynNameIndex *
       if (spans[queue[next]].end_byte)
         lazy_scan(s, a, index, filter, spans[queue[next]], reachable, queue, &count);
   }
+  /* Keep std/console's lean *_plain fast-path siblings available whenever
+     console.print/println/eprint/eprintln is reachable so IR lowering can
+     specialize plain literal templates without pulling in core/fmt's parser. */
+  size_t plain_start = count;
+  for (size_t i = 0; i < a->function_count; ++i) {
+    DynSpan nspan = a->functions[i].name;
+    if (!reachable[i] || nspan.end_byte <= nspan.start_byte) continue;
+    const char *n = s->text + nspan.start_byte;
+    size_t nlen = nspan.end_byte - nspan.start_byte;
+    const char *sibling = (nlen == 7 && !memcmp(n, "println", 7)) ? "println_plain"
+                        : (nlen == 5 && !memcmp(n, "print", 5)) ? "print_plain"
+                        : (nlen == 8 && !memcmp(n, "eprintln", 8)) ? "eprintln_plain"
+                        : (nlen == 6 && !memcmp(n, "eprint", 6)) ? "eprint_plain" : NULL;
+    if (!sibling) continue;
+    size_t slen = strlen(sibling);
+    for (size_t j = 0; j < a->function_count; ++j) {
+      DynSpan jspan = a->functions[j].name;
+      if (!reachable[j] && a->functions[j].module_owner == a->functions[i].module_owner &&
+          jspan.end_byte - jspan.start_byte == slen &&
+          !memcmp(s->text + jspan.start_byte, sibling, slen)) {
+        reachable[j] = true;
+        queue[count++] = (uint32_t)j;
+      }
+    }
+  }
+  for (size_t next = plain_start; next < count; ++next)
+    if (spans[queue[next]].end_byte)
+      lazy_scan(s, a, index, filter, spans[queue[next]], reachable, queue, &count);
   free(filter);
   free(queue);
   free(spans);
