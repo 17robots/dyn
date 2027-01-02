@@ -1,0 +1,23 @@
+#file(raw, target(kernel: darwin))
+
+extern fn native_open_library "dlopen"(path: *const u8, flags: i32) rawptr
+extern fn find_ssl_symbol "dlsym"(handle: rawptr, name: *const u8) rawptr
+
+// On macOS, struct timeval is { time_t tv_sec (i64); suseconds_t tv_usec (i32); }.
+struct TimeValue { seconds: i64, microseconds: i32, _pad: i32 }
+
+fn timeval_to_ms(value: TimeValue) i64 {
+  return value.seconds * 1000 + (#cast(i64, value.microseconds) + 999) / 1000
+}
+
+// On macOS, RTLD_NOW is 2 and RTLD_NOLOAD is 0x10.
+fn open_ssl_library() rawptr {
+  names: [2][]const u8 = ["libssl.3.dylib\x00", "libssl.dylib\x00"]
+  library: rawptr = nil
+  for name in names {
+    if library == nil {
+      library = native_open_library(&name[0], 2 | 0x10)
+    }
+  }
+  return library
+}

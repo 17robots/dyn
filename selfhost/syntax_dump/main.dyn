@@ -1,12 +1,13 @@
-// Self-hosted source parser check. Parses every path argument and prints the
-// reachable tree in preorder, one "kind start end flags" line per node, or
-// "error offset message" when parsing fails. tests/selfhost-parser.py compares
-// the output with the C parser through tests/selfhost-parser-oracle.c.
+// Self-hosted source parser CLI dump (Stage 0). Parses every path argument via
+// selfhost/syntax and prints the reachable tree in preorder, one
+// "kind start end flags" line per node, or "error offset message" on failure.
+// tests/selfhost-parser.py compares this output with the C parser.
 use "core/fmt"
 use "std/fs"
 use "core/io"
 use "std/console"
 use "std/process"
+use syntax "../syntax"
 
 struct Output {
   data: []u8,
@@ -15,7 +16,7 @@ struct Output {
 
 fn put(out: *Output, text: str) in region {
   for byte in text {
-    _ = append_grow(&out.data, &out.count, byte)
+    _ = syntax.append_grow(&out.data, &out.count, byte)
   }
 }
 
@@ -24,7 +25,7 @@ fn put_number(out: *Output, value: u64) in region {
   put(out, #cast(str, fmt.u64_decimal_to(digits[..], value)))
 }
 
-fn dump(out: *Output, tree: *const Tree, root: u32) in region {
+fn dump(out: *Output, tree: *const syntax.Tree, root: u32) in region {
   id := root
   for {
     found := tree.nodes[id]
@@ -36,11 +37,11 @@ fn dump(out: *Output, tree: *const Tree, root: u32) in region {
     put(out, " ")
     put_number(out, #cast(u64, found.flags))
     put(out, "\n")
-    if found.first != None {
+    if found.first != syntax.None {
       id = found.first
       continue
     }
-    for id != root && tree.nodes[id].next == None {
+    for id != root && tree.nodes[id].next == syntax.None {
       id = tree.nodes[id].parent
     }
     if id == root { return }
@@ -58,9 +59,9 @@ fn main() {
         put(&out, path)
         put(&out, "\n")
         source := fs.read_all(path, 64 * 1024 * 1024) catch { #panic("cannot read the file") }
-        tree := Tree{}
-        root := parse_source(source, &tree)
-        if root == None {
+        tree := syntax.Tree{}
+        root := syntax.parse_source(source, &tree)
+        if root == syntax.None {
           put(&out, "error ")
           put_number(&out, #cast(u64, tree.error_offset))
           put(&out, " ")

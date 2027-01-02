@@ -1,11 +1,65 @@
 #file(raw)
+use image "core/image"
 // Shared SDL-owned surface/texture lifecycle for image and font providers.
 pub type Surface = rawptr
 pub type Texture = rawptr
 pub struct Color { red: u8, green: u8, blue: u8, alpha: u8 }
+
+struct NativeSurface {
+  flags: u32,
+  format: u32,
+  w: i32,
+  h: i32,
+  pitch: i32,
+  pixels: *const u8,
+}
+
+fn pixel_format_rgba32() u32 {
+  // SDL_PIXELFORMAT_RGBA32 is ABGR8888 (0x16762004) on little-endian
+  // and RGBA8888 (0x16462004) on big-endian.
+  probe: u16 = 1
+  first := (#cast(*const u8, &probe)).*
+  if first == 1 { return 0x16762004 }
+  return 0x16462004
+}
+
 pub fn surface_destroy_owned(surface: Surface) {
   if surface != nil {
     native_surface_destroy(surface)
+  }
+}
+
+// Copies an SDL surface into a tightly packed 4-channel RGBA8 core/image.Image
+// in the active region. Does not take ownership of surface.
+pub fn surface_to_image(surface: Surface) image.Image!io.IoErr in region {
+  if surface == nil { fail .InvalidInput }
+  converted := native_surface_convert(surface, pixel_format_rgba32())
+  if converted == nil {
+    try record_error("convert surface")
+  }
+  defer surface_destroy_owned(converted)
+  try checked("lock surface", native_surface_lock(converted))
+  defer native_surface_unlock(converted)
+  header := #cast(*const NativeSurface, converted)
+  if header.w <= 0 || header.h <= 0 || header.pitch <= 0 || header.pixels == nil {
+    fail .InvalidInput
+  }
+  width := #cast(usize, header.w)
+  height := #cast(usize, header.h)
+  pitch := #cast(usize, header.pitch)
+  row_bytes := width * 4
+  total := image.pixel_bytes(width, height, 4)
+  if total == 0 || pitch < row_bytes || height > #cast(usize, -1) / pitch { fail .InvalidInput }
+  source_bytes := #slice(header.pixels, height * pitch)
+  pixels := #alloc_many(u8, total)
+  for y in 0..height {
+    src_start := y * pitch
+    dst_start := y * row_bytes
+    _ = slice.copy(pixels[dst_start..dst_start + row_bytes], source_bytes[src_start..src_start + row_bytes])
+  }
+  return image.Image{
+    info: image.Info{ width: width, height: height, channels: 4 },
+    pixels: pixels,
   }
 }
 // Upload copies surface data; surface may be destroyed after this call.
@@ -28,6 +82,9 @@ pub fn texture_draw(renderer: Renderer, texture: Texture) !io.IoErr {
   try checked("draw texture", native_texture_draw(renderer, texture, nil, nil))
 }
 extern fn native_surface_destroy "SDL_DestroySurface"(surface: Surface)
+extern fn native_surface_convert "SDL_ConvertSurface"(surface: Surface, format: u32) Surface
+extern fn native_surface_lock "SDL_LockSurface"(surface: Surface) bool
+extern fn native_surface_unlock "SDL_UnlockSurface"(surface: Surface)
 extern fn native_texture_create "SDL_CreateTextureFromSurface"(renderer: Renderer, surface: Surface) Texture
 extern fn native_texture_destroy "SDL_DestroyTexture"(texture: Texture)
 extern fn native_texture_draw "SDL_RenderTexture"(renderer: Renderer, texture: Texture, source: rawptr, destination: rawptr) bool

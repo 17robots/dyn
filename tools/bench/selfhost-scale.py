@@ -44,7 +44,7 @@ def count_lines(directory: Path) -> int:
 
 
 def build_scaled_project(dst: Path, copies: int):
-    src_dir = ROOT / 'tests' / 'selfhost-parser'
+    src_dir = ROOT / 'selfhost' / 'syntax'
     lexer_src = (src_dir / 'lexer.dyn').read_text()
     expr_src = (src_dir / 'expression.dyn').read_text()
     source_src = (src_dir / 'source.dyn').read_text()
@@ -143,7 +143,7 @@ def main():
     env = dict(os.environ, DYN_SDK=str(ROOT))
     with tempfile.TemporaryDirectory(prefix='dyn-selfhost-scale-') as tmp:
         work = Path(tmp)
-        parser_dir = ROOT / 'tests' / 'selfhost-parser'
+        parser_dir = ROOT / 'selfhost' / 'syntax_dump'
         small = measure_project(dyn, parser_dir, env, args.samples, work, 'parser')
         runtime_dbg = measure_parser_runtime(work / 'parser-dbg', env, args.samples)
         runtime_rel = measure_parser_runtime(work / 'parser-rel', env, args.samples)

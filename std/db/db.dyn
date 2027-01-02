@@ -1,0 +1,219 @@
+// Shared plug-and-play SQL database seam implemented by std/db/postgres and
+// vendor/sqlite (and any third-party driver).
+//
+// Drivers stay first-class: open the concrete connection (postgres.connect or
+// sqlite.open), keep full access to driver-specific features, and pass a
+// borrowed db.Conn view (`postgres.as_db(&pg)` or `sqlite.as_db(&sq)`) into
+// shared repository, migration, or test code.
+//
+// Positional parameters use `$1`, `$2`, ... (natively supported by both
+// PostgreSQL and SQLite).
+
+use io "core/io"
+use parse "core/parse"
+use taint "std/taint"
+
+pub enum Value {
+  Null,
+  Bool(bool),
+  Int(i64),
+  Float(f64),
+  Text(str),
+  Blob([]const u8),
+}
+
+pub struct Row {
+  values: []Value,
+}
+
+pub struct Rows {
+  columns: []str,
+  rows: []Row,
+}
+
+pub struct ExecResult {
+  rows_affected: i64,
+}
+
+pub type ExecFn = fn(rawptr, str, []const Value) ExecResult!io.IoErr
+pub type QueryFn = fn(rawptr, str, []const Value) Rows!io.IoErr in region
+pub type TxFn = fn(rawptr) !io.IoErr
+
+// Borrowed SQL connection handle. Concrete driver connections remain owned by
+// the caller and must outlive any Conn view derived from them.
+pub struct Conn {
+  driver: str,
+  data: rawptr,
+  exec: ExecFn,
+  query: QueryFn,
+  begin: TxFn,
+  commit: TxFn,
+  rollback: TxFn,
+}
+
+// ---------------------------------------------------------------- Value helpers
+
+pub fn is_null(value: Value) bool {
+  case value {
+    .Null => { return true }
+    _ => { return false }
+  }
+}
+
+pub fn as_bool(value: Value) bool!io.IoErr {
+  case value {
+    .Bool(b) => { return b }
+    .Int(n) => { return n != 0 }
+    .Text(s) => {
+      if s == "t" || s == "true" || s == "TRUE" || s == "1" { return true }
+      if s == "f" || s == "false" || s == "FALSE" || s == "0" { return false }
+      fail .InvalidInput
+    }
+    _ => { fail .InvalidInput }
+  }
+}
+
+pub fn as_i64(value: Value) i64!io.IoErr {
+  case value {
+    .Int(n) => { return n }
+    .Bool(b) => {
+      if b { return 1 }
+      return 0
+    }
+    .Text(s) => {
+      return parse.value<i64>(s) catch { fail .InvalidInput }
+    }
+    _ => { fail .InvalidInput }
+  }
+}
+
+pub fn as_f64(value: Value) f64!io.IoErr {
+  case value {
+    .Float(f) => { return f }
+    .Int(n) => { return #cast(f64, n) }
+    .Text(s) => {
+      return parse.value<f64>(s) catch { fail .InvalidInput }
+    }
+    _ => { fail .InvalidInput }
+  }
+}
+
+pub fn as_str(value: Value) str!io.IoErr {
+  case value {
+    .Text(s) => { return s }
+    .Blob(b) => { return #cast(str, b) }
+    _ => { fail .InvalidInput }
+  }
+}
+
+pub fn as_blob(value: Value) []const u8!io.IoErr {
+  case value {
+    .Blob(b) => { return b }
+    .Text(s) => { return s }
+    _ => { fail .InvalidInput }
+  }
+}
+
+// ---------------------------------------------------------------- Row helpers
+
+pub fn row_value(row: *const Row, index: usize) Value!io.IoErr {
+  if row == nil || index >= row.values.len { fail .InvalidInput }
+  return row.values[index]
+}
+
+pub fn row_is_null(row: *const Row, index: usize) bool {
+  if row == nil || index >= row.values.len { return true }
+  return is_null(row.values[index])
+}
+
+pub fn row_bool(row: *const Row, index: usize) bool!io.IoErr {
+  return try as_bool(try row_value(row, index))
+}
+
+pub fn row_i64(row: *const Row, index: usize) i64!io.IoErr {
+  return try as_i64(try row_value(row, index))
+}
+
+pub fn row_f64(row: *const Row, index: usize) f64!io.IoErr {
+  return try as_f64(try row_value(row, index))
+}
+
+pub fn row_str(row: *const Row, index: usize) str!io.IoErr {
+  return try as_str(try row_value(row, index))
+}
+
+pub fn row_blob(row: *const Row, index: usize) []const u8!io.IoErr {
+  return try as_blob(try row_value(row, index))
+}
+
+pub fn column_index(rows: *const Rows, name: str) usize!io.IoErr {
+  if rows == nil { fail .InvalidInput }
+  for col, idx in rows.columns {
+    if col == name { return idx }
+  }
+  fail .NotFound
+}
+
+pub fn row_by_name(rows: *const Rows, row_idx: usize, col_name: str) Value!io.IoErr {
+  if rows == nil || row_idx >= rows.rows.len { fail .InvalidInput }
+  col_idx := try column_index(rows, col_name)
+  return try row_value(&rows.rows[row_idx], col_idx)
+}
+
+// ---------------------------------------------------------------- Connection ops
+
+pub fn driver_name(conn: Conn) str {
+  return conn.driver
+}
+
+pub fn exec(conn: Conn, sql: str #meta(taint.SqlSink), params: []const Value) ExecResult!io.IoErr {
+  if conn.exec == nil { fail .InvalidInput }
+  return try conn.exec(conn.data, sql, params)
+}
+
+pub fn exec_simple(conn: Conn, sql: str #meta(taint.SqlSink)) ExecResult!io.IoErr {
+  empty: [0]Value
+  return try exec(conn, sql, empty[..])
+}
+
+pub fn query(conn: Conn, sql: str #meta(taint.SqlSink), params: []const Value) Rows!io.IoErr in region {
+  if conn.query == nil { fail .InvalidInput }
+  return try conn.query(conn.data, sql, params)
+}
+
+pub fn query_simple(conn: Conn, sql: str #meta(taint.SqlSink)) Rows!io.IoErr in region {
+  empty: [0]Value
+  return try query(conn, sql, empty[..])
+}
+
+// Queries and returns the first row, or fails with NotFound if zero rows matched.
+pub fn query_one(conn: Conn, sql: str #meta(taint.SqlSink), params: []const Value) Row!io.IoErr in region {
+  result := try query(conn, sql, params)
+  if result.rows.len == 0 { fail .NotFound }
+  return result.rows[0]
+}
+
+pub fn begin(conn: Conn) !io.IoErr {
+  if conn.begin == nil { fail .Unsupported }
+  try conn.begin(conn.data)
+}
+
+pub fn commit(conn: Conn) !io.IoErr {
+  if conn.commit == nil { fail .Unsupported }
+  try conn.commit(conn.data)
+}
+
+pub fn rollback(conn: Conn) !io.IoErr {
+  if conn.rollback == nil { fail .Unsupported }
+  try conn.rollback(conn.data)
+}
+
+// Runs body inside a transaction: commits when body succeeds, rolls back on failure.
+pub fn in_tx<C>(conn: Conn, ctx: *C, body: fn(Conn, *C) !io.IoErr) !io.IoErr {
+  try begin(conn)
+  body(conn, ctx) catch err {
+    _ = rollback(conn) catch {}
+    fail err
+  }
+  try commit(conn)
+}

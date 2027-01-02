@@ -1,0 +1,40 @@
+// Stage 1 CLI dump: loads a Dyn program's module graph via selfhost/modules
+// and prints loaded modules, enabled files, imports, and top-level declarations.
+// Usage: modules_dump <entry-dir> <target> <sdk-root>
+use "core/io"
+use "std/console"
+use "std/process"
+use modules "../modules"
+
+fn main() {
+  region {
+    args := process.arguments() catch { #panic("cannot read arguments") }
+    if args.len < 4 {
+      console.eprintln("usage: modules_dump <entry-dir> <target> <sdk-root>")
+      process.exit(2)
+    }
+    entry := args[1]
+    target := args[2]
+    sdk := args[3]
+    prog := modules.load_program(entry, target, sdk)
+    if prog.failed {
+      console.eprintln("error: {}", prog.error)
+      process.exit(1)
+    }
+    for m in prog.modules {
+      console.println("module {}", m.dir)
+      for *f in m.files {
+        if f.enabled {
+          console.println("  file {}", f.name)
+        } else {
+          console.println("  skipped {}", f.name)
+        }
+      }
+      for d in m.decls {
+        vis := "priv"
+        if d.is_pub { vis = "pub" }
+        console.println("  decl {} {} {} {}", vis, d.kind, d.name, d.file)
+      }
+    }
+  }
+}

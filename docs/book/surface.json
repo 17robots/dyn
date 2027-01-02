@@ -1,5 +1,5 @@
 {
-  "release": "0.1.0-preview.105",
+  "release": "0.1.0-preview.106",
   "keywords": [
     "align",
     "break",
@@ -388,6 +388,7 @@
     "std/checker",
     "std/console",
     "std/crypto/random",
+    "std/db",
     "std/db/postgres",
     "std/db/redis",
     "std/dynlib",
@@ -402,7 +403,6 @@
     "std/net/dns",
     "std/net/http",
     "std/net/http/evented",
-    "std/net/http/evented/tls",
     "std/net/http/session",
     "std/net/socket",
     "std/net/tls",

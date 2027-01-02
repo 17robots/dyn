@@ -3,17 +3,66 @@ use io "core/io"
 use "core/c"
 // An archive being read. next sets ended once no entry is left, or when it
 // fails.
-pub struct Reader { handle: rawptr, ended: bool }
+pub struct Reader { handle: rawptr, stream: *StreamSource, ended: bool }
+// Streaming input state borrowing a core/io.Reader and caller buffer.
+// Must remain alive until destroy_owned is called on the archive Reader.
+pub struct StreamSource {
+  source: io.Reader,
+  buffer: []u8,
+  failed: bool,
+  failure: io.IoErr,
+}
 pub type Entry = rawptr
 pub const Ok: i32 = 0
 pub const End: i32 = 1
 pub const Warn: i32 = -20
-// libarchive's failure, InvalidInput; error_message gives its text for reader.
+// libarchive's failure, InvalidInput (or the upstream core/io.IoErr when a
+// StreamSource read failed); error_message gives libarchive's text for reader.
 fn provider_failed(reader: *const Reader, operation: []const u8, code: isize) !io.IoErr {
-  _ = reader
   _ = operation
   _ = code
+  if reader != nil && reader.stream != nil && reader.stream.failed { fail reader.stream.failure }
   fail .InvalidInput
+}
+
+fn stream_read_callback(ar: rawptr, client_data: rawptr, out_buffer: *rawptr) isize {
+  _ = ar
+  state := #cast(*StreamSource, client_data)
+  if state == nil || state.buffer.len == 0 || state.failed { return -1 }
+  count := io.read(state.source, state.buffer) catch err {
+    state.failed = true
+    state.failure = err
+    return -1
+  }
+  if count == 0 {
+    out_buffer.* = nil
+    return 0
+  }
+  out_buffer.* = #cast(rawptr, &state.buffer[0])
+  return #cast(isize, count)
+}
+
+// Opens an archive streaming from stream.source using stream.buffer as the
+// read chunk buffer. stream and its buffer must outlive the returned Reader.
+pub fn open_reader_owned(stream: *StreamSource) Reader!io.IoErr {
+  if stream == nil || stream.buffer.len == 0 { fail .InvalidInput }
+  stream.failed = false
+  reader := Reader{ handle: native_new(), stream: stream }
+  if reader.handle == nil { fail .Capacity }
+  code := native_filters(reader.handle)
+  if code >= Warn {
+    code = native_formats(reader.handle)
+  }
+  if code >= Warn {
+    code = native_open_callbacks(reader.handle, #cast(rawptr, stream), nil, #cast(rawptr, stream_read_callback), nil)
+  }
+  if code != Ok {
+    _ = native_free(reader.handle)
+    reader.handle = nil
+    try provider_failed(&reader, "open archive", code)
+    return Reader{ ended: true }
+  }
+  return reader
 }
 // Reader retains source until destroy. Decoding is streaming; entry/data access
 // advances the reader. No filesystem extraction or path interpretation is done.
@@ -87,6 +136,13 @@ pub fn read(reader: *const Reader, destination: []u8) usize!io.IoErr {
   }
   return #cast(usize, count)
 }
+fn entry_io_read(data: rawptr, destination: []u8) usize!io.IoErr {
+  return try read(#cast(*const Reader, data), destination)
+}
+// Borrows reader as a core/io.Reader over the current archive entry's data.
+pub fn entry_reader(reader: *Reader) io.Reader {
+  return io.Reader{ data: #cast(rawptr, reader), read: entry_io_read }
+}
 pub fn error_message(reader: *const Reader, maximum: usize) []const u8 {
   if reader.handle == nil { return "" }
   return c.bytes_from_string(native_error(reader.handle), maximum) catch ""
@@ -95,6 +151,7 @@ extern fn native_new "archive_read_new"() rawptr
 extern fn native_filters "archive_read_support_filter_all"(reader: rawptr) i32
 extern fn native_formats "archive_read_support_format_all"(reader: rawptr) i32
 extern fn native_open "archive_read_open_memory"(reader: rawptr, source: rawptr, size: usize) i32
+extern fn native_open_callbacks "archive_read_open"(reader: rawptr, client_data: rawptr, open_cb: rawptr, read_cb: rawptr, close_cb: rawptr) i32
 extern fn native_free "archive_read_free"(reader: rawptr) i32
 extern fn native_next "archive_read_next_header"(reader: rawptr, entry: *Entry) i32
 extern fn native_name "archive_entry_pathname"(entry: Entry) c.string

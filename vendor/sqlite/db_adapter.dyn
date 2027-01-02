@@ -1,0 +1,113 @@
+// Adapter exposing a vendor/sqlite Database through the shared std/db seam.
+//
+// SQLite natively accepts PostgreSQL-style `$1`, `$2`, ... placeholders as well
+// as `?`, so parameterized queries written against std/db run unmodified on both
+// SQLite and PostgreSQL.
+
+use mem "core/mem"
+use std_db "std/db"
+
+fn sqlite_bind_db_values(stmt: *Statement, params: []const std_db.Value) !io.IoErr {
+  for val, i in params {
+    pos := i + 1
+    case val {
+      .Null => { try bind_null(stmt, pos) }
+      .Bool(b) => {
+        if b {
+          try bind_i64(stmt, pos, 1)
+        } else {
+          try bind_i64(stmt, pos, 0)
+        }
+      }
+      .Int(n) => { try bind_i64(stmt, pos, n) }
+      .Float(f) => { try bind_f64(stmt, pos, f) }
+      .Text(s) => { try bind_str(stmt, pos, s) }
+      .Blob(b) => { try bind_blob(stmt, pos, b) }
+    }
+  }
+}
+
+fn sqlite_db_exec(database: *Database, sql: str, params: []const std_db.Value) std_db.ExecResult!io.IoErr {
+  if database == nil || database.* == nil { fail .InvalidInput }
+  if params.len == 0 {
+    try execute_str(database.*, sql)
+    return std_db.ExecResult{ rows_affected: changes(database.*) }
+  }
+  prepared := try prepare_str(database.*, sql)
+  if prepared.empty { return std_db.ExecResult{ rows_affected: 0 } }
+  stmt := prepared.statement
+  defer finalize(&stmt)
+  try sqlite_bind_db_values(&stmt, params)
+  for try step(&stmt) == .Row {}
+  return std_db.ExecResult{ rows_affected: changes(database.*) }
+}
+
+fn sqlite_db_query(database: *Database, sql: str, params: []const std_db.Value) std_db.Rows!io.IoErr in region {
+  if database == nil || database.* == nil { fail .InvalidInput }
+  prepared := try prepare_str(database.*, sql)
+  if prepared.empty {
+    empty_cols := #alloc_many(str, 0)
+    empty_rows := #alloc_many(std_db.Row, 0)
+    return std_db.Rows{ columns: empty_cols, rows: empty_rows }
+  }
+  stmt := prepared.statement
+  defer finalize(&stmt)
+  try sqlite_bind_db_values(&stmt, params)
+
+  col_n := column_count(&stmt)
+  cols := #alloc_many(str, col_n)
+  for ci in 0..col_n {
+    cname := column_name(&stmt, ci)
+    cols[ci] = #cast(str, mem.clone(#cast([]const u8, cname)))
+  }
+
+  cap: usize = 16
+  rows := #alloc_many(std_db.Row, cap)
+  count: usize = 0
+  for try step(&stmt) == .Row {
+    if count == cap {
+      next_cap := cap * 2
+      grown := #alloc_many(std_db.Row, next_cap)
+      for ri in 0..count {
+        grown[ri] = rows[ri]
+      }
+      rows = grown
+      cap = next_cap
+    }
+    vals := #alloc_many(std_db.Value, col_n)
+    for ci in 0..col_n {
+      col := try column(&stmt, ci)
+      case col.kind {
+        .Null => { vals[ci] = .Null }
+        .Integer => { vals[ci] = .Int(col.integer) }
+        .Float => { vals[ci] = .Float(col.real) }
+        .Text => { vals[ci] = .Text(#cast(str, mem.clone(col.bytes))) }
+        .Blob => { vals[ci] = .Blob(mem.clone(col.bytes)) }
+      }
+    }
+    rows[count] = std_db.Row{ values: vals }
+    count += 1
+  }
+  return std_db.Rows{ columns: cols, rows: rows[..count] }
+}
+
+fn sqlite_db_begin(database: *Database) !io.IoErr {
+  if database == nil || database.* == nil { fail .InvalidInput }
+  try begin(database.*, .Deferred)
+}
+
+fn sqlite_db_commit(database: *Database) !io.IoErr {
+  if database == nil || database.* == nil { fail .InvalidInput }
+  try commit(database.*)
+}
+
+fn sqlite_db_rollback(database: *Database) !io.IoErr {
+  if database == nil || database.* == nil { fail .InvalidInput }
+  try rollback(database.*)
+}
+
+// Returns a borrowed std/db.Conn backed by SQLite database handle.
+// database must remain open and at the same address while Conn is in use.
+pub fn as_db(database: *Database) std_db.Conn {
+  return std_db.make_conn("sqlite", database, sqlite_db_exec, sqlite_db_query, sqlite_db_begin, sqlite_db_commit, sqlite_db_rollback)
+}

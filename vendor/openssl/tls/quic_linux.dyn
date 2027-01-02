@@ -1,0 +1,23 @@
+#file(raw, target(kernel: linux))
+
+extern fn native_open_library "dlopen"(path: *const u8, flags: i32) rawptr
+extern fn find_ssl_symbol "dlsym"(handle: rawptr, name: *const u8) rawptr
+
+struct TimeValue { seconds: i64, microseconds: i64 }
+
+fn timeval_to_ms(value: TimeValue) i64 {
+  return value.seconds * 1000 + (value.microseconds + 999) / 1000
+}
+
+// The libssl this program links is already loaded; RTLD_NOW (2) | RTLD_NOLOAD (4)
+// finds that copy without loading a second one.
+fn open_ssl_library() rawptr {
+  names: [2][]const u8 = ["libssl.so.4\x00", "libssl.so.3\x00"]
+  library: rawptr = nil
+  for name in names {
+    if library == nil {
+      library = native_open_library(&name[0], 2 | 4)
+    }
+  }
+  return library
+}

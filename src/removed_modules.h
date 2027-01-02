@@ -35,6 +35,7 @@ static const RemovedModule removed_modules[] = {
   {"heap/encoding/json/read", NULL, "it was experimental; use core/encoding/json"},
   {"heap/container/hash", "core/container/chain", "its hash_bytes is core/hash's siphash13"},
   {"std/compress/zstd", "vendor/zstd", "the facade joined its libzstd binding; decompress fails with parse.ParseErr"},
+  {"std/net/http/evented/tls", "vendor/openssl/http", "OpenSSL evented HTTP/2 & HTTP/3 adapter moved under vendor/openssl/http so std/ has zero vendor imports"},
   {"std/errors", NULL, "its contents live in core/io (io.IoErr) and core/parse (parse.ParseErr)"},
   {"std/fail", NULL, "fallible calls return T!io.IoErr from core/io; handle the result with try or catch"},
   {"std/container/string_map", NULL, "use built-in map[str]V or core/container/chain"},

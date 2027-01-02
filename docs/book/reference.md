@@ -4,12 +4,12 @@ Generated automatically by `tools/sync-book.py` from this commit's compiler,
 standard library and `CHANGELOG.md`. Every list and sample output below is
 verified by `tests/book.py`.
 
-## Release 0.1.0-preview.105
+## Release 0.1.0-preview.106
 
-- **Language Server (`dyn lsp`) audit & fixes (`src/lsp_server.c`, `src/lsp_navigation.c`, `src/lsp_analysis.c`, `src/lsp_completion.c`, `src/lsp_actions.c`, `src/lsp_document.c`, `src/lsp_wire.h`, `src/analysis_cache.c`, `tests/lsp-regressions.py`):** - Fix `lsp_typed_symbol` raw-spelling fallback hijacking local variables, fields, enum variants, and calls (`DYN_EXPR_CALL`, `DYN_EXPR_STRUCT` field names, and declaration-site hits now resolve before any fallback).
-- **Narrow-width SIMD, checked 32-bit multiply & AArch64 NEON parity (`src/backend/ssa_internal.h`, `src/backend/ssa_loop.c`, `src/backend/ssa_emit_x86.c`, `src/backend/ssa_a64.c`, `tests/checked-vec-and-strip.py`):** - Auto-vectorize widening `u8`/`i8`/`u16`/`i16` → `i64`/`u64` checked reductions (`VP_LOAD_S8`/`U8`/`S16`/`U16`) and native 8-bit/16-bit element-wise loops (wrapping + checked `+`/`-` with SIMD overflow bail-out) on x86-64 (SSE2/SSE4.1/AVX2) and AArch64 NEON.
-- **Leaner region-using binaries (`runtime/support/region.dyn`):** - Decouple `region_stats` behind a nil-by-default function-pointer hook installed only by `dyn_region_set_stats`, allowing `link_elf.c` to GC `region_stats` (4 KiB `.bss`), `region_stat_*`, and `dyn_region_bytes_eq` when `--region-stats` is unused (`sieve`/`sort`/`hashmap` 69.7 KiB → 39.7 KiB unstripped, 32.9 KiB with `--strip`).
-- **Multi-agent & CLI ergonomics (`src/main.c`, `src/cli.c`, `src/package.c`, `tests/init-command.py`):** - Add `--json` to `dyn test` (including `--cached` and all-cached fast path) for structured machine-readable test reports.
+- **Batteries-included 3-layer SDK & 5 canonical seams (`std/db/`, `std/net/tls/`, `vendor/`, `src/removed_modules.h`, `tools/std-lint.py`, `tests/db-seam.py`, `tests/vendor-seams.py`, `tests/openssl-pluggable-tls.py`):** - Enforce zero `std/ -> vendor/` imports across the entire SDK in `tools/std-lint.py` (removing the last legacy exemption by moving `std/net/http/evented/tls` to `vendor/openssl/http` with automatic `dyn fix` migration in `src/removed_modules.h`).
+- **Cross-platform OpenSSL 3 & linker discovery (`vendor/openssl/`, `src/main.c`):** - Extend `vendor/openssl/tls` and `vendor/openssl/crypto` (including QUIC helpers `quic_{linux,darwin,windows}.dyn`) for Linux, macOS (Homebrew OpenSSL 3 discovery), and Windows.
+- **LLDB pretty-printers & native CI host parity (`tools/debugger/dyn_lldb.py`, `tools/install.py`, `.github/workflows/compiler-hosts.yml`, `tests/native-debugger.py`):** - Ship `dyn_lldb.py` alongside `dyn_gdb.py` for rich LLDB formatting of Dyn `str`, slices, and regions, and add macOS ARM64 & Windows x64 compiler host tests to CI.
+- **Self-hosting Stage 0 & Stage 1 (`selfhost/syntax/`, `selfhost/modules/`, `tests/selfhost-parser.py`, `tests/selfhost-modules.py`):** - Promote the node-for-node Dyn source parser to `selfhost/syntax` and add the Stage 1 module loader & target filter in `selfhost/modules`, gated by `just selfhost-ready`.
 
 ## Language lexicon
 
@@ -64,7 +64,7 @@ See [target support scope](../internals/release.md#support-scope) and [bare meta
 
 ## Standard library layers
 
-The SDK ships **190 modules** (4,777 public declarations in the [std index](../guide/std-index.md)), split into two layers:
+The SDK ships **190 modules** (4,819 public declarations in the [std index](../guide/std-index.md)), split into two layers:
 
 | Layer | Contract | Modules |
 | --- | --- | ---: |

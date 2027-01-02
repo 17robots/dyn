@@ -1,5 +1,6 @@
 #file(raw, link("dyn_stb"))
 use bytes "core/bytes"
+use image "core/image"
 use io "core/io"
 // Tightly packed u8 pixels, 1..4 channels, dimensions 1..32768. RGBA uses
 // straight alpha. RGB/RGBA may use sRGB; alpha remains linear. No in-place resize.
@@ -23,6 +24,19 @@ pub fn resize(source: []const u8, width: usize, height: usize, destination: []u8
       scratch_allocate) {
       fail .Library(0)
     }
+  }
+}
+
+// Resizes a core/image.Image into a newly allocated Image in the active region.
+pub fn resize_image(source: image.Image, out_width: usize, out_height: usize, srgb: bool) image.Image!io.IoErr in region {
+  channels := #cast(usize, source.info.channels)
+  out_len := image.pixel_bytes(out_width, out_height, channels)
+  if out_len == 0 { fail .InvalidInput }
+  pixels := #alloc_many(u8, out_len)
+  try resize(source.pixels, source.info.width, source.info.height, pixels, out_width, out_height, channels, srgb)
+  return image.Image{
+    info: image.Info{ width: out_width, height: out_height, channels: source.info.channels },
+    pixels: pixels,
   }
 }
 // Private synchronous callback; provider scratch cannot outlive resize.

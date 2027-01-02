@@ -10,7 +10,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = Path(os.environ.get('BUILD', ROOT / 'build')).resolve()
-DYN = Path(os.environ.get('DYN', BUILD / 'dyn-release')).resolve()
+EXE = '.exe' if os.name == 'nt' else ''
+DYN = Path(os.environ.get('DYN', BUILD / ('dyn-release' + EXE))).resolve()
 
 VEC_SOURCE = r'''
 use "std/console"
@@ -430,9 +431,9 @@ def main():
         env['DYN_NO_INLINE'] = '1'
         env['DYN_VERIFY_SSA'] = '1'
 
-        dbg = td / 'vec_dbg'
-        sse = td / 'vec_sse'
-        nat = td / 'vec_nat'
+        dbg = td / ('vec_dbg' + EXE)
+        sse = td / ('vec_sse' + EXE)
+        nat = td / ('vec_nat' + EXE)
         run([str(DYN), 'build', str(vec_src), '--debug', '--no-cache', '--output', str(dbg), '--quiet'], env=env)
         r_sse = run([str(DYN), 'build', str(vec_src), '--release', '--opt-remarks', '--no-cache', '--output', str(sse), '--quiet'], env=env)
         r_nat = run([str(DYN), 'build', str(vec_src), '--release', '--cpu', 'native', '--opt-remarks', '--no-cache', '--output', str(nat), '--quiet'], env=env)
@@ -442,7 +443,7 @@ def main():
                         'sum_i32_to_i64', 'sum_u32_to_u64', 'add_i32', 'sub_i32', 'add_u32', 'sub_u32',
                         'add_i64', 'sub_i64', 'add_u64', 'sub_u64']
         for fn in expected_vec:
-            assert f'remark: {fn}: vectorized ' in r_sse.stderr, f'SSE2 did not vectorize {fn}:\n{r_sse.stderr}'
+            assert f'remark: {fn}: vectorized ' in r_sse.stderr, f'default release did not vectorize {fn}:\n{r_sse.stderr}'
             assert f'remark: {fn}: vectorized ' in r_nat.stderr, f'native did not vectorize {fn}:\n{r_nat.stderr}'
         for fn in ['mul_i32', 'mul_u32']:
             assert f'remark: {fn}: vectorized ' in r_nat.stderr, f'native did not vectorize {fn}:\n{r_nat.stderr}'
@@ -464,24 +465,25 @@ def main():
                 res = run([str(binary), mode], check=False)
                 assert res.returncode != 0, f'{binary.name} {mode} failed to panic'
 
-        # Verify AArch64 NEON parity (cross-compile + run under qemu-aarch64 if available).
-        a64 = td / 'vec_a64'
-        r_a64 = run([str(DYN), 'build', str(vec_src), '--target', 'aarch64-linux', '--release', '--opt-remarks', '--no-cache', '--output', str(a64), '--quiet'], env=env)
-        for fn in expected_vec + ['mul_i32', 'mul_u32']:
-            assert f'remark: {fn}: vectorized ' in r_a64.stderr, f'aarch64 did not vectorize {fn}:\n{r_a64.stderr}'
-        import shutil
-        qemu = shutil.which('qemu-aarch64')
-        if qemu:
-            assert run([qemu, str(a64)]).stdout.strip() == out_dbg
-            for mode in modes:
-                res = run([qemu, str(a64), mode], check=False)
-                assert res.returncode != 0, f'aarch64 {mode} failed to panic'
+        # Verify AArch64 Linux NEON parity when cross-runtime objects are built.
+        if sys.platform.startswith('linux') and (BUILD / 'dynrt_aarch64_release.o').exists():
+            a64 = td / 'vec_a64'
+            r_a64 = run([str(DYN), 'build', str(vec_src), '--target', 'aarch64-linux', '--release', '--opt-remarks', '--no-cache', '--output', str(a64), '--quiet'], env=env)
+            for fn in expected_vec + ['mul_i32', 'mul_u32']:
+                assert f'remark: {fn}: vectorized ' in r_a64.stderr, f'aarch64 did not vectorize {fn}:\n{r_a64.stderr}'
+            import shutil
+            qemu = shutil.which('qemu-aarch64')
+            if qemu:
+                assert run([qemu, str(a64)]).stdout.strip() == out_dbg
+                for mode in modes:
+                    res = run([qemu, str(a64), mode], check=False)
+                    assert res.returncode != 0, f'aarch64 {mode} failed to panic'
 
         # Verify --strip and lean console/runtime sizing (including build cache isolation).
         small_src = td / 'small.dyn'
         small_src.write_text(SMALL_SOURCE)
-        plain_bin = td / 'small_plain'
-        strip_bin = td / 'small_strip'
+        plain_bin = td / ('small_plain' + EXE)
+        strip_bin = td / ('small_strip' + EXE)
         cache_dir = td / 'cache'
         cenv = dict(os.environ)
         cenv['DYN_CACHE_DIR'] = str(cache_dir)
@@ -490,6 +492,8 @@ def main():
         assert run([str(plain_bin)]).stdout.strip() == '55'
         assert run([str(strip_bin)]).stdout.strip() == '55'
 
+        if sys.platform == 'darwin':
+            assert strip_bin.stat().st_size <= plain_bin.stat().st_size
         if sys.platform.startswith('linux'):
             s_plain = elf_sections(plain_bin)
             s_strip = elf_sections(strip_bin)

@@ -7,8 +7,8 @@
 // fuzz, and OpenSSL interop tests, but has NOT undergone an independent
 // cryptographic security audit. For security-critical or compliance-sensitive
 // production workloads, plug in vendor/openssl/tls (OpenSSL 3) via the
-// TlsTransport / TlsDialFn hooks on std/net/http, std/db/postgres, and
-// std/db/redis (or std/net/http/evented/tls for servers).
+// canonical std/net/tls.Dialer seam (`openssl.dialer(&ctx)`) on std/net/http,
+// std/db/postgres, and std/db/redis (or vendor/openssl/http for evented servers).
 
 use aes "core/crypto/aesgcm"
 use chacha "core/crypto/chacha20poly1305"

@@ -572,7 +572,7 @@ HTTP/3 anyway.
 
 Set `Config.http3 = evented.http3()` (with `Config.http2`) and give `Config.quic` a QUIC stack:
 `https.quic(try https.quic_context("cert.pem", "key.pem"))` from
-`std/net/http/evented/tls`, which uses OpenSSL's QUIC server (OpenSSL 3.5 or
+`vendor/openssl/http`, which uses OpenSSL's QUIC server (OpenSSL 3.5 or
 later). Each worker then opens a UDP socket at the TCP listener's address
 with SO_REUSEPORT, and every TCP response carries
 `Alt-Svc: h3=":PORT"; ma=86400`, so browsers move to HTTP/3 on their next
@@ -580,7 +580,7 @@ request.
 
 ```dyn
 use "std/net/http/evented"
-use https "std/net/http/evented/tls"
+use https "vendor/openssl/http"
 
 fn http3_config(quic: *const evented.Quic) evented.Config {
   config := evented.default_config()
@@ -604,7 +604,7 @@ WebSockets (RFC 9220); browsers keep using TCP for WebSockets.
 
 ## TLS
 
-`std/net/http/evented/tls` supplies an OpenSSL transport for `Config.transport`;
+`vendor/openssl/http` supplies an OpenSSL transport for `Config.transport`;
 see [tls.md](tls.md). TLS clients cannot read a 503 before their handshake,
 so with `Overflow.Reject` they are closed instead.
 

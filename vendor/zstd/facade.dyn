@@ -137,3 +137,110 @@ fn decoder_read(data: rawptr, destination: []u8) usize!io.IoErr {
 pub fn decoder_reader(state: *Decoder) io.Reader {
   return io.Reader{ data: state, read: decoder_read }
 }
+
+// Streaming zstd encoder writing compressed frames to a core/io.Writer.
+// A failed encoder stays failed: later writes, flushes, or finish calls report
+// the same failure.
+pub struct Encoder {
+  sink_writer: io.Writer,
+  compressed_storage: []u8,
+  context: EncodeContext,
+  finished: bool,
+  failed: bool,
+  failure: io.IoErr,
+}
+
+// Workspace size in bytes for streaming compression at level (0 uses level 3;
+// valid range 0..=22).
+pub fn encoder_workspace_size(level: i32) usize {
+  return encode_workspace_size(level)
+}
+
+// Workspace and output storage must remain alive and disjoint. Too small a
+// workspace or empty compressed_bytes fails the first write/flush/finish with
+// Capacity.
+pub fn encoder(output: io.Writer, compressed_bytes: []u8, workspace: []u8, level: i32) Encoder {
+  state := Encoder{ sink_writer: output, compressed_storage: compressed_bytes }
+  context := encode_context(workspace, level) catch err {
+    state.failed = true
+    state.failure = err
+    return state
+  }
+  state.context = context
+  if compressed_bytes.len == 0 {
+    state.failed = true
+    state.failure = .Capacity
+  } else if bytes.overlaps(compressed_bytes, workspace) {
+    state.failed = true
+    state.failure = .InvalidInput
+  }
+  return state
+}
+
+fn encoder_failed(state: *Encoder, err: io.IoErr) io.IoErr {
+  state.failed = true
+  state.failure = err
+  return err
+}
+
+fn encoder_write(data: rawptr, source: []const u8) usize!io.IoErr {
+  state := #cast(*Encoder, data)
+  if state.failed { fail state.failure }
+  if state.finished { fail encoder_failed(state, .InvalidInput) }
+  if source.len == 0 { return 0 }
+  consumed_total: usize = 0
+  for consumed_total < source.len {
+    step := stream_encode(&state.context, state.compressed_storage, source[consumed_total..], EncodeContinue) catch err {
+      fail encoder_failed(state, err)
+    }
+    if step.written != 0 {
+      io.write(state.sink_writer, state.compressed_storage[..step.written]) catch err {
+        fail encoder_failed(state, err)
+      }
+    }
+    consumed_total += step.consumed
+    if step.consumed == 0 && step.written == 0 { fail encoder_failed(state, .System(0)) }
+  }
+  return consumed_total
+}
+
+fn encoder_drain(state: *Encoder, end_op: i32) !io.IoErr {
+  empty: [0]u8
+  for {
+    step := stream_encode(&state.context, state.compressed_storage, empty[..], end_op) catch err {
+      fail encoder_failed(state, err)
+    }
+    if step.written != 0 {
+      io.write(state.sink_writer, state.compressed_storage[..step.written]) catch err {
+        fail encoder_failed(state, err)
+      }
+    }
+    if step.remaining == 0 { return }
+    if step.written == 0 { fail encoder_failed(state, .Capacity) }
+  }
+}
+
+// Borrows state as a core/io.Writer. Call encoder_finish after all writes to
+// emit the frame trailer.
+pub fn encoder_writer(state: *Encoder) io.Writer {
+  return io.Writer{ data: state, write: encoder_write }
+}
+
+// Flushes buffered compressed output to the underlying writer without ending
+// the zstd frame.
+pub fn encoder_flush(state: *Encoder) !io.IoErr {
+  if state == nil { fail .InvalidInput }
+  if state.failed { fail state.failure }
+  if state.finished { return }
+  try encoder_drain(state, EncodeFlush)
+}
+
+// Flushes remaining output and closes the zstd frame. Safe to call again after
+// a successful finish.
+pub fn encoder_finish(state: *Encoder) !io.IoErr {
+  if state == nil { fail .InvalidInput }
+  if state.failed { fail state.failure }
+  if state.finished { return }
+  try encoder_drain(state, EncodeEnd)
+  state.finished = true
+}

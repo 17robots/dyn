@@ -1,0 +1,206 @@
+{
+  "schema_version": 1,
+  "description": "Canonical catalog of Dyn vendor/ native C/C++ library families, their std/core seam integrations, raw binding layout, and CI qualification targets.",
+  "families": {
+    "archive": {
+      "category": "compression",
+      "upstream": "libarchive",
+      "links": ["archive"],
+      "seam": "core/io",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "box2d": {
+      "category": "games",
+      "upstream": "box2d",
+      "links": ["box2d"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "cgltf": {
+      "category": "media",
+      "upstream": "cgltf",
+      "links": ["cgltf"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "curl": {
+      "category": "network",
+      "upstream": "libcurl",
+      "links": ["curl"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "enet": {
+      "category": "games",
+      "upstream": "enet",
+      "links": ["enet"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "freetype": {
+      "category": "text",
+      "upstream": "FreeType",
+      "links": ["freetype"],
+      "seam": "core/font",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "fribidi": {
+      "category": "text",
+      "upstream": "GNU FriBidi",
+      "links": ["fribidi"],
+      "seam": "core/text",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "ggml": {
+      "category": "ml",
+      "upstream": "ggml",
+      "links": ["ggml"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "harfbuzz": {
+      "category": "text",
+      "upstream": "HarfBuzz",
+      "links": ["harfbuzz"],
+      "seam": "core/text",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "lua": {
+      "category": "scripting",
+      "upstream": "Lua 5.4",
+      "links": ["lua5.4"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "lz4": {
+      "category": "compression",
+      "upstream": "lz4",
+      "links": ["lz4"],
+      "seam": "core/io",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "microui": {
+      "category": "ui",
+      "upstream": "microui",
+      "links": ["microui"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "miniaudio": {
+      "category": "media",
+      "upstream": "miniaudio",
+      "links": ["miniaudio"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "opengl": {
+      "category": "graphics",
+      "upstream": "OpenGL",
+      "links": ["GL"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "openssl": {
+      "category": "security",
+      "upstream": "OpenSSL 3",
+      "links": ["ssl", "crypto"],
+      "seam": "std/net/tls",
+      "has_raw": true,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "pcre2": {
+      "category": "text",
+      "upstream": "PCRE2",
+      "links": ["pcre2-8"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "sdl3": {
+      "category": "graphics",
+      "upstream": "SDL3",
+      "links": ["SDL3"],
+      "seam": null,
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "sqlite": {
+      "category": "database",
+      "upstream": "SQLite 3",
+      "links": ["sqlite3"],
+      "seam": "std/db",
+      "has_raw": true,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "stb": {
+      "category": "media",
+      "upstream": "stb",
+      "links": ["stb"],
+      "seam": "core/image",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "text": {
+      "category": "text",
+      "upstream": "HarfBuzz + FriBidi + FreeType layout bridge",
+      "links": [],
+      "seam": "core/ui",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "tree_sitter": {
+      "category": "parsing",
+      "upstream": "tree-sitter",
+      "links": ["tree-sitter"],
+      "seam": null,
+      "has_raw": true,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "ui": {
+      "category": "ui",
+      "upstream": "OpenGL + Vulkan UI renderers for core/ui",
+      "links": [],
+      "seam": "core/ui",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "vulkan": {
+      "category": "graphics",
+      "upstream": "Vulkan",
+      "links": ["vulkan"],
+      "seam": null,
+      "has_raw": true,
+      "ci_targets": ["linux-x86_64"]
+    },
+    "window": {
+      "category": "ui",
+      "upstream": "Native platform windowing (Win32 / Cocoa / X11 / Wayland)",
+      "links": [],
+      "seam": "core/ui",
+      "has_raw": false,
+      "ci_targets": ["linux-x86_64", "macos-aarch64", "windows-x86_64"]
+    },
+    "zstd": {
+      "category": "compression",
+      "upstream": "Zstandard",
+      "links": ["zstd"],
+      "seam": "core/io",
+      "has_raw": true,
+      "ci_targets": ["linux-x86_64"]
+    }
+  }
+}

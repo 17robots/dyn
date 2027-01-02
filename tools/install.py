@@ -39,3 +39,5 @@ else:
         shutil.copytree(COMPILER/library, prefix/'share/dyn'/library, dirs_exist_ok=True)
     (prefix/'share/gdb').mkdir(parents=True, exist_ok=True)
     shutil.copy2(COMPILER/'tools/debugger/dyn_gdb.py', prefix/'share/gdb/dyn.py')
+    (prefix/'share/lldb').mkdir(parents=True, exist_ok=True)
+    shutil.copy2(COMPILER/'tools/debugger/dyn_lldb.py', prefix/'share/lldb/dyn.py')

@@ -140,3 +140,65 @@ pub fn stream_decode(context: *StreamContext, destination: []u8, source: []const
   }
   return Decoded{ written: written, consumed: consumed, ended: code == 0 }
 }
+
+pub const EncodeContinue: i32 = 0
+pub const EncodeFlush: i32 = 1
+pub const EncodeEnd: i32 = 2
+
+// Static streaming compression context borrowing caller workspace; no hidden
+// heap allocations. After a failure the context stays failed.
+pub struct EncodeContext { value: rawptr, provider_code: usize, failed: bool }
+// One encode step: bytes written and consumed, and remaining bytes to flush.
+pub struct Encoded { written: usize, consumed: usize, remaining: usize }
+
+pub fn encode_workspace_size(level: i32) usize {
+  effective := level
+  if effective == 0 { effective = 3 }
+  if effective < 1 || effective > 22 { return 0 }
+  size := zstd_estimate_cstream_size(effective)
+  if zstd_is_error(size) != 0 || size > #cast(usize, -1) - 7 { return 0 }
+  return size + 7
+}
+
+// Too small a workspace, or a level outside 0..=22, fails with Capacity.
+pub fn encode_context(workspace: []u8, level: i32) EncodeContext!io.IoErr {
+  effective := level
+  if effective == 0 { effective = 3 }
+  required := encode_workspace_size(effective)
+  if required == 0 || workspace.len < required { fail .Capacity }
+  address := #cast(usize, &workspace[0])
+  eight: usize = 8
+  padding := (eight - (address & 7)) & 7
+  value := zstd_init_static_cstream(#cast(rawptr, &workspace[padding]), workspace.len - padding)
+  if value == nil { fail .Capacity }
+  code := zstd_cctx_set_parameter(value, 100, effective)
+  if zstd_is_error(code) != 0 { fail provider_failed(code) }
+  return EncodeContext{ value: value }
+}
+
+pub fn stream_encode(context: *EncodeContext, destination: []u8, source: []const u8, end_op: i32) Encoded!io.IoErr {
+  if context == nil || context.value == nil { fail .InvalidInput }
+  if context.failed {
+    if context.provider_code == 0 { fail .InvalidInput }
+    fail provider_failed(context.provider_code)
+  }
+  if end_op < EncodeContinue || end_op > EncodeEnd { fail .InvalidInput }
+  if bytes.overlaps(destination, source) { fail .InvalidInput }
+  output_pointer: rawptr = nil
+  input_pointer: rawptr = nil
+  if destination.len != 0 {
+    output_pointer = #cast(rawptr, &destination[0])
+  }
+  if source.len != 0 {
+    input_pointer = #cast(rawptr, &source[0])
+  }
+  written: usize = 0
+  consumed: usize = 0
+  code := zstd_compress_stream2(context.value, output_pointer, destination.len, &written, input_pointer, source.len, &consumed, end_op)
+  if zstd_is_error(code) != 0 {
+    context.failed = true
+    context.provider_code = code
+    fail provider_failed(code)
+  }
+  return Encoded{ written: written, consumed: consumed, remaining: code }
+}

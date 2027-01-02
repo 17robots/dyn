@@ -13,6 +13,23 @@ Pin the new version and its checksums from [`mise.example.toml`](mise.example.to
 run `mise install`, and confirm with `dyn version`. Restart editor language
 servers so they pick up the new `dyn`.
 
+## 0.1.0-preview.106
+
+Preview 106 completes the batteries-included 3-layer SDK rework (`vendor/ -> std/ -> core/` with zero `std -> vendor` imports and 5 canonical plug-and-play seams), adds cross-platform OpenSSL 3 support across Linux, macOS, and Windows, adds LLDB pretty-printers, brings macOS ARM64 & Windows x64 compiler host parity to CI, and introduces Stage 0 & Stage 1 self-hosting (`selfhost/syntax` & `selfhost/modules`).
+
+- **Batteries-included 3-layer SDK & 5 canonical seams (`std/db/`, `std/net/tls/`, `vendor/`, `src/removed_modules.h`, `tools/std-lint.py`, `tests/db-seam.py`, `tests/vendor-seams.py`, `tests/openssl-pluggable-tls.py`):**
+  - Enforce zero `std/ -> vendor/` imports across the entire SDK in `tools/std-lint.py` (removing the last legacy exemption by moving `std/net/http/evented/tls` to `vendor/openssl/http` with automatic `dyn fix` migration in `src/removed_modules.h`).
+  - Unify pluggable TLS on a single canonical `std/net/tls.Dialer` & `std/net/tls.Transport` seam (`std/net/tls/transport.dyn`, `transport_raw.dyn`), removing duplicated `TlsTransport` definitions across `std/net/http`, `std/db/postgres`, and `std/db/redis`.
+  - Add `std/db` (`db.Conn`, `db.Value`, `db.Row`, `db.Rows`, `db.ExecResult`, `db.in_tx`) with `$1` positional parameters and first-class adapters for `std/db/postgres` (`postgres.as_db`) and `vendor/sqlite` (`sqlite.as_db`).
+  - Plug `vendor/` media and compression packages into `core/io` and `core/image`: streaming `zstd.Encoder` / `encoder_writer` (`io.Writer`), bidirectional `archive.open_reader_owned` & `archive.entry_reader` (`io.Reader`), `sdl3.surface_to_image` + `sdl3/image.{load_image,decode_image}` (`core/image.Image`), `stb/image_resize.resize_image` (`core/image.Image`), and region-allocating `lz4.{compress,decompress}`.
+  - Add `vendor/manifest.json` indexing curated native C/C++ packages and update `docs/guide/` + `docs/book/`.
+- **Cross-platform OpenSSL 3 & linker discovery (`vendor/openssl/`, `src/main.c`):**
+  - Extend `vendor/openssl/tls` and `vendor/openssl/crypto` (including QUIC helpers `quic_{linux,darwin,windows}.dyn`) for Linux, macOS (Homebrew OpenSSL 3 discovery), and Windows.
+- **LLDB pretty-printers & native CI host parity (`tools/debugger/dyn_lldb.py`, `tools/install.py`, `.github/workflows/compiler-hosts.yml`, `tests/native-debugger.py`):**
+  - Ship `dyn_lldb.py` alongside `dyn_gdb.py` for rich LLDB formatting of Dyn `str`, slices, and regions, and add macOS ARM64 & Windows x64 compiler host tests to CI.
+- **Self-hosting Stage 0 & Stage 1 (`selfhost/syntax/`, `selfhost/modules/`, `tests/selfhost-parser.py`, `tests/selfhost-modules.py`):**
+  - Promote the node-for-node Dyn source parser to `selfhost/syntax` and add the Stage 1 module loader & target filter in `selfhost/modules`, gated by `just selfhost-ready`.
+
 ## 0.1.0-preview.105
 
 Preview 105 fixes a broad set of `dyn lsp` bugs across navigation, semantic rename, completion, code actions, test files, and protocol compliance; adds narrow-width (`u8`/`i8`/`u16`/`i16`) SIMD, checked 32-bit multiply (`VP_MULO`), and full AArch64 NEON checked-vectorization parity; decouples `region_stats` in the runtime to shrink region-using binaries by another ~4–8 KiB; and adds `dyn test --json` plus `.gitattributes` scaffolding in `dyn init`/`dyn new`.

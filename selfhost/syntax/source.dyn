@@ -1,52 +1,52 @@
 // Port of the fail-fast source parser in src/parser_source.inc.
-const SrcFile: u16 = 1000
-const SrcDeclaration: u16 = 1001
-const SrcTarget: u16 = 1002
-const SrcTargetCondition: u16 = 1003
-const SrcLink: u16 = 1004
-const SrcNoRaceCheck: u16 = 1005
-const SrcUse: u16 = 1006
-const SrcImport: u16 = 1007
-const SrcVariable: u16 = 1008
-const SrcConst: u16 = 1009
-const SrcAlias: u16 = 1010
-const SrcStruct: u16 = 1011
-const SrcStructMember: u16 = 1012
-const SrcEnum: u16 = 1013
-const SrcEnumMember: u16 = 1014
-const SrcFn: u16 = 1015
-const SrcExternFn: u16 = 1016
-const SrcExternVariable: u16 = 1017
-const SrcFnParam: u16 = 1018
-const SrcVariadicParam: u16 = 1019
-const SrcVariadic: u16 = 1020
-const SrcBlock: u16 = 1021
-const SrcReturn: u16 = 1022
-const SrcContinue: u16 = 1023
-const SrcBreak: u16 = 1024
-const SrcIf: u16 = 1025
-const SrcElse: u16 = 1026
-const SrcCase: u16 = 1027
-const SrcCaseArm: u16 = 1028
-const SrcCasePattern: u16 = 1029
-const SrcTypePattern: u16 = 1030
-const SrcFor: u16 = 1031
-const SrcForCondition: u16 = 1032
-const SrcDefer: u16 = 1033
-const SrcAssignment: u16 = 1034
-const SrcAssert: u16 = 1035
-const SrcPanic: u16 = 1036
-const SrcRange: u16 = 1037
-const SrcQualifier: u16 = 1038
-const SrcFail: u16 = 1040
-const SrcErrdefer: u16 = 1041
-const SrcAlign: u16 = 1042
-const SrcRegion: u16 = 1043
-const SrcIn: u16 = 1044
-const SrcRegionClause: u16 = 1045
-const SrcRaw: u16 = 1046
-const SrcYield: u16 = 1047
-const SrcFileDirective: u16 = 1048
+pub const SrcFile: u16 = 1000
+pub const SrcDeclaration: u16 = 1001
+pub const SrcTarget: u16 = 1002
+pub const SrcTargetCondition: u16 = 1003
+pub const SrcLink: u16 = 1004
+pub const SrcNoRaceCheck: u16 = 1005
+pub const SrcUse: u16 = 1006
+pub const SrcImport: u16 = 1007
+pub const SrcVariable: u16 = 1008
+pub const SrcConst: u16 = 1009
+pub const SrcAlias: u16 = 1010
+pub const SrcStruct: u16 = 1011
+pub const SrcStructMember: u16 = 1012
+pub const SrcEnum: u16 = 1013
+pub const SrcEnumMember: u16 = 1014
+pub const SrcFn: u16 = 1015
+pub const SrcExternFn: u16 = 1016
+pub const SrcExternVariable: u16 = 1017
+pub const SrcFnParam: u16 = 1018
+pub const SrcVariadicParam: u16 = 1019
+pub const SrcVariadic: u16 = 1020
+pub const SrcBlock: u16 = 1021
+pub const SrcReturn: u16 = 1022
+pub const SrcContinue: u16 = 1023
+pub const SrcBreak: u16 = 1024
+pub const SrcIf: u16 = 1025
+pub const SrcElse: u16 = 1026
+pub const SrcCase: u16 = 1027
+pub const SrcCaseArm: u16 = 1028
+pub const SrcCasePattern: u16 = 1029
+pub const SrcTypePattern: u16 = 1030
+pub const SrcFor: u16 = 1031
+pub const SrcForCondition: u16 = 1032
+pub const SrcDefer: u16 = 1033
+pub const SrcAssignment: u16 = 1034
+pub const SrcAssert: u16 = 1035
+pub const SrcPanic: u16 = 1036
+pub const SrcRange: u16 = 1037
+pub const SrcQualifier: u16 = 1038
+pub const SrcFail: u16 = 1040
+pub const SrcErrdefer: u16 = 1041
+pub const SrcAlign: u16 = 1042
+pub const SrcRegion: u16 = 1043
+pub const SrcIn: u16 = 1044
+pub const SrcRegionClause: u16 = 1045
+pub const SrcRaw: u16 = 1046
+pub const SrcYield: u16 = 1047
+pub const SrcFileDirective: u16 = 1048
 
 fn src_end(p: *const Parser, id: u32, fallback: u32) u32 {
   if id == None { return fallback }
@@ -1673,7 +1673,7 @@ fn finish_tree(p: *Parser, root: u32) bool {
 }
 
 // Fail-fast equivalent of exp_parse_source. Returns the root or None.
-fn parse_source(source: []const u8, tree: *Tree) u32 {
+pub fn parse_source(source: []const u8, tree: *Tree) u32 {
   empty: Tree
   tree.* = #take(&empty)
   if source.len >= 0xFFFFFFFF {

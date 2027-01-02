@@ -1,0 +1,22 @@
+#file(raw, target(kernel: windows))
+
+extern fn native_open_library "dyn_win_load_library"(path: *const u8) rawptr
+extern fn find_ssl_symbol "dyn_win_get_symbol"(handle: rawptr, name: *const u8) rawptr
+
+// WinSock2 struct timeval uses 32-bit long fields on LLP64 Windows.
+struct TimeValue { seconds: i32, microseconds: i32 }
+
+fn timeval_to_ms(value: TimeValue) i64 {
+  return #cast(i64, value.seconds) * 1000 + (#cast(i64, value.microseconds) + 999) / 1000
+}
+
+fn open_ssl_library() rawptr {
+  names: [3][]const u8 = ["libssl-3-x64.dll\x00", "libssl-3-arm64.dll\x00", "libssl-3.dll\x00"]
+  library: rawptr = nil
+  for name in names {
+    if library == nil {
+      library = native_open_library(&name[0])
+    }
+  }
+  return library
+}

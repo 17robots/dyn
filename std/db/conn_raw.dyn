@@ -1,0 +1,23 @@
+#file(raw)
+// Typed generic constructor for std/db.Conn so SQL drivers can implement the
+// std/db seam without requiring #file(raw) or rawptr casts in driver adapters.
+
+pub fn make_conn<T>(
+  driver: str,
+  data: *T,
+  exec_fn: fn(*T, str, []const Value) ExecResult!io.IoErr,
+  query_fn: fn(*T, str, []const Value) Rows!io.IoErr in region,
+  begin_fn: fn(*T) !io.IoErr,
+  commit_fn: fn(*T) !io.IoErr,
+  rollback_fn: fn(*T) !io.IoErr,
+) Conn {
+  return Conn{
+    driver: driver,
+    data: data,
+    exec: #cast(ExecFn, exec_fn),
+    query: #cast(QueryFn, query_fn),
+    begin: #cast(TxFn, begin_fn),
+    commit: #cast(TxFn, commit_fn),
+    rollback: #cast(TxFn, rollback_fn),
+  }
+}

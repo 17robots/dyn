@@ -1,4 +1,4 @@
-#file(raw, target(kernel: linux), link("ssl"), link("crypto"))
+#file(raw, link("ssl"), link("crypto"))
 use io "core/io"
 use "core/c"
 
@@ -24,8 +24,8 @@ pub struct Attempt { count: usize, want: Want }
 const VerifyPeer: i32 = 1
 const SetTlsExtensionHostname: i32 = 55
 const SetMinProtoVersion: i32 = 123
-const Tls12Version: i64 = 0x0303
-const HostnameNameType: i64 = 0
+const Tls12Version: c.long = 0x0303
+const HostnameNameType: c.long = 0
 const FileTypePem: i32 = 1
 const ErrorWantRead: i32 = 2
 const ErrorWantWrite: i32 = 3
@@ -342,7 +342,7 @@ pub fn shutdown(connection: Connection) Want!io.IoErr {
 // Writes provider message into caller buffer. Returned slice excludes NUL.
 pub fn error_string(destination: []u8, code: u64) []u8 {
   if destination.len == 0 { return destination[..0] }
-  provider_error_string(code, &destination[0], destination.len)
+  provider_error_string(#cast(c.unsigned_long, code), &destination[0], destination.len)
   length: usize = 0
   for length < destination.len && destination[length] != 0 {
     length += 1

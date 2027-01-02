@@ -1,4 +1,4 @@
-#file(raw, target(kernel: linux), link("crypto"))
+#file(raw, link("crypto"))
 use bytes "core/bytes"
 use core "core/crypto/core"
 
@@ -43,7 +43,7 @@ pub fn aead_seal(kind: u8, ciphertext: []u8, tag: []u8, plaintext: []const u8, a
     fail .InvalidInput
   }
   context := evp_context_new()
-  if context == nil { fail .Library(#cast(isize, provider_error())) }
+  if context == nil { fail .Library(#bitcast(isize, #cast(usize, provider_error()))) }
   success := evp_encrypt_init(context, selected, nil, nil, nil) == 1
   if success {
     success = evp_control(context, AeadSetIvLength, #cast(i32, nonce.len), nil) == 1
@@ -74,10 +74,10 @@ pub fn aead_seal(kind: u8, ciphertext: []u8, tag: []u8, plaintext: []const u8, a
   }
   code: u64 = 0
   if !success {
-    code = provider_error()
+    code = #cast(u64, provider_error())
   }
   evp_context_free(context)
-  if !success { fail .Library(#cast(isize, code)) }
+  if !success { fail .Library(#bitcast(isize, #cast(usize, code))) }
   return #cast(usize, produced) + #cast(usize, final_count)
 }
 
@@ -97,7 +97,7 @@ pub fn aead_open(kind: u8, plaintext: []u8, ciphertext: []const u8, tag: []const
     fail .InvalidInput
   }
   context := evp_context_new()
-  if context == nil { fail .Library(#cast(isize, provider_error())) }
+  if context == nil { fail .Library(#bitcast(isize, #cast(usize, provider_error()))) }
   success := evp_decrypt_init(context, selected, nil, nil, nil) == 1
   if success {
     success = evp_control(context, AeadSetIvLength, #cast(i32, nonce.len), nil) == 1
@@ -128,11 +128,11 @@ pub fn aead_open(kind: u8, plaintext: []u8, ciphertext: []const u8, tag: []const
   }
   code: u64 = 0
   if !success {
-    code = provider_error()
+    code = #cast(u64, provider_error())
     core.zeroize(plaintext[..ciphertext.len])
   }
   evp_context_free(context)
-  if !success { fail .Library(#cast(isize, code)) }
+  if !success { fail .Library(#bitcast(isize, #cast(usize, code))) }
   return #cast(usize, produced) + #cast(usize, final_count)
 }
 
@@ -143,15 +143,15 @@ pub fn x25519_public(destination: []u8, private_key: []const u8) usize!io.IoErr 
   provider_clear_error()
   if destination.len < 32 || private_key.len != 32 { fail .InvalidInput }
   key := evp_pkey_raw_private(KeyX25519, nil, pointer(private_key), 32)
-  if key == nil { fail .Library(#cast(isize, provider_error())) }
+  if key == nil { fail .Library(#bitcast(isize, #cast(usize, provider_error()))) }
   length: usize = 32
   success := evp_pkey_public_bytes(key, mutable_pointer(destination[..32]), &length) == 1 && length == 32
   code: u64 = 0
   if !success {
-    code = provider_error()
+    code = #cast(u64, provider_error())
   }
   evp_pkey_free(key)
-  if !success { fail .Library(#cast(isize, code)) }
+  if !success { fail .Library(#bitcast(isize, #cast(usize, code))) }
   return length
 }
 pub fn x25519_shared(destination: []u8, private_key: []const u8, peer_public_key: []const u8) usize!io.IoErr {
@@ -162,14 +162,14 @@ pub fn x25519_shared(destination: []u8, private_key: []const u8, peer_public_key
   private := evp_pkey_raw_private(KeyX25519, nil, pointer(private_key), 32)
   peer := evp_pkey_raw_public(KeyX25519, nil, pointer(peer_public_key), 32)
   if private == nil || peer == nil {
-    failure_code := provider_error()
+    failure_code := #cast(u64, provider_error())
     if private != nil {
       evp_pkey_free(private)
     }
     if peer != nil {
       evp_pkey_free(peer)
     }
-    fail .Library(#cast(isize, failure_code))
+    fail .Library(#bitcast(isize, #cast(usize, failure_code)))
   }
   context := evp_pkey_context_new(private, nil)
   success := context != nil
@@ -182,29 +182,29 @@ pub fn x25519_shared(destination: []u8, private_key: []const u8, peer_public_key
   }
   code: u64 = 0
   if !success {
-    code = provider_error()
+    code = #cast(u64, provider_error())
   }
   if context != nil {
     evp_pkey_context_free(context)
   }
   evp_pkey_free(peer)
   evp_pkey_free(private)
-  if !success { fail .Library(#cast(isize, code)) }
+  if !success { fail .Library(#bitcast(isize, #cast(usize, code))) }
   return length
 }
 pub fn ed25519_public(destination: []u8, private_key: []const u8) usize!io.IoErr {
   provider_clear_error()
   if destination.len < 32 || private_key.len != 32 { fail .InvalidInput }
   key := evp_pkey_raw_private(KeyEd25519, nil, pointer(private_key), 32)
-  if key == nil { fail .Library(#cast(isize, provider_error())) }
+  if key == nil { fail .Library(#bitcast(isize, #cast(usize, provider_error()))) }
   length: usize = 32
   success := evp_pkey_public_bytes(key, mutable_pointer(destination[..32]), &length) == 1 && length == 32
   code: u64 = 0
   if !success {
-    code = provider_error()
+    code = #cast(u64, provider_error())
   }
   evp_pkey_free(key)
-  if !success { fail .Library(#cast(isize, code)) }
+  if !success { fail .Library(#bitcast(isize, #cast(usize, code))) }
   return length
 }
 pub fn ed25519_sign(destination: []u8, message: []const u8, private_key: []const u8) usize!io.IoErr {
@@ -215,14 +215,14 @@ pub fn ed25519_sign(destination: []u8, message: []const u8, private_key: []const
   key := evp_pkey_raw_private(KeyEd25519, nil, pointer(private_key), 32)
   context := evp_digest_context_new()
   if key == nil || context == nil {
-    failure_code := provider_error()
+    failure_code := #cast(u64, provider_error())
     if key != nil {
       evp_pkey_free(key)
     }
     if context != nil {
       evp_digest_context_free(context)
     }
-    fail .Library(#cast(isize, failure_code))
+    fail .Library(#bitcast(isize, #cast(usize, failure_code)))
   }
   empty: [1]u8
   message_pointer: rawptr = #cast(rawptr, &empty[0])
@@ -236,11 +236,11 @@ pub fn ed25519_sign(destination: []u8, message: []const u8, private_key: []const
   }
   code: u64 = 0
   if !success {
-    code = provider_error()
+    code = #cast(u64, provider_error())
   }
   evp_digest_context_free(context)
   evp_pkey_free(key)
-  if !success { fail .Library(#cast(isize, code)) }
+  if !success { fail .Library(#bitcast(isize, #cast(usize, code))) }
   return length
 }
 pub fn ed25519_verify(signature: []const u8, message: []const u8, public_key: []const u8) bool {

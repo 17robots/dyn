@@ -35,7 +35,7 @@
 // port, over UDP. A program that sets neither links no code for them.
 //
 // Config.transport replaces plain TCP reads and writes, for TLS. This module
-// has no TLS dependency; std/net/http/evented/tls supplies an OpenSSL one.
+// has no TLS dependency; vendor/openssl/http supplies an OpenSSL one.
 
 use bytes "core/bytes"
 use gzip "core/compress/gzip"
@@ -134,7 +134,7 @@ pub struct Config {
   http2_connections: usize,
   http2_slots: usize,
   // HTTP/3 on a UDP socket at the TCP listener's address, through quic
-  // (std/net/http/evented/tls supplies OpenSSL's). Needs http2: QUIC
+  // (vendor/openssl/http supplies OpenSSL's). Needs http2: QUIC
   // connections take its state blocks and request slots. TCP responses then
   // carry Alt-Svc. quic must stay alive until join returns.
   // Set with http3(); left zero, no HTTP/3 code is linked.

@@ -1,18 +1,20 @@
 # Self-host bootstrap plan
 
-Not started as a compiler. The parser exists in Dyn as a test
-(`tests/selfhost-parser`) and matches `src/parser.c` node for node; it is the
-seed of stage 0. The C compiler stays the specification oracle until three
+Stage 0 (`selfhost/syntax`) and Stage 1 (`selfhost/modules`) are implemented in pure Dyn
+and verified against the C compiler oracle on every test run (`tests/selfhost-parser.py`
+and `tests/selfhost-modules.py`). The C compiler stays the specification oracle until three
 successive stages agree.
 
-## Status (2026-10-24)
+## Status (2027-01-01, post-`v0.1.0-preview.105`)
 
-| Start condition | State |
+| Start condition / stage | State |
 | --- | --- |
-| Two previews without a breaking change | Not met: std standardization contains intentional breaking changes. The clock starts with the first preview after an explicit freeze; two real preview releases must pass without new breaks. |
-| Compiler library settled | Portable library implemented: arenas, `mem.append`, intrusive containers, seeded SipHash-1-3 tables, slot handles, file reading, arguments, formatting and math. The std closure pass is reviewed and the registered suite passes 183/183 gates across combined runs; see the qualification record. Compatibility is not yet frozen. |
-| Missing target modules reported | Met: one error names the module. |
-| Parser port stable | Met so far: `tests/selfhost-parser` passes on 246 sources and 607 generated inputs. |
+| Two previews without a breaking change | **Met:** `v0.1.0-preview.103`, `v0.1.0-preview.104`, and `v0.1.0-preview.105` shipped consecutively with zero breaking syntax, semantic, or ABI changes. |
+| Compiler library settled | **Met:** Portable arenas, `mem.append`, intrusive containers, seeded SipHash-1-3 tables, slot handles, file/dir I/O, arguments, path/sort, formatting, and math. |
+| Missing target modules reported | **Met:** one error names the module. |
+| Stage 0 — `selfhost/syntax` | **Done:** Promoted from `tests/selfhost-parser` to `selfhost/syntax` (with `selfhost/syntax_dump`); `tests/selfhost-parser.py` matches `src/parser.c` node-for-node on 807 repository sources and 610 generated/mutated inputs. |
+| Stage 1 — `selfhost/modules` | **Done:** Pure-Dyn target evaluator, `#file(target(...))` selector, import resolver, cycle/duplicate-declaration checker (`selfhost/modules`, `selfhost/modules_dump`); `tests/selfhost-modules.py` matches the C frontend (`dyn query`) across Linux, macOS, Windows, and WASI targets. |
+| Stage 2–5 — Semantics, IR, Backend, Bootstrap | **Next:** `selfhost/sema` checked against `dyn check --diagnostics json` and `dyn query`. |
 
 Gaps in the stage oracles:
 
@@ -69,14 +71,14 @@ Each stage lives under `selfhost/` as its own module and is checked against
 the C compiler on the repository corpus plus generated broken inputs, the way
 `tests/selfhost-parser.py` checks the parser.
 
-| Stage | Work | Oracle |
-| --- | --- | --- |
-| 0. Syntax | Move `tests/selfhost-parser` to `selfhost/syntax` | Preorder node dump, as today |
-| 1. Modules | Import resolution, platform file selection, one namespace per module | File and declaration lists the C frontend loads |
-| 2. Semantics | Name resolution, types, constant evaluation, lifetime and ownership checks | `dyn check --diagnostics json` byte-identical; `dyn query` JSON for the program index |
-| 3. Lowering | The C compiler's IR, without optimization | `--emit-ir` structural snapshot v1 |
-| 4. Backend | x86-64 emission, the ELF object writer and the built-in linker | `--emit-asm` text, then executable output on the test corpus |
-| 5. Bootstrap | Stage 1 = C builds `selfhost`; stage 2 = stage 1 builds it; stage 3 = stage 2 builds it | Stage 2 and stage 3 executables byte-identical |
+| Stage | Work | Oracle | Status |
+| --- | --- | --- | --- |
+| 0. Syntax | `selfhost/syntax` (+ `selfhost/syntax_dump`) | Preorder node dump (`tests/selfhost-parser.py`) | **Done** |
+| 1. Modules | `selfhost/modules` (+ `selfhost/modules_dump`): import resolution, platform file selection, one namespace per module | File and declaration lists the C frontend loads (`tests/selfhost-modules.py`) | **Done** |
+| 2. Semantics | Name resolution, types, constant evaluation, lifetime and ownership checks | `dyn check --diagnostics json` byte-identical; `dyn query` JSON for the program index | Pending |
+| 3. Lowering | The C compiler's IR, without optimization | `--emit-ir` structural snapshot v1 | Pending |
+| 4. Backend | x86-64 emission, the ELF object writer and the built-in linker | `--emit-asm` text, then executable output on the test corpus | Pending |
+| 5. Bootstrap | Stage 1 = C builds `selfhost`; stage 2 = stage 1 builds it; stage 3 = stage 2 builds it | Stage 2 and stage 3 executables byte-identical | Pending |
 
 Release optimization comes after stage 5; until then the self-hosted compiler
 may emit debug-quality code.

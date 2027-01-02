@@ -33,8 +33,10 @@
 
 extern char *realpath(const char *, char *);
 static bool native_link_matches(const char *path, const char *name) {
-  const char *base = strrchr(path, '/');
-  base = base ? base + 1 : path;
+  const char *slash = strrchr(path, '/');
+  const char *bslash = strrchr(path, '\\');
+  const char *sep = (!slash || (bslash && bslash > slash)) ? bslash : slash;
+  const char *base = sep ? sep + 1 : path;
   size_t name_length = strlen(name), base_length = strlen(base);
   /* Windows MSVC `<name>.lib` and macOS `<Name>.framework`. */
   if (base_length == name_length + 4 && !memcmp(base, name, name_length) && !strcmp(base + name_length, ".lib"))
@@ -93,6 +95,21 @@ static char *native_link_in_directory(const DynContext *context, const char *dir
     if (strncmp(entry->d_name, filename, prefix) || entry->d_name[prefix] != '.') continue;
     if (snprintf(candidate, sizeof(candidate), "%s/%s", directory, entry->d_name) >= (int)sizeof(candidate)) continue;
     resolved = realpath(candidate, NULL);
+    if (resolved) break;
+  }
+  closedir(entries);
+  return resolved;
+}
+static char *native_link_in_keg_root(const DynContext *context, const char *opt_root, const char *name) {
+  DIR *entries = opendir(opt_root);
+  if (!entries) return NULL;
+  struct dirent *entry;
+  char lib_dir[4096];
+  char *resolved = NULL;
+  while ((entry = readdir(entries))) {
+    if (entry->d_name[0] == '.') continue;
+    if (snprintf(lib_dir, sizeof(lib_dir), "%s/%s/lib", opt_root, entry->d_name) >= (int)sizeof(lib_dir)) continue;
+    resolved = native_link_in_directory(context, lib_dir, name);
     if (resolved) break;
   }
   closedir(entries);
@@ -169,11 +186,60 @@ static char *find_native_link(const DynContext *context, const char *name) {
       "/usr/lib/aarch64-linux-gnu",
       "/lib/aarch64-linux-gnu",
       "/opt/homebrew/lib",
-      "/usr/local/opt/lib",
   };
   for (size_t i = 0; i < sizeof(directories) / sizeof(directories[0]); ++i) {
     char *found = native_link_in_directory(context, directories[i], name);
     if (found) return found;
+  }
+  /* Generic Homebrew keg-only discovery on macOS (openssl@3, sqlite, curl, libarchive, ...). */
+  if (!strcmp(dyn_context_target(context)->kernel, "darwin")) {
+    const char *brew_prefix = getenv("HOMEBREW_PREFIX");
+    if (brew_prefix && *brew_prefix) {
+      char brew_lib[4096], brew_opt[4096];
+      if (snprintf(brew_lib, sizeof(brew_lib), "%s/lib", brew_prefix) < (int)sizeof(brew_lib)) {
+        char *found = native_link_in_directory(context, brew_lib, name);
+        if (found) return found;
+      }
+      if (snprintf(brew_opt, sizeof(brew_opt), "%s/opt", brew_prefix) < (int)sizeof(brew_opt)) {
+        char *found = native_link_in_keg_root(context, brew_opt, name);
+        if (found) return found;
+      }
+    }
+    static const char *keg_roots[] = {"/opt/homebrew/opt", "/usr/local/opt"};
+    for (size_t i = 0; i < sizeof(keg_roots) / sizeof(keg_roots[0]); ++i) {
+      char *found = native_link_in_keg_root(context, keg_roots[i], name);
+      if (found) return found;
+    }
+  }
+  /* Generic MSYS2 / vcpkg / standard library discovery on Windows. */
+  if (!strcmp(dyn_context_target(context)->kernel, "windows")) {
+    const char *msys_prefix = getenv("MSYSTEM_PREFIX");
+    if (msys_prefix && *msys_prefix) {
+      char msys_lib[4096];
+      if (snprintf(msys_lib, sizeof(msys_lib), "%s/lib", msys_prefix) < (int)sizeof(msys_lib)) {
+        char *found = native_link_in_directory(context, msys_lib, name);
+        if (found) return found;
+      }
+    }
+    const char *vcpkg_root = getenv("VCPKG_ROOT");
+    if (vcpkg_root && *vcpkg_root) {
+      char vcpkg_lib[4096];
+      if (snprintf(vcpkg_lib, sizeof(vcpkg_lib), "%s/installed/x64-windows/lib", vcpkg_root) < (int)sizeof(vcpkg_lib)) {
+        char *found = native_link_in_directory(context, vcpkg_lib, name);
+        if (found) return found;
+      }
+    }
+    static const char *win_dirs[] = {
+        "/clang64/lib",
+        "C:/msys64/clang64/lib",
+        "C:/msys64/ucrt64/lib",
+        "C:/msys64/mingw64/lib",
+        "C:/Program Files/OpenSSL-Win64/lib/VC/x64/MD",
+    };
+    for (size_t i = 0; i < sizeof(win_dirs) / sizeof(win_dirs[0]); ++i) {
+      char *found = native_link_in_directory(context, win_dirs[i], name);
+      if (found) return found;
+    }
   }
   return NULL;
 }

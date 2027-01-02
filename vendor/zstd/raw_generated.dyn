@@ -11,3 +11,7 @@ extern fn zstd_estimate_dstream_size "ZSTD_estimateDStreamSize"(window_size: usi
 extern fn zstd_init_static_dstream "ZSTD_initStaticDStream"(workspace: rawptr, size: usize) rawptr
 extern fn zstd_dctx_set_parameter "ZSTD_DCtx_setParameter"(context: rawptr, parameter: i32, value: i32) usize
 extern fn zstd_decompress_stream "ZSTD_decompressStream_simpleArgs"(context: rawptr, destination: rawptr, capacity: usize, written: *usize, source: rawptr, size: usize, consumed: *usize) usize
+extern fn zstd_estimate_cstream_size "ZSTD_estimateCStreamSize"(max_compression_level: i32) usize
+extern fn zstd_init_static_cstream "ZSTD_initStaticCStream"(workspace: rawptr, size: usize) rawptr
+extern fn zstd_cctx_set_parameter "ZSTD_CCtx_setParameter"(context: rawptr, parameter: i32, value: i32) usize
+extern fn zstd_compress_stream2 "ZSTD_compressStream2_simpleArgs"(context: rawptr, destination: rawptr, capacity: usize, written: *usize, source: rawptr, size: usize, consumed: *usize, end_op: i32) usize

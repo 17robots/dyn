@@ -1,0 +1,22 @@
+#file(raw)
+// Typed generic constructors for Transport and Dialer without requiring
+// #file(raw) at caller or provider sites.
+
+pub fn make_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) Transport {
+  return Transport{
+    handle: handle,
+    reader: reader,
+    writer: writer,
+    close: #cast(fn(rawptr), close),
+  }
+}
+
+pub fn make_dialer<C>(
+  user: *C,
+  dial: fn(*C, *net.Connection, str) Transport!io.IoErr in region,
+) Dialer {
+  return Dialer{
+    user: user,
+    dial: #cast(DialFn, dial),
+  }
+}

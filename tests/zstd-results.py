@@ -143,6 +143,54 @@ fn results(encoded: []const u8, unknown: []const u8, workspace: []u8) in region 
  failed := read_once(bad_reader, bad_output[..])
  bad_replay := direct(bad_reader, bad_output[..0])
  if failed.failure != Kind.InvalidInput || bad_replay != failed.failure { #panic("sticky provider diagnostic") }
+ stream_encode_checks(workspace)
+}
+struct Sink { data: []u8, len: usize, fail_after: usize, calls: usize }
+fn sink_write(raw_sink: rawptr, src: []const u8) usize!io.IoErr {
+ s := #cast(*Sink, raw_sink)
+ s.calls += 1
+ if s.calls > s.fail_after { fail .PermissionDenied }
+ if src.len > s.data.len - s.len { fail .Capacity }
+ _ = slice.copy(s.data[s.len..s.len + src.len], src)
+ s.len += src.len
+ return src.len
+}
+fn stream_encode_checks(dec_workspace: []u8) in region {
+ enc_ws := #alloc_many(u8, z.encoder_workspace_size(3))
+ out_buf := #alloc_many(u8, 65536)
+ sink := Sink{ data: out_buf, fail_after: 100000 }
+ comp_buf: [256]u8
+ enc := z.encoder(io.Writer{ data: &sink, write: sink_write }, comp_buf[..], enc_ws, 3)
+ w := z.encoder_writer(&enc)
+ msg_a := "streaming zstd encoder chunk one; "
+ msg_b := "streaming zstd encoder chunk two with repetition repetition repetition!"
+ io.write(w, msg_a) catch { #panic("zstd stream write a") }
+ z.encoder_flush(&enc) catch { #panic("zstd stream flush") }
+ if sink.len == 0 { #panic("zstd flush produced no bytes") }
+ io.write(w, msg_b) catch { #panic("zstd stream write b") }
+ z.encoder_finish(&enc) catch { #panic("zstd stream finish") }
+ z.encoder_finish(&enc) catch { #panic("zstd stream finish idempotent") }
+ wrote_after := true
+ _ = io.write(w, "x") catch { wrote_after = false }
+ if wrote_after { #panic("zstd write after finish succeeded") }
+ expected := #alloc_many(u8, msg_a.len + msg_b.len)
+ _ = slice.copy(expected[..msg_a.len], msg_a)
+ _ = slice.copy(expected[msg_a.len..], msg_b)
+ verify(expected, sink.data[..sink.len], dec_workspace, 19, 21, false, 1)
+ bad_sink := Sink{ data: out_buf, fail_after: 0 }
+ bad_enc := z.encoder(io.Writer{ data: &bad_sink, write: sink_write }, comp_buf[..], enc_ws, 3)
+ bad_w := z.encoder_writer(&bad_enc)
+ io.write(bad_w, msg_a) catch {}
+ first_err := Kind.Ok
+ z.encoder_finish(&bad_enc) catch err { first_err = kind_of(err) }
+ second_err := Kind.Ok
+ z.encoder_finish(&bad_enc) catch err { second_err = kind_of(err) }
+ if first_err != Kind.PermissionDenied || second_err != Kind.PermissionDenied { #panic("zstd encoder sticky sink error") }
+ tiny: [8]u8
+ cap_enc := z.encoder(io.Writer{ data: &sink, write: sink_write }, comp_buf[..], tiny[..], 3)
+ cap_err := Kind.Ok
+ z.encoder_finish(&cap_enc) catch err { cap_err = kind_of(err) }
+ if cap_err != Kind.Capacity { #panic("zstd encoder bad workspace") }
 }
 '''
 source = source + extra + r'''

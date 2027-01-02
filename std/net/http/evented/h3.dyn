@@ -1,5 +1,5 @@
 // HTTP/3 (RFC 9114) on evented workers, with Config.http3 = http3() and a QUIC stack in
-// Config.quic (std/net/http/evented/tls supplies OpenSSL's). Each worker owns
+// Config.quic (vendor/openssl/http supplies OpenSSL's). Each worker owns
 // a UDP socket on the TCP listener's address (SO_REUSEPORT) and a QUIC
 // listener; TCP responses then carry Alt-Svc, so browsers move to HTTP/3.
 //

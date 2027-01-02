@@ -513,17 +513,25 @@ pub fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfi
   return try tls13.client_handshake(raw_in, raw_out, cfg)
 }
 
-// Optional custom TLS transport returned by ConnectConfig.tls_dial or
-// PoolConfig.tls_dial (for example, to plug in vendor/openssl/tls for audited
-// OpenSSL 3 TLS without forcing OpenSSL link dependencies into std/db/postgres).
-pub struct TlsTransport {
-  handle: rawptr,
-  reader: io.Reader,
-  writer: io.Writer,
-  close: fn(rawptr),
+// Canonical pluggable TLS seam from std/net/tls (aliases keep existing
+// postgres.TlsTransport / postgres.TlsDialFn code source-compatible).
+pub type TlsTransport = tls13.Transport
+pub type TlsDialFn = tls13.DialFn
+pub type TlsDialer = tls13.Dialer
+
+// Configures a canonical std/net/tls.Dialer on ConnectConfig.
+pub fn config_set_tls_dialer(cfg: *ConnectConfig, dialer: tls13.Dialer) {
+  if cfg == nil { return }
+  cfg.tls_dial = dialer.dial
+  cfg.tls_dial_user = dialer.user
 }
 
-pub type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region
+// Configures a canonical std/net/tls.Dialer on PoolConfig.
+pub fn pool_set_tls_dialer(cfg: *PoolConfig, dialer: tls13.Dialer) {
+  if cfg == nil { return }
+  cfg.tls_dial = dialer.dial
+  cfg.tls_dial_user = dialer.user
+}
 
 fn pg_close_custom_tls(custom_tls: *bool, transport: *TlsTransport) {
   if custom_tls.* {
@@ -1847,6 +1855,12 @@ pub fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!
       return try connect(cfg)
     }
   }
+}
+
+// Parses a PostgreSQL URL and connects using a canonical std/net/tls.Dialer
+// (such as vendor/openssl/tls.dialer(&ctx)).
+pub fn connect_url_with_dialer(url_text: str, dialer: tls13.Dialer) *Conn!io.IoErr in region out {
+  return try connect_url_with_tls(url_text, dialer.dial, dialer.user)
 }
 
 // Executes a simple SQL statement and fails with InvalidInput if PostgreSQL

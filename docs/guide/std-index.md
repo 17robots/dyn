@@ -3474,8 +3474,47 @@ needs an operating system.
 
 - `fn fill(destination: []u8) !`: Fills destination with cryptographically secure random bytes.
 
+## std/db
+
+- `fn make_conn<T>( driver: str, data: *T, exec_fn: fn(*T, str, []const Value) ExecResult!io.IoErr, query_fn: fn(*T, str, []const Value) Rows!io.IoErr in region, begin_fn: fn(*T) !io.IoErr, commit_fn: fn(*T) !io.IoErr, rollback_fn: fn(*T) !io.IoErr, ) Conn`
+- `enum Value { Null, Bool(bool), Int(i64), Float(f64), Text(str), Blob([]const u8), }`
+- `struct Row { values: []Value, }`
+- `struct Rows { columns: []str, rows: []Row, }`
+- `struct ExecResult { rows_affected: i64, }`
+- `type ExecFn = fn(rawptr, str, []const Value) ExecResult!io.IoErr`
+- `type QueryFn = fn(rawptr, str, []const Value) Rows!io.IoErr in region`
+- `type TxFn = fn(rawptr) !io.IoErr`
+- `struct Conn { driver: str, data: rawptr, exec: ExecFn, query: QueryFn, begin: TxFn, commit: TxFn, rollback: TxFn, }`: Borrowed SQL connection handle.
+- `fn is_null(value: Value) bool`
+- `fn as_bool(value: Value) bool!io.IoErr`
+- `fn as_i64(value: Value) i64!io.IoErr`
+- `fn as_f64(value: Value) f64!io.IoErr`
+- `fn as_str(value: Value) str!io.IoErr`
+- `fn as_blob(value: Value) []const u8!io.IoErr`
+- `fn row_value(row: *const Row, index: usize) Value!io.IoErr`
+- `fn row_is_null(row: *const Row, index: usize) bool`
+- `fn row_bool(row: *const Row, index: usize) bool!io.IoErr`
+- `fn row_i64(row: *const Row, index: usize) i64!io.IoErr`
+- `fn row_f64(row: *const Row, index: usize) f64!io.IoErr`
+- `fn row_str(row: *const Row, index: usize) str!io.IoErr`
+- `fn row_blob(row: *const Row, index: usize) []const u8!io.IoErr`
+- `fn column_index(rows: *const Rows, name: str) usize!io.IoErr`
+- `fn row_by_name(rows: *const Rows, row_idx: usize, col_name: str) Value!io.IoErr`
+- `fn driver_name(conn: Conn) str`
+- `fn exec(conn: Conn, sql: str #meta(taint.SqlSink), params: []const Value) ExecResult!io.IoErr`
+- `fn exec_simple(conn: Conn, sql: str #meta(taint.SqlSink)) ExecResult!io.IoErr`
+- `fn query(conn: Conn, sql: str #meta(taint.SqlSink), params: []const Value) Rows!io.IoErr in region`
+- `fn query_simple(conn: Conn, sql: str #meta(taint.SqlSink)) Rows!io.IoErr in region`
+- `fn query_one(conn: Conn, sql: str #meta(taint.SqlSink), params: []const Value) Row!io.IoErr in region`: Queries and returns the first row, or fails with NotFound if zero rows matched.
+- `fn begin(conn: Conn) !io.IoErr`
+- `fn commit(conn: Conn) !io.IoErr`
+- `fn rollback(conn: Conn) !io.IoErr`
+- `fn in_tx<C>(conn: Conn, ctx: *C, body: fn(Conn, *C) !io.IoErr) !io.IoErr`: Runs body inside a transaction: commits when body succeeds, rolls back on failure.
+
 ## std/db/postgres
 
+- `fn as_db(c: *Client) db.Conn`: Returns a borrowed std/db.Conn backed by PostgreSQL client c.
+- `fn conn_as_db(conn: *Conn) db.Conn`: Returns a borrowed std/db.Conn backed by PostgreSQL connection conn.
 - `const PROTOCOL_V3: u32 = 196608`
 - `const SSL_REQUEST_CODE: u32 = 80877103`
 - `struct Column { name: str, type_oid: u32, type_size: i16, }`
@@ -3491,8 +3530,11 @@ needs an operating system.
 - `fn encode_startup(user: str, database: str) []u8 in region`: Encodes a PostgreSQL v3.0 StartupMessage into the active region.
 - `fn send_ssl_request(raw_in: io.Reader, raw_out: io.Writer) !io.IoErr`: Sends PostgreSQL SSLRequest (80877103) and verifies the server replies 'S'.
 - `fn upgrade_tls(raw_in: io.Reader, raw_out: io.Writer, cfg: tls13.ClientConfig) *tls13.Session!io.IoErr in region`
-- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ConnectConfig.tls_dial or PoolConfig.tls_dial (for example, to plug in vendor/openssl/tls for ...
-- `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
+- `type TlsTransport = tls13.Transport`: Canonical pluggable TLS seam from std/net/tls (aliases keep existing postgres.TlsTransport / postgres.TlsDialFn code source-compatible).
+- `type TlsDialFn = tls13.DialFn`
+- `type TlsDialer = tls13.Dialer`
+- `fn config_set_tls_dialer(cfg: *ConnectConfig, dialer: tls13.Dialer)`: Configures a canonical std/net/tls.Dialer on ConnectConfig.
+- `fn pool_set_tls_dialer(cfg: *PoolConfig, dialer: tls13.Dialer)`: Configures a canonical std/net/tls.Dialer on PoolConfig.
 - `fn startup(c: *Client, user: str, database: str, password: str) !io.IoErr`: Performs PostgreSQL v3.0 startup & authentication (Trust / Cleartext / full RFC 7677 SCRAM-SHA-256).
 - `fn scram_hi(out: []u8, password: []const u8, salt: []const u8, iterations: u32) !io.IoErr`: PBKDF2-HMAC-SHA256 helper for SCRAM-SHA-256 key derivation.
 - `fn scram_client_proof(out: []u8, salted_password: []const u8, auth_message: []const u8)`: Computes SCRAM-SHA-256 client proof (SaltedPassword -> ClientKey -> StoredKey -> ClientSignature -> XOR).
@@ -3540,6 +3582,7 @@ needs an operating system.
 - `fn parse_url(url_text: str) ConnectConfig!io.IoErr in region`: Parses a PostgreSQL connection URL such as "postgres://user:pass@127.0.0.1:5432/mydb" or "postgresql://[::1]:5432/mydb" into a ...
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL ("postgres://user:pass@host:5432/db") and connects.
 - `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL and connects using a custom TLS dialer (such as vendor/openssl/tls) whenever dial is non-nil (including ...
+- `fn connect_url_with_dialer(url_text: str, dialer: tls13.Dialer) *Conn!io.IoErr in region out`: Parses a PostgreSQL URL and connects using a canonical std/net/tls.Dialer (such as vendor/openssl/tls.dialer(&ctx)).
 - `fn exec(c: *Client, sql: str #meta(taint.SqlSink)) !io.IoErr`: Executes a simple SQL statement and fails with InvalidInput if PostgreSQL reports a server error (inspect details with ...
 - `fn exec_params(c: *Client, sql: str #meta(taint.SqlSink), params: []const str) !io.IoErr`: Executes a parameterized SQL statement ($1, $2, ...) and fails with InvalidInput if PostgreSQL reports a server error (inspect via ...
 - `fn query_rows<T: struct>(c: *Client, sql: str #meta(taint.SqlSink)) []T!io.IoErr in region`: Runs a simple SQL query and decodes every returned row into a slice of T.
@@ -3591,16 +3634,19 @@ needs an operating system.
 - `fn xrange(c: *Client, stream: str, start: str, end: str) Value!io.IoErr in region`
 - `fn xread(c: *Client, stream: str, last_id: str) Value!io.IoErr in region`
 - `fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr`
-- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by TlsDialFn (for example, to plug in vendor/openssl/tls for audited OpenSSL 3 TLS without forcing ...
-- `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
+- `type TlsTransport = tls13.Transport`: Canonical pluggable TLS seam from std/net/tls (aliases keep existing redis.TlsTransport / redis.TlsDialFn code source-compatible).
+- `type TlsDialFn = tls13.DialFn`
+- `type TlsDialer = tls13.Dialer`
 - `struct Conn { tcp: net.Connection, custom_tls: bool, transport: TlsTransport, redis: Client, }`
 - `fn connect(address: str) *Conn!io.IoErr in region`: Connects over TCP to address ("host:port", e.g.
 - `fn connect_with_tls(address: str, hostname: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region`: Connects over TCP to address and upgrades the stream with a custom TLS dialer (such as vendor/openssl/tls).
+- `fn connect_with_dialer(address: str, hostname: str, dialer: tls13.Dialer) *Conn!io.IoErr in region`: Connects over TCP to address and upgrades the stream with a canonical std/net/tls.Dialer (such as vendor/openssl/tls.dialer(&ctx)).
 - `fn close(conn: *Conn)`
 - `struct UrlConfig { address: str, username: str, password: str, db: u32, use_tls: bool, }`
 - `fn parse_url(url_text: str) UrlConfig!io.IoErr in region`: Parses a Redis connection URL ("redis://[user[:pass]@]host[:port][/db]" or "rediss://...") into UrlConfig in the active region.
 - `fn connect_url(url_text: str) *Conn!io.IoErr in region out`: Parses a redis:// URL, connects over TCP, authenticates when credentials are present, and selects the database index when > 0.
 - `fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!io.IoErr in region out`: Parses a redis:// or rediss:// URL, connects (using dial for rediss://), authenticates when credentials are present, and selects the ...
+- `fn connect_url_with_dialer(url_text: str, dialer: tls13.Dialer) *Conn!io.IoErr in region out`: Parses a redis:// or rediss:// URL and connects using a canonical std/net/tls.Dialer (such as vendor/openssl/tls.dialer(&ctx)).
 - `fn tls_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) TlsTransport`: Wraps a typed TLS handle and close callback into a TlsTransport without #file(raw).
 - `fn connect_with_tls_ctx<C>( address: str, hostname: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects over TCP with a typed custom TLS dialer without requiring #file(raw) at the call site.
 - `fn connect_url_with_tls_ctx<C>( url_text: str, dial: fn(*C, *net.Connection, str) TlsTransport!io.IoErr in region, user: *C, ) *Conn!io.IoErr in region`: Connects using a Redis URL and a typed custom TLS dialer without requiring #file(raw) at the call site.
@@ -3921,8 +3967,10 @@ needs an operating system.
 - `fn write_request_with( method: str, target: str, host: str, headers: []const Header, body: []const u8, keep_alive: bool, ) []u8 in region`
 - `fn client_header(response: *const ClientResponse, name: str) str!io.IoErr`: Case-insensitive header lookup on a ClientResponse.
 - `fn client_do_with( input: io.Reader, output: io.Writer, request: ClientRequest, ) ClientResponse!io.IoErr in region out`
-- `struct TlsTransport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`: Optional custom TLS transport returned by ClientPool.tls_dial (for example, to plug in vendor/openssl/tls for audited OpenSSL 3 TLS 1.2/1.3 ...
-- `type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region`
+- `type TlsTransport = tls13.Transport`: Canonical pluggable TLS seam from std/net/tls (aliases keep existing http.TlsTransport / http.TlsDialFn code source-compatible).
+- `type TlsDialFn = tls13.DialFn`
+- `type TlsDialer = tls13.Dialer`
+- `fn pool_set_tls_dialer(pool: *ClientPool, dialer: tls13.Dialer)`: Configures a canonical std/net/tls.Dialer (for example vendor/openssl/tls.dialer(&ctx)) on pool without requiring #file(raw) or per-client ...
 - `const DefaultTimeoutNs: i64 = 30 * clock.Second`
 - `const NoTimeout: i64 = -1`
 - `nocopy struct ClientPool { entries: [8]PooledConn, use_seq: u64, tls_insecure_skip_verify: bool, tls_anchors: []const []const u8, tls_now_unix: i64, // Per-operation socket/DNS timeout in nanoseconds; 0 defaults to 30 seconds // (DefaultTimeoutNs); set to NoTimeout (< 0) to disable timeouts. timeout_ns: i64, // Maximum buffered response size in bytes; 0 defaults to 64 MiB. max_response_bytes: usize, // Optional explicit DNS server for testing or custom resolution. dns_server: socket.Ipv4Address, has_dns_server: bool, // Optional custom TLS dialer (overrides built-in pure-Dyn tls13 when non-nil). tls_dial: TlsDialFn, tls_dial_user: rawptr, }`
@@ -4110,7 +4158,7 @@ needs an operating system.
 ## std/net/http/evented
 
 - `fn receive_body<J>(response: *http.Response, data: *J, chunk: fn(*J, []const u8) bool, finish: fn(*http.Response, *const http.Request, *J, BodyEnd) !io.IoErr) !io.IoErr`: In Config.large_body: reads the request body as it arrives instead of buffering it.
-- `struct Config { // Connections each worker can hold open at once. Further accepts wait in // the listen backlog. connections_per_worker: usize, receive_size: usize, send_size: usize, // Optional fixed overflow blocks shared by this worker's connections. Both // zero disables pooling. Blocks must exceed send_size. A drained or closed // connection returns its block; an exhausted pool uses synchronous flushing. overflow_send_size: usize, overflow_send_count: usize, // Optional per-worker pool of large receive blocks for request bodies // bigger than receive_size, up to upload_size bytes with the head. A // request borrows one block until it is handled; with none free it gets // 503. Both zero disables: larger requests get 413. Blocks must exceed // receive_size. upload_size: usize, upload_count: usize, // Closes connections with no complete request activity for this long, in // nanoseconds. Zero disables. idle_timeout: i64, // Longest a worker waits on one client during a synchronous large flush. write_timeout: i64, stack_size: usize, // nil for plain TCP. Must stay alive and unchanged until join returns. transport: *const Transport, // nil starts std/thread threads. Workers that call C libraries need // threads with libc state: pass std/thread/posix spawner(). Must stay alive // until join returns. spawner: *const threading.Spawner, // What a new connection gets when every slot of its worker is busy and no // idle keep-alive connection can be evicted. overflow: Overflow, // A new client may close a keep-alive connection idle at least this long // when every slot is busy, in nanoseconds. Negative never evicts. evict_idle_after: i64, // Thread pool for run. nil: run fails with Unsupported. Work that calls C // libraries needs a pool started on threads with libc state. Must stay alive // until join returns. pool: *tasks.Pool, // Bytes of job storage per connection for run (see job). job_size: usize, // Per worker inbox for send, publish and close_peer: messages and payload // bytes accepted between two loop passes. A full inbox fails the post. inbox_messages: usize, inbox_bytes: usize, // WebSocket messages, on the worker thread. nil ignores them. The payload is // valid only during the call. on_message: fn(*const Message), // Message.context for on_message. Workers share it: synchronize what it // points to. message_context: rawptr, // Requests whose body is larger than any buffer here (upload_size, else // receive_size), set with large_bodies(handler): the handler is called // with the head only, and answers, or reads the body in pieces with // receive_body. Left zero, they get 413 and no streaming code is linked. large_body: LargeBodies, // Requests too large for the server that large_body does not take, // called with what was read of the request (the head when it fit). It // answers like any handler; the connection closes after. nil, or no // answer, sends 413. on_too_large: http.Handler, // Clients turned away for lack of room (Overflow.Reject, or no upload slot), // called with an empty request before anything is read. It answers like any // handler; the connection closes after. nil, or no answer, sends 503 with // Retry-After. on_busy: http.Handler, // HTTP/2: prior-knowledge cleartext clients, and TLS clients whose ALPN // chose "h2" (Transport.protocol). Needs receive_size of at least 17 KiB. // http2_connections state blocks (about 21 KiB each) bound the HTTP/2 // connections per worker; http2_slots request slots (receive_size plus // job_size each) bound the streams in progress per worker. // Set with http2(); left zero, no HTTP/2 code is linked. http2: Http2, http2_connections: usize, http2_slots: usize, // HTTP/3 on a UDP socket at the TCP listener's address, through quic // (std/net/http/evented/tls supplies OpenSSL's). Needs http2: QUIC // connections take its state blocks and request slots. TCP responses then // carry Alt-Svc. quic must stay alive until join returns. // Set with http3(); left zero, no HTTP/3 code is linked. http3: Http3, quic: *const Quic, // Bytes of each worker's request region: scratch a handler // allocates from and never frees, reset before the next handler runs. request_arena_size: usize, // When set, one line per answered request: client, method, path, status // and microseconds in the handler (and its finish, for run and later). access_log: *log.Logger, // When nonzero, a warning line for every handler that runs at least this // many microseconds, a sign of blocking work on the event loop (move it to // run). It goes to access_log, or to standard error without one. slow_handler_microseconds: u64, // gzip level (1-9) for respond_gzip; each worker keeps one encoder // workspace (about 300 KiB). Zero sends bodies uncompressed. compress_level: i32, }`
+- `struct Config { // Connections each worker can hold open at once. Further accepts wait in // the listen backlog. connections_per_worker: usize, receive_size: usize, send_size: usize, // Optional fixed overflow blocks shared by this worker's connections. Both // zero disables pooling. Blocks must exceed send_size. A drained or closed // connection returns its block; an exhausted pool uses synchronous flushing. overflow_send_size: usize, overflow_send_count: usize, // Optional per-worker pool of large receive blocks for request bodies // bigger than receive_size, up to upload_size bytes with the head. A // request borrows one block until it is handled; with none free it gets // 503. Both zero disables: larger requests get 413. Blocks must exceed // receive_size. upload_size: usize, upload_count: usize, // Closes connections with no complete request activity for this long, in // nanoseconds. Zero disables. idle_timeout: i64, // Longest a worker waits on one client during a synchronous large flush. write_timeout: i64, stack_size: usize, // nil for plain TCP. Must stay alive and unchanged until join returns. transport: *const Transport, // nil starts std/thread threads. Workers that call C libraries need // threads with libc state: pass std/thread/posix spawner(). Must stay alive // until join returns. spawner: *const threading.Spawner, // What a new connection gets when every slot of its worker is busy and no // idle keep-alive connection can be evicted. overflow: Overflow, // A new client may close a keep-alive connection idle at least this long // when every slot is busy, in nanoseconds. Negative never evicts. evict_idle_after: i64, // Thread pool for run. nil: run fails with Unsupported. Work that calls C // libraries needs a pool started on threads with libc state. Must stay alive // until join returns. pool: *tasks.Pool, // Bytes of job storage per connection for run (see job). job_size: usize, // Per worker inbox for send, publish and close_peer: messages and payload // bytes accepted between two loop passes. A full inbox fails the post. inbox_messages: usize, inbox_bytes: usize, // WebSocket messages, on the worker thread. nil ignores them. The payload is // valid only during the call. on_message: fn(*const Message), // Message.context for on_message. Workers share it: synchronize what it // points to. message_context: rawptr, // Requests whose body is larger than any buffer here (upload_size, else // receive_size), set with large_bodies(handler): the handler is called // with the head only, and answers, or reads the body in pieces with // receive_body. Left zero, they get 413 and no streaming code is linked. large_body: LargeBodies, // Requests too large for the server that large_body does not take, // called with what was read of the request (the head when it fit). It // answers like any handler; the connection closes after. nil, or no // answer, sends 413. on_too_large: http.Handler, // Clients turned away for lack of room (Overflow.Reject, or no upload slot), // called with an empty request before anything is read. It answers like any // handler; the connection closes after. nil, or no answer, sends 503 with // Retry-After. on_busy: http.Handler, // HTTP/2: prior-knowledge cleartext clients, and TLS clients whose ALPN // chose "h2" (Transport.protocol). Needs receive_size of at least 17 KiB. // http2_connections state blocks (about 21 KiB each) bound the HTTP/2 // connections per worker; http2_slots request slots (receive_size plus // job_size each) bound the streams in progress per worker. // Set with http2(); left zero, no HTTP/2 code is linked. http2: Http2, http2_connections: usize, http2_slots: usize, // HTTP/3 on a UDP socket at the TCP listener's address, through quic // (vendor/openssl/http supplies OpenSSL's). Needs http2: QUIC // connections take its state blocks and request slots. TCP responses then // carry Alt-Svc. quic must stay alive until join returns. // Set with http3(); left zero, no HTTP/3 code is linked. http3: Http3, quic: *const Quic, // Bytes of each worker's request region: scratch a handler // allocates from and never frees, reset before the next handler runs. request_arena_size: usize, // When set, one line per answered request: client, method, path, status // and microseconds in the handler (and its finish, for run and later). access_log: *log.Logger, // When nonzero, a warning line for every handler that runs at least this // many microseconds, a sign of blocking work on the event loop (move it to // run). It goes to access_log, or to standard error without one. slow_handler_microseconds: u64, // gzip level (1-9) for respond_gzip; each worker keeps one encoder // workspace (about 300 KiB). Zero sends bodies uncompressed. compress_level: i32, }`
 - `enum Overflow { Wait, Reject }`: Wait holds the client in a reserve slot until a regular one frees, then in the kernel backlog once reserve slots run out.
 - `struct Peer { worker: u32, index: u32, generation: u32, // An HTTP/2 or HTTP/3 stream on that connection; 0 for HTTP/1.1. stream: u64, }`: A stream or WebSocket connection, valid from any thread.
 - `enum MessageKind { Text, Binary, Closed }`
@@ -4165,21 +4213,6 @@ needs an operating system.
 - `fn message_state<C>(msg: *const Message) *C`: Recovers the typed state pointer set via set_message_context<C> inside a WebSocket on_message callback without requiring #raw.
 - `fn open_stream(response: *http.Response, options: http.ResponseOptions, topic: u64) Peer!io.IoErr`: Starts a chunked response that stays open after the handler returns, such as text/event-stream.
 - `fn upgrade(response: *http.Response, request: *const http.Request, topic: u64) Peer!io.IoErr`: Answers a WebSocket upgrade request (RFC 6455 4.2) with 101 and switches the connection to WebSocket frames;
-
-## std/net/http/evented/tls
-
-- `fn transport(context: openssl.Context) evented.Transport`
-- `fn offer_http2(context: openssl.Context) !io.IoErr`: Offers HTTP/2 through ALPN on context;
-- `fn quic_context(certificate: str, key: str) openssl.Context!io.IoErr`: A QUIC server context offering "h3" through ALPN, from PEM files.
-- `fn quic(context: openssl.Context) evented.Quic`: The QUIC stack for Config.quic.
-- `struct ServerOptions { http2: bool, http3: bool, }`: Options for open / listen* HTTPS helpers.
-- `nocopy struct Server { context: openssl.Context, quic_ctx: openssl.Context, transport: evented.Transport, quic_stack: evented.Quic, spawner: threading.Spawner, http2: bool, http3: bool, }`: Owns all OpenSSL contexts, transports, QUIC stack, and POSIX thread spawner required to serve HTTPS (and optionally HTTP/2 and HTTP/3) on ...
-- `fn open(certificate: str, key: str, options: ServerOptions) Server!io.IoErr`: Loads PEM certificate and private key into a single managed Server handle.
-- `fn configure(server: *const Server, config: *evented.Config)`: Wires transport, spawner, and optional HTTP/2 / HTTP/3 fields onto config.
-- `fn close(server: *Server)`: Releases OpenSSL contexts held by server.
-- `fn listen_handler(address: str, certificate: str, key: str, handler: http.Handler, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr`: One-call HTTPS listener for a stateless http.Handler until SIGINT or SIGTERM.
-- `fn listen_router<T, E>(address: str, certificate: str, key: str, table: *http.Router<T, E>, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr`: One-call HTTPS listener for an http.Router until SIGINT or SIGTERM.
-- `fn listen<T, E>(address: str, certificate: str, key: str, routes: []const http.Route<T, E>, state: *T, tls_options: ServerOptions, options: evented.ListenOptions) !io.IoErr`: One-call HTTPS listener for routes and state until SIGINT or SIGTERM.
 
 ## std/net/http/session
 
@@ -4313,6 +4346,15 @@ needs an operating system.
 - `fn client_connect(conn: *net.Connection, hostname: str) *Session!io.IoErr in region`: Performs a TLS 1.3 client handshake directly over a std/net.Connection with default ClientConfig (OS root CAs and SNI hostname ...
 - `fn client_handshake_conn(conn: *net.Connection, config: ClientConfig) *Session!io.IoErr in region`: Performs a TLS 1.3 client handshake directly over a std/net.Connection with explicit config.
 - `fn server_handshake_conn(conn: *net.Connection, config: ServerConfig) *Session!io.IoErr in region`: Performs a TLS 1.3 server handshake directly over a std/net.Connection with explicit config.
+- `struct Transport { handle: rawptr, reader: io.Reader, writer: io.Writer, close: fn(rawptr), }`
+- `type DialFn = fn(rawptr, *net.Connection, str) Transport!io.IoErr in region`
+- `struct Dialer { user: rawptr, dial: DialFn, }`
+- `fn transport_close(transport: *Transport)`: Closes transport if it has a close callback and clears its fields.
+- `fn dialer_active(dialer: Dialer) bool`: Whether dialer is configured with a custom TLS implementation.
+- `fn dialer_dial(dialer: Dialer, conn: *net.Connection, hostname: str) Transport!io.IoErr in region`: Upgrades an open TCP connection using dialer.
+- `fn client_dialer(cfg: *ClientConfig) Dialer`: Returns a Dialer backed by pure-Dyn RFC 8446 TLS 1.3 using cfg.
+- `fn make_transport<H>(handle: *H, reader: io.Reader, writer: io.Writer, close: fn(*H)) Transport`
+- `fn make_dialer<C>( user: *C, dial: fn(*C, *net.Connection, str) Transport!io.IoErr in region, ) Dialer`
 
 ## std/net/websocket
 

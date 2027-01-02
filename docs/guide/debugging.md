@@ -34,8 +34,8 @@ and can become unavailable after leaving its lexical scope. Values are represent
 native machine layout; slices and aggregates may be shown as debugger fields rather than Dyn
 syntax.
 
-GDB prints a slice's `data` as a C string and reads past `len` until a NUL byte. The SDK ships
-pretty-printers that bound strings and slices by `len`:
+GDB and LLDB otherwise print a slice's `data` as a C string and read past `len` until a NUL byte. The SDK ships
+pretty-printers for both debuggers that bound strings and slices by `len`:
 
 ```text
 (gdb) source <sdk>/share/gdb/dyn.py
@@ -45,7 +45,18 @@ $1 = "hey"
 $2 = len 2 = {1, 2}
 ```
 
-Add the `source` line to `~/.gdbinit` to load them in every session. Fields stay available:
+```text
+(lldb) command script import <sdk>/share/lldb/dyn.py
+(lldb) frame variable name
+(str) name = "hey"
+(lldb) frame variable view
+([]i64) view = len 2 {
+  [0] = 1
+  [1] = 2
+}
+```
+
+Add the `source` line to `~/.gdbinit` (or `command script import` to `~/.lldbinit`) to load them in every session. Fields stay available:
 `print view.len`, `print view.data[1]`.
 
 Dyn panic output needs no debugger. It lists the active functions, innermost first, each with the

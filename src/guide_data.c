@@ -2898,7 +2898,7 @@ static const char *const guide_page_7[] = {
     "  browser bindings, and raw system bindings in `std/os/linux`, `std/os/macos`,\n",
     "  `std/os/windows`, `std/os/wasi`, and `std/os/android`. Native C bindings live\n",
     "  in `vendor/` with their Dyn facades (such as `vendor/openssl/tls`, `vendor/zstd`,\n",
-    "  and `vendor/sqlite`); `std/net/http/evented/tls` optionally adapts `vendor/openssl/tls`\n",
+    "  and `vendor/sqlite`); `vendor/openssl/http` adapts `vendor/openssl/tls` for `std/net/http/evented`\n",
     "  for evented HTTP/2 & HTTP/3 ALPN.\n",
     "\n",
     "`core/` builds for every target, bare metal included, and never imports `std/`.\n",

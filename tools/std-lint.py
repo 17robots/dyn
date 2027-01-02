@@ -8,6 +8,7 @@ the importing module. Comments, contract
 tags, ownership, and the behavior of function bodies are not checked.
 """
 from pathlib import Path
+import json
 import re
 import sys
 
@@ -166,6 +167,34 @@ def marked_base(name):
     return None, None
 
 
+# Explicit narrow exemption for the 6-layer SDK DAG (core -> core, std -> core|std,
+# vendor -> core|std|vendor, vendor/**/raw* -> core):
+# - core/fmt/fmt_checker.dyn is a compile-time checker hook (not runtime code).
+# std/ has ZERO exemptions and never imports vendor/.
+LAYER_ALLOWLIST = {
+    ('core/fmt/fmt_checker.dyn', 'std/checker'),
+}
+
+
+def check_layer_dag(path, imported):
+    rel = path.resolve().relative_to(ROOT).as_posix()
+    if (rel, imported) in LAYER_ALLOWLIST:
+        return None
+    if rel.startswith('core/'):
+        if imported == 'std' or imported.startswith('std/'):
+            return f'layer violation: core/ must remain OS-free and cannot import "{imported}"'
+        if imported == 'vendor' or imported.startswith('vendor/'):
+            return f'layer violation: core/ cannot import native vendor module "{imported}"'
+    elif rel.startswith('std/'):
+        if imported == 'vendor' or imported.startswith('vendor/'):
+            return f'layer violation: std/ must remain pure Dyn and cannot import "{imported}" (invert via a std/ seam)'
+    elif rel.startswith('vendor/'):
+        is_raw = path.name.startswith('raw') or 'raw' in path.relative_to(ROOT / 'vendor').parts[:-1]
+        if is_raw and (imported == 'std' or imported.startswith('std/') or imported == 'vendor' or imported.startswith('vendor/')):
+            return f'layer violation: vendor raw bindings may only import core/ (found "{imported}")'
+    return None
+
+
 def check(path):
     path = Path(path)
     problems = []
@@ -174,6 +203,9 @@ def check(path):
     for imported, number in imports(path.read_text()):
         if not imported.startswith(('core/', 'std/', 'vendor/', './', '../')):
             problems.append((number, f'use "{imported}": resolves from the project root; use a ./ or ../ path'))
+        layer_err = check_layer_dag(path, imported)
+        if layer_err:
+            problems.append((number, layer_err))
     if path.resolve().is_relative_to(ROOT / 'vendor'):
         return problems
     declarations_found = list(declarations(path.read_text()))
@@ -219,12 +251,36 @@ def check(path):
     return problems
 
 
+def check_vendor_manifest():
+    manifest_path = ROOT / 'vendor' / 'manifest.json'
+    if not manifest_path.exists():
+        return ['vendor/manifest.json: missing vendor catalog manifest']
+    data = json.loads(manifest_path.read_text())
+    families = data.get('families', {})
+    on_disk = sorted({
+        p.relative_to(ROOT / 'vendor').parts[0]
+        for p in (ROOT / 'vendor').rglob('*.dyn')
+        if len(p.relative_to(ROOT / 'vendor').parts) >= 2
+    })
+    errors = []
+    for fam in on_disk:
+        if fam not in families:
+            errors.append(f'vendor/manifest.json: missing family "{fam}"')
+    for fam in sorted(families):
+        if fam not in on_disk:
+            errors.append(f'vendor/manifest.json: stale family "{fam}" has no .dyn modules')
+    return errors
+
+
 def main():
     failures = 0
     for path in sorted(path for library in ('core', 'std', 'vendor') for path in (ROOT / library).rglob('*.dyn')):
         for number, message in check(path):
             print(f'{path.relative_to(ROOT)}:{number}: {message}')
             failures += 1
+    for message in check_vendor_manifest():
+        print(message)
+        failures += 1
     if failures:
         return 1
     print('PASS std lint: no matches for the checked syntactic API heuristics')

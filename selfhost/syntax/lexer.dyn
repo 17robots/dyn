@@ -5,8 +5,8 @@ use "core/strings"
 use slices "core/slice"
 use "core/mem"
 
-const None: u32 = 0xFFFFFFFF
-const MaxDepth: u32 = 1024
+pub const None: u32 = 0xFFFFFFFF
+pub const MaxDepth: u32 = 1024
 
 enum(u8) TokenKind { End, Name, Number, Text, Character, Punct, Bad }
 
@@ -17,9 +17,9 @@ struct Token {
   newline: bool,
 }
 
-enum(u8) ErrorKind { Ok, Syntax, Allocation, Limit }
+pub enum(u8) ErrorKind { Ok, Syntax, Allocation, Limit }
 
-struct Node {
+pub struct Node {
   start: u32,
   end: u32,
   first: u32,
@@ -29,7 +29,7 @@ struct Node {
   flags: u16,
 }
 
-struct Tree {
+pub struct Tree {
   nodes: []Node,
   count: usize,
   failed: bool,
@@ -41,7 +41,7 @@ struct Tree {
 
 // Grows a slice with a separate count by doubling into the active region.
 // Returns the new element's index.
-fn append_grow<T>(items: *[]T, count: *usize, value: T) usize in region {
+pub fn append_grow<T>(items: *[]T, count: *usize, value: T) usize in region {
   if count.* == items.*.len {
     capacity := items.*.len * 2
     if capacity == 0 {

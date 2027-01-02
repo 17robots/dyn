@@ -14,7 +14,7 @@ Trust boundaries:
   bytes. They must bound lengths, reject overflow/noncanonical encodings, and use caller storage.
 - TLS has two paths (see [TLS](tls.md)): `vendor/openssl/tls` delegates cryptography and certificate
   validation to OpenSSL 3 (pluggable into `std/net/http`, `std/db/postgres`, `std/db/redis`, and
-  used by `std/net/http/evented/tls`), while `std/net/tls` + `core/crypto` provide zero-dependency,
+  used by `vendor/openssl/http` and pluggable into `std/net/http`, `std/db/postgres`, and `std/db/redis` via `std/net/tls.Dialer`), while `std/net/tls` + `core/crypto` provide zero-dependency,
   **unaudited** pure-Dyn TLS 1.3 and crypto. For security-critical or compliance-sensitive
   production workloads, prefer `vendor/openssl/tls`; callers must always check every result,
   configure hostnames, and destroy owned provider objects.

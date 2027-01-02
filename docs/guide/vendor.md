@@ -6,8 +6,9 @@ dependency beyond the Dyn runtime. Each binding covers a focused subset of its
 library, and the library keeps its own internal allocations. Dyn-side output,
 paths and work buffers use caller storage or regions as usual.
 
-Linux x86-64 is the platform these bindings are qualified on. Other platforms
-need their own library naming, deployment and ABI checks.
+Linux x86-64 is the platform the full vendor matrix is qualified on; `vendor/tree_sitter`
+and `vendor/openssl/{tls,crypto}` also run on native macOS ARM64 and Windows x64 hosts. Other
+bindings need their own library naming, deployment and ABI checks on non-Linux platforms.
 
 There are two layers:
 

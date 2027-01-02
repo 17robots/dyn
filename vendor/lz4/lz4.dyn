@@ -1,6 +1,7 @@
 #file(raw, link("lz4"))
 use bytes "core/bytes"
 use io "core/io"
+use mem "core/mem"
 use parse "core/parse"
 // Raw LZ4 blocks, not the framed format. Caller supplies the decompressed bound.
 // Buffers must not overlap. Failure may modify destination; discard its contents.
@@ -39,6 +40,31 @@ pub fn decompress_to(destination: []u8, source: []const u8) []u8!parse.ParseErr 
   code := native_decompress(&source[0], output, #cast(i32, source.len), #cast(i32, destination.len))
   if code < 0 { fail .Invalid(0) }
   return destination[..#cast(usize, code)]
+}
+
+// Compresses source as a raw LZ4 block into the active region.
+pub fn compress(source: []const u8) []u8!io.IoErr in region out {
+  bound := compress_bound(source.len)
+  if bound == 0 { fail .InvalidInput }
+  region scratch {
+    buf := #alloc_many(u8, bound)
+    written := try compress_to(buf, source)
+    in out {
+      return mem.clone(written)
+    }
+  }
+}
+
+// Decompresses a raw LZ4 block of at most max_bytes into the active region.
+pub fn decompress(source: []const u8, max_bytes: usize) []u8!parse.ParseErr in region out {
+  if max_bytes == 0 || max_bytes > 2147483647 { fail .TooLarge(0) }
+  region scratch {
+    buf := #alloc_many(u8, max_bytes)
+    written := try decompress_to(buf, source)
+    in out {
+      return mem.clone(written)
+    }
+  }
 }
 extern fn native_bound "LZ4_compressBound"(size: i32) i32
 extern fn native_compress "LZ4_compress_default"(source: *const u8, destination: *u8, size: i32, capacity: i32) i32

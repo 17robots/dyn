@@ -1,0 +1,128 @@
+// Stage 1: Target table and #file(target(...)) predicate evaluator.
+// Matches src/target.c and src/source.c (source_target_scan_for).
+use "core/bytes"
+use syntax "../syntax"
+
+pub struct Target {
+  name: str,
+  arch: str,
+  kernel: str,
+  abi: str,
+  libc: str,
+  endian: str,
+  pointer_bits: str,
+  no_float: bool,
+  supervisor: bool,
+  race: bool,
+}
+
+pub fn find_target(name: str) Target! {
+  targets: [22]Target = [
+    Target{ name: "wasm32-wasi", arch: "wasm32", kernel: "wasi", abi: "wasm", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "wasm32-browser", arch: "wasm32", kernel: "browser", abi: "wasm", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "x86_64-linux", arch: "x86_64", kernel: "linux", abi: "sysv", libc: "none", endian: "little", pointer_bits: "64" },
+    Target{ name: "aarch64-linux", arch: "aarch64", kernel: "linux", abi: "sysv", libc: "none", endian: "little", pointer_bits: "64" },
+    Target{ name: "riscv64-linux", arch: "riscv64", kernel: "linux", abi: "lp64d", libc: "none", endian: "little", pointer_bits: "64" },
+    Target{ name: "x86_64-none", arch: "x86_64", kernel: "none", abi: "sysv", libc: "none", endian: "little", pointer_bits: "64" },
+    Target{ name: "aarch64-none", arch: "aarch64", kernel: "none", abi: "sysv", libc: "none", endian: "little", pointer_bits: "64" },
+    Target{ name: "riscv64-none", arch: "riscv64", kernel: "none", abi: "lp64d", libc: "none", endian: "little", pointer_bits: "64" },
+    Target{ name: "riscv32-none", arch: "riscv32", kernel: "none", abi: "ilp32d", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "riscv32-none-soft", arch: "riscv32", kernel: "none", abi: "ilp32", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "thumbv7em-none", arch: "thumbv7em", kernel: "none", abi: "aapcs", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "thumbv7em-none-soft", arch: "thumbv7em", kernel: "none", abi: "aapcs-soft", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "thumbv7em-none-nucleo-h753zi", arch: "thumbv7em", kernel: "none", abi: "aapcs", libc: "none", endian: "little", pointer_bits: "32" },
+    Target{ name: "aarch64-android", arch: "aarch64", kernel: "linux", abi: "sysv", libc: "bionic", endian: "little", pointer_bits: "64" },
+    Target{ name: "x86_64-android", arch: "x86_64", kernel: "linux", abi: "sysv", libc: "bionic", endian: "little", pointer_bits: "64" },
+    Target{ name: "aarch64-ios", arch: "aarch64", kernel: "darwin", abi: "aapcs", libc: "system", endian: "little", pointer_bits: "64" },
+    Target{ name: "aarch64-ios-simulator", arch: "aarch64", kernel: "darwin", abi: "aapcs", libc: "system", endian: "little", pointer_bits: "64" },
+    Target{ name: "x86_64-ios-simulator", arch: "x86_64", kernel: "darwin", abi: "sysv", libc: "system", endian: "little", pointer_bits: "64" },
+    Target{ name: "x86_64-macos", arch: "x86_64", kernel: "darwin", abi: "sysv", libc: "system", endian: "little", pointer_bits: "64" },
+    Target{ name: "aarch64-macos", arch: "aarch64", kernel: "darwin", abi: "aapcs", libc: "system", endian: "little", pointer_bits: "64" },
+    Target{ name: "aarch64-windows", arch: "aarch64", kernel: "windows", abi: "aapcs", libc: "system", endian: "little", pointer_bits: "64" },
+    Target{ name: "x86_64-windows", arch: "x86_64", kernel: "windows", abi: "win64", libc: "system", endian: "little", pointer_bits: "64" },
+  ]
+  for t in targets {
+    if t.name == name { return t }
+  }
+  fail
+}
+
+pub fn target_property(t: *const Target, key: str) str! {
+  if key == "arch" { return t.arch }
+  if key == "kernel" { return t.kernel }
+  if key == "abi" { return t.abi }
+  if key == "libc" { return t.libc }
+  if key == "endian" { return t.endian }
+  if key == "pointer_bits" { return t.pointer_bits }
+  if key == "float" {
+    if t.no_float { return "none" }
+    if t.abi == "ilp32" || t.abi == "aapcs-soft" { return "soft" }
+    return "hard"
+  }
+  if key == "family" {
+    if t.kernel == "linux" || t.kernel == "darwin" { return "unix" }
+    return t.kernel
+  }
+  if key == "privilege" {
+    if t.kernel != "none" { return "user" }
+    if t.supervisor || t.arch == "x86_64" || t.arch == "aarch64" { return "supervisor" }
+    return "machine"
+  }
+  if key == "os" {
+    if t.kernel == "darwin" {
+      if bytes.contains(t.name, "-ios") { return "ios" }
+      return "macos"
+    }
+    if t.kernel == "linux" && t.libc == "bionic" { return "android" }
+    return t.kernel
+  }
+  if key == "processes" {
+    if t.kernel == "linux" || t.kernel == "windows" { return "yes" }
+    if t.kernel == "darwin" && !bytes.contains(t.name, "-ios") { return "yes" }
+    return "no"
+  }
+  if key == "streams" {
+    if t.kernel != "browser" { return "yes" }
+    return "no"
+  }
+  if key == "race" {
+    if t.race { return "yes" }
+    return "no"
+  }
+  fail
+}
+
+// Evaluates any #file(target(...)) directive at the top of a parsed source file.
+pub fn file_target_enabled(source: []const u8, tree: *const syntax.Tree, root: u32, target: *const Target) bool {
+  if root == syntax.None { return false }
+  top := tree.nodes[root].first
+  for top != syntax.None {
+    node := tree.nodes[top]
+    if node.kind == syntax.SrcFileDirective {
+      item := node.first
+      for item != syntax.None {
+        it := tree.nodes[item]
+        if it.kind == syntax.SrcTarget {
+          cond := it.first
+          for cond != syntax.None {
+            cnode := tree.nodes[cond]
+            if cnode.kind == syntax.SrcTargetCondition {
+              key_id := cnode.first
+              if key_id == syntax.None { return false }
+              val_id := tree.nodes[key_id].next
+              if val_id == syntax.None { return false }
+              key := #cast(str, source[tree.nodes[key_id].start..tree.nodes[key_id].end])
+              val := #cast(str, source[tree.nodes[val_id].start..tree.nodes[val_id].end])
+              want := target_property(target, key) catch { return false }
+              if val != want { return false }
+            }
+            cond = cnode.next
+          }
+        }
+        item = it.next
+      }
+    }
+    top = node.next
+  }
+  return true
+}

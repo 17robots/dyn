@@ -1,0 +1,406 @@
+// Stage 1: Module loader, import resolver, platform file selector, and
+// per-module declaration collector. Mirrors src/module.c and src/source.c.
+use "core/bytes"
+use "core/path"
+use "core/sort"
+use "core/strings"
+use "std/fs"
+use syntax "../syntax"
+
+pub struct Decl {
+  kind: str,
+  name: str,
+  is_pub: bool,
+  file: str,
+}
+
+pub struct ImportSpec {
+  alias: str,
+  raw_path: str,
+  target_dir: str,
+}
+
+pub struct SourceFile {
+  path: str,
+  name: str,
+  text: []u8,
+  tree: syntax.Tree,
+  root: u32,
+  enabled: bool,
+}
+
+pub struct Module {
+  id: usize,
+  dir: str,
+  import_path: str,
+  files: []SourceFile,
+  imports: []ImportSpec,
+  decls: []Decl,
+}
+
+pub struct Program {
+  root: str,
+  entry: str,
+  sdk: str,
+  target: Target,
+  modules: []Module,
+  failed: bool,
+  error: str,
+}
+
+fn str_less(a: str, b: str) bool {
+  n := a.len
+  if b.len < n { n = b.len }
+  for i in 0..n {
+    if a[i] != b[i] { return a[i] < b[i] }
+  }
+  return a.len < b.len
+}
+
+fn starts_with(s: str, prefix: str) bool {
+  if s.len < prefix.len { return false }
+  return bytes.equal(s[..prefix.len], prefix)
+}
+
+fn ends_with(s: str, suffix: str) bool {
+  if s.len < suffix.len { return false }
+  return bytes.equal(s[s.len - suffix.len..], suffix)
+}
+
+fn has_workspace_manifest(dir: str) bool in region {
+  region scratch {
+    dcf := path.join(dir, "dyn.dcf")
+    if fs.is_regular_file(dcf) { return true }
+    proj := path.join(dir, "dyn.project")
+    if fs.is_regular_file(proj) { return true }
+  }
+  return false
+}
+
+fn find_workspace_root(entry_dir: str) str in region {
+  cur := entry_dir
+  for {
+    if has_workspace_manifest(cur) { return cur }
+    parent := path.dirname(cur)
+    if parent == cur || parent.len == 0 { break }
+    cur = parent
+  }
+  return entry_dir
+}
+
+fn is_within(root: str, candidate: str) bool {
+  if candidate == root { return true }
+  if candidate.len <= root.len { return false }
+  if !starts_with(candidate, root) { return false }
+  if root == "/" { return true }
+  return candidate[root.len] == '/'
+}
+
+fn is_sdk_import(raw: str) bool {
+  return starts_with(raw, "core/") || starts_with(raw, "std/") || starts_with(raw, "vendor/")
+}
+
+fn resolve_import_dir(prog: *const Program, current_dir: str, raw: str) str! in region {
+  if raw.len == 0 { fail }
+  if is_sdk_import(raw) {
+    if prog.sdk.len == 0 { fail }
+    cand := path.clean(path.join(prog.sdk, raw))
+    if !is_within(prog.sdk, cand) || !fs.is_dir(cand) { fail }
+    return cand
+  }
+  if starts_with(raw, "./") || starts_with(raw, "../") {
+    cand := path.clean(path.join(current_dir, raw))
+    if !fs.is_dir(cand) { fail }
+    if !is_within(prog.root, cand) && (prog.sdk.len == 0 || !is_within(prog.sdk, cand)) { fail }
+    return cand
+  }
+  // Check deps/<raw> under workspace root
+  if prog.root.len > 0 {
+    dep_cand := path.clean(path.join(path.join(prog.root, "deps"), raw))
+    if is_within(prog.root, dep_cand) && fs.is_dir(dep_cand) {
+      return dep_cand
+    }
+  }
+  if prog.entry != prog.root {
+    entry_cand := path.clean(path.join(prog.entry, raw))
+    if is_within(prog.root, entry_cand) && fs.is_dir(entry_cand) {
+      return entry_cand
+    }
+  }
+  root_cand := path.clean(path.join(prog.root, raw))
+  if is_within(prog.root, root_cand) && fs.is_dir(root_cand) {
+    return root_cand
+  }
+  fail
+}
+
+fn node_text(source: []const u8, tree: *const syntax.Tree, id: u32) str {
+  n := tree.nodes[id]
+  return #cast(str, source[n.start..n.end])
+}
+
+fn unquote_string(lit: str) str {
+  if lit.len >= 2 && lit[0] == '"' && lit[lit.len - 1] == '"' {
+    return lit[1..lit.len - 1]
+  }
+  return lit
+}
+
+fn first_name_child(source: []const u8, tree: *const syntax.Tree, parent_id: u32) str {
+  cid := tree.nodes[parent_id].first
+  for cid != syntax.None {
+    c := tree.nodes[cid]
+    if c.kind == syntax.ExpName {
+      return #cast(str, source[c.start..c.end])
+    }
+    cid = c.next
+  }
+  return ""
+}
+
+fn decl_kind_label(kind: u16, flags: u16) str {
+  if kind == syntax.SrcFn {
+    if (flags & syntax.FlagExport) != 0 { return "export_fn" }
+    return "fn"
+  }
+  if kind == syntax.SrcExternFn { return "extern_fn" }
+  if kind == syntax.SrcExternVariable { return "extern_var" }
+  if kind == syntax.SrcStruct {
+    if (flags & syntax.FlagUnion) != 0 { return "union" }
+    return "struct"
+  }
+  if kind == syntax.SrcEnum { return "enum" }
+  if kind == syntax.SrcAlias { return "type" }
+  if kind == syntax.SrcConst { return "const" }
+  if kind == syntax.SrcVariable { return "var" }
+  return ""
+}
+
+struct Loader {
+  prog: *Program,
+  mod_buf: []Module,
+  mod_count: usize,
+  visiting_dirs: []str,
+  visiting_count: usize,
+  include_tests: bool,
+}
+
+fn find_loaded_module(loader: *const Loader, dir: str) usize! {
+  for i in 0..loader.mod_count {
+    if loader.mod_buf[i].dir == dir { return i }
+  }
+  fail
+}
+
+fn is_visiting(loader: *const Loader, dir: str) bool {
+  for i in 0..loader.visiting_count {
+    if loader.visiting_dirs[i] == dir { return true }
+  }
+  return false
+}
+
+fn list_module_files(dir: str, include_tests: bool) []str! in region {
+  entries := fs.list(dir) catch { fail }
+  names: []str
+  count: usize = 0
+  for entry in entries {
+    name := entry.name
+    if name.len < 5 || !ends_with(name, ".dyn") { continue }
+    if !include_tests && ends_with(name, "_test.dyn") { continue }
+    if ends_with(name, "_checker.dyn") { continue }
+    _ = syntax.append_grow(&names, &count, name)
+  }
+  result := names[..count]
+  sort.sort_by(result, str_less)
+  return result
+}
+
+fn decl_exists(decls: []const Decl, name: str) bool {
+  for d in decls {
+    if d.name == name { return true }
+  }
+  return false
+}
+
+fn load_module(loader: *Loader, dir: str, import_path: str) bool in region {
+  if loader.prog.failed { return false }
+  _ = find_loaded_module(loader, dir) catch {
+    // Not loaded yet; continue below.
+  }
+  already := false
+  for i in 0..loader.mod_count {
+    if loader.mod_buf[i].dir == dir {
+      already = true
+      break
+    }
+  }
+  if already { return true }
+
+  if is_visiting(loader, dir) {
+    loader.prog.failed = true
+    loader.prog.error = strings.format("import cycle involving '{}'", import_path)
+    return false
+  }
+  _ = syntax.append_grow(&loader.visiting_dirs, &loader.visiting_count, dir)
+
+  names := list_module_files(dir, loader.include_tests) catch {
+    loader.prog.failed = true
+    loader.prog.error = strings.format("cannot open module directory '{}'", dir)
+    loader.visiting_count -= 1
+    return false
+  }
+
+  files_buf := #alloc_many(SourceFile, names.len)
+  files_count: usize = 0
+  imports_buf: []ImportSpec
+  imports_count: usize = 0
+  decls_buf: []Decl
+  decls_count: usize = 0
+
+  for fname in names {
+    fpath := path.join(dir, fname)
+    text := fs.read_all(fpath, 64 * 1024 * 1024) catch {
+      loader.prog.failed = true
+      loader.prog.error = strings.format("cannot read '{}'", fpath)
+      loader.visiting_count -= 1
+      return false
+    }
+    tree := syntax.Tree{}
+    root := syntax.parse_source(text, &tree)
+    if root == syntax.None {
+      loader.prog.failed = true
+      loader.prog.error = strings.format("parse error in '{}': {}", fpath, tree.error)
+      loader.visiting_count -= 1
+      return false
+    }
+    enabled := file_target_enabled(text, &tree, root, &loader.prog.target)
+    if enabled {
+      top := tree.nodes[root].first
+      for top != syntax.None {
+        tnode := tree.nodes[top]
+        if tnode.kind == syntax.SrcDeclaration && tnode.first != syntax.None {
+          is_pub := (tnode.flags & syntax.FlagPublic) != 0
+          dnode_id := tnode.first
+          dnode := tree.nodes[dnode_id]
+          if dnode.kind == syntax.SrcUse {
+            imp_id := dnode.first
+            for imp_id != syntax.None {
+              imp := tree.nodes[imp_id]
+              if imp.kind == syntax.SrcImport {
+                alias_name := ""
+                raw_import := ""
+                c := imp.first
+                for c != syntax.None {
+                  cn := tree.nodes[c]
+                  if cn.kind == syntax.ExpName {
+                    alias_name = node_text(text, &tree, c)
+                  } else if cn.kind == syntax.ExpString {
+                    raw_import = unquote_string(node_text(text, &tree, c))
+                  }
+                  c = cn.next
+                }
+                if raw_import.len > 0 {
+                  if alias_name.len == 0 {
+                    alias_name = path.basename(raw_import)
+                  }
+                  resolved := resolve_import_dir(loader.prog, dir, raw_import) catch {
+                    loader.prog.failed = true
+                    loader.prog.error = strings.format("unresolved import '{}' in '{}'", raw_import, fpath)
+                    loader.visiting_count -= 1
+                    return false
+                  }
+                  _ = syntax.append_grow(&imports_buf, &imports_count, ImportSpec{
+                    alias: alias_name,
+                    raw_path: raw_import,
+                    target_dir: resolved,
+                  })
+                }
+              }
+              imp_id = imp.next
+            }
+          } else {
+            label := decl_kind_label(dnode.kind, dnode.flags)
+            if label.len > 0 {
+              dname := ""
+              if dnode.kind == syntax.SrcConst {
+                if dnode.first != syntax.None {
+                  dname = first_name_child(text, &tree, dnode.first)
+                }
+              } else {
+                dname = first_name_child(text, &tree, dnode_id)
+              }
+              if dname.len > 0 {
+                if decl_exists(decls_buf[..decls_count], dname) {
+                  loader.prog.failed = true
+                  loader.prog.error = strings.format("duplicate declaration '{}' in module '{}'", dname, import_path)
+                  loader.visiting_count -= 1
+                  return false
+                }
+                _ = syntax.append_grow(&decls_buf, &decls_count, Decl{
+                  kind: label,
+                  name: dname,
+                  is_pub: is_pub,
+                  file: fname,
+                })
+              }
+            }
+          }
+        }
+        top = tnode.next
+      }
+    }
+    files_buf[files_count] = SourceFile{
+      path: fpath,
+      name: fname,
+      text: text,
+      tree: #take(&tree),
+      root: root,
+      enabled: enabled,
+    }
+    files_count += 1
+  }
+
+  // Visit dependencies in deterministic source order before recording this module
+  // (post-order topological load, matching C's visit order).
+  for i in 0..imports_count {
+    imp := imports_buf[i]
+    if !load_module(loader, imp.target_dir, imp.raw_path) {
+      loader.visiting_count -= 1
+      return false
+    }
+  }
+
+  loader.visiting_count -= 1
+  mod_id := loader.mod_count
+  _ = syntax.append_grow(&loader.mod_buf, &loader.mod_count, Module{
+    id: mod_id,
+    dir: dir,
+    import_path: import_path,
+    files: files_buf[..files_count],
+    imports: imports_buf[..imports_count],
+    decls: decls_buf[..decls_count],
+  })
+  return true
+}
+
+pub fn load_program(entry_path: str, target_name: str, sdk_root: str) Program in region {
+  prog := Program{}
+  t := find_target(target_name) catch {
+    prog.failed = true
+    prog.error = strings.format("unknown target '{}'", target_name)
+    return prog
+  }
+  prog.target = t
+  entry_clean := path.clean(entry_path)
+  if fs.is_regular_file(entry_clean) {
+    entry_clean = path.dirname(entry_clean)
+  }
+  prog.entry = entry_clean
+  prog.root = find_workspace_root(entry_clean)
+  prog.sdk = path.clean(sdk_root)
+
+  loader := Loader{ prog: &prog }
+  _ = load_module(&loader, prog.entry, ".")
+  prog.modules = loader.mod_buf[..loader.mod_count]
+  return prog
+}

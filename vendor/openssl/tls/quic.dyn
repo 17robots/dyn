@@ -4,7 +4,7 @@
 // nonblocking; the caller drives timers with handle_events and
 // event_timeout_milliseconds.
 
-extern fn ssl_context_control "SSL_CTX_ctrl"(context: rawptr, command: i32, value: i64, argument: rawptr) i64
+extern fn ssl_context_control "SSL_CTX_ctrl"(context: rawptr, command: i32, value: c.long, argument: rawptr) c.long
 extern fn ssl_set_bio "SSL_set_bio"(ssl: rawptr, read: rawptr, write: rawptr)
 extern fn bio_new_dgram "BIO_new_dgram"(descriptor: i32, close: i32) rawptr
 extern fn bio_addr_new "BIO_ADDR_new"() rawptr
@@ -13,8 +13,8 @@ extern fn bio_addr_family "BIO_ADDR_family"(address: rawptr) i32
 extern fn bio_addr_rawaddress "BIO_ADDR_rawaddress"(address: rawptr, destination: rawptr, length: *usize) i32
 extern fn bio_addr_rawport "BIO_ADDR_rawport"(address: rawptr) u16
 
-extern fn native_open_library "dlopen"(path: *const u8, flags: i32) rawptr
-extern fn native_find_symbol "dlsym"(handle: rawptr, name: *const u8) rawptr
+// Platform-specific dynamic loader helpers (open_ssl_library, find_ssl_symbol,
+// TimeValue, timeval_to_ms) live in quic_linux.dyn, quic_darwin.dyn, quic_windows.dyn.
 
 // The QUIC calls above OpenSSL 3.0 are found at run time, so a program that
 // uses TLS still links and runs against OpenSSL 3.0; there, creating a QUIC
@@ -45,7 +45,7 @@ native_loaded: bool
 // The address of name, a NUL-terminated symbol; clears complete when the
 // library lacks it.
 fn symbol(library: rawptr, name: []const u8, complete: *bool) rawptr {
-  found := native_find_symbol(library, &name[0])
+  found := find_ssl_symbol(library, &name[0])
   if found == nil {
     complete.* = false
   }
@@ -53,18 +53,10 @@ fn symbol(library: rawptr, name: []const u8, complete: *bool) rawptr {
 }
 
 // Finds the QUIC calls once, before the first QUIC server starts; false when
-// the linked libssl is older than OpenSSL 3.5. The libssl this program links
-// is already loaded, and RTLD_NOLOAD (4) finds that copy without loading a
-// second one.
+// the linked libssl is older than OpenSSL 3.5.
 fn load_native() bool {
   if native_loaded { return true }
-  names: [2][]const u8 = ["libssl.so.4\x00", "libssl.so.3\x00"]
-  library: rawptr = nil
-  for name in names {
-    if library == nil {
-      library = native_open_library(&name[0], 2 | 4)
-    }
-  }
+  library := open_ssl_library()
   if library == nil { return false }
   complete := true
   table: QuicApi
@@ -93,12 +85,11 @@ fn load_native() bool {
 }
 
 
-struct TimeValue { seconds: i64, microseconds: i64 }
 struct StreamResetArguments { code: u64 }
 struct ShutdownArguments { code: u64, reason: *const u8 }
 struct CloseInfo { error_code: u64, frame_type: u64, reason: rawptr, reason_length: usize, flags: u32 }
 
-const ModePartialWrite: i64 = 1
+const ModePartialWrite: c.long = 1
 const ControlMode: i32 = 33
 const AcceptNoBlock: u64 = 1
 const StreamUni: u64 = 1
@@ -169,7 +160,7 @@ pub fn quic_handle_events(listener: rawptr) i64 {
   value := TimeValue{}
   infinite: i32 = 0
   if native.ssl_get_event_timeout(listener, &value, &infinite) != 1 || infinite != 0 { return -1 }
-  return value.seconds * 1000 + (value.microseconds + 999) / 1000
+  return timeval_to_ms(value)
 }
 
 // The next new connection, or nil. It has no default stream; incoming

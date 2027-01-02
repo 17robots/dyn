@@ -500,17 +500,19 @@ fn client_do_with_bounded(
   return try client_receive_bounded(input, request.method, max_bytes)
 }
 
-// Optional custom TLS transport returned by ClientPool.tls_dial (for example,
-// to plug in vendor/openssl/tls for audited OpenSSL 3 TLS 1.2/1.3 or custom
-// mTLS without forcing OpenSSL link dependencies into std/net/http).
-pub struct TlsTransport {
-  handle: rawptr,
-  reader: io.Reader,
-  writer: io.Writer,
-  close: fn(rawptr),
-}
+// Canonical pluggable TLS seam from std/net/tls (aliases keep existing
+// http.TlsTransport / http.TlsDialFn code source-compatible).
+pub type TlsTransport = tls13.Transport
+pub type TlsDialFn = tls13.DialFn
+pub type TlsDialer = tls13.Dialer
 
-pub type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region
+// Configures a canonical std/net/tls.Dialer (for example vendor/openssl/tls.dialer(&ctx))
+// on pool without requiring #file(raw) or per-client glue.
+pub fn pool_set_tls_dialer(pool: *ClientPool, dialer: tls13.Dialer) {
+  if pool == nil { return }
+  pool.tls_dial = dialer.dial
+  pool.tls_dial_user = dialer.user
+}
 
 struct PooledConn {
   host: [256]u8,

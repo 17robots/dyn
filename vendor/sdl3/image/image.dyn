@@ -1,4 +1,5 @@
 #file(raw, link("SDL3_image"))
+use core_image "core/image"
 use io "core/io"
 use "core/c"
 use "vendor/sdl3"
@@ -25,6 +26,20 @@ pub fn decode_owned(bytes: []const u8) sdl3.Surface!io.IoErr {
     try sdl3.record_error("decode image")
   }
   return value
+}
+// Loads an image file into a tightly packed RGBA8 core/image.Image in the
+// active region, releasing the temporary SDL surface automatically.
+pub fn load_image(path: []const u8) core_image.Image!io.IoErr in region {
+  surface := try load_owned(path)
+  defer sdl3.surface_destroy_owned(surface)
+  return try sdl3.surface_to_image(surface)
+}
+// Decodes image bytes into a tightly packed RGBA8 core/image.Image in the
+// active region, releasing the temporary SDL surface automatically.
+pub fn decode_image(bytes: []const u8) core_image.Image!io.IoErr in region {
+  surface := try decode_owned(bytes)
+  defer sdl3.surface_destroy_owned(surface)
+  return try sdl3.surface_to_image(surface)
 }
 extern fn native_load "IMG_Load"(path: c.string) sdl3.Surface
 extern fn native_io "SDL_IOFromConstMem"(bytes: rawptr, length: usize) rawptr

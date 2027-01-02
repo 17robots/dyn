@@ -1,6 +1,8 @@
-#file(raw, target(kernel: linux))
+#file(raw)
 use c "core/c"
 use io "core/io"
+use net "std/net"
+use std_tls "std/net/tls"
 
 // High-level OpenSSL TLS lifecycle and io.Reader/io.Writer helpers.
 
@@ -144,7 +146,7 @@ pub fn blocking_client_writer(client: *BlockingClient) io.Writer {
 }
 
 // Sends a best-effort TLS close_notify and releases the OpenSSL connection.
-// Signature matches TlsTransport.close (fn(rawptr)) across http, postgres, and redis.
+// Signature matches std/net/tls.Transport.close (fn(rawptr)).
 pub fn blocking_client_close(handle: rawptr) {
   if handle == nil { return }
   client := #cast(*BlockingClient, handle)
@@ -152,4 +154,22 @@ pub fn blocking_client_close(handle: rawptr) {
     _ = shutdown(client.connection) catch {}
     connection_release(&client.connection)
   }
+}
+
+fn openssl_dial_blocking(context: *Context, tcp: *net.Connection, hostname: str) std_tls.Transport!io.IoErr in region {
+  if context == nil || context.* == nil || tcp == nil { fail .InvalidInput }
+  client := try blocking_client_open(context.*, tcp.descriptor, hostname)
+  return std_tls.Transport{
+    handle: client,
+    reader: blocking_client_reader(client),
+    writer: blocking_client_writer(client),
+    close: blocking_client_close,
+  }
+}
+
+// Returns a canonical std/net/tls.Dialer backed by OpenSSL 3 using context.
+// The same Dialer plugs directly into std/net/http, std/db/postgres, and
+// std/db/redis with zero glue code. context must outlive every handshake.
+pub fn dialer(context: *Context) std_tls.Dialer {
+  return std_tls.make_dialer(context, openssl_dial_blocking)
 }

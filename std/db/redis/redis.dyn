@@ -872,17 +872,11 @@ pub fn xack(c: *Client, stream: str, group: str, id: str) i64!io.IoErr {
 
 // ---- High-level TCP / Custom-TLS Connection ----
 
-// Optional custom TLS transport returned by TlsDialFn (for example, to plug in
-// vendor/openssl/tls for audited OpenSSL 3 TLS without forcing OpenSSL link
-// dependencies into std/db/redis).
-pub struct TlsTransport {
-  handle: rawptr,
-  reader: io.Reader,
-  writer: io.Writer,
-  close: fn(rawptr),
-}
-
-pub type TlsDialFn = fn(rawptr, *net.Connection, str) TlsTransport!io.IoErr in region
+// Canonical pluggable TLS seam from std/net/tls (aliases keep existing
+// redis.TlsTransport / redis.TlsDialFn code source-compatible).
+pub type TlsTransport = tls13.Transport
+pub type TlsDialFn = tls13.DialFn
+pub type TlsDialer = tls13.Dialer
 
 fn redis_close_custom_tls(custom_tls: *bool, transport: *TlsTransport) {
   if custom_tls.* {
@@ -943,6 +937,12 @@ pub fn connect_with_tls(address: str, hostname: str, dial: TlsDialFn, user: rawp
   errdefer redis_close_custom_tls(&out.custom_tls, &out.transport)
   out.redis = client(out.transport.reader, out.transport.writer)
   return out
+}
+
+// Connects over TCP to address and upgrades the stream with a canonical
+// std/net/tls.Dialer (such as vendor/openssl/tls.dialer(&ctx)).
+pub fn connect_with_dialer(address: str, hostname: str, dialer: tls13.Dialer) *Conn!io.IoErr in region {
+  return try connect_with_tls(address, hostname, dialer.dial, dialer.user)
 }
 
 pub fn close(conn: *Conn) {
@@ -1083,4 +1083,10 @@ pub fn connect_url_with_tls(url_text: str, dial: TlsDialFn, user: rawptr) *Conn!
     }
     return conn
   }
+}
+
+// Parses a redis:// or rediss:// URL and connects using a canonical
+// std/net/tls.Dialer (such as vendor/openssl/tls.dialer(&ctx)).
+pub fn connect_url_with_dialer(url_text: str, dialer: tls13.Dialer) *Conn!io.IoErr in region out {
+  return try connect_url_with_tls(url_text, dialer.dial, dialer.user)
 }

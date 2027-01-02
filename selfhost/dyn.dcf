@@ -1,0 +1,3 @@
+//@schema $dyn/manifest
+name = "selfhost"
+version = "0.1.0"

@@ -1,0 +1,167 @@
+// Adapter exposing a std/db/postgres Client or Conn through the shared std/db seam.
+
+use hex "core/encoding/hex"
+use mem "core/mem"
+use db "std/db"
+
+fn pg_encode_db_params(params: []const db.Value) []Param in region {
+  out := #alloc_many(Param, params.len)
+  for val, i in params {
+    case val {
+      .Null => {
+        out[i] = Param{ value: "", is_null: true }
+      }
+      .Bool(b) => {
+        if b {
+          out[i] = Param{ value: "true", is_null: false }
+        } else {
+          out[i] = Param{ value: "false", is_null: false }
+        }
+      }
+      .Int(n) => {
+        buf: [32]u8
+        s := fmt.i64_decimal_to(buf[..], n)
+        out[i] = Param{ value: #cast(str, mem.clone(s)), is_null: false }
+      }
+      .Float(f) => {
+        buf: [64]u8
+        fb := fmt.buffer(buf[..])
+        fmt.write_f64_shortest(&fb, f)
+        out[i] = Param{ value: #cast(str, mem.clone(fmt.bytes(&fb))), is_null: false }
+      }
+      .Text(s) => {
+        out[i] = Param{ value: s, is_null: false }
+      }
+      .Blob(b) => {
+        dst := #alloc_many(u8, 2 + hex.encoded_len(b.len))
+        dst[0] = '\\'
+        dst[1] = 'x'
+        _ = hex.encode_to(dst[2..], b)
+        out[i] = Param{ value: #cast(str, dst), is_null: false }
+      }
+    }
+  }
+  return out
+}
+
+fn pg_parse_rows_affected(tag: str) i64 {
+  if tag.len == 0 { return 0 }
+  end := tag.len
+  for end > 0 && tag[end - 1] == ' ' {
+    end -= 1
+  }
+  start := end
+  for start > 0 && tag[start - 1] != ' ' {
+    start -= 1
+  }
+  if start == end { return 0 }
+  return parse.value<i64>(tag[start..end]) catch 0
+}
+
+fn pg_decode_db_value(col_oid: u32, field: Field) db.Value in region {
+  if field.is_null { return .Null }
+  if col_oid == 16 {
+    if field.value == "t" || field.value == "true" || field.value == "1" { return .Bool(true) }
+    return .Bool(false)
+  }
+  if col_oid == 20 || col_oid == 21 || col_oid == 23 {
+    n := parse.value<i64>(field.value) catch {
+      return .Text(#cast(str, mem.clone(#cast([]const u8, field.value))))
+    }
+    return .Int(n)
+  }
+  if col_oid == 700 || col_oid == 701 {
+    f := parse.value<f64>(field.value) catch {
+      return .Text(#cast(str, mem.clone(#cast([]const u8, field.value))))
+    }
+    return .Float(f)
+  }
+  if col_oid == 17 && field.value.len >= 2 && field.value[0] == '\\' && field.value[1] == 'x' {
+    decoded := hex.decode(field.value[2..]) catch {
+      return .Blob(mem.clone(#cast([]const u8, field.value)))
+    }
+    return .Blob(decoded)
+  }
+  return .Text(#cast(str, mem.clone(#cast([]const u8, field.value))))
+}
+
+fn pg_db_exec(c: *Client, sql: str, params: []const db.Value) db.ExecResult!io.IoErr {
+  if c == nil { fail .InvalidInput }
+  region scratch {
+    res: QueryResult
+    if params.len == 0 {
+      res = try query(c, sql)
+    } else {
+      pg_params := pg_encode_db_params(params)
+      res = try query_params_nullable(c, sql, pg_params)
+    }
+    if res.has_error { fail .InvalidInput }
+    return db.ExecResult{ rows_affected: pg_parse_rows_affected(res.command_tag) }
+  }
+}
+
+fn pg_db_query(c: *Client, sql: str, params: []const db.Value) db.Rows!io.IoErr in region out {
+  if c == nil { fail .InvalidInput }
+  region scratch {
+    res: QueryResult
+    if params.len == 0 {
+      res = try query(c, sql)
+    } else {
+      pg_params := pg_encode_db_params(params)
+      res = try query_params_nullable(c, sql, pg_params)
+    }
+    if res.has_error { fail .InvalidInput }
+    in out {
+      cols := #alloc_many(str, res.columns.len)
+      for col, ci in res.columns {
+        cols[ci] = #cast(str, mem.clone(#cast([]const u8, col.name)))
+      }
+      rows := #alloc_many(db.Row, res.rows.len)
+      for row, ri in res.rows {
+        vals := #alloc_many(db.Value, row.fields.len)
+        for field, fi in row.fields {
+          oid: u32 = 0
+          if fi < res.columns.len { oid = res.columns[fi].type_oid }
+          vals[fi] = pg_decode_db_value(oid, field)
+        }
+        rows[ri] = db.Row{ values: vals }
+      }
+      return db.Rows{ columns: cols, rows: rows }
+    }
+  }
+}
+
+fn pg_db_begin(c: *Client) !io.IoErr {
+  if c == nil { fail .InvalidInput }
+  region scratch {
+    res := try begin(c)
+    if res.has_error { fail .InvalidInput }
+  }
+}
+
+fn pg_db_commit(c: *Client) !io.IoErr {
+  if c == nil { fail .InvalidInput }
+  region scratch {
+    res := try commit(c)
+    if res.has_error { fail .InvalidInput }
+  }
+}
+
+fn pg_db_rollback(c: *Client) !io.IoErr {
+  if c == nil { fail .InvalidInput }
+  region scratch {
+    res := try rollback(c)
+    if res.has_error { fail .InvalidInput }
+  }
+}
+
+// Returns a borrowed std/db.Conn backed by PostgreSQL client c.
+pub fn as_db(c: *Client) db.Conn {
+  return db.make_conn("postgres", c, pg_db_exec, pg_db_query, pg_db_begin, pg_db_commit, pg_db_rollback)
+}
+
+// Returns a borrowed std/db.Conn backed by PostgreSQL connection conn.
+pub fn conn_as_db(conn: *Conn) db.Conn {
+  if conn == nil { return db.Conn{} }
+  return as_db(&conn.pg)
+}

@@ -1,6 +1,7 @@
 #file(raw)
+use "core/c"
 use io "core/io"
-extern fn provider_error "ERR_get_error"() u64
+extern fn provider_error "ERR_get_error"() c.unsigned_long
 extern fn evp_context_new "EVP_CIPHER_CTX_new"() rawptr
 extern fn evp_context_free "EVP_CIPHER_CTX_free"(context: rawptr)
 extern fn evp_aes_256_gcm "EVP_aes_256_gcm"() rawptr

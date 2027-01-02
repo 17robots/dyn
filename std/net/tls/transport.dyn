@@ -1,0 +1,62 @@
+// Canonical pluggable TLS transport seam shared by std/net/http,
+// std/db/postgres, std/db/redis, and native TLS providers such as
+// vendor/openssl/tls.
+//
+// A zero-initialized Dialer (dial == nil) instructs callers to use their
+// built-in pure-Dyn TLS 1.3 default. Plugging in an alternate provider (for
+// example `openssl.dialer(&ctx)`) passes one Dialer value across every
+// TLS-speaking client with zero glue code and no #file(raw) at call sites.
+
+pub struct Transport {
+  handle: rawptr,
+  reader: io.Reader,
+  writer: io.Writer,
+  close: fn(rawptr),
+}
+
+pub type DialFn = fn(rawptr, *net.Connection, str) Transport!io.IoErr in region
+
+pub struct Dialer {
+  user: rawptr,
+  dial: DialFn,
+}
+
+// Closes transport if it has a close callback and clears its fields.
+pub fn transport_close(transport: *Transport) {
+  if transport == nil { return }
+  if transport.close != nil {
+    transport.close(transport.handle)
+  }
+  transport.* = Transport{}
+}
+
+// Whether dialer is configured with a custom TLS implementation.
+pub fn dialer_active(dialer: Dialer) bool {
+  return dialer.dial != nil
+}
+
+// Upgrades an open TCP connection using dialer. Fails with InvalidInput when
+// dialer is zero-initialized.
+pub fn dialer_dial(dialer: Dialer, conn: *net.Connection, hostname: str) Transport!io.IoErr in region {
+  if dialer.dial == nil { fail .InvalidInput }
+  return try dialer.dial(dialer.user, conn, hostname)
+}
+
+fn builtin_session_close(session: *Session) {
+  if session == nil { return }
+  _ = close_notify(session) catch {}
+}
+
+fn builtin_dial_session(cfg: *ClientConfig, conn: *net.Connection, hostname: str) Transport!io.IoErr in region {
+  effective := ClientConfig{}
+  if cfg != nil { effective = cfg.* }
+  if effective.hostname.len == 0 { effective.hostname = hostname }
+  session := try client_handshake_conn(conn, effective)
+  return make_transport(session, reader(session), writer(session), builtin_session_close)
+}
+
+// Returns a Dialer backed by pure-Dyn RFC 8446 TLS 1.3 using cfg.
+// cfg must outlive every handshake performed through the returned Dialer.
+pub fn client_dialer(cfg: *ClientConfig) Dialer {
+  return make_dialer(cfg, builtin_dial_session)
+}

@@ -40,9 +40,11 @@ jobs:
           cache: false
       - name: Install host dependencies
         run: |
-          # Tree-sitter only qualifies the vendor/tree_sitter binding.
-          brew install tree-sitter
+          # Tree-sitter, OpenSSL 3, and SQLite 3 qualify vendor/{tree_sitter,openssl,sqlite}.
+          brew install tree-sitter openssl@3 sqlite
           echo "CPPFLAGS=-I$(brew --prefix tree-sitter)/include -L$(brew --prefix tree-sitter)/lib" >> "$GITHUB_ENV"
+          echo "DYN_LIBRARY_PATH=$(brew --prefix openssl@3)/lib:$(brew --prefix sqlite)/lib" >> "$GITHUB_ENV"
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
       - name: Build and exercise native compiler
         env:
           CC: clang
@@ -51,6 +53,9 @@ jobs:
           python3 tools/build.py host
           python3 tests/compiler-host.py
           python3 tests/lsp-navigation.py
+          python3 tests/lsp-regressions.py
+          python3 tests/checked-vec-and-strip.py
+          DYN=./build/dyn-release python3 tests/native-debugger.py
           python3 tests/standard-streams.py --host-only
           python3 tests/stdlib-host.py
           python3 tests/std-expansion-host.py
@@ -72,6 +77,8 @@ jobs:
           python3 tests/process-pty.py
           python3 tools/fetch-grammar.py
           python3 tests/vendor-provider-host.py
+          python3 tests/openssl-pluggable-tls.py --require-openssl
+          python3 tests/db-seam.py
           python3 tools/package-host-sdk.py
           python3 tests/mise-package.py "build/dist/dyn-$DYN_VERSION-macos-aarch64.tar.gz" --version "$DYN_VERSION" --report build/dist/package-macos-aarch64.json
       - uses: actions/upload-artifact@v4
@@ -112,6 +119,8 @@ jobs:
             mingw-w64-clang-x86_64-python
             mingw-w64-clang-x86_64-pkgconf
             mingw-w64-clang-x86_64-libtree-sitter
+            mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-sqlite3
             mingw-w64-clang-x86_64-mesa
             mingw-w64-clang-x86_64-llvm
       - name: Build and exercise native compiler
@@ -128,6 +137,9 @@ jobs:
           python tools/build.py host
           python tests/compiler-host.py
           python tests/lsp-navigation.py
+          python tests/lsp-regressions.py
+          python tests/checked-vec-and-strip.py
+          DYN=./build/dyn-release.exe python tests/native-debugger.py
           python tests/standard-streams.py --host-only
           python tests/stdlib-host.py
           python tests/std-expansion-host.py
@@ -149,6 +161,8 @@ jobs:
           python tests/process-pty.py
           python tools/fetch-grammar.py
           python tests/vendor-provider-host.py
+          DYN_LIBRARY_PATH="$(cygpath -w /clang64/lib)" python tests/openssl-pluggable-tls.py --require-openssl
+          DYN_LIBRARY_PATH="$(cygpath -w /clang64/lib)" python tests/db-seam.py
           python tests/windows-sockets.py
           python tools/package-host-sdk.py
           python tests/mise-package.py "build/dist/dyn-$DYN_VERSION-windows-x86_64.zip" --version "$DYN_VERSION" --report build/dist/package-windows-x86_64.json

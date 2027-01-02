@@ -15,7 +15,7 @@ PIECES = [b'{', b'}', b'(', b')', b'[', b']', b'.', b'..', b'...', b',', b':', b
           b'if ', b'for ', b'case ', b'fn ', b'x', b'\x0b', b'\x00', b'..=', b'=>',
           b'#reverse(', b'#step(', b'#wrapping(', b'#cast(']
 
-corpus = sorted(path for directory in ('core', 'heap', 'std', 'runtime', 'vendor', 'tests')
+corpus = sorted(path for directory in ('core', 'heap', 'std', 'runtime', 'vendor', 'selfhost', 'tests')
                 for path in (ROOT / directory).rglob('*.dyn'))
 with tempfile.TemporaryDirectory(prefix='dyn-selfhost-parser-') as temporary:
     work = Path(temporary)
@@ -23,7 +23,7 @@ with tempfile.TemporaryDirectory(prefix='dyn-selfhost-parser-') as temporary:
     program = work / 'parser'
     subprocess.run([*CC, '-O2', '-o', str(oracle), str(ROOT / 'tests/selfhost-parser-oracle.c'),
                     str(ROOT / 'src/parser.c'), str(ROOT / 'src/parser_source.c')], check=True, timeout=120)
-    subprocess.run([DYN, 'build', str(ROOT / 'tests/selfhost-parser'), '--release', '--no-cache',
+    subprocess.run([DYN, 'build', str(ROOT / 'selfhost/syntax_dump'), '--release', '--no-cache',
                     '--quiet', '--output', str(program)], check=True, timeout=180)
     generated = {
         'empty.dyn': b'',

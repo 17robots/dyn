@@ -128,7 +128,7 @@ There is no `heap/` layer.
   browser bindings, and raw system bindings in `std/os/linux`, `std/os/macos`,
   `std/os/windows`, `std/os/wasi`, and `std/os/android`. Native C bindings live
   in `vendor/` with their Dyn facades (such as `vendor/openssl/tls`, `vendor/zstd`,
-  and `vendor/sqlite`); `std/net/http/evented/tls` optionally adapts `vendor/openssl/tls`
+  and `vendor/sqlite`); `vendor/openssl/http` adapts `vendor/openssl/tls` for `std/net/http/evented`
   for evented HTTP/2 & HTTP/3 ALPN.
 
 `core/` builds for every target, bare metal included, and never imports `std/`.
